@@ -14,17 +14,32 @@ const idbDatabases = new Map();   // name -> { name, version, stores: Map, conns
 const idbSet = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
 
 // -- keys
-const idbKeyType = k => (typeof k === 'number' ? 1 : k instanceof Date ? 2 : typeof k === 'string' ? 3 : k instanceof ArrayBuffer ? 4 : Array.isArray(k) ? 5 : 0);
+// By what an object is, not by its prototype: it can come from another window.
+const idbKeyType = k => {
+  if (typeof k === 'number') return 1;
+  if (typeof k === 'string') return 3;
+  const cls = $.classOf(k); // -1 for what is no object
+  return cls === CLS.date ? 2 : cls === CLS.buffer ? 4 : cls === CLS.array ? 5 : 0;
+};
+// The bytes of a buffer or a view in a new buffer, or undefined when they were
+// given away.
+const idbBytes = v => {
+  const kind = $.typedInfo(v, 0), view = isDataView(v) ? v[VIEW] : null;
+  if (kind >= 0 ? $.typedInfo(v, 5) : view ? viewLength(view) < 0 : $.bufferInfo(v, 0)) return undefined;
+  const [from, at, n] = kind >= 0 ? [$.typedInfo(v, 1), $.typedInfo(v, 2), $.typedInfo(v, 3) * KINDS[kind][1]]
+    : view ? [view[0], view[1], viewLength(view)] : [v, 0, $.bufferLength(v)];
+  const copy = $.buffer(n, ArrayBuffer.prototype);
+  $.bytesCopy(from, at, copy, 0, n);
+  return copy;
+};
 // The key a value is, or undefined when it is none.
 const idbToKey = (v, seen) => {
-  if (typeof v === 'number') return Number.isNaN(v) ? undefined : v;
-  if (typeof v === 'string') return v;
-  if (v instanceof Date) { const t = v.getTime(); return Number.isNaN(t) ? undefined : new Date(t); }
-  // Bytes that were given away are no key.
-  if (v instanceof ArrayBuffer) { try { return v.slice(0); } catch { return undefined; } }
-  if (!ArrayBuffer.isView(v) && $.bufferInfo(v, 1)) return new Uint8Array(v).slice().buffer;
-  if (ArrayBuffer.isView(v)) { try { return new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice().buffer; } catch { return undefined; } }
-  if (Array.isArray(v) && !$.isProxy(v)) {
+  const type = idbKeyType(v);
+  if (type === 1) return Number.isNaN(v) ? undefined : v;
+  if (type === 3) return v;
+  if (type === 2) { const t = Date.prototype.getTime.call(v); return Number.isNaN(t) ? undefined : new Date(t); }
+  if (type === 4 || ArrayBuffer.isView(v)) return idbBytes(v);
+  if (type === 5) {
     seen = seen || new Set();
     if (seen.has(v)) return undefined;
     seen.add(v);
@@ -56,7 +71,10 @@ const idbCmp = (a, b) => {
   return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 };
 // A copy of a key for the page to have.
-const idbOut = k => (k instanceof Date ? new Date(k.getTime()) : k instanceof ArrayBuffer ? k.slice(0) : Array.isArray(k) ? k.map(idbOut) : k);
+const idbOut = k => {
+  const type = idbKeyType(k);
+  return type === 2 ? new Date(k.getTime()) : type === 4 ? idbBytes(k) : type === 5 ? k.map(idbOut) : k;
+};
 
 // -- key paths
 const IDB_IDENT = /^[$A-Z_a-zª-￿][$\wª-￿]*$/;
@@ -262,7 +280,6 @@ const idbQuery = (q, what, needed) => {
   const k = idbKey(q, what);
   return { lower: k, upper: k, lowerOpen: false, upperOpen: false };
 };
-const idbFirstIn = (list, r) => (r && r.lower !== undefined ? idbFind(list, r.lower) : 0);
 // Where the entries in a range start and end.
 const idbFrom = (list, r) => (!r || r.lower === undefined ? 0 : r.lowerOpen ? idbPast(list, r.lower) : idbFind(list, r.lower));
 const idbTo = (list, r) => (!r || r.upper === undefined ? list.length : r.upperOpen ? idbFind(list, r.upper) : idbPast(list, r.upper));
@@ -642,8 +659,8 @@ class IDBObjectStore {
     idbWriting(s.tx, s.store, "clear' on 'IDBObjectStore");
     return idbQueue(s.tx, this, () => { idbDeleteRange(idbSave(s.tx, s.store), s.store, null); return undefined; });
   }
-  get(q) { const s = idbOwn(this, IDBObjectStore); need(1, arguments, "'get' on 'IDBObjectStore'"); idbReads(s, "get' on 'IDBObjectStore"); const r = idbQuery(q, "get' on 'IDBObjectStore", true); return idbQueue(s.tx, this, () => { const rec = s.store.records[idbFirstIn(s.store.records, r)]; return rec && idbInRange(r, rec.key) ? idbValue(rec.value) : undefined; }); }
-  getKey(q) { const s = idbOwn(this, IDBObjectStore); need(1, arguments, "'getKey' on 'IDBObjectStore'"); idbReads(s, "getKey' on 'IDBObjectStore"); const r = idbQuery(q, "getKey' on 'IDBObjectStore", true); return idbQueue(s.tx, this, () => { const rec = s.store.records[idbFirstIn(s.store.records, r)]; return rec && idbInRange(r, rec.key) ? idbOut(rec.key) : undefined; }); }
+  get(q) { const s = idbOwn(this, IDBObjectStore); need(1, arguments, "'get' on 'IDBObjectStore'"); idbReads(s, "get' on 'IDBObjectStore"); const r = idbQuery(q, "get' on 'IDBObjectStore", true); return idbQueue(s.tx, this, () => { const rec = s.store.records[idbFrom(s.store.records, r)]; return rec && idbInRange(r, rec.key) ? idbValue(rec.value) : undefined; }); }
+  getKey(q) { const s = idbOwn(this, IDBObjectStore); need(1, arguments, "'getKey' on 'IDBObjectStore'"); idbReads(s, "getKey' on 'IDBObjectStore"); const r = idbQuery(q, "getKey' on 'IDBObjectStore", true); return idbQueue(s.tx, this, () => { const rec = s.store.records[idbFrom(s.store.records, r)]; return rec && idbInRange(r, rec.key) ? idbOut(rec.key) : undefined; }); }
   getAll(q = undefined, count = undefined) { return idbGetAll(this, q, count, false, 'getAll'); }
   getAllKeys(q = undefined, count = undefined) { return idbGetAll(this, q, count, true, 'getAllKeys'); }
   getAllRecords(options = {}) { return idbGetAllRecords(this, options); }
@@ -739,7 +756,7 @@ const idbGetAll = (src, q, count, keys, what) => {
   const where = `${what}' on '${ix ? 'IDBIndex' : 'IDBObjectStore'}`;
   idbReads(s, where);
   let dir = 'next';
-  if (q !== null && typeof q === 'object' && !idbIs(q, IDBKeyRange) && !Array.isArray(q) && !(q instanceof Date) && !(q instanceof ArrayBuffer) && !ArrayBuffer.isView(q)) { count = q.count; dir = q.direction === undefined ? 'next' : str(q.direction); if (!['next','nextunique','prev','prevunique'].includes(dir)) throw new TypeError('Invalid cursor direction'); q = q.query; }
+  if (q !== null && typeof q === 'object' && !idbIs(q, IDBKeyRange) && !Array.isArray(q) && !idbKeyType(q) && !ArrayBuffer.isView(q)) { count = q.count; dir = q.direction === undefined ? 'next' : str(q.direction); if (!['next','nextunique','prev','prevunique'].includes(dir)) throw new TypeError('Invalid cursor direction'); q = q.query; }
   const n = idbCount(count, where);
   const r = idbQuery(q, where, false);
   return idbQueue(s.tx, src, () => {
@@ -797,8 +814,8 @@ class IDBIndex {
   get keyPath() { const s = idbOwn(this, IDBIndex), p = s.ix.keyPath; return Array.isArray(p) ? s.path ??= [...p] : p; }
   get multiEntry() { return idbOwn(this, IDBIndex).ix.multiEntry; }
   get unique() { return idbOwn(this, IDBIndex).ix.unique; }
-  get(q) { const s = idbOwn(this, IDBIndex); need(1, arguments, "'get' on 'IDBIndex'"); idbReads(s, "get' on 'IDBIndex"); const r = idbQuery(q, "get' on 'IDBIndex", true); return idbQueue(s.tx, this, () => { const e = s.ix.entries[idbFirstIn(s.ix.entries, r)]; if (!e || !idbInRange(r, e.key)) return undefined; return idbValue(s.store.records[idbFind(s.store.records, e.pk)].value); }); }
-  getKey(q) { const s = idbOwn(this, IDBIndex); need(1, arguments, "'getKey' on 'IDBIndex'"); idbReads(s, "getKey' on 'IDBIndex"); const r = idbQuery(q, "getKey' on 'IDBIndex", true); return idbQueue(s.tx, this, () => { const e = s.ix.entries[idbFirstIn(s.ix.entries, r)]; return e && idbInRange(r, e.key) ? idbOut(e.pk) : undefined; }); }
+  get(q) { const s = idbOwn(this, IDBIndex); need(1, arguments, "'get' on 'IDBIndex'"); idbReads(s, "get' on 'IDBIndex"); const r = idbQuery(q, "get' on 'IDBIndex", true); return idbQueue(s.tx, this, () => { const e = s.ix.entries[idbFrom(s.ix.entries, r)]; if (!e || !idbInRange(r, e.key)) return undefined; return idbValue(s.store.records[idbFind(s.store.records, e.pk)].value); }); }
+  getKey(q) { const s = idbOwn(this, IDBIndex); need(1, arguments, "'getKey' on 'IDBIndex'"); idbReads(s, "getKey' on 'IDBIndex"); const r = idbQuery(q, "getKey' on 'IDBIndex", true); return idbQueue(s.tx, this, () => { const e = s.ix.entries[idbFrom(s.ix.entries, r)]; return e && idbInRange(r, e.key) ? idbOut(e.pk) : undefined; }); }
   getAll(q = undefined, count = undefined) { return idbGetAll(this, q, count, false, 'getAll'); }
   getAllKeys(q = undefined, count = undefined) { return idbGetAll(this, q, count, true, 'getAllKeys'); }
   getAllRecords(options = {}) { return idbGetAllRecords(this, options); }
