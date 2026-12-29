@@ -2594,7 +2594,7 @@ export class PageNetwork {
             headers:kind === 'eventsource' ? response.headers : last.headers, url:hop,
             redirected:last.redirected, crossed, hops, cors:last.cors, opaque:last.opaque,
             cookies:page.context.cookies.forScript(frame.site) });
-          if (stream && first?.length) part({ more:true, chunk:first.toString('latin1') });
+          if (stream && first?.length) part({ more:true, raw:'chunk', _rawBytes:first });
         };
         if (!bufferBeforeStream && !orbPending) beginResponse(bytes);
         if (!bytes && !streams && !partial && !orbPending && response.stream?.body?.takeWhole) {
@@ -2632,7 +2632,7 @@ export class PageNetwork {
               }
               if (streams && !bufferBeforeStream) {
                 if (!quietSW && page._netState !== '') this._emitDataReceived(page, id, chunk.length, 0);
-                if (!opaqueFetch) part({ more: true, chunk: Buffer.from(chunk).toString('latin1') });
+                if (!opaqueFetch) part({ more: true, raw: 'chunk', _rawBytes: Buffer.from(chunk) });
                 if (kind === 'eventsource') continue;
               }
               size += chunk.length;
@@ -4210,11 +4210,21 @@ export class PageNetwork {
       }
       if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
         return this._withCachedBody(frame, o, r, out, isBin);
+      if (allowCachedBody && r.bytes.length >= 256 && isBin) return this._rawBody(r, out);
       return this._inlineBody(frame, o, r, out, isBin);
     } catch {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { error: 'net::ERR_FAILED', hops, timed: r.timed };
     }
+  }
+  _rawBody(r, out) {
+    out.raw = 'body';
+    out._rawBytes = r.bytes;
+    if (r.bytes._initialRaw) {
+      void r.bytes.bytes; // read them before they are let go
+      r.bytes.dropInitialRaw();
+    }
+    return out;
   }
   _tryRawBodyHandle(o, r, alwaysUtf8) {
     if (r.bytes._rawHandle > 0) {
@@ -4272,8 +4282,9 @@ export class PageNetwork {
           : Process.cacheBody(r.bytes.bytes, true)) || -1;
         r.bytes._binHandle = h;
       }
+      if (h <= 0) return this._rawBody(r, out);
       if (r.bytes._initialRaw) r.bytes.dropInitialRaw();
-      if (h > 0) return this._attachBinBody(out, h, r.bytes);
+      return this._attachBinBody(out, h, r.bytes);
     } else if (o.kind === 'module' || o.kind === 'worker' || o.kind === 'eventsource' ||
                ((o.kind === 'script' || o.kind === 'stylesheet') && !o.charset && (!frame.charset || frame.charset === 'UTF-8'))) {
       let h = r.bytes._textHandle;

@@ -50,6 +50,7 @@ class Process {
   writeFetchedFast200(handle, id, place, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body) {
     return bridge(49, this.id, handle, id, place, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body);
   }
+  writeFetchedRaw(headerJson, bytes) { bridge(35, this.id, headerJson, bytes.bytes); }
   writeCdpExprCached(handle, headerJson) { return bridge(36, this.id, handle + headerJson) >= 0; }
   writeDocumentStream(loaderId, text, end) { return bridge(37, this.id * 4 + (end ? 1 : 0), loaderId + '\n' + text) >= 0; }
   writeDocumentStreamRaw(loaderId, rawBytes, end) { return bridge(37, this.id * 4 + 2 + (end ? 1 : 0), loaderId, rawBytes) >= 0; }
@@ -439,7 +440,7 @@ class HttpBody {
 const join = (dir, file) => ({dir, file});
 const mkdir = async () => {};
 async function writeFile({dir, file}, bytes) {
-  if (bridge(13, 0, JSON.stringify({dir, file, body:bytes.toString('base64')}))) throw Error('Download failed');
+  if (bridge(13, 0, JSON.stringify({dir, file}), bytes.bytes)) throw Error('Download failed');
 }
 async function readdir(path) {
   const entries = bridge(30, 0, path);
@@ -468,7 +469,7 @@ class WebSocket {
   }
   send(data) {
     if (typeof data === 'string') bridge(17, this.id, data);
-    else bridge(18, this.id, data.toString('base64'));
+    else bridge(18, this.id, '', data.bytes);
   }
   close(code = 1000, reason = '') {
     if (this.readyState >= 2) return;
@@ -487,7 +488,7 @@ class WebSocket {
         return;
       }
       case 10: this.onmessage({data:text}); return;
-      case 11: this.onmessage({data:Buffer.from(text, 'base64')}); return;
+      case 11: this.onmessage({data:new Buffer(text)}); return;
       case 13: this.onerror({message:'WebSocket handshake failed'}); break;
     }
     channels.delete(this.id);
