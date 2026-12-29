@@ -1767,6 +1767,8 @@ fn resume_frame(es: Es&, susp: i64) {
     // While the frame runs, what was saved is out of date.
     es.susp[susp].stack_len = 0;
     es.susp[susp].h_len = 0;
+    es.susp[susp].frame.env = -1;
+    es.susp[susp].frame.entry_env = -1;
 }
 
 recursive fn invoke_special(es: Es&, f: i64, argbase: i64, argc: i64, tf: i64) -> bool {
