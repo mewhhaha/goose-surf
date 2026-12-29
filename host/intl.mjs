@@ -32,6 +32,17 @@ const formatter = (cls, locales, options) => {
   return f;
 };
 
+// V8 aborts when it splits a date with the year of its week into parts. By
+// mistake, these formats have that and not the plain year: year, month (M in
+// digits, L long, S shorter), day, era and weekday, or a dateStyle.
+const WEEK_YEARS = /^(gd\b.* ySE?|(ksh|sc)\b.* yME?|de-CH\b.* yMdGE)$/;
+const OTHER_WEEK_YEARS = /^(ksh\b.* yME?|my\b.* yMd|te\b.* yLE?|gl\b.* full)$/; // in other calendars
+const hasWeekYear = ({year, month, day, era, weekday, dateStyle} = {}, {locale, calendar}) => {
+  const fields = dateStyle ?? (year ? 'y' : '') + (!month ? '' : month === 'long' ? 'L' : /short|narrow/.test(month) ? 'S' : 'M') +
+    (day ? 'd' : '') + (era ? 'G' : '') + (weekday ? 'E' : '');
+  return (calendar === 'gregory' ? WEEK_YEARS : OTHER_WEEK_YEARS).test(locale + ' ' + fields);
+};
+
 // Numbers JSON cannot carry come as {n} and {b}.
 const value = a => (a === null || typeof a !== 'object' || Array.isArray(a) ? a : 'n' in a ? Number(a.n) : 'b' in a ? BigInt(a.b) : a);
 
@@ -130,7 +141,12 @@ const run = ({ cls, method, locales, options, args }) => {
       locales = locales.map(l => typeof l === 'string' ? l.replace(/(-u-(?:.*-)?ca-)(islamic(?:-rgsa)?)(?=-[a-z0-9]{1,2}(?:-|$)|$)/i, '$1islamic-tbla') : l);
     }
   }
-  const f = formatter(cls, locales, options);
+  let f = formatter(cls, locales, options);
+  if (cls === 'DateTimeFormat' && (method.endsWith('ToParts') || temporalKind || options?.era)) {
+    const ro = f.resolvedOptions();
+    // As Chromium does for languages it doesn't know, which most of these are.
+    if (hasWeekYear(options, ro)) f = formatter(cls, 'en', {...options, calendar:ro.calendar, numberingSystem:ro.numberingSystem});
+  }
   if (cls === 'DateTimeFormat' && temporalKind && (method === 'format' || method === 'formatToParts' || method === 'formatRange' || method === 'formatRangeToParts')) {
     const decodeMs = ms => {
       const z = Math.floor(ms / 86400000);
