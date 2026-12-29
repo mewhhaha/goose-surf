@@ -1318,6 +1318,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/surf-oracle/chromium.json
           key: ${{ steps.chromium_key.outputs.key }}
+      - &crypto_many_bytes
+        name: Check encryption, signatures and digests of many bytes on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/crypto-many-bytes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/crypto-many-bytes.mjs
       - &api
         name: Verify browser API contracts against pinned Chromium
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2307,6 +2315,7 @@ jobs:
       - *driver_navigation
       - *control_changes
       - *shell_setup
+      - *crypto_many_bytes
       - *api
       - *kept_text
       - *timing
