@@ -277,9 +277,9 @@ const xmlText = (node, inherited, prefixes, counter, strict = false) => {
     if (a.name === 'xmlns') { localDefault = a.value; continue; }
     if (a.value === NS[5]) continue;
     const u = a.value || null;
+    localMap.set(a.local, u);
     if ((map.get(u) || []).includes(a.local)) continue;
     note(u, a.local);
-    localMap.set(a.local, u);
   }
   const prefer = (u, want) => { const l = map.get(u); return l ? (l.includes(want) ? want : l[l.length - 1]) : null; };
   const prefixInUse = p => localMap.has(p) || [...map.values()].some(list => list.includes(p));
@@ -325,7 +325,7 @@ const xmlText = (node, inherited, prefixes, counter, strict = false) => {
         p = prefer(a.ns, own);
         if (a.ns === XMLNS) {
           if (a.value === NS[5] || (a.name === 'xmlns' && dropDefault)) continue;
-          if (own !== null) { if (!localMap.has(a.local) || localMap.get(a.local) !== a.value) { const l = prefixes.get(a.value || null); if (l && l.includes(a.local)) continue; } p = 'xmlns'; } else p = null;
+          p = own !== null ? 'xmlns' : null;
         } else if (p === null) {
           p = own !== null && !prefixInUse(own) ? own : freshPrefix();
           note(a.ns, p);
