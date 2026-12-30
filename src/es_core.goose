@@ -803,6 +803,13 @@ struct LayMemo {
     bw: f64 = 0.0, bh: f64 = 0.0, cbh: f64 = 0.0, ih: f64 = 0.0, edges: BoxEdges = BoxEdges {},
     h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, mb_neg: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
 }
+// What a row that stays gave the layout of its table, and what came of it. run: that layout, if the cells are as it left
+// them; cells: on es.cells_kept, if the widths there are known. shares: a cell was laid out again for a
+// share of its height. Then its height and lines before and after rows are shared out.
+struct RowKept { run: i32 = -1, cells: i32 = -1, n: i32 = 0, shares: bool = false, given: i64 = 0, h: f64 = 0.0, line: f64 = 0.0, under: f64 = 0.0, limit: f64 = 0.0, end_h: f64 = 0.0, end_line: f64 = 0.0 }
+struct CellKept { lo: f64 = 0.0, hi: f64 = 0.0, pct: f64 = 0.0, fixed: bool = false, locked: bool = false, c: i32 = 0, cs: i32 = 0 }
+// A table's es.tinfo, and how it was laid out the last time; its columns are on es.cols_kept.
+struct TableKept { info: i32 = -1, run: i32 = -1, cols: i32 = 0, nc: i32 = -1, cw: f64 = 0.0, sp: f64 = 0.0, vs: f64 = 0.0, known: bool = false, share: bool = false, rtl: bool = false }
 // A node as the last layout found it, and how it differs now (DIRT_*).
 struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0, listed: bool = false }
 struct EdgePut { box: i64, edges: BoxEdges }
@@ -2192,6 +2199,8 @@ root struct Es {
     kept_boxes: i64 = 0, kept_memos: i64 = 0, kept_side: i64 = 0,
     keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [], keep_cut: i32[>..] = [],
     keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_loose: i32[>..] = [], keep_rest: i64 = 0,
+    row_at: i32[>..] = [], table_at: i32[>..] = [], // of a box: its place on the next two, or -1
+    rows_kept: RowKept[>..] = [], tables_kept: TableKept[>..] = [], cells_kept: CellKept[>..] = [], cols_kept: f64[>..] = [], table_runs: i32 = 0,
     lay_gen: u8 = 1, lay_pass0: i64 = 0, lay_in: i32[>..] = [], // the memo of what is in place in a box
     // The styles of that layout, once a full pass has made new ones, and which of those is the same as an old one, row of
     // values or list of variables.

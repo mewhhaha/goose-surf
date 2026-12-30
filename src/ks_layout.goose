@@ -462,6 +462,9 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
         es.lay_in.clear();
         es.wide_memos.clear();
         es.wide_last.clear();
+        es.row_at.clear(); es.table_at.clear();
+        es.rows_kept.clear(); es.tables_kept.clear(); es.cells_kept.clear(); es.cols_kept.clear();
+        es.table_runs = 0;
     }
     if es.top_memos.count > 0 { es.top_memos.clear(); }
     es.turn_memos.clear();

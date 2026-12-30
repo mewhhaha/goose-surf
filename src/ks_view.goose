@@ -95,7 +95,7 @@ fn view_change(es: Es&) -> bool {
     let back = view_holds(es, es.away_view, es.shown);
     let keep = view_plain(es) && view_holds(es, left, left.realm) && !left.asks.layout_off;
     if !back && !keep { return false; }
-    es.kept_ok = false; es.lay_in.clear(); es.wide_memos.clear(); es.wide_last.clear();
+    es.kept_ok = false; es.row_at.clear(); es.table_at.clear(); es.lay_in.clear(); es.wide_memos.clear(); es.wide_last.clear();
     es.own_vars = -1;
     view_trade(es, back);
     let of = es.away_view;

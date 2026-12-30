@@ -1,4 +1,4 @@
-// Boxes also stay on pages with containers that are queried and with columns.
+// Boxes also stay on pages with containers that are queried, with columns and in tables.
 // Every page here is opened twice and changed step by step in the same way. One
 // of the two has a foreignObject beside its body, with which nothing stays from
 // one layout to the next. Both have to say the same after each step. KS_HOST
@@ -24,6 +24,8 @@ const kinds = {
     @container (min-width:250px){.f4{display:flex;padding:5px}.f5::before{content:"wide "}.f2+*{margin:7px}}
     @container side (max-height:80px){.f4{font-size:20px}.f5{display:none}}@container (max-width:120px){.f0{float:left;width:60%}.f3{position:absolute}}`,
   columns: `.f0{columns:2}.f1{column-width:90px;height:80px}.f2{columns:3;column-gap:4px;max-height:90px}.f3{column-span:all}.f4{break-inside:avoid;break-before:column}.f5{columns:2;column-fill:auto;height:120px;column-rule:2px solid}.f5::before{content:"some words";columns:2;display:block}`,
+  tables: `td{padding:2px}.f0{height:60px}.f1{vertical-align:middle;padding:3%}.f2{width:40%}.f3{height:30%;vertical-align:bottom}.f4{font-size:22px;vertical-align:top}.f5{width:90px;white-space:nowrap}
+    table.f0{border-collapse:collapse}table.f1{table-layout:fixed;width:300px}table.f2{direction:rtl}table.f3{height:300px}table.f4{border-spacing:3px 7px}tr.f5{visibility:collapse}col.f0{visibility:collapse}tbody.f1{height:200px}`,
 };
 const text = 'some words that take more than one line';
 const flex = '<div style="display:flex"><p>a</p><p>b</p></div>';
@@ -54,6 +56,21 @@ const cases = {
     'columns in what is measured': [`${rows}<div style="display:flex"><div id=u style="columns:2 60px"><p>${text}</p></div><table><tr><td><div style="columns:2"><p>${text}</p></div><td id=t>b</table></div>`,
       't.textContent="longer text"', 'u.append("more")', 't.style.width="90px"', 'u.parentNode.style.display="grid"', 't.textContent=""'],
   },
+  tables: {
+    'a cell of many': [`<table id=u style="width:400px">${'<tr><td>a</td><td><p style="margin:4px">some words</p></td><td>c</td></tr>'.repeat(9)}</table>`,
+      'u.rows[4].cells[1].textContent="b"', 'u.rows[5].cells[0].textContent="supercalifragilistic"', 'u.rows[5].cells[0].textContent="a"', 'u.rows[3].cells[2].style.fontSize="40px"', 'u.rows[3].cells[2].style.fontSize=""',
+      'u.rows[2].remove()', 'u.insertRow(3).innerHTML="<td>x<td>y<td>z"', 'u.rows[1].cells[0].rowSpan=3', 'u.rows[6].cells[0].textContent="b"', 'u.rows[1].cells[0].rowSpan=1', 'u.rows[7].cells[0].colSpan=2', 'u.style.width="300px"'],
+    'rows that share out a height': [`<div style="display:flex"><table id=u style="height:400px">${'<tr><td>a</td><td>b</td></tr>'.repeat(6)}</table><p id=t>a</p></div>`,
+      't.textContent="b"', 'u.rows[2].cells[0].textContent="b"', 'u.rows[2].cells[0].style.height="90px"', 'u.rows[4].cells[0].textContent="c"', 'u.style.height="500px"', 'u.deleteRow(0)', 'u.rows[1].style.height="50%"', 'u.style.height=""'],
+    'cells on one line': [`<table id=u>${'<tr><td>a</td><td style="font-size:30px">b</td><td style="vertical-align:middle">c<br>d</td></tr>'.repeat(5)}</table><p id=t>a</p>`,
+      'u.rows[2].cells[0].style.paddingTop="30px"', 'u.rows[3].cells[0].textContent="x"', 'u.rows[1].cells[0].style.verticalAlign="bottom"', 'u.rows[2].cells[0].style.paddingTop=""', 'u.append(u.rows[0])', 'u.tBodies[0].append(u.rows[0])', 'u.createTHead().append(u.rows[2])', 'u.rows[3].cells[1].textContent="yy"'],
+    'cells of several rows at the end': [`<table id=u style="width:300px">${'<tr><td>a</td><td>b</td></tr>'.repeat(3)}<tr><td rowspan=3 style="vertical-align:bottom">c</td><td>d</td></tr></table>`,
+      'u.insertRow().innerHTML="<td>x"', 'u.insertRow().innerHTML="<td style=height:50px>y"', 'u.rows[1].cells[0].textContent="b"', 'u.deleteRow(4)', 'u.deleteRow(4)', 'u.append(document.createElement("tbody"))', 'u.tBodies[1].append(u.rows[3])', 'u.tBodies[0].append(u.rows[3])'],
+    'cells that ask for a share': [`<table id=u style="height:300px">${'<tr><td>a</td><td style="display:block;height:30%">b</td><td><p style="height:50%;margin:0;overflow:auto">c</p></td></tr>'.repeat(4)}</table><p id=t>a</p>`,
+      't.textContent="b"', 'u.rows[2].cells[0].textContent="b"', 'u.rows[1].cells[0].style.height="80px"', 'u.rows[2].cells[0].textContent="c"', 'u.style.height="350px"', 'u.style.height=""'],
+    'rows that go to another table': [`<table id=t style="width:300px">${'<tr><td>a</td><td>b</td></tr>'.repeat(4)}</table><table id=u style="width:200px">${'<tr><td>c</td><td>d</td></tr>'.repeat(4)}</table>`,
+      'u.tBodies[0].insertBefore(t.rows[1],u.rows[1])', 't.rows[1].cells[0].textContent="b"', 't.tBodies[0].insertBefore(u.rows[1],t.rows[1])', 'u.style.width="300px"', 'u.tBodies[0].insertBefore(t.rows[2],u.rows[2])', 'u.style.borderCollapse="collapse"', 'u.rows[1].cells[0].textContent="b"', 'u.style.borderCollapse=""'],
+  },
 };
 
 function tools(still) {
@@ -74,7 +91,7 @@ function tools(still) {
 }
 
 // A page made of the seed, which `change` changes.
-function random(seed, rules) {
+function random(seed, rules, tables) {
   let s = seed * 7919 + 13;
   const R = n => { s = (s * 1103515245 + 12345) & 0x7fffffff; return (s >> 8) % n; };
   const pick = a => a[R(a.length)];
@@ -87,7 +104,12 @@ function random(seed, rules) {
   const style = () => { const k = pick(Object.keys(values)); return `${k}:${pick(values[k].split(' ')).replaceAll('_', ' ')}`; };
   const attrs = () => ` class="${R(3) ? '' : 'f' + R(6)} c${R(9)}"` + (R(3) ? '' : ` style="${style()}"`);
   const kids = d => Array.from({length: 1 + R(4)}, () => make(d + 1)).join('');
+  const span = () => R(6) ? '' : ` ${pick(['rowspan', 'colspan'])}=${2 + R(2)}`;
+  const line = (n, d) => `<tr${attrs()}>${Array.from({length: n}, () => `<td${attrs()}${span()}>${R(8) ? phrase(3) : kids(d + 1)}</td>`).join('')}</tr>`;
+  const grid = d => { const n = 2 + R(2), rows = () => Array.from({length: 2 + R(4)}, () => line(n, d + 1)).join('');
+    return `<table${attrs()}>${R(4) ? '' : `<col${attrs()}><col${attrs()}>`}${R(3) ? '' : `<thead>${rows()}</thead>`}<tbody${attrs()}>${rows()}</tbody>${R(3) ? '' : `<tbody>${rows()}</tbody>`}</table>`; };
   const make = d => {
+    if (tables && d < 3 && R(3) === 0) return grid(d + 1);
     const k = R(d > 3 ? 4 : 12);
     if (k < 3) return phrase(9) + ' ';
     if (k === 3) return `<b${attrs()}>${phrase(4)}</b> `;
@@ -101,6 +123,17 @@ function random(seed, rules) {
   window.change = () => {
     const all = [...document.body.querySelectorAll('*')], e = pick(all), k = R(14);
     if (!e) { document.body.append(phrase(3), document.createElement('p')); return 'refill'; }
+    if (tables && R(3) === 0) {
+      const rows = [...document.querySelectorAll('tr')], row = pick(rows), other = pick(rows), what = R(6);
+      if (!row) return 'no rows';
+      if (what === 0) { row.insertAdjacentHTML('afterend', line(1 + R(3), 3)); return 'a row more'; }
+      if (what === 1) { row.remove(); return 'a row less'; }
+      if (what === 2) { if (!row.contains(other)) other.before(row); return 'a row moved'; }
+      const cell = pick([...row.cells]);
+      if (!cell) return 'no cells';
+      if (what === 3) { cell[pick(['rowSpan', 'colSpan'])] = 1 + R(3); return 'another span'; }
+      cell.textContent = phrase(4); return 'a cell';
+    }
     if (k > 11) {
       const last = document.head.lastChild;
       if (last !== document.head.firstChild && R(3) === 0) { last.remove(); return 'a sheet less'; }
@@ -174,23 +207,24 @@ try {
   }
   for (const [kind, rules] of Object.entries(kinds)) for (let seed = +opt.seed; seed < +opt.seed + +opt.pages; seed++) {
     if (!wanted(kind)) continue;
-    await compare(`${kind}, page ${seed}`, '', `{ (${random})(${seed}, ${JSON.stringify(rules)}); const out = [['nothing', look()]];
+    await compare(`${kind}, page ${seed}`, '', `{ (${random})(${seed}, ${JSON.stringify(rules)}, ${kind === 'tables'}); const out = [['nothing', look()]];
       for (let i = 0; i < 16; i++) out.push([change(), look()]); out; }`, seed % 8 === 0);
   }
   assert.deepEqual(wrong, [], `${wrong.length} differ\n${wrong.join('\n')}`);
 
   // One text beside many rows takes a small part of the time of the whole page.
   const times = [];
-  const beside = {containers: '<style>.w{container-type:inline-size}@container (min-width:300px){b{color:red}}</style><div class=w>x</div>', columns: '<div style="columns:2">a<br>b</div>'};
+  const beside = {containers: '<style>.w{container-type:inline-size}@container (min-width:300px){b{color:red}}</style><div class=w>x</div>', columns: '<div style="columns:2">a<br>b</div>',
+    tables: `<table>${'<tr><td>name</td><td>a</td><td>some text of a message</td></tr>'.repeat(700)}<tr><td id=t>a</td></tr>${'<tr><td>name</td><td>a</td><td>some text of a message</td></tr>'.repeat(700)}</table>`};
   for (const [kind, body] of Object.entries(beside)) {
     if (!wanted(kind)) continue;
-    const page = await open(`${body}<main>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</main><p id=t>a</p>`, false);
+    const page = await open(kind === 'tables' ? body : `${body}<main>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</main><p id=t>a</p>`, false);
     const [few, all] = await page.evaluate(`{
-      const t = document.getElementById('t'), time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return list.sort((a, b) => a - b)[4]; };
+      const t = document.getElementById('t'), time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return Math.min(...list); };
       document.body.offsetHeight;
-      [time(i => t.textContent = 'text ' + i), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
+      [time(i => t.textContent = 'text ' + i), time(i => document.body.style.zoom = 1.1 - i % 2 / 10)];
     }`);
-    assert.ok(few < all / 2, `${kind}: a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
+    assert.ok(few < all / (kind === 'tables' ? 6 : 2), `${kind}: a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
     times.push(`${kind} ${few.toFixed(1)} of ${all.toFixed(1)} ms`);
     await page.close();
   }

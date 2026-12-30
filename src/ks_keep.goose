@@ -82,7 +82,7 @@ fn keep_fits(es: const Es&) -> bool {
         !es.realms[es.shown].frame_hidden && !es.realms[es.shown].layout_off;
 }
 fn keep_side(es: const Es&) -> i64 {
-    return es.tcells.len + es.trows.len + es.tcols.len + es.tedge.len + es.tlines.len + es.tc.len + es.gsz.len + es.ginfo.len * 4 +
+    return es.cells_kept.len + es.cols_kept.len + es.tcells.len + es.trows.len + es.tcols.len + es.tedge.len + es.tlines.len + es.tc.len + es.gsz.len + es.ginfo.len * 4 +
         es.gabs.len + es.gap_edges.len + es.gap_cells.len + es.overflow_cuts.len + es.b_edges.len + es.b_ext.len;
 }
 // What was kept has been replaced often enough to be thrown away with the rest.
@@ -378,6 +378,7 @@ fn keep_forget(es: Es&, b: i64) {
     if b < es.lay_last.len { es.lay_last[b] = -1; es.lay_debt[b] = -1; }
     if b < es.lay_in.len { es.lay_in[b] = -1; }
     if b < es.wide_last.len { es.wide_last[b] = -1; }
+    if b < es.row_at.len { es.row_at[b] = -1; }
 }
 // What it is laid out for doesn't hold in this layout, and the boxes in it can ask.
 fn keep_reset(es: Es&, b: i64) {
