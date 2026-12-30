@@ -148,6 +148,67 @@ The initial workflow selected the extra Grid URLs before the original
 311-case count check and stopped there. The expanded selection now
 runs after that check.
 
+## Intrinsic track sizing, content baselines and orthogonal subgrids
+
+[Issue #491](https://github.com/mewhhaha/goose-surf/issues/491) audited
+the nine pinned Grid URLs (`#206` IDs 1–9 in [wpt-206.tsv](wpt-206.tsv))
+against WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817` on Goose Node,
+Goose native and Chromium headless shell 1259 (`160.0.8195.19`) with
+`ONCE=1 VERIFY_MANIFEST=1`.
+
+### Confirmed implementation defects fixed
+
+Probing the Grid content-baseline, `vertical-rl` and subgrid layout paths
+in [ks_grid.goose](../src/ks_grid.goose) surfaced four spec defects that
+are now fixed and guarded by
+[grid-content-baseline.mjs](../test/grid-content-baseline.mjs) on both
+hosts (16 font-independent geometry and painted `background: content-box`
+checks plus 12 independent controls):
+
+1. **Stale column-axis padding shims on second-pass remeasurement and
+   orthogonal re-lay.** Restoring authored edges (`box_edges`) before
+   remeasuring `cbase_col` items in `grid_measure` and before applying
+   `apply_col_cbase` in `lay_grid` (while triggering `lay()` whenever
+   `apply_col_cbase` is active) eliminates double-shimming when a second
+   column pass runs (e.g. alongside an `aspect-ratio` row) and prevents
+   double-applying `pad_shim` in orthogonal (`cross == true`) re-lays.
+2. **Definite `box-sizing: border-box` widths with column-axis
+   content-baseline shims.** `cbase_col_growth` and `cbase_col_width`
+   absorb padding shims up to the authored border-box width and grow
+   only by `max(0, hedge + shift - sized)`, matching CSS Align 3 §9.3
+   and row-axis border-box handling.
+3. **Subgrid projection of content-baseline flags.** `lay_grid` now
+   propagates `xshim`, `from_right` and `cbase_col` from projected outer
+   items before `grid_natural_heights`, and propagates both `cbase_col`
+   and `cbase_row` at placement for same-axis and orthogonal subgrids.
+4. **Orthogonal subgrid parent edge direction in `grid_content_edge`.**
+   Determining the subgrid's physical start/end edge from its own writing
+   mode and axis (matching `sub_axes`) aligns projected `align-content:
+   baseline` / `last baseline` items in orthogonal subgrids (such as a
+   `vertical-rl` row subgrid inside a `horizontal-tb` outer grid).
+
+### First-attempt WPT #206 IDs 1–9 audit
+
+All nine pinned URLs retain strict `FAIL` on Goose Node, Goose native
+and Chromium 1259 with zero expectation-only edits, while all five
+adjacent Grid controls (`grid-gutters-and-flex-content-001.html` 8/8,
+`grid-baseline-001.html` byte-equal and
+`grid-abspos-staticpos-align-self-safe-outer-cb-001..003.tentative.html`
+byte-equal) pass on both Goose hosts (Chromium 1259 passes 4/5 and fails
+`grid-gutters-and-flex-content-001.html` 6/8).
+
+| ID | Pinned WPT URL | Node | Native | Chromium 1259 | Verified discrepancy |
+|---:|---|---:|---:|---:|---|
+| 1 | `/css/css-grid/abspos/grid-abspos-staticpos-align-self-safe-001.html` | FAIL (1,386 px) | FAIL (1,386 px) | FAIL (1,386 px) | Obsolete 2019 safe-overflow reference; Goose and Chromium match 8/8 boxes (0 px across engines). |
+| 2 | `/css/css-grid/alignment/grid-baseline-justify-001.html` | FAIL (200 px) | FAIL (200 px) | FAIL (13,810 px) | Test `.self > div` rule leaks onto abspos `.ref4` (`30 px` vs ref `96 px` in all engines); both grid sections match 0 px. |
+| 3 | `/css/css-grid/alignment/grid-item-content-baseline-001.html` | FAIL (2,604 px) | FAIL (2,604 px) | FAIL (69,797 px) | Reference swaps left/right margins in six opposite-flow vertical-rl grids (rows 5–6). |
+| 4 | `/css/css-grid/alignment/grid-item-content-baseline-002.html` | FAIL (1,360 px) | FAIL (1,360 px) | FAIL (21,544 px) | Same six swapped-margin vertical-rl reference grids. |
+| 5 | `/css/css-grid/alignment/grid-item-content-baseline-003.html` | FAIL (2,016 px) | FAIL (2,016 px) | FAIL (69,066 px) | Same six swapped-margin vertical-rl reference grids (`content-box`). |
+| 6 | `/css/css-grid/alignment/grid-item-content-baseline-004.html` | FAIL (2,476 px) | FAIL (2,476 px) | FAIL (71,463 px) | Same six swapped-margin vertical-rl reference grids. |
+| 7 | `/css/css-grid/alignment/grid-item-mixed-baseline-001.html` | FAIL (1,584 px) | FAIL (1,584 px) | FAIL (17,050 px) | Three orthogonal row-6 spans use `align-self: self-start/self-end` in test vs `baseline/last baseline` in ref. |
+| 8 | `/css/css-grid/parsing/grid-content-sized-columns-resolution.html` | FAIL (37/42) | FAIL (37/42) | FAIL (37/42) | Five outdated 2015 expectations; Goose, Chromium and Firefox agree identically on all 42/42 computed track strings. |
+| 9 | `/css/css-grid/subgrid/subgrid-item-with-margin-left-auto.html` | FAIL (420 px) | FAIL (420 px) | FAIL (638 px) | Caption text mismatch (`and no red.`); 100 × 100 green square matches 0 px. |
+
 ## Reproduction
 
 Use the [pinned WPT setup](../ROADMAP.md#animation-checks) and a browser
@@ -160,6 +221,8 @@ checks="gridDeclarations gridInterpolation gridCapabilities gridTrackFontUnits g
 lanes="gridLaneReversal gridLaneOpenings gridLaneDistances"
 KS_HOST= node test/playwright-features.mjs $checks $lanes
 KS_HOST=out/ks-serve node test/playwright-features.mjs $checks $lanes
+KS_HOST= node test/grid-content-baseline.mjs
+KS_HOST=out/ks-serve node test/grid-content-baseline.mjs
 node test/playwright-features.mjs --chromium $checks
 node test/playwright-features.mjs --chromium-experimental gridCapabilities $lanes
 node test/grid-references.mjs --check-grid --node
