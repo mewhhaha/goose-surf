@@ -669,10 +669,25 @@ recursive fn native_promise(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: 
                 es.objs[p].proto = proto as i32;
             }
             let res, rej = resolving_functions(es, p);
-            let r, ok = call2(es, a0, v_undef(), v_obj(res), v_obj(rej));
+            var ok = false;
+            if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_FUNC &&
+               (es.tmpls[es.objs[a0.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0 {
+                let base = es.sp;
+                if base + 4 > es.stack.len { es.stack.resize(base + 16, Val {}); }
+                es.stack[base] = a0;
+                es.stack[base + 1] = v_undef();
+                es.stack[base + 2] = v_obj(res);
+                es.stack[base + 3] = v_obj(rej);
+                es.sp = base + 4;
+                let _, okc = call_plain_func(es, a0.r, base + 2, 2);
+                ok = okc;
+            } else {
+                let _, okc = call2(es, a0, v_undef(), v_obj(res), v_obj(rej));
+                ok = okc;
+            }
             if !ok {
                 let e = es.exc;
-                if es.objs[es.objs[res].d].a == 0 { es.objs[es.objs[res].d].a = 1; promise_reject(es, p, e); }
+                if es.objs[res].c == 0 { es.objs[res].c = 1; promise_reject(es, p, e); }
             }
             return v_obj(p), true;
         },
@@ -876,8 +891,8 @@ recursive fn native_promise(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: 
         },
         920, 921 => {
             let rec = es.objs[f].d;
-            if es.objs[rec].a != 0 { return v_undef(), true; }
-            es.objs[rec].a = 1;
+            if es.objs[rec].c != 0 { return v_undef(), true; }
+            es.objs[rec].c = 1;
             let p = es.objs[f].b;
             if id == 920 { promise_resolve_val(es, p, a0); }
             else { promise_reject(es, p, a0); debug_pause_rejection(es, p, a0); }

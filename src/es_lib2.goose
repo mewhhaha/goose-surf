@@ -18,10 +18,24 @@ fn str_find(es: const Es&, hay: i64, needle: i64, from: i64) -> i64 {
     if n.len == 0 { if from <= h.len { return from; } return h.len; }
     var i = from;
     if i < 0 { i = 0; }
-    while i + n.len <= h.len {
-        var j: i64 = 0;
-        while j < n.len && es.units[h.start + i + j] == es.units[n.start + j] { j += 1; }
-        if j == n.len { return i; }
+    let limit = h.len - n.len;
+    if i > limit { return -1; }
+    let h_start = h.start;
+    let n_start = n.start;
+    let first = es.units[n_start];
+    if n.len == 1 {
+        while i <= limit {
+            if es.units[h_start + i] == first { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    while i <= limit {
+        if es.units[h_start + i] == first {
+            var j: i64 = 1;
+            while j < n.len && es.units[h_start + i + j] == es.units[n_start + j] { j += 1; }
+            if j == n.len { return i; }
+        }
         i += 1;
     }
     return -1;
@@ -166,6 +180,9 @@ fn str_trim(es: Es&, s: i64, start: bool, end: bool) -> i64 {
 
 recursive fn string_replace(es: Es&, this: Val, pat: Val, rep: Val, all: bool) -> Val, bool {
     if pat.k == VK_OBJ {
+        if this.k == VK_STR && es.objs[pat.r].cls == OC_REGEXP && regexp_replace_fast_ok(es, pat.r, all) {
+            return regexp_replace(es, pat.r, this.r, rep);
+        }
         if all && !require_global_regexp(es, pat) { return v_undef(), false; }
         let m, ok = get(es, pat, key_sym(SYM_REPLACE));
         if !ok { return v_undef(), false; }
@@ -187,20 +204,42 @@ recursive fn string_replace(es: Es&, this: Val, pat: Val, rep: Val, all: bool) -
     var rs = A_EMPTY;
     if !fnrep { let x, ok3 = to_string(es, rep); if !ok3 { return v_undef(), false; } rs = x; }
     let plen = es.strs[ps].len;
-    if !all && !fnrep {
-        let p = str_find(es, s, ps, 0);
-        if p < 0 { return v_str(s), true; }
+    if !fnrep {
+        let p0 = str_find(es, s, ps, 0);
+        if p0 < 0 { return v_str(s), true; }
         var has_dollar = false;
         let rs_st = es.strs[rs];
         for ri in rs_st.len { if es.units[rs_st.start + ri] == 36 { has_dollar = true; break; } }
         if !has_dollar {
             let ss = es.strs[s];
-            let st = es.units.len;
-            if p > 0 { es.units.append(es.units[ss.start..ss.start + p]); }
-            if rs_st.len > 0 { es.units.append(es.units[rs_st.start..rs_st.start + rs_st.len]); }
-            let tail = p + plen;
-            if tail < ss.len { es.units.append(es.units[ss.start + tail..ss.start + ss.len]); }
-            return v_str(js_tail(es, st)), true;
+            if !all {
+                let total = ss.len - plen + rs_st.len;
+                if total == 0 { return v_str(A_EMPTY), true; }
+                let st = es.units.len;
+                es.units.resize(st + total, 0);
+                if p0 > 0 { es.units[st..st + p0].copy_from(es.units[ss.start..ss.start + p0]); }
+                if rs_st.len > 0 { es.units[st + p0..st + p0 + rs_st.len].copy_from(es.units[rs_st.start..rs_st.start + rs_st.len]); }
+                let tail = p0 + plen;
+                let tlen = ss.len - tail;
+                if tlen > 0 { es.units[st + p0 + rs_st.len..st + total].copy_from(es.units[ss.start + tail..ss.start + ss.len]); }
+                return v_str(js_tail(es, st)), true;
+            }
+            es.ubuf.clear();
+            var last: i64 = 0;
+            var p = p0;
+            let step = max(plen, 1);
+            loop {
+                if p > last { es.ubuf.append(es.units[ss.start + last..ss.start + p]); }
+                if rs_st.len > 0 { es.ubuf.append(es.units[rs_st.start..rs_st.start + rs_st.len]); }
+                last = p + plen;
+                let from = p + step;
+                if from > ss.len { break; }
+                p = str_find(es, s, ps, from);
+                if p < 0 { break; }
+            }
+            if last < ss.len { es.ubuf.append(es.units[ss.start + last..ss.start + ss.len]); }
+            if es.ubuf.len == 0 { return v_str(A_EMPTY), true; }
+            return v_str(js_units(es, es.ubuf[..])), true;
         }
     }
     let mark = es.ktmp.len;
@@ -215,13 +254,31 @@ recursive fn string_replace(es: Es&, this: Val, pat: Val, rep: Val, all: bool) -
     }
     let npos = es.ktmp.len - mark;
     if npos == 0 { return v_str(s), true; }
+    let cb_plain_fn = fnrep && rep.k == VK_OBJ && es.objs[rep.r].cls == OC_FUNC &&
+        (es.tmpls[es.objs[rep.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0;
     // parts are appended after the positions
     var last: i64 = 0;
     for pi in npos {
         let p = es.ktmp[mark + pi];
         es.ktmp.push(str_slice(es, s, last, p));
         if fnrep {
-            let r, ok4 = call3(es, rep, v_undef(), v_str(ps), v_int(p), v_str(s));
+            var r = v_undef();
+            var ok4 = false;
+            if cb_plain_fn {
+                let base = es.sp;
+                if base + 5 > es.stack.len { es.stack.resize(base + 16, Val {}); }
+                es.stack[base] = rep;
+                es.stack[base + 1] = v_undef();
+                es.stack[base + 2] = v_str(ps);
+                es.stack[base + 3] = v_int(p);
+                es.stack[base + 4] = v_str(s);
+                es.sp = base + 5;
+                let rv, okc = call_plain_func(es, rep.r, base + 2, 3);
+                r = rv; ok4 = okc;
+            } else {
+                let rv, okc = call3(es, rep, v_undef(), v_str(ps), v_int(p), v_str(s));
+                r = rv; ok4 = okc;
+            }
             if !ok4 { es.ktmp.resize(mark); return v_undef(), false; }
             let x, ok5 = to_string(es, r);
             if !ok5 { es.ktmp.resize(mark); return v_undef(), false; }
@@ -241,19 +298,42 @@ recursive fn string_replace(es: Es&, this: Val, pat: Val, rep: Val, all: bool) -
 
 // Concatenate strings es.ktmp[mark..] and pop them.
 fn concat_ktmp(es: Es&, mark: i64) -> i64 {
+    let n = es.ktmp.len;
+    if n == mark { return A_EMPTY; }
+    if n == mark + 1 {
+        let r = es.ktmp[mark];
+        es.ktmp.resize(mark);
+        return r;
+    }
+    var total: i64 = 0;
+    for i in mark..n { total += es.strs[es.ktmp[i]].len; }
+    if total == 0 { es.ktmp.resize(mark); return A_EMPTY; }
     let st = es.units.len;
-    for i in mark..es.ktmp.len {
+    es.units.resize(st + total, 0);
+    var dst = st;
+    for i in mark..n {
         let ps = es.strs[es.ktmp[i]];
-        for j in ps.len { es.units.push(es.units[ps.start + j]); }
+        if ps.len > 0 {
+            es.units[dst..dst + ps.len].copy_from(es.units[ps.start..ps.start + ps.len]);
+            dst += ps.len;
+        }
     }
     es.ktmp.resize(mark);
     return js_tail(es, st);
 }
 fn concat_parts(es: Es&, parts: const i64[:]) -> i64 {
+    var total: i64 = 0;
+    for p in parts { total += es.strs[p].len; }
+    if total == 0 { return A_EMPTY; }
     let st = es.units.len;
+    es.units.resize(st + total, 0);
+    var dst = st;
     for p in parts {
         let ps = es.strs[p];
-        for j in ps.len { es.units.push(es.units[ps.start + j]); }
+        if ps.len > 0 {
+            es.units[dst..dst + ps.len].copy_from(es.units[ps.start..ps.start + ps.len]);
+            dst += ps.len;
+        }
     }
     return str_from_tail(es, st);
 }
@@ -761,16 +841,13 @@ fn to_fixed_units(out: u16[>..]&, x: f64, digits: i64) {
     // dec holds "int.frac" digits exactly
     var dot = dec.len;
     for c, i in dec { if c == 46 { dot = i; break; } }
-    var intpart: u8[>..] = [];
-    for i in dot { intpart.push(dec[i]); }
     var frac: u8[>..] = [];
-    var i = dot + 1;
-    while i < dec.len { frac.push(dec[i]); i += 1; }
+    if dot + 1 < dec.len { frac.append(dec[dot + 1..dec.len]); }
     while frac.len < digits + 1 { frac.push(48); }
     // round at position digits
     var all: u8[>..] = [];
-    for c in intpart { all.push(c); }
-    for j in digits { all.push(frac[j]); }
+    if dot > 0 { all.append(dec[0..dot]); }
+    if digits > 0 { all.append(frac[0..digits]); }
     var round_up = frac[digits] >= 53;
     if round_up {
         var j = all.len - 1;
@@ -1650,7 +1727,7 @@ fn paired_surrogate(es: const Es&, s: i64, i: i64) -> bool {
 }
 fn json_newline(es: Es&) {
     es.jout.push(10);
-    for i in es.jind.len { es.jout.push(es.jind[i]); }
+    if es.jind.len > 0 { es.jout.append(es.jind[..]); }
 }
 
 fn json_number(es: Es&, n: f64) {
@@ -2514,14 +2591,24 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
         if id == 759 { proto = P_SUPPRESSED_ERROR; }
         var ntv = nt;
         if !construct || nt.k != VK_OBJ { ntv = v_obj(f); }
-        let o, ok = ordinary_create_from(es, ntv, proto, OC_ERROR);
-        if !ok { return v_undef(), false; }
+        var o: i64 = -1;
+        var fast_proto: i64 = -1;
+        if !es.kept_any && ntv.r == f {
+            fast_proto = js_intrinsic(es, proto);
+            o = obj_new(es, fast_proto, OC_ERROR);
+        } else {
+            let oo, ok = ordinary_create_from(es, ntv, proto, OC_ERROR);
+            if !ok { return v_undef(), false; }
+            o = oo;
+        }
         let mi = if id == 759 { 2 } else if id == 757 { 1 } else { 0 };
         let msg = arg(es, ab, argc, mi);
+        var own_msg: i64 = -1;
         if msg.k != VK_UNDEF {
             let s, ok3 = to_string(es, msg);
             if !ok3 { return v_undef(), false; }
             put_prop(es, o, A_MESSAGE, v_str(s), PF_HIDDEN);
+            own_msg = s;
         }
         let opts = arg(es, ab, argc, mi + 1);
         if id != 759 && opts.k == VK_OBJ {
@@ -2543,11 +2630,40 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
             put_prop(es, o, atom(es, "suppressed"), arg(es, ab, argc, 1), PF_HIDDEN);
         }
         // stack: "Name: message\n    at ..."
-        let nm, okn = get(es, v_obj(o), A_NAME);
-        let ms, okm = get(es, v_obj(o), A_MESSAGE);
+        var nm = v_undef();
+        var got_nm = false;
+        var ms = v_undef();
+        var got_ms = false;
+        if own_msg >= 0 {
+            ms = v_str(own_msg);
+            got_ms = true;
+        }
+        if !es.kept_any && fast_proto >= 0 {
+            let np = own_prop(es, fast_proto, A_NAME);
+            if np >= 0 && (es.props[np].flags & PF_ACCESSOR) == 0 {
+                nm = val_unpack(es.props[np].v);
+                got_nm = true;
+            }
+            if !got_ms {
+                let mp = own_prop(es, fast_proto, A_MESSAGE);
+                if mp >= 0 && (es.props[mp].flags & PF_ACCESSOR) == 0 {
+                    ms = val_unpack(es.props[mp].v);
+                    got_ms = true;
+                }
+            }
+        }
+        if !got_nm {
+            let v, _ = get(es, v_obj(o), A_NAME);
+            nm = v;
+            got_ms = false;
+        }
+        if !got_ms {
+            let v, _ = get(es, v_obj(o), A_MESSAGE);
+            ms = v;
+        }
         es.ubuf.clear();
-        if nm.k == VK_STR { for u in str_units(es, nm.r) { es.ubuf.push(u); } }
-        if ms.k == VK_STR && es.strs[ms.r].len > 0 { push_ascii(es.ubuf, ": "); for u in str_units(es, ms.r) { es.ubuf.push(u); } }
+        if nm.k == VK_STR && es.strs[nm.r].len > 0 { es.ubuf.append(str_units(es, nm.r)); }
+        if ms.k == VK_STR && es.strs[ms.r].len > 0 { push_ascii(es.ubuf, ": "); es.ubuf.append(str_units(es, ms.r)); }
         push_stack(es, es.ubuf, es.fp - 1);
         es.objs[o].pv = val_pack(v_str(js_units(es, es.ubuf[..])));
         return v_obj(o), true;
@@ -2573,12 +2689,10 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
         if a0.k == VK_OBJ {
             let s, ok = native_error(es, 760, f, a0, ab, 0, false, v_undef());
             if ok && s.k == VK_STR {
-                let st = es.units.len;
-                for u in str_units(es, s.r) { es.units.push(u); }
                 es.ubuf.clear();
+                if es.strs[s.r].len > 0 { es.ubuf.append(str_units(es, s.r)); }
                 push_stack(es, es.ubuf, es.fp - 1);
-                es.units.append(es.ubuf[..]);
-                put_prop(es, a0.r, A_STACK, v_str(js_tail(es, st)), PF_HIDDEN);
+                put_prop(es, a0.r, A_STACK, v_str(js_units(es, es.ubuf[..])), PF_HIDDEN);
             }
         }
         return v_undef(), true;
@@ -2917,6 +3031,6 @@ recursive fn native_console(es: Es&, id: i64, this: Val, ab: i64, argc: i64) -> 
 }
 // Move es.ibuf[mark..] to the console sink and pop it.
 fn emit_console(es: Es&, mark: i64) {
-    for i in mark..es.ibuf.len { es.console.push(es.ibuf[i]); }
+    if mark < es.ibuf.len { es.console.append(es.ibuf[mark..es.ibuf.len]); }
     es.ibuf.resize(mark);
 }
