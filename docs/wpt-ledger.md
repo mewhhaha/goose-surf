@@ -67,6 +67,21 @@ The engine SHA-256 was `30deba6344dfb95383501d288c966833c65fa3a6deb98e5cd22ffd9c
 Node host SHA-256 `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`, and
 native host SHA-256 `6f421c1fe2641713cb2043258a2703f57318e9b8983d5bdd7cdcad1d04ce9c65`.
 
+### Review of PR #531
+
+[Review receipts](wpt-ledger-503-review.json) record the same 14 URLs at Surf
+`1eb3b381036e956670f2309be68a18555876946d` (tree `a9a8f12ce91b0f006dcc5ed4339026dd61d1f60b`).
+The runner used the same pin and deadline on a private loopback network with
+`VERIFY_MANIFEST=1` and `ONCE=1`. Both hosts passed 11/14 on the first attempt,
+with zero retries and zero lost contexts. All 35 failing assertions matched
+stock Chromium 1259 by name and message. The select size, option padding and
+accessibility fixes are covered separately in `test/form-control-defaults.mjs`.
+
+The ledger imported both result and summary pairs. Replaying the review
+receipts reproduced all three exports byte for byte. The original and review
+runs have identical `coverage.jsonl` (SHA-256
+`6fc22cfe8005b4529acf3f053e7043dae045e498a364a424613098e4938106c6`).
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
