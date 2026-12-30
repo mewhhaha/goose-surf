@@ -392,6 +392,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/handler-attributes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/handler-attributes.mjs
+      - &window_find
+        name: Check window.find() on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/window-find.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/window-find.mjs
       - &observed_building
         name: Check mutation records and building beside observers on both hosts
         env:
@@ -3236,6 +3243,7 @@ jobs:
       - *kept_attributes
       - *event_paths
       - *handler_attributes
+      - *window_find
       - *observed_building
       - *animation_frames
       - *animation_cancels

@@ -1142,7 +1142,7 @@ K.enterWorker = o => {
     'KeyframeEffect', 'MediaError', 'MediaQueryList', 'MediaQueryListEvent', 'ModelContext', 'OpaqueRange', 'Sanitizer', 'Scheduling', 'ScrollTimeline', 'SequenceEffect',
     'ShadowAnimation', 'SnapEvent', 'TextEvent', 'TimeEvent', 'TimeRanges', 'Tool', 'ToolActivatedEvent', 'ToolCancelEvent', 'Touch', 'TouchList',
     'ViewTimeline', 'ViewTransition', 'ViewTransitionTypeSet',
-    'blur', 'cancelIdleCallback', 'captureEvents', 'closed', 'credentialless', 'customElements', 'devicePixelRatio', 'event', 'external', 'focus',
+    'blur', 'cancelIdleCallback', 'captureEvents', 'closed', 'credentialless', 'customElements', 'devicePixelRatio', 'event', 'external', 'find', 'focus',
     'getSelection', 'innerHeight', 'innerWidth', 'length', 'locationbar', 'menubar', 'moveBy', 'moveTo', 'navigation', 'offscreenBuffering',
     'originAgentCluster', 'outerHeight', 'outerWidth', 'pageXOffset', 'pageYOffset', 'personalbar', 'print', 'releaseEvents', 'requestIdleCallback',
     'requestResize', 'resizeBy', 'resizeTo', 'screenLeft', 'screenTop', 'screenX', 'screenY', 'scroll', 'scrollX', 'scrollY', 'scrollbars', 'status',
