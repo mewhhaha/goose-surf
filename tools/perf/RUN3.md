@@ -71,6 +71,16 @@ and fix-wrong (`ks_dom.goose`, `ks_web.goose`). They are told of each other.
   its CI runs WPT. Fetch the pages next to the change and run them before the pull request.
 - The libraries that the data repros use live in `out/data-libs`. Don't replace the whole `out` folder.
 
+## How the third run ended
+
+14 pull requests of the run are merged (#460 to #471, #473, #534), and #459 and #472 of the author with them. On the merged build at 051896d3 the
+project's own tests fail only where they fail on the main before (232 of 768 runs, most for want of the WPT checkout), of the browser checks 842 pass on the
+native host and 839 on Node. #529 divides the checks of main among runners, as main had outgrown the 35 minutes of its single one.
+
+- New tests make CI slower for everybody. 41 test files came between 352611c and 051896d3; look at the time of the jobs before adding more.
+- A gain needs the exact case in its name: "sorting by a field" was sorting by a *text* field, numbers gained nothing.
+- The author merges fast. Merge main into a branch right before the pull request, not an hour before.
+
 ## Checks
 
 | Check | Command |

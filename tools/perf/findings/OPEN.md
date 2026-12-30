@@ -7,10 +7,31 @@ the one of the second run, for both browsers: compare the ratios with older repo
 
 ## Time
 
-The times below are from 352611c, before the fixes of the third run. #460 to #469 merged fixes for 3, 6, 7, 8, 9, 14, 16,
-17, 18, 21, 22, 23, 24, a part of 5 and 13, and for the pages that end. Still as slow as before: 1 (clicks by role), 2 (CodeMirror), 4,
-10, 15, 19. Fixes for 11, 12 and 20 were not merged when this was written. New findings are in `run3-new`, `run3-calls`, `run3-editors`
-and `run3-playwright`.
+The times below are from 352611c, before the fixes of the third run. #460 to #471, #473 and #534 are merged. They fixed 3, 6, 7, 8, 9, 11,
+12, 14, 16, 17, 18, 20, 21, 22, 23 and 24 wholly or in part, a part of 5 and 13, and most of what is listed under "Crashes and wrong results".
+Still as slow as before: 1 (clicks by role), 2 (CodeMirror), 4, 10, 15, 19. New findings are in `run3-new`, `run3-calls`, `run3-editors`
+and `run3-playwright`. `run3/headline.mjs` measures the main cases in 15 seconds. On `main` at 051896d3, by turns with 352611c, median of three:
+
+| Case | 352611c | 051896d3 | Chromium |
+|---|---|---|---|
+| 2,000 named images in a form, each read by name | 3,348 | 58.8 | 134 |
+| 2,000 thin lines on a canvas | 1,860 | 145 | 17 |
+| 2 s of Web Audio | 859 | 104 | 6.7 |
+| SHA-256 of 16 MB | 607 | 119 | 19 |
+| Theme switch, 1,000 elements with transitions | 468 | 391 | 45 |
+| AES-GCM of 4 MB | 443 | 89 | 4.4 |
+| 4,000 messages to a frame and back | 396 | 244 | 52 |
+| classList.contains, 100,000 times | 264 | 118 | 3.7 |
+| Fetch of 16 MB | 179 | 73 | 48 |
+| 12 MB of JSON: read, write | 118, 70 | 80, 38 | 30, 21 |
+| Positions of 400 SVG letters | 109 | 3.7 | 2.5 |
+| 500 names sorted, 20 times | 20.7 | 1.9 | - |
+| One cell in a table of 2,000 rows | 7.7 | 3.4 | 3.5 |
+| One text beside a container query | 3.9 | 1.2 | 0.4 |
+
+Found by the way: MP4 does not play in the build measured here (the README has OpenH264 as an optional package), and seven kinds of Web Audio nodes are missing. A page
+can still end when data other than text fills its memory, such as the list of matches of 60 million characters. Making hundreds of MB with
+`repeat` in one script is up to 50% slower since #534, as the memory is now collected while it runs.
 
 | # | Problem | Times | Details |
 |---|---|---|---|
