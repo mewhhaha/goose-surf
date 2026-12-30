@@ -395,12 +395,12 @@ fn ps_release(p: Ps&) {
 }
 
 // Unified single-load lexer dispatch table:
-// 0: space/tab/cr, 1: '\n', 2: ASCII id_start, 3: digit, 4: quote,
+// 0: space/tab, 1: '\n'/'\r', 2: ASCII id_start, 3: digit, 4: quote,
 // 5: multi-char punct (never comment), 6: '.', 7: '/', 8: '<'/'-',
 // 9: '`', 10: '#', 11: slow/escape/non-ASCII/VT/FF/invalid,
 // >=32: single-char punctuator (code = val - 32).
 const LEX_DISP: u8[256] = [
-    11,11,11,11,11,11,11,11, 11,0,1,11,11,0,11,11,
+    11,11,11,11,11,11,11,11, 11,0,1,11,11,1,11,11,
     11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
     0,5,4,10,2,5,5,4,        35,36,5,5,42,8,6,7,
     3,3,3,3,3,3,3,3,         3,3,72,41,8,5,5,5,
@@ -438,11 +438,11 @@ const ASSIGN_OP: i8[64] = [
 // bit 0 (1): ASCII id_part (a-z A-Z 0-9 _ $)
 // bit 1 (2): ASCII id_start (a-z A-Z _ $)
 // bit 2 (4): escape or non-ASCII ('\\' or >= 0x80)
-// bit 3 (8): horizontal whitespace (' ', '\t', '\r', 11, 12)
+// bit 3 (8): horizontal whitespace (' ', '\t', 11, 12)
 // bit 4 (16): ASCII digit ('0'..'9')
-// bit 5 (32): newline ('\n')
+// bit 5 (32): newline ('\n', '\r')
 const LEX_CLS: u8[256] = [
-    0,0,0,0,0,0,0,0, 0,8,32,8,8,8,0,0,
+    0,0,0,0,0,0,0,0, 0,8,32,8,8,32,0,0,
     0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
     8,0,0,0,3,0,0,0, 0,0,0,0,0,0,0,0,
     17,17,17,17,17,17,17,17, 17,17,0,0,0,0,0,0,
@@ -476,6 +476,34 @@ inline fn id_start(c: i64) -> bool {
 }
 inline fn id_part(c: i64) -> bool { return id_start(c) || (c >= '0' && c <= '9'); }
 
+// The length in bytes of the non-ASCII white space or line separator at pos,
+// or 0. U+2028 and U+2029 are the ones that end a line.
+fn odd_space(src: const u8[:], pos: i64) -> i64 {
+    if pos + 1 >= src.len { return 0; }
+    let a = src[pos];
+    let b = src[pos + 1];
+    if a == 0xC2 { return if b == 0xA0 { 2 } else { 0 }; }
+    if pos + 2 >= src.len { return 0; }
+    let c = src[pos + 2];
+    if a == 0xE2 && b == 0x80 { return if c <= 0x8A || c == 0xA8 || c == 0xA9 || c == 0xAF { 3 } else { 0 }; }
+    if (a == 0xE2 && b == 0x81 && c == 0x9F) || (a == 0xE1 && b == 0x9A && c == 0x80) ||
+        (a == 0xE3 && b == 0x80 && c == 0x80) || (a == 0xEF && b == 0xBB && c == 0xBF) { return 3; }
+    return 0;
+}
+
+inline fn ends_line(src: const u8[:], pos: i64) -> bool {
+    let c = src[pos];
+    if c > 13 && c != 0xE2 { return false; }
+    return c == 10 || c == 13 || (c == 0xE2 && pos + 2 < src.len && src[pos + 1] == 0x80 && (src[pos + 2] == 0xA8 || src[pos + 2] == 0xA9));
+}
+
+// Where the line that holds pos ends, for comments.
+fn line_end(src: const u8[:], start: i64) -> i64 {
+    var pos = start;
+    while pos < src.len && !ends_line(src, pos) { pos += 1; }
+    return pos;
+}
+
 fn lex_skip_slow(p: Ps&, src: const u8[:], nl_in: bool, first: bool) -> bool {
     var nl = nl_in;
     let slen = src.len;
@@ -490,11 +518,12 @@ fn lex_skip_slow(p: Ps&, src: const u8[:], nl_in: bool, first: bool) -> bool {
         if pos >= slen { p.pos = pos; return nl; }
         let c = src[pos];
         if c >= 0x80 {
-            if c == 0xC2 && pos + 1 < slen && src[pos + 1] == 0xA0 { pos += 2; continue; }
-            if c == 0xEF && pos + 2 < slen && src[pos + 1] == 0xBB && src[pos + 2] == 0xBF { pos += 3; continue; }
-            if c == 0xE2 && pos + 2 < slen && src[pos + 1] == 0x80 && (src[pos + 2] == 0xA8 || src[pos + 2] == 0xA9) { nl = true; pos += 3; continue; }
-            if c == 0xE2 && pos + 2 < slen && src[pos + 1] == 0x80 && (src[pos + 2] >= 0x80 && src[pos + 2] <= 0x8A) { pos += 3; continue; }
-            if c == 0xE3 && pos + 2 < slen && src[pos + 1] == 0x80 && src[pos + 2] == 0x80 { pos += 3; continue; }
+            let n = odd_space(src, pos);
+            if n > 0 {
+                if ends_line(src, pos) { nl = true; }
+                pos += n;
+                continue;
+            }
             p.pos = pos;
             return nl;
         }
@@ -502,13 +531,13 @@ fn lex_skip_slow(p: Ps&, src: const u8[:], nl_in: bool, first: bool) -> bool {
             let d = src[pos + 1];
             if d == '/' {
                 pos += 2;
-                while pos < slen && src[pos] != '\n' { pos += 1; }
+                pos = line_end(src, pos);
                 continue;
             }
             if d == '*' {
                 pos += 2;
                 while pos + 1 < slen && !(src[pos] == '*' && src[pos + 1] == '/') {
-                    if src[pos] == '\n' { nl = true; }
+                    if ends_line(src, pos) { nl = true; }
                     pos += 1;
                 }
                 pos += 2;
@@ -519,7 +548,7 @@ fn lex_skip_slow(p: Ps&, src: const u8[:], nl_in: bool, first: bool) -> bool {
         // HTML-like comments: <!-- anywhere, and --> where a line starts.
         if !p.module && ((c == '<' && pos + 3 < slen && src[pos + 1] == '!' && src[pos + 2] == '-' && src[pos + 3] == '-') ||
             (c == '-' && (nl || first) && pos + 2 < slen && src[pos + 1] == '-' && src[pos + 2] == '>')) {
-            while pos < slen && src[pos] != '\n' { pos += 1; }
+            pos = line_end(src, pos);
             continue;
         }
         p.pos = pos;
@@ -817,7 +846,8 @@ fn lex_ident_at(p: Ps&, es: Es&, start: i64, q_in: i64) {
                 q += 1;
                 continue;
             }
-            if cl == 4 { simple = false; }
+            // An unusual space ends the name as any other one does.
+            if cl == 4 && odd_space(src, q) == 0 { simple = false; }
             break;
         }
         if simple {
@@ -934,10 +964,8 @@ fn lex_ident_at(p: Ps&, es: Es&, start: i64, q_in: i64) {
                     continue;
                 }
                 // Accept non-ASCII letters; stop at known whitespace/line separators.
-                if c == 0xE2 && p.pos + 2 < slen && src[p.pos + 1] == 0x80 && (src[p.pos + 2] >= 0x80 && src[p.pos + 2] <= 0xAF) { break; }
-                if c == 0xC2 && p.pos + 1 < slen && src[p.pos + 1] == 0xA0 { break; }
-                if c == 0xE3 && p.pos + 2 < slen && src[p.pos + 1] == 0x80 && src[p.pos + 2] == 0x80 { break; }
-                if c == 0xEF && p.pos + 2 < slen && src[p.pos + 1] == 0xBB && src[p.pos + 2] == 0xBF { break; }
+                if odd_space(src, p.pos) > 0 { break; }
+                if c == 0xE2 && p.pos + 2 < slen && src[p.pos + 1] == 0x80 && src[p.pos + 2] <= 0xAF { break; }
                 lex_utf8_char(p, src, p.ub);
                 continue;
             }
@@ -1065,7 +1093,7 @@ fn lex_number(p: Ps&, es: Es&) {
                 }
             }
         }
-        if p.pos < slen && id_start(src[p.pos]) { ps_error(p, "Invalid or unexpected token"); return; }
+        if p.pos < slen && id_start(src[p.pos]) && odd_space(src, p.pos) == 0 { ps_error(p, "Invalid or unexpected token"); return; }
     }
     p.tok.t = T_NUM as! u8;
     p.tok.n = parse_decimal(p.num_buf[..], false);
@@ -1461,13 +1489,13 @@ recursive fn next(p: Ps&, es: Es&) {
                     let d = src[pos + 1];
                     if d == '/' {
                         pos += 2;
-                        while pos < slen && src[pos] != '\n' { pos += 1; }
+                        pos = line_end(src, pos);
                         continue;
                     }
                     if d == '*' {
                         pos += 2;
                         while pos + 1 < slen && !(src[pos] == '*' && src[pos + 1] == '/') {
-                            if src[pos] == '\n' { nl = true; }
+                            if ends_line(src, pos) { nl = true; }
                             pos += 1;
                         }
                         pos += 2;
@@ -1485,7 +1513,7 @@ recursive fn next(p: Ps&, es: Es&) {
             if k == 8 {
                 if !p.module && ((c == '<' && pos + 3 < slen && src[pos + 1] == '!' && src[pos + 2] == '-' && src[pos + 3] == '-') ||
                     (c == '-' && (nl || start_pos == 0) && pos + 2 < slen && src[pos + 1] == '-' && src[pos + 2] == '>')) {
-                    while pos < slen && src[pos] != '\n' { pos += 1; }
+                    pos = line_end(src, pos);
                     continue;
                 }
                 p.pos = pos;
@@ -1499,27 +1527,8 @@ recursive fn next(p: Ps&, es: Es&) {
                 if c == 11 || c == 12 || c >= 0x80 {
                     p.pos = pos;
                     if lex_skip_slow(p, src, nl, start_pos == 0) { nl = true; }
-                    pos = p.pos;
-                    if pos >= slen {
-                        p.tok.start = pos as! i32;
-                        p.tok.end = pos as! i32;
-                        p.tok.nl = nl;
-                        p.tok.t = T_EOF as! u8;
-                        p.tok.p = 0;
-                        p.tok.kw = 0;
-                        return;
-                    }
-                    c = src[pos];
-                    k = LEX_DISP[c as i64];
-                    if k >= 32 {
-                        p.tok.t = T_PUNCT as! u8;
-                        p.tok.p = (k - 32) as! u8;
-                        p.tok.start = pos as! i32;
-                        p.tok.nl = nl;
-                        p.pos = pos + 1;
-                        p.tok.end = (pos + 1) as! i32;
-                        return;
-                    }
+                    // What follows a space is looked at from the start again.
+                    if p.pos > pos { pos = p.pos; continue; }
                 }
                 p.pos = pos;
                 p.tok.start = pos as! i32;
@@ -1552,7 +1561,7 @@ recursive fn next(p: Ps&, es: Es&) {
             p.tok.sv = atom_units(es, p.ub[..]) as! i32;
             p.tok.t = T_PRIVATE as! u8;
         } else if p.pos < slen && es.src[base + p.pos] == '!' && p.tok.start == 0 {
-            while p.pos < slen && es.src[base + p.pos] != '\n' { p.pos += 1; }
+            p.pos = line_end(es.src[base..base + slen], p.pos);
             next(p, es);
             return;
         } else {
@@ -1566,12 +1575,7 @@ recursive fn next(p: Ps&, es: Es&) {
     p.tok.end = p.pos as! i32;
 }
 
-fn regex_line_end(src: const u8[:], pos: i64) -> bool {
-    if pos >= src.len { return true; }
-    let c = src[pos];
-    return c == 10 || c == 13 || (c == 0xE2 && pos + 2 < src.len &&
-        src[pos + 1] == 0x80 && (src[pos + 2] == 0xA8 || src[pos + 2] == 0xA9));
-}
+fn regex_line_end(src: const u8[:], pos: i64) -> bool { return pos >= src.len || ends_line(src, pos); }
 
 // Re-lex current '/' or '/=' token as a regex literal.
 fn lex_regex(p: Ps&, es: Es&) {

@@ -2732,6 +2732,8 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/host-survives.mjs
           KS_HOST=out/ks-serve timeout 90s node test/host-survives.mjs
+          KS_HOST= timeout 60s node test/odd-spaces.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/odd-spaces.mjs
       - &webgl
         name: Compare WebGL interfaces, software scenes and the Chromium WebGL 2 control
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
