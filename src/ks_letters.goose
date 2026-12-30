@@ -645,13 +645,18 @@ fn first_letter(es: Es&, b: i64) {
     let d = s_kw(es, y.st, X_DISPLAY);
     if d == W_INLINE || d == W_CONTENTS || d == W_MATH || d == W_BLOCK_MATH || d == W_RUBY || d == W_RUBY_TEXT { return; }
     let t = letter_text(es, b);
-    if t < 0 { return; }
+    if t < 0 {
+        // Later there can be one, in a box that stayed.
+        if style_pseudo(es, y.st, y.node, atom(es, "first-letter"), false) >= 0 { keep_apart(es, b); }
+        return;
+    }
     let p = es.boxes[t].parent;
     var under = y.st;
     if es.boxes[p].st >= 0 && (es.boxes[p].kind == BX_INLINE && !es.boxes[p].anon ||
             es.boxes[p].ruby == 2) { under = es.boxes[p].st; }
     var st = style_pseudo(es, under, y.node, atom(es, "first-letter"), false);
     if st < 0 { return; }
+    keep_apart(es, b);
     if under == y.st && st_first_line(es, under) >= 0 {
         // It inherits from the first line.
         let to = style_pseudo(es, st_first_line(es, under), y.node, atom(es, "first-letter"), false);

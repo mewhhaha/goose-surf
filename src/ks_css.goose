@@ -7572,6 +7572,8 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
             let moving = es.css_moving.len + es.css_easing.len;
             style_element(es, c);
             if es.css_moving.len + es.css_easing.len == moving { style_put_back(es, c, old); }
+            // Its own style doesn't say that its first letter has another.
+            if es.any_letter && es.kept_ok && !es.restyled && letter_near(es, c) { es.keep_notes.push(KeepNote { node: c, deep: true }); }
             if es.nodes[c].sdirty == 0 { es.sd_nodes.push(c); }
             let nst2 = es.nodes[c].style;
             if (orig_dirty == 4 || orig_dirty == 5) && !forced && old >= 0 && nst2 >= 0 && styles_anim_self_only(es, old, nst2) {

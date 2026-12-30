@@ -2151,6 +2151,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/kept-layout.mjs
           KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
+      - &kept_features
+        name: Check that boxes stay beside what has to be laid out again and in tables
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 120s node test/kept-features.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/kept-features.mjs
       - &sticky_scrolling
         name: Check sticky boxes while something scrolls on both hosts
         env:
@@ -3160,6 +3167,7 @@ jobs:
       - *paint_only_changes
       - *kept_scrolled
       - *kept_layout
+      - *kept_features
       - *sticky_scrolling
       - *skipped_sections
       - *percent_margins

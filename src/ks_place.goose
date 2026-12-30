@@ -1907,12 +1907,14 @@ fn anchor_acceptable(es: const Es&, i: i64, c: i64, cb_: i64) -> bool {
     }
     return false;
 }
-// Lists the boxes with an anchor name, in tree order.
+// Lists the boxes with an anchor name, in tree order. That is the order they are
+// made in, so once some have stayed the layout has to start afresh.
 fn anchor_list_names(es: Es&) {
     es.anchor_names.clear();
     es.anchor_last.clear();
     es.anchor_names_listed = es.anchor_names_kept;
     if !es.has_anchor_names { return; }
+    es.anchor_asked = true;
     let aname = atom(es, "anchor-name");
     for i in es.boxes.len {
         let q = es.boxes[i];
