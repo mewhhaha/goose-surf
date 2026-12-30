@@ -1620,10 +1620,9 @@ fn in_select(es: const Es&, n: i64) -> bool {
 }
 // How many rows a select that's shown as a list has; 0 when it isn't.
 fn list_rows(es: Es&, n: i64) -> i64 {
-    let size = attr_int(es, n, A_SIZE, 0);
+    let size = select_size(es, n);
     if size > 1 { return size; }
-    if !attr_has(es, n, A_MULTIPLE) { return 0; }
-    if size == 1 { return 0; }
+    if size == 1 || !attr_has(es, n, A_MULTIPLE) { return 0; }
     return 4;
 }
 // What a details element shows: its summary, or one made up for it, and what
