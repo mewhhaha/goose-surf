@@ -239,6 +239,11 @@ try {
     check(HTMLSlotElement.prototype.assignedNodes.length === 0 && HTMLSlotElement.prototype.assignedElements.length === 0, 'HTMLSlotElement arities');
     check(HTMLCanvasElement.prototype.getContext.length === 1 && HTMLCanvasElement.prototype.toDataURL.length === 0 && HTMLCanvasElement.prototype.toBlob.length === 1, 'HTMLCanvasElement arities');
 
+    check(isTE(() => HTMLCanvasElement.prototype.getContext.call(div, '2d')), 'canvas rejects a div');
+    for (const [C, key] of [[HTMLFrameElement, 'contentWindow'], [HTMLFrameElement, 'contentDocument'], [HTMLInputElement, 'size']]) {
+      check(isTE(() => Object.getOwnPropertyDescriptor(C.prototype, key).get.call(div)), C.name + '.' + key + ' rejects a div');
+    }
+
     // HTMLMarqueeElement
     const mq = document.createElement('marquee');
     check(mq.loop === -1, 'marquee.loop default -1');

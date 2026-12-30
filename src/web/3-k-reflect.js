@@ -55,7 +55,7 @@ el('HTMLFontElement', 'font'); el('HTMLMarqueeElement', 'marquee', '', {
   start() { checkHtmlTag(this, 'marquee'); },
   stop() { checkHtmlTag(this, 'marquee'); },
 }); el('HTMLDirectoryElement', 'dir'); el('HTMLFrameSetElement', 'frameset'); el('HTMLParamElement', 'param');
-el('HTMLFrameElement', 'frame', '', { get contentDocument() { return K.frameDocument(this); }, get contentWindow() { return K.frameWindow(this); } });
+el('HTMLFrameElement', 'frame', '', { get contentDocument() { checkHtmlTag(this, 'frame'); return K.frameDocument(this); }, get contentWindow() { checkHtmlTag(this, 'frame'); return K.frameWindow(this); } });
 for (const [n, s] of Object.entries({
   HTMLElement: 'dir e:dir; inputMode e:mode; enterKeyHint e:key',
   SVGAElement: 'referrerPolicy e:policy',
@@ -83,13 +83,18 @@ for (const [n, s] of Object.entries({
   HTMLMarqueeElement: 'bgColor; behavior e:behavior; direction e:direction; height; hspace U; scrollAmount U:6; scrollDelay U:85; trueSpeed b; vspace U; width',
   HTMLFrameSetElement: 'cols; rows', HTMLFontElement: 'color S; face; size',
   HTMLFormElement: 'acceptCharset s accept-charset; noValidate b; target; name', HTMLLabelElement: 'htmlFor s for', HTMLLegendElement: 'align',
-  HTMLInputElement: 'align; useMap; dirName; size P:20; switch b', HTMLTextAreaElement: 'cols P:20; rows P:2',
+  HTMLInputElement: 'align; useMap; dirName; switch b', HTMLTextAreaElement: 'cols P:20; rows P:2',
   HTMLProgressElement: 'max D:1', HTMLSelectElement: 'size U',
   HTMLTemplateElement: 'htmlFor s for; shadowRootMode e:shadow; shadowRootSlotAssignment e:slotassign',
 })) reflects(n, s);
 for (const c of ['Link', 'Script', 'Style']) tokens(G[`HTML${c}Element`], 'blocking', 'blocking', ['render']);
 tokens(G.HTMLMediaElement, 'controlsList', 'controlslist', ['nodownload', 'nofullscreen', 'noplaybackrate', 'noremoteplayback']);
-Object.defineProperty(G.HTMLInputElement.prototype, 'size', { configurable: true, enumerable: true, get: Object.getOwnPropertyDescriptor(G.HTMLInputElement.prototype, 'size').get, set(v) { checkInputReceiver(this); v = toULong(v); if (v === 0) fail('IndexSizeError', "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size."); this.setAttribute('size', v > 2147483647 ? 20 : v); } });
+Object.defineProperty(G.HTMLInputElement.prototype, 'size', { configurable: true, enumerable: true, get() {
+  checkInputReceiver(this);
+  const n = countIn($.attr(this, 'size'));
+  if (n === null || n <= 0) return 20;
+  return n;
+}, set(v) { checkInputReceiver(this); v = toULong(v); if (v === 0) fail('IndexSizeError', "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size."); this.setAttribute('size', v > 2147483647 ? 20 : v); } });
 Object.defineProperties(HTMLElement.prototype, {
   tabIndex: { configurable: true, enumerable: true, get() { return countIn($.attr(this, 'tabindex')) ?? K.defaultTabIndex(this); }, set(v) { this.setAttribute('tabindex', toLong(v)); } },
   translate: { configurable: true, enumerable: true, get() { for (let e = this; e && $.kind(e) === 1; e = $.parent(e)) { const v = $.ns(e) === 0 ? $.attr(e, 'translate') : null; if (v === null) continue; const l = lc(v); if (l === 'yes' || l === '') return true; if (l === 'no') return false; } return true; }, set(v) { this.setAttribute('translate', v ? 'yes' : 'no'); } },

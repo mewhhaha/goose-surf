@@ -650,7 +650,10 @@ const sizedCanvas = (c, w, h) => {
   drawnOn(c);
 };
 const canvasNumber = (el, k, d) => { const n = countIn($.attr(el, k)); return n === null || n < 0 ? d : n; };
-const canvasOf = el => el[CV] || hide(el, CV, { id: -1, w: canvasNumber(el, 'width', 300), h: canvasNumber(el, 'height', 150), clean: true, context: null, el });
+const canvasOf = el => {
+  checkHtmlTag(el, 'canvas');
+  return el[CV] || hide(el, CV, { id: -1, w: canvasNumber(el, 'width', 300), h: canvasNumber(el, 'height', 150), clean: true, context: null, el });
+};
 K.canvasSized = el => { const c = el[CV]; if (c?.lent) return; if (c && c.context) sizedCanvas(c, canvasNumber(el, 'width', 300), canvasNumber(el, 'height', 150)); else if (c) { c.w = canvasNumber(el, 'width', 300); c.h = canvasNumber(el, 'height', 150); } };
 for (const [k, d] of [['width', 300], ['height', 150]]) Object.defineProperty(G.HTMLCanvasElement.prototype, k, { get() { return canvasNumber(this, k, d); }, set(v) { v = toULong(v); if (this[CV]?.lent) fail('InvalidStateError', `Failed to set the '${k}' property on 'HTMLCanvasElement': Cannot resize canvas after call to transferControlToOffscreen().`); this.setAttribute(k, v > 0x7fffffff ? d : v); }, enumerable: true, configurable: true });
 // Shows bitmaps that are given to it whole.
@@ -725,7 +728,7 @@ const encoded = (c, type, quality, base64 = false) => {
 };
 const mustBeClean = (c, what) => { if (!c.clean) fail('SecurityError', `Failed to execute ${what}: Tainted canvases may not be exported.`); };
 mixIn(G.HTMLCanvasElement, {
-  getContext(contextId, options = undefined) { need(1, arguments, "'getContext' on 'HTMLCanvasElement'"); if (canvasOf(this).lent) fail('InvalidStateError', "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen."); return contextOf(this, canvasOf(this), contextId, options); },
+  getContext(contextId, options = undefined) { const c = canvasOf(this); need(1, arguments, "'getContext' on 'HTMLCanvasElement'"); if (c.lent) fail('InvalidStateError', "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen."); return contextOf(this, c, contextId, options); },
   transferControlToOffscreen() {
     const c = canvasOf(this);
     if (c.lent) fail('InvalidStateError', "Failed to execute 'transferControlToOffscreen' on 'HTMLCanvasElement': Cannot transfer control from a canvas for more than one time.");
