@@ -43,7 +43,16 @@ fn error_stack_text(es: Es&, proto: i64, m: i64) -> i64 {
 // "\n    at f (<anonymous>)" for the functions running, innermost first. The
 // platform's own functions are left out.
 fn push_int(out: u16[>..]&, n: i64) {
-    if n < 10 { out.push((48 + n) as! u16); return; }
+    if n < 1000 {
+        // Division by 100 and by 10 as a multiplication, exact in this range.
+        let hundreds = (n * 41) >> 12;
+        let rest = n - hundreds * 100;
+        let tens = (rest * 103) >> 10;
+        if n >= 100 { out.push((48 + hundreds) as! u16); }
+        if n >= 10 { out.push((48 + tens) as! u16); }
+        out.push((48 + rest - tens * 10) as! u16);
+        return;
+    }
     var buf: u16[20] = [0; 20];
     var i: i64 = 20;
     var v = n;

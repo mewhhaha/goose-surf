@@ -2461,7 +2461,6 @@ recursive fn map_numbers(es: Es&, src: i64, cb: i64, out: i64, n: i64) -> bool, 
     return true, true;
 }
 
-// Merge sort helper with JS comparator. Returns false on exception.
 // A built-in collator on primitive strings can cross the host boundary
 // once. Objects need individual comparisons for their observable coercions.
 recursive fn sort_strings(es: Es&, cmp: Val, vb: i64, tb: i64, n: i64) -> bool, bool {
@@ -2498,47 +2497,40 @@ recursive fn sort_strings(es: Es&, cmp: Val, vb: i64, tb: i64, n: i64) -> bool, 
 // Key-extracted stable merge sort for pure finite-number subtraction comparators
 // ((a, b) => a - b, b - a, a.k - b.k, b.k - a.k, and ||-chained 2-key tie-breakers).
 // Returns false without mutating es.stack[vb..] on any guard miss (NaN, Infinity,
-// non-plain object, missing own property, accessor, etc.) so merge_sort runs verbatim.
+// non-plain object, missing own property, accessor, etc.) so tim_sort asks the function.
 fn sort_leaf_field_num(es: const Es&, v: Val, key: i64, off: i64&) -> f64, bool {
-    if key < 0 {
-        if v.k != VK_NUM { return 0.0, false; }
-        let x = v.n;
-        if (x - x) != 0.0 { return 0.0, false; }
-        return x, true;
-    }
-    if v.k != VK_OBJ { return 0.0, false; }
-    let o = v.r;
-    if es.objs[o].cls != OC_PLAIN || es.objs[o].seed_idx >= 0 { return 0.0, false; }
-    let first: i64 = es.objs[o].first;
-    if first < 0 { return 0.0, false; }
-    let last: i64 = es.objs[o].last;
-    var p: i64 = -1;
-    if off >= 0 && last - first + 1 == (es.objs[o].count as i64) {
-        let cand = first + off;
-        if cand <= last && es.props[cand].key == key && (es.props[cand].flags & (PF_DELETED | PF_ACCESSOR)) == 0 {
-            p = cand;
-        }
-    }
-    if p < 0 {
-        var cur = first;
-        var steps: i64 = 0;
-        while cur >= 0 && steps < 48 {
-            if es.props[cur].key == key && (es.props[cur].flags & PF_DELETED) == 0 {
-                if (es.props[cur].flags & PF_ACCESSOR) != 0 { return 0.0, false; }
-                p = cur;
-                if last - first + 1 == (es.objs[o].count as i64) { off = p - first; }
-                break;
-            }
-            cur = es.props[cur].next;
-            steps += 1;
-        }
-    }
-    if p < 0 { return 0.0, false; }
-    let u = es.props[p].v;
-    if u >= PV_TAG { return 0.0, false; }
+    let u, ok = sort_key(es, v, key, off);
+    if !ok || u >= PV_TAG { return 0.0, false; }
     let x = binary::f64_of_bits(u);
     if (x - x) != 0.0 { return 0.0, false; }
     return x, true;
+}
+// The own plain field of v that key names, or v itself for -1. off is where the
+// last object had it.
+fn sort_key(es: const Es&, v: Val, key: i64, off: i64&) -> u64, bool {
+    if key < 0 { return val_pack(v), true; }
+    if v.k != VK_OBJ { return 0, false; }
+    let o = v.r;
+    if es.objs[o].cls != OC_PLAIN || es.objs[o].seed_idx >= 0 { return 0, false; }
+    let first: i64 = es.objs[o].first;
+    if first < 0 { return 0, false; }
+    let last: i64 = es.objs[o].last;
+    if off >= 0 && last - first + 1 == (es.objs[o].count as i64) {
+        let p = first + off;
+        if p <= last && es.props[p].key == key && (es.props[p].flags & (PF_DELETED | PF_ACCESSOR)) == 0 { return es.props[p].v, true; }
+    }
+    var p = first;
+    var steps: i64 = 0;
+    while p >= 0 && steps < 48 {
+        if es.props[p].key == key && (es.props[p].flags & PF_DELETED) == 0 {
+            if (es.props[p].flags & PF_ACCESSOR) != 0 { return 0, false; }
+            if last - first + 1 == (es.objs[o].count as i64) { off = p - first; }
+            return es.props[p].v, true;
+        }
+        p = es.props[p].next;
+        steps += 1;
+    }
+    return 0, false;
 }
 
 fn sort_leaf_fast(es: Es&, cmp: Val, vb: i64, tb: i64, n: i64) -> bool {
@@ -2767,44 +2759,396 @@ recursive fn sort_compare(es: Es&, cmp: Val, a: Val, b: Val) -> i64, bool {
     if !ok2 { return 0, false; }
     return str_cmp(es, sa, sb), true;
 }
-// Merge sort of es.stack[vb+lo..vb+hi) using es.stack[tb..] as scratch.
-recursive fn merge_sort(es: Es&, vb: i64, tb: i64, lo: i64, hi: i64, cmp: Val, pace: CallPace&) -> bool {
-    if hi - lo < 2 { return true; }
-    if hi - lo <= 8 {
-        var i = lo + 1;
-        while i < hi {
-            let x = es.stack[vb + i];
-            var j = i - 1;
-            while j >= lo {
-                let c, ok = sort_compare(es, cmp, es.stack[vb + j], x);
-                if !ok { return false; }
-                between_calls(es, pace);
-                if c <= 0 { break; }
-                es.stack[vb + j + 1] = es.stack[vb + j];
-                j -= 1;
-            }
-            es.stack[vb + j + 1] = x;
-            i += 1;
+// Sorts es.stack[work..work + n) with es.stack[temp..temp + n) as scratch. These
+// are the steps of V8's TimSort: a comparison function gets the same calls in the
+// same order, so one that never answers 0, or mixes up its answers, sorts alike.
+struct Sorting {
+    work: i64, temp: i64, cmp: Val, pace: CallPace,
+    gallop: i64 = 7, // wins in a row before a merge starts to gallop
+    failed: bool = false, // The function threw. Every further answer is 0.
+    // Runs have at least 32 items, and grow like Fibonacci numbers from the last to the
+    // first: 48 open ones would be more than 10^11 items.
+    runs: i64 = 0, run_at: i64[48] = [0; 48], run_len: i64[48] = [0; 48],
+    // Sorts keys, see sort_by_key, without asking the function: these are its
+    // answers for a smaller, an equal and a larger key.
+    keyed: bool = false, answers: i64[3] = [0; 3],
+}
+recursive fn sort_order(es: Es&, st: Sorting&, a: Val, b: Val) -> i64 {
+    if st.keyed {
+        if a.k == VK_STR { return st.answers[str_cmp(es, a.r, b.r) + 1]; }
+        return st.answers[if a.n < b.n { 0 } else if a.n > b.n { 2 } else { 1 }];
+    }
+    if st.failed { return 0; }
+    let c, ok = sort_compare(es, st.cmp, a, b);
+    if !ok { st.failed = true; return 0; }
+    between_calls(es, st.pace);
+    return c;
+}
+// Many functions only ask which of two fields is smaller, such as
+// (a, b) => a.name < b.name ? -1 : 1. Sorts by those fields without a call.
+// So does a list of texts without a function. Gives false, with everything as it was, if the function or an item is different.
+recursive fn sort_by_key(es: Es&, st: Sorting&, n: i64) -> bool {
+    if n < 3 { return false; }
+    var key: i64 = -2; // not known yet
+    let whole = st.cmp.k == VK_UNDEF; // Texts then are in order as they are.
+    if whole {
+        key = -1;
+        st.answers = [-1, 0, 1];
+    } else {
+        if es.debug_bps.count > 0 || es.debug_step != 0 || es.fp >= MAX_JS_FRAMES { return false; }
+        if st.cmp.k != VK_OBJ || es.objs[st.cmp.r].cls != OC_FUNC { return false; }
+        let t: i64 = es.objs[st.cmp.r].a;
+        for i in 3 {
+            let answer, known = sort_answer(es, t, i - 1, key);
+            if !known { return false; }
+            st.answers[i] = answer;
         }
-        return true;
+        if key == -2 { return false; }
     }
-    let mid = (lo + hi) / 2;
-    if !merge_sort(es, vb, tb, lo, mid, cmp, pace) { return false; }
-    if !merge_sort(es, vb, tb, mid, hi, cmp, pace) { return false; }
-    var i = lo;
-    var j = mid;
-    var k = lo;
-    while i < mid && j < hi {
-        let c, ok = sort_compare(es, cmp, es.stack[vb + i], es.stack[vb + j]);
-        if !ok { return false; }
-        between_calls(es, pace);
-        if c <= 0 { es.stack[tb + k] = es.stack[vb + i]; i += 1; } else { es.stack[tb + k] = es.stack[vb + j]; j += 1; }
-        k += 1;
+    // A key also says which item it is from, in the half of a value that its kind
+    // doesn't use. Nothing else sees these values.
+    let items = es.sp;
+    for i in n { push(es, es.stack[st.work + i]); }
+    var off: i64 = -1;
+    var kind: i64 = -1;
+    for i in n {
+        let v = es.stack[items + i];
+        if v.k == VK_UNDEF { continue; }
+        let u, plain = sort_key(es, v, key, off);
+        var x = if plain { val_unpack(u) } else { v_undef() };
+        if kind < 0 { kind = x.k; }
+        if x.k == VK_STR { x.n = i as f64; } else { x.r = i as! i32; }
+        if x.k != kind || (kind != VK_STR && (whole || kind != VK_NUM)) || (kind == VK_NUM && x.n != x.n) {
+            sort_move(es, st.work, items, n);
+            es.sp = items;
+            return false;
+        }
+        es.stack[st.work + i] = x;
     }
-    while i < mid { es.stack[tb + k] = es.stack[vb + i]; i += 1; k += 1; }
-    while j < hi { es.stack[tb + k] = es.stack[vb + j]; j += 1; k += 1; }
-    for x in lo..hi { es.stack[vb + x] = es.stack[tb + x]; }
+    st.keyed = true;
+    tim_sort(es, st, n);
+    for i in n {
+        let x = es.stack[st.work + i];
+        if x.k != VK_UNDEF { es.stack[st.work + i] = es.stack[items + (if kind == VK_STR { x.n as! i64 } else { x.r as i64 })]; }
+    }
+    es.sp = items;
     return true;
+}
+// What a step of the function works on: an item or its key, first or second, or a number.
+const SA_ITEM: i64 = 0;
+const SA_KEY: i64 = 1;
+const SA_NUM: i64 = 2;
+struct SortStep { kind: i64 = SA_NUM, n: f64 = 0.0 }
+// Follows the code of a comparison function for a first key that is smaller than
+// the second (order -1), equal or larger. Gives the sign of its answer, or false for
+// code that needs more than that. key becomes the field that it reads, -1 for none.
+fn sort_answer(es: const Es&, t: i64, order: i64, key: i64&) -> i64, bool {
+    let f = es.tmpls[t];
+    if (f.flags & (TF_GEN | TF_ASYNC | TF_CTOR)) != 0 || f.param_start < 0 || f.args_slot >= 0 || f.nparams < 2 { return 0, false; }
+    let start: i64 = f.code_start;
+    let end = start + f.code_len;
+    var s: SortStep[8] = [SortStep {}; 8];
+    var n: i64 = 0;
+    var pc = start;
+    // Every jump goes forward, or the steps run out.
+    for step in 48 {
+        if pc >= end || n > 6 { return 0, false; }
+        let op: i64 = es.code[pc];
+        pc += 1;
+        match op {
+            OP_GET_LOCAL, OP_GET_LOCAL_PROP => {
+                let arg = code_operand(es, pc) - f.param_start;
+                if arg < 0 || arg > 1 { return 0, false; }
+                pc += 1;
+                s[n] = SortStep { kind: SA_ITEM, n: arg as f64 };
+                n += 1;
+                if op == OP_GET_LOCAL_PROP {
+                    if !sort_field(key, code_operand(es, pc)) { return 0, false; }
+                    s[n - 1].kind = SA_KEY;
+                    pc += 1;
+                }
+            },
+            OP_GET_PROP => {
+                if s[n - 1].kind != SA_ITEM || !sort_field(key, code_operand(es, pc)) { return 0, false; }
+                s[n - 1].kind = SA_KEY;
+                pc += 1;
+            },
+            OP_CONST => {
+                let u = es.consts[code_operand(es, pc)];
+                if u >= PV_TAG { return 0, false; }
+                s[n] = SortStep { n: binary::f64_of_bits(u) };
+                if s[n].n != s[n].n { return 0, false; }
+                n += 1;
+                pc += 1;
+            },
+            OP_TRUE, OP_FALSE => { s[n] = SortStep { n: if op == OP_TRUE { 1.0 } else { 0.0 } }; n += 1; },
+            OP_LT_LOCAL_JF, OP_LE_LOCAL_JF => {
+                let a = code_operand(es, pc) - f.param_start;
+                let b = code_operand(es, pc + 1) - f.param_start;
+                if a < 0 || b < 0 || a + b != 1 || !sort_field(key, -1) { return 0, false; }
+                let c = if a == 0 { order } else { -order };
+                let yes = c < 0 || (c == 0 && op == OP_LE_LOCAL_JF);
+                pc = if yes { pc + 3 } else { start + code_operand(es, pc + 2) };
+            },
+            OP_LT, OP_GT, OP_LE, OP_GE, OP_SEQ, OP_SNE, OP_EQ, OP_NE => {
+                let a = s[n - 2];
+                let b = s[n - 1];
+                if a.kind != b.kind || a.kind == SA_NUM || a.n == b.n { return 0, false; }
+                if a.kind == SA_ITEM && !sort_field(key, -1) { return 0, false; }
+                let c = if a.n == 0.0 { order } else { -order };
+                let yes = match op {
+                    OP_LT => c < 0, OP_GT => c > 0, OP_LE => c <= 0, OP_GE => c >= 0,
+                    OP_SEQ, OP_EQ => c == 0, _ => c != 0,
+                };
+                n -= 1;
+                s[n - 1] = SortStep { n: if yes { 1.0 } else { 0.0 } };
+            },
+            OP_SUB => {
+                if s[n - 2].kind != SA_NUM || s[n - 1].kind != SA_NUM { return 0, false; }
+                n -= 1;
+                s[n - 1].n -= s[n].n;
+                if s[n - 1].n != s[n - 1].n { return 0, false; }
+            },
+            OP_NEG, OP_NOT => {
+                if s[n - 1].kind != SA_NUM { return 0, false; }
+                s[n - 1].n = if op == OP_NEG { -s[n - 1].n } else if s[n - 1].n == 0.0 { 1.0 } else { 0.0 };
+            },
+            OP_JMP => { pc = start + code_operand(es, pc); },
+            OP_JF, OP_JT, OP_JF_KEEP, OP_JT_KEEP => {
+                if s[n - 1].kind != SA_NUM { return 0, false; }
+                let jumps = (s[n - 1].n != 0.0) == (op == OP_JT || op == OP_JT_KEEP);
+                if !jumps || op == OP_JF || op == OP_JT { n -= 1; }
+                pc = if jumps { start + code_operand(es, pc) } else { pc + 1 };
+            },
+            OP_RET_UNDEF => { return 0, true; },
+            OP_RETURN => {
+                if s[n - 1].kind != SA_NUM { return 0, false; }
+                let x = s[n - 1].n;
+                return if x < 0.0 { -1 } else if x > 0.0 { 1 } else { 0 }, true;
+            },
+            _ => { return 0, false; },
+        }
+    }
+    return 0, false;
+}
+fn sort_field(key: i64&, name: i64) -> bool {
+    if key == -2 { key = name; }
+    return key == name;
+}
+fn sort_move(es: Es&, to: i64, from: i64, n: i64) {
+    if n > 0 { es.stack[to..to + n].move_from(es.stack[from..from + n]); }
+}
+recursive fn tim_sort(es: Es&, st: Sorting&, n: i64) {
+    // Undefined goes to the end without a question.
+    var len: i64 = 0;
+    for i in n { let v = es.stack[st.work + i]; if v.k != VK_UNDEF { es.stack[st.work + len] = v; len += 1; } }
+    for i in len..n { es.stack[st.work + i] = v_undef(); }
+    if len < 2 { return; }
+    var shortest = len;
+    var odd: i64 = 0;
+    while shortest >= 64 { odd |= shortest & 1; shortest >>= 1; }
+    shortest += odd;
+    var lo: i64 = 0;
+    while lo < len && !st.failed {
+        var run = sort_run(es, st, st.work + lo, len - lo);
+        if run < shortest {
+            let want = min(shortest, len - lo);
+            sort_insert(es, st, st.work + lo, run, want);
+            run = want;
+        }
+        st.run_at[st.runs] = st.work + lo;
+        st.run_len[st.runs] = run;
+        st.runs += 1;
+        lo += run;
+        while st.runs > 1 {
+            var k = st.runs - 2;
+            if !sort_balanced(st, k + 1) || !sort_balanced(st, k) {
+                if st.run_len[k - 1] < st.run_len[k + 1] { k -= 1; }
+            } else if st.run_len[k] > st.run_len[k + 1] { break; }
+            sort_merge(es, st, k);
+        }
+    }
+    while st.runs > 1 && !st.failed {
+        var k = st.runs - 2;
+        if k > 0 && st.run_len[k - 1] < st.run_len[k + 1] { k -= 1; }
+        sort_merge(es, st, k);
+    }
+}
+fn sort_balanced(st: const Sorting&, k: i64) -> bool {
+    return k < 2 || st.run_len[k - 2] > st.run_len[k - 1] + st.run_len[k];
+}
+// The length of the run that starts at lo. A falling one is turned around.
+recursive fn sort_run(es: Es&, st: Sorting&, lo: i64, n: i64) -> i64 {
+    if n == 1 { return 1; }
+    let falling = sort_order(es, st, es.stack[lo + 1], es.stack[lo]) < 0;
+    var run: i64 = 2;
+    while run < n && (sort_order(es, st, es.stack[lo + run], es.stack[lo + run - 1]) < 0) == falling { run += 1; }
+    if falling {
+        for i in run / 2 {
+            let v = es.stack[lo + i];
+            es.stack[lo + i] = es.stack[lo + run - 1 - i];
+            es.stack[lo + run - 1 - i] = v;
+        }
+    }
+    return run;
+}
+// Adds the items up to n to the first ones, which are in order.
+recursive fn sort_insert(es: Es&, st: Sorting&, lo: i64, sorted: i64, n: i64) {
+    for i in sorted..n {
+        let x = es.stack[lo + i];
+        var left: i64 = 0;
+        var right = i;
+        while left < right {
+            let mid = left + ((right - left) >> 1);
+            if sort_order(es, st, x, es.stack[lo + mid]) < 0 { right = mid; } else { left = mid + 1; }
+        }
+        sort_move(es, lo + left + 1, lo + left, i - left);
+        es.stack[lo + left] = x;
+    }
+}
+// Where key goes among the n sorted items at base: before equal ones, or after
+// them. Looks near hint first, at distances that double.
+recursive fn sort_gallop(es: Es&, st: Sorting&, key: Val, base: i64, n: i64, hint: i64, after: bool) -> i64 {
+    var last: i64 = 0;
+    var off: i64 = 1;
+    let up = sort_goes_right(es, st, key, es.stack[base + hint], after);
+    let limit = if up { n - hint } else { hint + 1 };
+    while off < limit {
+        if sort_goes_right(es, st, key, es.stack[base + (if up { hint + off } else { hint - off })], after) != up { break; }
+        last = off;
+        off = off * 2 + 1;
+    }
+    off = min(off, limit);
+    var lo = if up { hint + last } else { hint - off };
+    var hi = if up { hint + off } else { hint - last };
+    lo += 1;
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1);
+        if sort_goes_right(es, st, key, es.stack[base + mid], after) { lo = mid + 1; } else { hi = mid; }
+    }
+    return hi;
+}
+recursive fn sort_goes_right(es: Es&, st: Sorting&, key: Val, item: Val, after: bool) -> bool {
+    if after { return sort_order(es, st, key, item) >= 0; }
+    return sort_order(es, st, item, key) < 0;
+}
+// Merges the runs k and k + 1.
+recursive fn sort_merge(es: Es&, st: Sorting&, k: i64) {
+    var a = st.run_at[k];
+    var na = st.run_len[k];
+    let b = st.run_at[k + 1];
+    var nb = st.run_len[k + 1];
+    st.run_len[k] = na + nb;
+    for i in k + 1..st.runs - 1 { st.run_at[i] = st.run_at[i + 1]; st.run_len[i] = st.run_len[i + 1]; }
+    st.runs -= 1;
+    // What is in its place already stays there.
+    let skip = sort_gallop(es, st, es.stack[b], a, na, 0, true);
+    a += skip;
+    na -= skip;
+    if na == 0 { return; }
+    nb = sort_gallop(es, st, es.stack[a + na - 1], b, nb, nb - 1, false);
+    if nb == 0 { return; }
+    if na <= nb { sort_merge_low(es, st, a, na, b, nb); } else { sort_merge_high(es, st, a, na, b, nb); }
+}
+// Merges from the front, with the first run in the scratch space.
+recursive fn sort_merge_low(es: Es&, st: Sorting&, a: i64, a_len: i64, b: i64, b_len: i64) {
+    var na = a_len;
+    var nb = b_len;
+    sort_move(es, st.temp, a, na);
+    var to = a;
+    var i = st.temp;
+    var j = b;
+    es.stack[to] = es.stack[j]; to += 1; j += 1; nb -= 1;
+    var gallop = st.gallop;
+    var in_turn = true;
+    // The first run never becomes empty this way: its last item is the largest.
+    while nb > 0 && na > 1 {
+        var wins_a: i64 = 0;
+        var wins_b: i64 = 0;
+        while in_turn {
+            if sort_order(es, st, es.stack[j], es.stack[i]) < 0 {
+                es.stack[to] = es.stack[j]; to += 1; j += 1; nb -= 1;
+                wins_b += 1; wins_a = 0;
+                if nb == 0 || wins_b >= gallop { break; }
+            } else {
+                es.stack[to] = es.stack[i]; to += 1; i += 1; na -= 1;
+                wins_a += 1; wins_b = 0;
+                if na == 1 || wins_a >= gallop { break; }
+            }
+        }
+        if nb == 0 || na == 1 { break; }
+        if in_turn { gallop += 1; }
+        gallop = max(1, gallop - 1);
+        st.gallop = gallop;
+        wins_a = sort_gallop(es, st, es.stack[j], i, na, 0, true);
+        sort_move(es, to, i, wins_a);
+        to += wins_a; i += wins_a; na -= wins_a;
+        if na <= 1 { break; }
+        es.stack[to] = es.stack[j]; to += 1; j += 1; nb -= 1;
+        if nb == 0 { break; }
+        wins_b = sort_gallop(es, st, es.stack[i], j, nb, 0, false);
+        sort_move(es, to, j, wins_b);
+        to += wins_b; j += wins_b; nb -= wins_b;
+        if nb == 0 { break; }
+        es.stack[to] = es.stack[i]; to += 1; i += 1; na -= 1;
+        if na == 1 { break; }
+        in_turn = wins_a < 7 && wins_b < 7;
+        if in_turn { gallop += 1; st.gallop = gallop; }
+    }
+    if nb > 0 && na == 1 {
+        sort_move(es, to, j, nb);
+        es.stack[to + nb] = es.stack[i];
+    } else { sort_move(es, to, i, na); }
+}
+// Merges from the back, with the second run in the scratch space.
+recursive fn sort_merge_high(es: Es&, st: Sorting&, a: i64, a_len: i64, b: i64, b_len: i64) {
+    var na = a_len;
+    var nb = b_len;
+    sort_move(es, st.temp, b, nb);
+    // The last free place, and the last item left of each run.
+    var to = b + nb - 1;
+    var i = a + na - 1;
+    var j = st.temp + nb - 1;
+    es.stack[to] = es.stack[i]; to -= 1; i -= 1; na -= 1;
+    var gallop = st.gallop;
+    var in_turn = true;
+    while na > 0 && nb > 1 {
+        var wins_a: i64 = 0;
+        var wins_b: i64 = 0;
+        while in_turn {
+            if sort_order(es, st, es.stack[j], es.stack[i]) < 0 {
+                es.stack[to] = es.stack[i]; to -= 1; i -= 1; na -= 1;
+                wins_a += 1; wins_b = 0;
+                if na == 0 || wins_a >= gallop { break; }
+            } else {
+                es.stack[to] = es.stack[j]; to -= 1; j -= 1; nb -= 1;
+                wins_b += 1; wins_a = 0;
+                if nb == 1 || wins_b >= gallop { break; }
+            }
+        }
+        if na == 0 || nb == 1 { break; }
+        if in_turn { gallop += 1; }
+        gallop = max(1, gallop - 1);
+        st.gallop = gallop;
+        wins_a = na - sort_gallop(es, st, es.stack[j], a, na, na - 1, true);
+        to -= wins_a; i -= wins_a; na -= wins_a;
+        sort_move(es, to + 1, i + 1, wins_a);
+        if na == 0 { break; }
+        es.stack[to] = es.stack[j]; to -= 1; j -= 1; nb -= 1;
+        if nb == 1 { break; }
+        wins_b = nb - sort_gallop(es, st, es.stack[i], st.temp, nb, nb - 1, false);
+        to -= wins_b; j -= wins_b; nb -= wins_b;
+        sort_move(es, to + 1, j + 1, wins_b);
+        if nb <= 1 { break; }
+        es.stack[to] = es.stack[i]; to -= 1; i -= 1; na -= 1;
+        if na == 0 { break; }
+        in_turn = wins_a < 7 && wins_b < 7;
+        if in_turn { gallop += 1; st.gallop = gallop; }
+    }
+    if na > 0 && nb == 1 {
+        sort_move(es, to - na + 1, i - na + 1, na);
+        es.stack[to - na] = es.stack[j];
+    } else { sort_move(es, to - nb + 1, st.temp, nb); }
 }
 
 // A compact array containing only holes produces one separator per gap.
@@ -4909,11 +5253,16 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             let n = es.sp - vb;
             let tb = es.sp;
             for i in n { push(es, es.stack[vb + i]); }
-            var pace = call_pace(es);
             let sorted, valid = sort_strings(es, a0, vb, tb, n);
+            if !valid { es.sp = vb; return v_undef(), false; }
             var fast_sorted = false;
-            if valid && !sorted { fast_sorted = sort_leaf_fast(es, a0, vb, tb, n); }
-            if !valid || (!sorted && !fast_sorted && !merge_sort(es, vb, tb, 0, n, a0, pace)) { es.sp = vb; return v_undef(), false; }
+            if !sorted { fast_sorted = sort_leaf_fast(es, a0, vb, tb, n); }
+            if !sorted && !fast_sorted {
+                var st = Sorting { work: vb, temp: tb, cmp: a0, pace: call_pace(es) };
+                fast_sorted = sort_by_key(es, st, n);
+                if !fast_sorted { tim_sort(es, st, n); }
+                if st.failed { es.sp = vb; return v_undef(), false; }
+            }
             if id == 344 {
                 let out = array_new(es);
                 el_reserve(es, out, n);

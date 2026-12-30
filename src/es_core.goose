@@ -3349,8 +3349,11 @@ fn atom_insert_bucket(es: Es&, id: i64, h: u32) {
     es.atom_buckets[slot] = id as i32;
     es.atom_count += 1;
 }
+// The slot comes from the upper bits, which hardly differ between the hashes
+// of short names: "id" shared its slot with 86 others. So mix them first.
 fn atom_base_slot(h: u32, n: i64) -> i64 {
-    return (((h as u64) * (n as u64)) >> 32) as! i64;
+    let mixed = ((h as u64) * 0x9E3779B185EBCA87) >> 32;
+    return ((mixed * (n as u64)) >> 32) as! i64;
 }
 fn atom_freeze(es: Es&) {
     if es.atom_buckets.len == 0 || es.base_atoms.len > 0 { return; }
@@ -3586,6 +3589,7 @@ fn num_to_units(out: u16[>..]&, n: f64, scratch: u8[>..]&) {
         for c in scratch { out.push(c as u16); }
         return;
     }
+    if push_short_decimal(out, x) { return; }
     // Shortest round-trip digits via the runtime formatter, then reshape
     // into ECMAScript Number::toString form.
     scratch.clear();
@@ -3663,6 +3667,33 @@ fn num_to_units(out: u16[>..]&, n: f64, scratch: u8[>..]&) {
         for c in scratch { out.push(c as u16); }
     }
 }
+// Writes x as a decimal with up to 7 places if that names it exactly. No two
+// decimals of 15 digits or less name the same number, so the first that fits
+// is the shortest one.
+fn push_short_decimal(out: u16[>..]&, x: f64) -> bool {
+    if x < 0.000001 || x >= 100000000.0 { return false; }
+    var scale: f64 = 1.0;
+    for places in 1..8 {
+        scale *= 10.0;
+        let near = floor(x * scale + 0.5);
+        if near / scale != x { continue; }
+        var left = near as! i64;
+        var buf: u16[24] = [0; 24];
+        var i: i64 = 24;
+        while i > 24 - places { i -= 1; buf[i] = (48 + left % 10) as! u16; left /= 10; }
+        i -= 1;
+        buf[i] = '.';
+        loop {
+            i -= 1;
+            buf[i] = (48 + left % 10) as! u16;
+            left /= 10;
+            if left == 0 { break; }
+        }
+        out.append(buf[i..24]);
+        return true;
+    }
+    return false;
+}
 fn push_ascii(out: u16[>..]&, s: const u8[:]) {
     let n = s.len;
     if n == 0 { return; }
@@ -3737,13 +3768,13 @@ fn units_to_num(u: const u16[:]) -> f64 {
         var radix: i64 = 16;
         if b[1] == 'o' || b[1] == 'O' { radix = 8; }
         if b[1] == 'b' || b[1] == 'B' { radix = 2; }
-        var v: f64 = 0.0;
+        var sum = DigitSum {};
         for i in 2..b.len {
             let d = digit_val(b[i]);
             if d < 0 || d >= radix { return 0.0 / 0.0; }
-            v = v * (radix as f64) + (d as f64);
+            sum_digit(sum, radix, d);
         }
-        return v;
+        return sum_value(sum);
     }
     var s = 0;
     var neg = false;
@@ -3765,6 +3796,17 @@ fn units_to_num(u: const u16[:]) -> f64 {
     if i != b.len { return 0.0 / 0.0; }
     return parse_decimal(b[s..], neg);
 }
+// The number that digits in a radix of 2, 4, 8, 16 or 32 stand for. Rounding at
+// every digit would round twice, so digits past the 56th bit only leave a mark
+// in the last bit and one rounding happens at the end.
+struct DigitSum { m: i64 = 0, scale: f64 = 1.0 }
+inline fn sum_digit(s: DigitSum&, radix: i64, d: i64) {
+    if s.m < (1 << 56) { s.m = s.m * radix + d; return; }
+    if d != 0 { s.m |= 1; }
+    s.scale *= radix as f64;
+}
+inline fn sum_value(s: const DigitSum&) -> f64 { return (s.m as f64) * s.scale; }
+
 fn parse_decimal(b: const u8[:], neg: bool) -> f64 {
     var t: u8[>..] = [];
     // runtime parser rejects forms like ".5" or "5." ; normalize

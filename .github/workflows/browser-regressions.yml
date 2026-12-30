@@ -616,6 +616,27 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/lazy-patterns.mjs
           KS_HOST=out/ks-serve timeout 30s node test/lazy-patterns.mjs
+      - &language_results
+        name: Check letters with several cases, long numbers and yield before templates on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/language-results.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/language-results.mjs
+      - &json_text
+        name: Check JSON text and the text of numbers on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/json-text.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/json-text.mjs
+      - &sort_calls
+        name: Check what a sort asks its comparison function on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/sort-calls.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/sort-calls.mjs
       - &pattern_starts
         name: Check where regular expressions can begin on both hosts
         env:
@@ -3509,6 +3530,9 @@ jobs:
       - *legacy_encodings
       - *lato
       - *lazy_patterns
+      - *language_results
+      - *json_text
+      - *sort_calls
       - *pattern_starts
       - *bytes_as_text
       - *long_repeats

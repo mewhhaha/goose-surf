@@ -1253,7 +1253,7 @@ recursive fn parse_line(es: Es&, line: const u8[:]) -> Val {
     return v;
 }
 recursive fn parse_text(es: Es&, s: i64) -> Val {
-    var p = JsonP { s: s, pos: 0, len: es.strs[s].len };
+    var p = JsonP { s: s, pos: 0, len: es.strs[s].len, base: es.strs[s].start };
     let v, ok = json_value(es, p, 0);
     if !ok { return v_undef(); }
     return v;
