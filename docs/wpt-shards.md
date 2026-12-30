@@ -139,10 +139,18 @@ failure produces a nonzero tool exit and leaves affected URLs unrun.
 
 [Issue #476](https://github.com/mewhhaha/goose-surf/issues/476) schedules
 resumable, bounded execution of all supported size-five primary shards
-(15,034 Node / 13,336 native shards, including the 1,570 supported `/svg/`
-screen URLs) in the non-blocking
+(15,034 Node / 13,336 native shards) in the non-blocking
 [Scheduled WPT shards](../.github/workflows/wpt-shards-scheduled.yml)
 workflow without triggering on `pull_request` or enlarging the PR gate.
+
+The issue tracks 1,570 outstanding ordinary `/svg/` cases. The full
+`--feature svg` filter includes every planned screen test, regardless of
+past coverage. Of 2,098 pinned SVG URLs, Node can run 1,572 in 338 shards
+and native can run 1,559 in 335 shards. The 13 HTTPS cases are Node-only.
+The other 526 URLs stay in the inventory, including 515 manual or visual
+cases, eight print tests, two crash routing mismatches and one nested
+reference. Progress shows tested versus planned URLs alongside the count
+outside the plan.
 
 ### Bounded slicing, resumption and checkpoint merging
 
@@ -170,7 +178,8 @@ python3 -B tools/wpt-shards.py merge out/MANIFEST.json all out/shards --size 5 \
 ```
 
 - `--host {node,native,both}` selects one host or interleaves both hosts
-  round-robin so time-bounded runs advance both hosts fairly.
+  round-robin. On resume, the host with fewer completed eligible shards
+  starts first so even one-shard budgets advance both hosts.
 - `--feature PREFIX` (repeatable) filters shards by planner feature prefix
   (for example `--feature svg` matches all `/svg/` subfeatures;
   `--feature svg/shapes` matches only `svg/shapes`).
@@ -178,7 +187,8 @@ python3 -B tools/wpt-shards.py merge out/MANIFEST.json all out/shards --size 5 \
   deterministically per host. `--resume PATH` skips all already-completed
   shards in one or more verified prior batches or checkpoints and exits
   cleanly with `batch.json` `"status": "complete"` once all eligible shards
-  have run.
+  have run. Pass the cumulative checkpoint or repeat `--resume` for each
+  disjoint prior batch. A new batch contains only its own results.
 - `--time-budget SECONDS` checks elapsed wall time before starting each
   subsequent shard so every started shard completes under the unchanged
   `TIMEOUT=31000` deadline and unstarted shards remain deferred to the next
@@ -196,6 +206,11 @@ python3 -B tools/wpt-shards.py merge out/MANIFEST.json all out/shards --size 5 \
   receipt directories (without `--no-copy-raw`), `merge` also preserves the
   raw per-shard subdirectories and `run.json` so `report` can replay the
   merged directory offline.
+- Keep `batch.json` with its raw files or `checkpoint.json` with its
+  `report.json`. A standalone report lacks the provenance needed for
+  `merge` and `--resume`. Compact checkpoints include a checksum over
+  their metadata and receipt hashes. This detects corruption. To verify
+  the raw evidence independently, retain the original batch artifacts.
 
 ### Publish into the unified current-tree ledger
 
@@ -245,6 +260,15 @@ build hashes in per-host `wpt-shards-raw-*` artifacts even on partial or
 errored runs, and publishes the merged unified current-tree ledger,
 verified conformance summary and per-feature Markdown summary (including
 `/svg/`) in `wpt-shards-ledger-*` artifacts and `$GITHUB_STEP_SUMMARY`.
-Workflow reruns (`runAttempt > 1`) never overwrite or merge into
-first-attempt checkpoints and are recorded honestly under `retries` in the
-unified ledger.
+
+Cache save and restore both use `out/host-state`. The key covers the Git
+ref, full commit and tree, plan, engine, host name and binary or script
+hash, and workflow attempt. A new commit or cache eviction starts fresh.
+Filtered runs can advance the same checkpoint because resumption skips
+exact shard names. Explicit offsets and batches bypass the cache.
+
+A suite exit of 1 with matching first-attempt failures still advances the
+checkpoint and publishes the ledger. Setup failures and inconsistent
+receipts fail the affected job, preserve raw artifacts and allow publication
+of any verified host. Workflow reruns use separate artifacts, skip the
+checkpoint cache and contribute only to the ledger's `retries`.

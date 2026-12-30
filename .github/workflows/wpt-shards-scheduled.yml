@@ -57,6 +57,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
+      build_name: wpt-shards-build-${{ github.run_attempt }}
       git_commit: ${{ steps.meta.outputs.git_commit }}
       git_tree: ${{ steps.meta.outputs.git_tree }}
       engine_sha256: ${{ steps.meta.outputs.engine_sha256 }}
@@ -155,12 +156,11 @@ jobs:
       - name: Upload shared build binaries and verified manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: wpt-shards-build
+          name: wpt-shards-build-${{ github.run_attempt }}
           retention-days: 1
           path: |
             out/ks-engine
             out/ks-serve
-            out/engine.so
             out/assets
             out/MANIFEST.json
 
@@ -186,12 +186,12 @@ jobs:
       - name: Install browser runtime dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core liblz4-1
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core liblz4-1 python3-venv
 
       - name: Download shared Surf build and manifest
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: wpt-shards-build
+          name: ${{ needs.prepare.outputs.build_name }}
           path: out
 
       - name: Verify shared build hashes and regenerate size-five plan
@@ -257,7 +257,9 @@ jobs:
              && [ -z "$INPUT_START_SHARD" ] && [ -z "$INPUT_BATCH_INDEX" ]; then
             use_cache="true"
           fi
-          prefix="wpt-shards-ckpt-v1-${PLAN_SHA:0:12}-${GIT_COMMIT:0:12}-${GIT_TREE:0:12}-${ENGINE_SHA:0:12}-${TARGET_HOST}-${HOST_SHA:0:12}"
+          identity="$(printf '%s\0' "$GITHUB_REF" "$PLAN_SHA" "$GIT_COMMIT" "$GIT_TREE" \
+            "$ENGINE_SHA" "$TARGET_HOST" "$HOST_SHA" "$GITHUB_RUN_ATTEMPT" | sha256sum | cut -d' ' -f1)"
+          prefix="wpt-shards-ckpt-v2-$identity"
           {
             echo "use_cache=${use_cache}"
             echo "cache_prefix=${prefix}"
@@ -268,7 +270,7 @@ jobs:
         if: steps.config.outputs.use_cache == 'true'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: out/prev-state
+          path: out/host-state
           key: ${{ steps.config.outputs.cache_key }}
           restore-keys: |
             ${{ steps.config.outputs.cache_prefix }}-
@@ -286,20 +288,26 @@ jobs:
           INPUT_TIME_BUDGET: ${{ inputs.time_budget || '1800' }}
           USE_CACHE: ${{ steps.config.outputs.use_cache }}
         run: |
+          # Save and restore must use the same path. Move the old state aside
+          # so that merge always writes a fresh directory.
+          if [ "$USE_CACHE" = true ] && [ -d out/host-state ]; then
+            test -f out/host-state/checkpoint.json
+            mv out/host-state out/prev-state
+          fi
           args=(
             run out/MANIFEST.json all out/shards-plan
             --size 5
             --host "$TARGET_HOST"
-            --count "$INPUT_SHARD_COUNT"
-            --time-budget "$INPUT_TIME_BUDGET"
+            --count="$INPUT_SHARD_COUNT"
+            --time-budget="$INPUT_TIME_BUDGET"
             --run-attempt "$GITHUB_RUN_ATTEMPT"
             --receipts out/batch-receipts
           )
           if [ -n "$INPUT_START_SHARD" ]; then
-            args+=(--start "$INPUT_START_SHARD")
+            args+=(--start="$INPUT_START_SHARD")
           fi
           if [ -n "$INPUT_BATCH_INDEX" ]; then
-            args+=(--batch "$INPUT_BATCH_INDEX")
+            args+=(--batch="$INPUT_BATCH_INDEX")
           fi
           if [ -z "$INPUT_START_SHARD" ] && [ -z "$INPUT_BATCH_INDEX" ] \
              && [ "$USE_CACHE" = "true" ] && [ -f out/prev-state/checkpoint.json ]; then
@@ -308,10 +316,7 @@ jobs:
           if [ -n "$INPUT_FEATURE_FILTER" ]; then
             IFS=',' read -r -a features <<< "$INPUT_FEATURE_FILTER"
             for feat in "${features[@]}"; do
-              trimmed="$(printf '%s' "$feat" | xargs)"
-              if [ -n "$trimmed" ]; then
-                args+=(--feature "$trimmed")
-              fi
+              args+=(--feature="$feat")
             done
           fi
           python3 -B tools/wpt-shards.py "${args[@]}"
@@ -364,8 +369,9 @@ jobs:
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: wpt-shards-state-${{ matrix.host }}
+          name: wpt-shards-state-${{ github.run_attempt }}-${{ matrix.host }}
           retention-days: 14
+          if-no-files-found: error
           path: out/host-state
 
   publish:
@@ -383,13 +389,13 @@ jobs:
       - name: Download shared manifest
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: wpt-shards-build
+          name: ${{ needs.prepare.outputs.build_name }}
           path: out
 
       - name: Download verified host states
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: wpt-shards-state-*
+          pattern: wpt-shards-state-${{ github.run_attempt }}-*
           path: out/downloaded-states
 
       - name: Merge host checkpoints and publish unified current-tree ledger
@@ -407,8 +413,8 @@ jobs:
           mkdir -p out/downloaded-states
           mapfile -t states < <(find out/downloaded-states -mindepth 1 -maxdepth 1 -type d | sort)
           if [ "${#states[@]}" -eq 0 ]; then
-            echo "No verified host shard states available to publish." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "No verified host shard states available for this attempt." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
           python3 - <<'PY'
@@ -444,7 +450,7 @@ jobs:
               --size 5 --receipts out/combined \
               --ledger-summary out/unified-ledger/summary.json \
               --out out/progress.json \
-              --markdown out/summary.md
+              --markdown out/summary.md > /dev/null
           else
             shard_args=()
             for state in "${states[@]}"; do

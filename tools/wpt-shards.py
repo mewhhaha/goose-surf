@@ -256,7 +256,14 @@ def invalid_number(value):
     raise ValueError(f'invalid JSON number: {value}')
 
 
+def checked_path(path):
+    check('..' not in path.parts and not path.is_symlink()
+          and not any(p.is_symlink() for p in path.parents), f'invalid evidence path: {path}')
+    return path
+
+
 def read(path):
+    checked_path(path)
     return json.loads(path.read_bytes(), object_pairs_hook=unique, parse_constant=invalid_number)
 
 
@@ -278,11 +285,11 @@ def valid_build(build, host):
           'wrong build identity')
 
 
-def check_no_retry_row(row, url):
+def check_no_retry_row(row, url, run_attempt=1):
     check(isinstance(row, dict)
           and type(row.get('attempts', 1)) is int and row.get('attempts', 1) == 1
           and type(row.get('attempt', 1)) is int and row.get('attempt', 1) == 1
-          and type(row.get('runAttempt', 1)) is int and row.get('runAttempt', 1) == 1
+          and type(row.get('runAttempt', 1)) is int and row.get('runAttempt', 1) == run_attempt
           and not any(row.get(k) for k in ('rerun', 'retried', 'originalActual', 'synthetic')),
           f'{url}: invalid first attempt')
 
@@ -345,7 +352,7 @@ def feature_matches(feature, filters):
     if not filters:
         return True
     for prefix in filters:
-        clean = prefix.strip('/')
+        clean = prefix.strip().strip('/')
         if feature == clean or feature.startswith(clean + '/'):
             return True
     return False
@@ -365,7 +372,7 @@ def plan_index(plan):
 def filter_shards(plan, host_arg='both', features=()):
     clean_features = []
     for prefix in features:
-        clean = prefix.strip('/')
+        clean = prefix.strip().strip('/')
         check(bool(clean), 'empty --feature filter')
         clean_features.append(clean)
     selected_hosts = parse_hosts(host_arg)
@@ -398,37 +405,45 @@ def execute(directory, dest, host, shard, config):
             (dest / 'exit-code').write_text(str(process.returncode) + '\n')
         finally:
             for path in Path(tmp).glob('ks-wpt-*/*-report.json'):
-                shutil.copyfile(path, dest / path.name)
+                shutil.copyfile(checked_path(path), dest / path.name)
 
 
 def reconcile(dest, host, shard, urls, config, build):
+    checked_path(dest)
+    check(all(p.is_file() and not p.is_symlink() for p in dest.iterdir()),
+          f'invalid receipt file in {dest}')
     rows = read(dest / 'results.json')
     summary = read(dest / 'summary.json')
     raw = read(dest / (shard['protocol'] + '-report.json'))
     code = (dest / 'exit-code').read_text().strip()
     env = config['env']
     valid_build(build, host)
+    for record in (summary, raw):
+        check_no_retry_row(record, shard['tests'])
     check(summary['suite'] == 'wpt' and summary['manifest']['ok'] is True and not summary['manifest']['issues']
-          and summary['once'] is True and summary['retries'] == 0
-          and summary['workers'] == int(env['WORKERS']) and summary['timeoutMs'] == int(env['TIMEOUT'])
+          and summary['once'] is True and type(summary['retries']) is int and summary['retries'] == 0
+          and type(summary['workers']) is int and summary['workers'] == int(env['WORKERS'])
+          and type(summary['timeoutMs']) is int and summary['timeoutMs'] == int(env['TIMEOUT'])
           and summary['freshContext'] is False and not summary.get('serialWorkers')
           and summary['wptHost'] == HOSTS[host]['origin'] and summary['build'] == build,
           'wrong setup, build or first attempt')
     if host == 'native':
         limits = summary['nativeLimitations']
-        check(limits['loadingPolicyPreserved'] is True and limits['skippedHttpsCount'] == 0
+        check(limits['loadingPolicyPreserved'] is True and type(limits['skippedHttpsCount']) is int
+              and limits['skippedHttpsCount'] == 0
               and summary['alternateHost'] == '127.0.0.1', 'wrong native routing')
-    check(summary['coverage'] == dict(ok=True, missing=[], duplicates=[], unexpected=[])
-          and rows.keys() == set(urls) and summary['total'] == len(urls)
-          and raw['truncated'] is False and raw['requested'] == len(urls)
+    check(encode(summary['coverage']) == encode(dict(ok=True, missing=[], duplicates=[], unexpected=[]))
+          and rows.keys() == set(urls) and type(summary['total']) is int and summary['total'] == len(urls)
+          and raw['truncated'] is False and type(raw['requested']) is int and raw['requested'] == len(urls)
           and Counter(row['test'] for row in raw['results']) == Counter(urls), 'incomplete or duplicate coverage')
     counts = Counter()
     for row in raw['results']:
         url, actual = row['test'], row['actual']
         check(actual in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP')
-              and row['expected'] == 'PASS' and row['unexpected'] is (actual != 'PASS')
-              and not any(row.get(k) for k in ('rerun', 'retried', 'originalActual', 'synthetic'))
-              and row.get('attempts', 1) == 1, f'{url}: invalid first attempt')
+              and row['expected'] == 'PASS' and row['unexpected'] is (actual != 'PASS'),
+              f'{url}: invalid first attempt')
+        check_no_retry_row(row, url)
+        check_no_retry_row(rows[url], url)
         counts[actual] += 1
         result = rows[url]
         subtests = row.get('subtests') or []
@@ -438,7 +453,7 @@ def reconcile(dest, host, shard, urls, config, build):
         if reason is None:
             reason = harness.get('message')
         check(result['actual'] == actual and result['reason'] == reason and result['failed'] == failed
-              and result['pass'] == len(subtests) - len(failed), f'{url}: conflicting per-test output')
+              and type(result['pass']) is int and result['pass'] == len(subtests) - len(failed), f'{url}: conflicting per-test output')
         if actual in ('PASS', 'FAIL'):
             if shard['type'] == 'reftest':
                 check(str(reason).startswith('reftest ['), f'{url}: missing screenshot comparison')
@@ -457,13 +472,17 @@ def reconcile(dest, host, shard, urls, config, build):
                     outcomes = Counter(s['status'] for s in subtests)
                 check((actual == 'PASS') == (set(outcomes) == {'PASS'}),
                       f'{url}: conflicting harness verdict')
-    check(dict(counts) == summary['actual'] == raw['summary']['byOutcome']
-          and raw['summary']['total'] == len(urls) and raw['summary']['expected'] == counts['PASS']
-          and raw['summary']['unexpectedFail'] == len(urls) - counts['PASS']
-          and raw['summary']['unexpectedPass'] == 0, 'conflicting totals')
-    missed = any(r['actual'] != 'PASS' and r['theirs'] in ('PASS', 'UNLISTED') for r in rows.values())
+    expected = dict(byOutcome=dict(counts), total=len(urls), expected=counts['PASS'],
+                    unexpectedFail=len(urls) - counts['PASS'], unexpectedPass=0)
+    check(encode(dict(counts)) == encode(summary['actual'])
+          and encode(expected) == encode({k: raw['summary'][k] for k in expected}), 'conflicting totals')
+    missed = suite_missed(rows.values())
     check(code == str(int(missed)), 'unexpected suite exit')
     return rows
+
+
+def suite_missed(rows):
+    return any(r['actual'] != 'PASS' and r['theirs'] in ('PASS', 'UNLISTED') for r in rows)
 
 
 def totals(cases, results, deferred):
@@ -508,13 +527,13 @@ def validate_shard_receipts(receipts, shards_list, index):
               and entry.get('shard') == name and entry.get('host') == host
               and entry.get('feature') == shard['feature'] and entry.get('type') == shard['type']
               and entry.get('global') == shard['global'] and entry.get('protocol') == shard['protocol']
-              and entry.get('count') == shard['count']
+              and type(entry.get('count')) is int and entry['count'] == shard['count']
               and type(entry.get('exitCode')) is int and entry['exitCode'] in (0, 1)
               and entry.get('rawReport') == shard['protocol'] + '-report.json'
               and hex_digest(entry.get('rawReportSha256'))
               and hex_digest(entry.get('resultsSha256'))
               and hex_digest(entry.get('summarySha256'))
-              and (entry.get('runnerLogSha256') is None or hex_digest(entry.get('runnerLogSha256'))),
+              and hex_digest(entry.get('runnerLogSha256')),
               f'{name}: invalid shard receipt metadata')
 
 
@@ -538,7 +557,7 @@ def build_report(plan, run, results_by_host, errors=None):
     return report
 
 
-def validate_report_data(data, plan, files, index):
+def validate_report_data(data, plan, files, index, run_attempt=1):
     plan_hash = digest(files['plan.json'])
     check(isinstance(data, dict) and set(data) == {'errors', 'hosts', 'run'}, 'invalid shard report structure')
     check(data['errors'] == {}, 'incomplete shard report: errors present')
@@ -569,12 +588,12 @@ def validate_report_data(data, plan, files, index):
               and selected.isdisjoint(entry['deferred']), f'shard coverage mismatch: {host}')
         check((host in builds) == bool(selected), f'unattributed shard build: {host}')
         for url, row in results.items():
-            check_no_retry_row(row, url)
+            check_no_retry_row(row, url, run_attempt)
             check(row.get('url', url) == url and row.get('host', host) == host
                   and row.get('hostMode', host) == host, f'{url}: mismatched host or url')
             check(row.get('actual') in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP')
                   and type(row.get('pass')) is int and row['pass'] >= 0
-                  and isinstance(row.get('failed'), list), f'{url}: invalid shard result row')
+                  and isinstance(row.get('theirs'), str) and isinstance(row.get('failed'), list), f'{url}: invalid shard result row')
         results_by_host[host] = results
     check(not remaining, f'unknown shard names: {sorted(remaining)}')
     expected = build_report(plan, run, results_by_host)
@@ -582,138 +601,93 @@ def validate_report_data(data, plan, files, index):
     return run, builds, results_by_host
 
 
-def check_batch_or_checkpoint_meta(meta, kind, *, plan_hash, shards_list, builds, index,
-                                   report_path=None, allow_retry_run=False):
-    check(isinstance(meta, dict) and meta.get('version') == 1, f'invalid {kind} metadata')
-    check(meta.get('planSha256') == plan_hash, f'{kind} planSha256 mismatch')
-    run_attempt = meta.get('runAttempt')
-    check(type(run_attempt) is int and run_attempt >= 1, f'invalid {kind} runAttempt')
-    if not allow_retry_run:
-        check(run_attempt == 1, f'{kind} runAttempt must be 1 for first-attempt provenance')
-    check(meta.get('once') is True and meta.get('retries') == 0
-          and not any(meta.get(k) for k in ('retried', 'rerun', 'synthetic')),
-          f'{kind} retry substitution rejected')
-    commit = meta.get('gitCommit')
-    tree = meta.get('gitTree')
-    check(hex_digest(commit, 40), f'invalid {kind} gitCommit')
-    if tree is not None:
-        check(hex_digest(tree, 40), f'invalid {kind} gitTree')
-    if kind == 'batch':
-        check(meta.get('status') == 'ok', f'incomplete batch status: {meta.get("status")}')
-        check(meta.get('executedShards') == shards_list, 'batch executedShards mismatch')
-    else:
-        check(meta.get('shards') == shards_list, 'checkpoint shards mismatch')
-    check(meta.get('builds') == builds, f'{kind} builds mismatch')
-    for build in builds.values():
-        check(build['gitCommit'] == commit, f'{kind} commit disagrees with builds')
-    if report_path is not None and report_path.is_file() and 'reportSha256' in meta:
-        check(meta['reportSha256'] == digest(report_path.read_bytes()), f'{kind} reportSha256 mismatch')
-    receipts = meta.get('shardReceipts')
-    if receipts:
-        validate_shard_receipts(receipts, shards_list, index)
-    return commit, tree, run_attempt, receipts or {}
+def label_attempt(rows, attempt):
+    # The ledger also checks these labels when report.json travels on its own.
+    if attempt != 1:
+        for row in rows.values():
+            row['runAttempt'] = attempt
 
 
 def load_verified_input(path, plan, files, index, *, allow_retry_run=False):
-    path = Path(path)
-    check(path.exists() and not path.is_symlink(), f'invalid input path: {path}')
-    if path.is_file() and path.name in ('batch.json', 'checkpoint.json'):
+    path = checked_path(Path(path))
+    if path.is_file():
+        check(path.name in ('report.json', 'batch.json', 'checkpoint.json'), 'expected batch or checkpoint')
         path = path.parent
-    elif path.is_file() and path.name == 'report.json':
-        parent = path.parent
-        if (parent / 'run.json').is_file() or (parent / 'checkpoint.json').is_file() or (parent / 'batch.json').is_file():
-            path = parent
-    plan_hash = digest(files['plan.json'])
-    if path.is_dir() and (path / 'run.json').is_file():
-        check(not (path / 'setup-error').exists(), f'input has setup-error: {path}')
-        run = read(path / 'run.json')
-        check(isinstance(run, dict) and set(run) == {'builds', 'planSha256', 'shards'}, 'invalid run.json')
-        names = run['shards']
-        check(run['planSha256'] == plan_hash and isinstance(names, list) and bool(names)
-              and len(names) == len(set(names)) and set(names) <= index.keys(),
-              'wrong plan, empty, duplicate or unknown shard')
-        check({d.name for d in path.iterdir() if d.is_dir()} <= {Path(n).stem for n in names},
-              'unexpected receipt directory')
-        builds = check_consistent_builds([run['builds']])
-        results_by_host = {h: {} for h in HOSTS}
-        shard_receipts = {}
+    check(path.is_dir() and not (path / 'setup-error').exists(), f'invalid input or setup-error: {path}')
+    kinds = [k for k in ('batch', 'checkpoint') if checked_path(path / (k + '.json')).exists()]
+    check(len(kinds) == 1, 'expected exactly one batch or checkpoint with gitTree and runAttempt')
+    kind = kinds[0]
+    meta = read(path / (kind + '.json'))
+    check(isinstance(meta, dict) and type(meta.get('version')) is int and meta['version'] == 1,
+          f'invalid {kind} metadata')
+    attempt = meta.get('runAttempt')
+    check(type(attempt) is int and attempt >= 1, f'invalid {kind} runAttempt')
+    if not allow_retry_run or kind == 'checkpoint':
+        check(attempt == 1, f'{kind} runAttempt must be 1 for first-attempt provenance')
+    check(meta.get('once') is True and type(meta.get('retries')) is int and meta['retries'] == 0
+          and not any(meta.get(k) for k in ('retried', 'rerun', 'synthetic')),
+          f'{kind} retry substitution rejected')
+    tree = meta.get('gitTree')
+    check(hex_digest(tree, 40), f'invalid {kind} gitTree')
+    report_path = checked_path(path / 'report.json')
+    check(report_path.is_file() and meta.get('reportSha256') == digest(report_path.read_bytes()),
+          f'{kind} reportSha256 mismatch')
+    run, builds, results = validate_report_data(read(report_path), plan, files, index, attempt)
+    names = run['shards']
+    commit = next(iter(builds.values()))['gitCommit']
+    check(meta.get('gitCommit') == commit and meta.get('builds') == builds
+          and meta.get('planSha256') == run['planSha256'], f'{kind} build or plan mismatch')
+    receipts = meta.get('shardReceipts')
+    validate_shard_receipts(receipts, names, index)
+    for name in names:
+        host, shard = index[name]
+        rows = (results[host][url] for url in json.loads(files[name]))
+        check(receipts[name]['exitCode'] == int(suite_missed(rows)), f'{name}: unexpected suite exit')
+
+    raw = checked_path(path / 'run.json').is_file()
+    if kind == 'batch':
+        check(meta.get('status') == 'ok', 'incomplete batch')
+        deferred = meta.get('deferredShards')
+        check(meta.get('executedShards') == names and isinstance(deferred, list)
+              and meta.get('requestedShards') == names + deferred
+              and set(deferred) <= index.keys() and len(set(names + deferred)) == len(names + deferred)
+              and meta.get('stoppedByTimeBudget') is bool(deferred), 'inconsistent batch shard selection')
+        check(raw or (allow_retry_run and attempt > 1), 'missing raw batch receipts')
+    else:
+        check(meta.get('shards') == names, 'checkpoint shards mismatch')
+        checksum = meta.pop('checkpointSha256', None)
+        check(checksum == digest(encode(meta)), 'checkpointSha256 mismatch')
+
+    directories = {d.name for d in path.iterdir() if d.is_dir()}
+    if raw:
+        raw_run = read(path / 'run.json')
+        raw_attempt = raw_run.pop('runAttempt', 1)
+        check(type(raw_attempt) is int and raw_attempt == attempt and raw_run == run,
+              'run.json disagrees with report')
+        check(directories <= {Path(n).stem for n in names}, 'unexpected receipt directory')
         for name in names:
             host, shard = index[name]
-            check(host in builds, f'missing build for host {host}')
             dest = path / Path(name).stem
             check(dest.is_dir() and not dest.is_symlink(), f'missing receipt directory: {name}')
             check(not (dest / 'setup-error').exists(), f'shard has setup-error: {name}')
             rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], builds[host])
-            results_by_host[host].update(rows)
-            shard_receipts[name] = shard_receipt_meta(dest, host, shard)
-        for host in HOSTS:
-            check((host in builds) == bool(results_by_host[host]), f'unattributed shard build: {host}')
-        report_path = path / 'report.json'
-        if report_path.is_file():
-            expected = build_report(plan, run, results_by_host)
-            check(encode(read(report_path)) == encode(expected), 'report.json disagrees with raw receipts')
-        commit = next(iter(builds.values()))['gitCommit']
-        tree = None
-        run_attempt = 1
-        if (path / 'batch.json').is_file():
-            meta = read(path / 'batch.json')
-            commit, tree, run_attempt, meta_receipts = check_batch_or_checkpoint_meta(
-                meta, 'batch', plan_hash=plan_hash, shards_list=names, builds=builds, index=index,
-                report_path=report_path, allow_retry_run=allow_retry_run)
-            if meta_receipts:
-                check(meta_receipts == shard_receipts, 'batch shardReceipts disagree with raw files')
-        elif (path / 'checkpoint.json').is_file():
-            meta = read(path / 'checkpoint.json')
-            commit, tree, run_attempt, meta_receipts = check_batch_or_checkpoint_meta(
-                meta, 'checkpoint', plan_hash=plan_hash, shards_list=names, builds=builds, index=index,
-                report_path=report_path, allow_retry_run=allow_retry_run)
-            if meta_receipts:
-                check(meta_receipts == shard_receipts, 'checkpoint shardReceipts disagree with raw files')
-        return dict(kind='raw', path=path, shards=names, builds=builds, results=results_by_host,
-                    gitCommit=commit, gitTree=tree, runAttempt=run_attempt, shardReceipts=shard_receipts)
-
-    if path.is_dir():
-        report_path = path / 'report.json'
-        check(report_path.is_file() and not report_path.is_symlink(), f'missing report.json in {path}')
-        data = read(report_path)
-        run, builds, results_by_host = validate_report_data(data, plan, files, index)
-        commit = next(iter(builds.values()))['gitCommit']
-        tree = None
-        run_attempt = 1
-        shard_receipts = {}
-        if (path / 'checkpoint.json').is_file():
-            meta = read(path / 'checkpoint.json')
-            commit, tree, run_attempt, shard_receipts = check_batch_or_checkpoint_meta(
-                meta, 'checkpoint', plan_hash=plan_hash, shards_list=run['shards'], builds=builds, index=index,
-                report_path=report_path, allow_retry_run=allow_retry_run)
-        elif (path / 'batch.json').is_file():
-            meta = read(path / 'batch.json')
-            commit, tree, run_attempt, shard_receipts = check_batch_or_checkpoint_meta(
-                meta, 'batch', plan_hash=plan_hash, shards_list=run['shards'], builds=builds, index=index,
-                report_path=report_path, allow_retry_run=allow_retry_run)
-        return dict(kind='checkpoint', path=path, shards=run['shards'], builds=builds, results=results_by_host,
-                    gitCommit=commit, gitTree=tree, runAttempt=run_attempt, shardReceipts=shard_receipts)
-
-    data = read(path)
-    run, builds, results_by_host = validate_report_data(data, plan, files, index)
-    commit = next(iter(builds.values()))['gitCommit']
-    return dict(kind='report', path=path, shards=run['shards'], builds=builds, results=results_by_host,
-                gitCommit=commit, gitTree=None, runAttempt=1, shardReceipts={})
+            label_attempt(rows, attempt)
+            check(encode(rows) == encode({url: results[host][url] for url in rows}),
+                  'report.json disagrees with raw receipts')
+            check(encode(receipts[name]) == encode(shard_receipt_meta(dest, host, shard)),
+                  f'{name}: shardReceipts disagree with raw files')
+        kind = 'raw'
+    else:
+        check(not directories, 'unexpected receipt directory without run.json')
+    return dict(kind=kind, path=path, shards=names, builds=builds, results=results,
+                gitCommit=commit, gitTree=tree, runAttempt=attempt, shardReceipts=receipts)
 
 
 def check_tree_consistency(trees, expected_tree=None):
+    check(len(set(trees)) == 1, 'mismatched gitTree across batches')
     if expected_tree is not None:
-        check(hex_digest(expected_tree, 40), 'invalid --git-tree digest')
-        for tree in trees:
-            if tree is not None:
-                check(tree == expected_tree, 'gitTree mismatch with --git-tree')
-        return expected_tree
-    present = [t for t in trees if t is not None]
-    if not present:
-        return None
-    check(len(present) == len(trees) and len(set(present)) == 1,
-          'missing or mismatched gitTree across batches')
-    return present[0]
+        check(trees[0] == expected_tree, 'gitTree mismatch with --git-tree')
+    return trees[0]
 
 
 def select_batch(plan, files, *, host_arg='both', features=(), start=None, count=None,
@@ -764,8 +738,9 @@ def select_batch(plan, files, *, host_arg='both', features=(), start=None, count
     # Interleave hosts round-robin so bounded --host both runs advance both hosts fairly.
     ordered = []
     max_len = max((len(v) for v in picked_by_host.values()), default=0)
+    host_order = sorted(eligible, key=lambda h: host_cursors[h]['completedShards'])
     for i in range(max_len):
-        for host in eligible:
+        for host in host_order:
             if i < len(picked_by_host[host]):
                 ordered.append(picked_by_host[host][i])
     if not resume_paths and not ordered:
@@ -783,6 +758,10 @@ def select_batch(plan, files, *, host_arg='both', features=(), start=None, count
 
 
 def compute_progress(plan, files, report, *, git_tree=None, run_attempt=1):
+    # A workflow rerun is evidence for the ledger's retries only.
+    if run_attempt != 1:
+        run = dict(report['run'], shards=[])
+        report = build_report(plan, run, {})
     completed = set(report['run']['shards'])
     cases_by_area = defaultdict(list)
     cases_by_feature = defaultdict(list)
@@ -830,6 +809,7 @@ def compute_progress(plan, files, report, *, git_tree=None, run_attempt=1):
                 shards_info = groups_shards[host].get(key, [])
                 done_n = sum(1 for _, ok in shards_info if ok)
                 hosts_entry[host] = dict(
+                    plannedUrls=sum(c['url'] not in entry['deferred'] for c in batch_cases),
                     plannedShards=len(shards_info),
                     completedShards=done_n,
                     unrunShards=len(shards_info) - done_n,
@@ -898,7 +878,7 @@ def render_progress_markdown(progress, ledger_summary=None):
             '',
             '### `/svg/` screen shard progress',
             '',
-            '| Host | Completed / Planned shards | Tested / Denominator | PASS | FAIL | TIMEOUT | CRASH | Unsupported |',
+            '| Host | Completed / Planned shards | Tested / Planned URLs | PASS | FAIL | TIMEOUT | CRASH | Outside plan |',
             '|---|---:|---:|---:|---:|---:|---:|---:|',
         ])
         for host in HOSTS:
@@ -906,22 +886,22 @@ def render_progress_markdown(progress, ledger_summary=None):
             fa = s['firstAttempt']
             lines.append(
                 f'| {host} | {s["completedShards"]}/{s["plannedShards"]} '
-                f'| {s["tested"]}/{s["denominator"]} | {fa.get("PASS", 0)} | {fa.get("FAIL", 0)} '
+                f'| {s["tested"]}/{s["plannedUrls"]} | {fa.get("PASS", 0)} | {fa.get("FAIL", 0)} '
                 f'| {fa.get("TIMEOUT", 0)} | {fa.get("CRASH", 0)} | {s["unsupported"]} |'
             )
-    active_areas = [
-        (name, info) for name, info in progress['areas'].items()
+    active_features = [
+        (name, info) for name, info in progress['features'].items()
         if any(info['hosts'][h]['completedShards'] > 0 for h in HOSTS)
     ]
-    if active_areas:
+    if active_features:
         lines.extend([
             '',
-            '### Exercised areas',
+            '### Exercised features',
             '',
-            '| Area | Denominator | Node shards | Node tested (PASS/FAIL/TO) | Native shards | Native tested (PASS/FAIL/TO) |',
+            '| Feature | Denominator | Node shards | Node tested (PASS/FAIL/TO) | Native shards | Native tested (PASS/FAIL/TO) |',
             '|---|---:|---:|---|---:|---|',
         ])
-        for name, info in active_areas:
+        for name, info in active_features:
             nh, vh = info['hosts']['node'], info['hosts']['native']
             nfa, vfa = nh['firstAttempt'], vh['firstAttempt']
             lines.append(
@@ -1000,13 +980,14 @@ def merge_inputs(input_paths, plan, files, out_dir, *, expected_tree=None, copy_
         builds=active_builds,
         reportSha256=digest(report_bytes),
         shards=canonical_shards,
-        shardReceipts=merged_receipts if len(merged_receipts) == len(canonical_shards) else {},
+        shardReceipts=merged_receipts,
         hosts={
             h: {k: progress['hosts'][h][k]
                 for k in ('plannedShards', 'completedShards', 'unrunShards', 'nextStart', 'done')}
             for h in HOSTS
         },
     )
+    checkpoint['checkpointSha256'] = digest(encode(checkpoint))
     out_dir.mkdir(parents=True, exist_ok=False)
     (out_dir / 'report.json').write_bytes(report_bytes)
     (out_dir / 'progress.json').write_bytes(encode(progress))
@@ -1037,13 +1018,9 @@ def start_run(args, root, index, plan_hash, config, plan=None, files=None):
         resumed = selection_info['resumed']
         commit, tree, cur_builds = current_builds(set(HOSTS))
         check(commit == resumed['gitCommit'], 'cannot resume across mixed git commits')
-        if resumed['gitTree'] is not None:
-            check(tree == resumed['gitTree'], 'cannot resume across mixed git trees')
-        if cur_builds:
-            check_consistent_builds([resumed['builds'], cur_builds])
-        elif (ROOT / 'out/ks-engine').is_file():
-            resumed_engine = next(iter(resumed['builds'].values()))['ksEngineSha256']
-            check(digest((ROOT / 'out/ks-engine').read_bytes()) == resumed_engine, 'mixed engine builds')
+        check(tree == resumed['gitTree'], 'cannot resume across mixed git trees')
+        check(resumed['builds'].keys() <= cur_builds.keys(), 'missing engine or host for resumed build')
+        check_consistent_builds([resumed['builds'], cur_builds])
         if selection_info['done']:
             root.mkdir()
             batch_meta = dict(
@@ -1075,6 +1052,8 @@ def start_run(args, root, index, plan_hash, config, plan=None, files=None):
         commit, tree, all_builds = current_builds(requested_hosts)
     root.mkdir()
     run = dict(planSha256=plan_hash, shards=list(names), builds=dict(all_builds))
+    if args.run_attempt != 1:
+        run['runAttempt'] = args.run_attempt
     (root / 'run.json').write_bytes(encode(run))
     batch_context = dict(
         gitCommit=commit,
@@ -1127,7 +1106,8 @@ def start_run(args, root, index, plan_hash, config, plan=None, files=None):
 
 
 def measure(args, plan, files):
-    root = args.receipts.resolve()
+    root = checked_path(args.receipts).resolve()
+    checked_path(root / 'report.json')
     index = plan_index(plan)
     plan_hash = digest(files['plan.json'])
     batch_context = None
@@ -1136,6 +1116,8 @@ def measure(args, plan, files):
         if batch_context.get('status') == 'complete':
             return
     run = read(root / 'run.json')
+    attempt = run.pop('runAttempt', 1)
+    check(type(attempt) is int and attempt > 0, 'invalid runAttempt')
     builds = run['builds'].values()
     check(len({(b['gitCommit'], b['ksEngineSha256']) for b in builds}) <= 1, 'mixed host builds')
     names = run['shards']
@@ -1158,9 +1140,10 @@ def measure(args, plan, files):
                 dest = root / Path(name).stem
                 if (dest / 'setup-error').exists():
                     raise ValueError((dest / 'setup-error').read_text())
-                results_by_host[host].update(reconcile(dest, host, shard, json.loads(files[name]),
-                                                       plan['setup'], run['builds'][host]))
+                rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], run['builds'][host])
+                label_attempt(rows, attempt)
                 shard_receipts[name] = shard_receipt_meta(dest, host, shard)
+                results_by_host[host].update(rows)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 errors[name] = str(error)
     report = build_report(plan, run, results_by_host, errors=errors)
@@ -1216,13 +1199,13 @@ def main():
     parser.add_argument('--count', type=int, default=None, help='maximum number of shards per host in this batch')
     parser.add_argument('--batch', type=int, default=None, help='0-indexed batch number (requires --count)')
     parser.add_argument('--resume', type=Path, action='append', default=[],
-                        help='verified prior batch dir, checkpoint.json, or report.json to resume after')
+                        help='verified batch or checkpoint directory to resume after')
     parser.add_argument('--time-budget', type=float, default=None,
                         help='soft wall-clock budget in seconds for bounded run')
     parser.add_argument('--run-attempt', type=int, default=1,
                         help='workflow attempt number (only 1 establishes first-attempt merge provenance)')
     parser.add_argument('--inputs', type=Path, nargs='+', action='extend', default=[],
-                        help='verified batch directories or report.json files to merge')
+                        help='verified batch or checkpoint directories to merge')
     parser.add_argument('--out', type=Path, default=None,
                         help='output directory for merge, or JSON output path for slice/progress')
     parser.add_argument('--git-tree', default=None, help='expected 40-hex Git tree SHA for merge')
@@ -1236,6 +1219,9 @@ def main():
 
     if args.size < 1:
         parser.error('size must be positive')
+    if args.action == 'run' and 'GITHUB_RUN_ATTEMPT' in os.environ:
+        if str(args.run_attempt) != os.environ['GITHUB_RUN_ATTEMPT']:
+            parser.error('--run-attempt must match GITHUB_RUN_ATTEMPT')
     if args.run_attempt < 1:
         parser.error('--run-attempt must be positive')
     if args.start is not None and args.start < 0:
@@ -1323,7 +1309,7 @@ def main():
                 args.markdown.write_text(md)
             print(payload.decode(), end='')
             return
-    except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     print('plan sha256', digest(files['plan.json']))
     print('historical inventory', plan['baseline'])

@@ -539,6 +539,8 @@ class ScheduledResumableShards(unittest.TestCase):
         builds = {h: self._build(h, commit=commit, engine=engine,
                                  host_sha=(host_sha or {}).get(h)) for h in hosts}
         run = dict(planSha256=self.plan_sha, shards=list(shard_names), builds=builds)
+        if run_attempt != 1:
+            run['runAttempt'] = run_attempt
         (batch_dir / 'run.json').write_text(json.dumps(run, sort_keys=True))
         receipts = {}
         for shard_name in shard_names:
@@ -642,6 +644,9 @@ class ScheduledResumableShards(unittest.TestCase):
         self.assertEqual(prog['areas']['svg']['hosts']['node']['plannedShards'], 3)
         self.assertEqual(prog['areas']['svg']['hosts']['native']['completedShards'], 2)
         self.assertEqual(prog['features']['svg/shapes']['hosts']['node']['completedShards'], 1)
+        self.assertEqual(prog['areas']['svg']['denominator'], 7)
+        self.assertEqual(prog['areas']['svg']['hosts']['node']['plannedUrls'], 5)
+        self.assertIn('svg/shapes', self._progress_markdown('merged-ab'))
 
         # Incremental checkpoint-only merge (--no-copy-raw) + final completion.
         self.cli('merge', extra=['--out', 'ckpt1', '--no-copy-raw', '--inputs', 'batch1'])
@@ -675,7 +680,7 @@ class ScheduledResumableShards(unittest.TestCase):
         self._make_batch('b-tree', [node_shards[1]], tree='8' * 40)
         self.cli('merge', extra=['--out', 'm-tree', '--inputs', 'b1', 'b-tree'], error='mismatched gitTree')
         self._make_batch('b-notree', [node_shards[1]], write_batch_json=False)
-        self.cli('merge', extra=['--out', 'm-notree', '--inputs', 'b1', 'b-notree'], error='mismatched gitTree')
+        self.cli('merge', extra=['--out', 'm-notree', '--inputs', 'b1', 'b-notree'], error='exactly one batch or checkpoint')
         self.cli('merge', extra=['--out', 'm-argtree', '--git-tree', '7' * 40, '--inputs', 'b1'], error='gitTree mismatch')
 
         # Mixed engine and host hashes rejected.
@@ -706,13 +711,11 @@ class ScheduledResumableShards(unittest.TestCase):
         ckpt_path.write_text(json.dumps(ckpt))
         self.cli('merge', extra=['--out', 'm-badsha', '--inputs', 'ckpt', 'b2'], error='reportSha256 mismatch')
 
-        # Retry flag smuggled into standalone report.json rejected.
+        # Standalone reports cannot establish first-attempt provenance.
         standalone = self.root / 'standalone-report.json'
         rep = json.loads((self.root / 'b2/report.json').read_bytes())
-        first_url = next(iter(rep['hosts']['node']['results']))
-        rep['hosts']['node']['results'][first_url]['retried'] = True
         standalone.write_text(json.dumps(rep))
-        self.cli('merge', extra=['--out', 'm-rep-retry', '--inputs', str(standalone)], error='invalid first attempt')
+        self.cli('merge', extra=['--out', 'm-rep-retry', '--inputs', str(standalone)], error='expected batch or checkpoint')
 
         # Duplicate JSON key in batch.json rejected.
         b2_meta_path.write_text('{"dup":1,' + orig_meta.decode().strip()[1:-1] + ',"dup":2}')
@@ -725,6 +728,82 @@ class ScheduledResumableShards(unittest.TestCase):
         (self.root / 'b2/setup-error').unlink()
         shutil.rmtree(self.root / 'b2' / Path(node_shards[1]).stem)
         self.cli('merge', extra=['--out', 'm-missing', '--inputs', 'b1', 'b2'], error='missing receipt directory')
+
+    def _progress_markdown(self, name):
+        self.cli('progress', extra=['--receipts', name, '--markdown', 'features.md'])
+        return (self.root / 'features.md').read_text()
+
+    def test_no_provenance_downgrade_or_partial_metadata(self):
+        shard = 'node-0001.json'
+        root = self._make_batch('batch', [shard])
+        self.cli('merge', extra=['--out', 'state', '--no-copy-raw', '--inputs', 'batch'])
+        for meta in (root / 'batch.json', self.root / 'state/checkpoint.json'):
+            original = meta.read_bytes()
+            for field, value, message in (
+                    ('version', True, 'metadata'), ('retries', False, 'retry substitution'),
+                    ('runAttempt', True, 'runAttempt'), ('gitTree', None, 'gitTree'),
+                    ('reportSha256', None, 'reportSha256'), ('shardReceipts', {}, 'provenance')):
+                with self.subTest(field=field, file=meta.name):
+                    data = json.loads(original)
+                    if value is None:
+                        del data[field]
+                    else:
+                        data[field] = value
+                    meta.write_text(json.dumps(data))
+                    self.cli('slice', extra=['--resume', str(meta)], error=message)
+            for field, value in (('count', True), ('exitCode', False), ('rawReport', '../http-report.json'),
+                                 ('summarySha256', '0' * 64)):
+                with self.subTest(receipt=field, file=meta.name):
+                    data = json.loads(original)
+                    data['shardReceipts'][shard][field] = value
+                    meta.write_text(json.dumps(data))
+                    message = 'invalid shard receipt'
+                    if field == 'summarySha256':
+                        message = 'shardReceipts disagree'
+                        if meta.name == 'checkpoint.json':
+                            message = 'checkpointSha256 mismatch'
+                    self.cli('merge', extra=['--out', 'bad', '--inputs', str(meta)], error=message)
+            meta.write_bytes(original)
+        (root / 'batch.json').unlink()
+        self.cli('merge', extra=['--out', 'bad', '--git-tree', self.TREE, '--inputs', 'batch/report.json'],
+                 error='exactly one batch or checkpoint')
+        (self.root / 'state/checkpoint.json').unlink()
+        self.cli('slice', extra=['--resume', 'state'], error='exactly one batch or checkpoint')
+
+    def test_reject_invalid_raw_evidence_and_unaccounted_deferred_shards(self):
+        root = self._make_batch('batch', ['node-0001.json'])
+        shard = root / 'node-0001'
+        for file, path, value, message in (
+                ('batch.json', ['requestedShards'], [], 'inconsistent batch'),
+                ('batch.json', ['deferredShards'], ['../x.json'], 'inconsistent batch'),
+                ('run.json', ['runAttempt'], True, 'run.json disagrees'),
+                ('node-0001/http-report.json', ['results', 0, 'attempts'], True, 'invalid first attempt'),
+                ('node-0001/http-report.json', ['results', 0, 'runAttempt'], 2, 'invalid first attempt'),
+                ('node-0001/http-report.json', ['summary', 'expected'], True, 'conflicting totals'),
+                ('node-0001/summary.json', ['retries'], False, 'wrong setup')):
+            with self.subTest(file=file, path=path):
+                target = root / file
+                original = target.read_bytes()
+                data = json.loads(original)
+                item = data
+                for field in path[:-1]:
+                    item = item[field]
+                item[path[-1]] = value
+                target.write_text(json.dumps(data))
+                self.cli('slice', extra=['--resume', 'batch'], error=message)
+                target.write_bytes(original)
+        (shard / 'link').symlink_to(root / 'batch.json')
+        self.cli('merge', extra=['--out', 'bad', '--inputs', 'batch'], error='invalid receipt file')
+        (shard / 'link').unlink()
+        (root / 'checkpoint.json').write_text('{}')
+        self.cli('slice', extra=['--resume', 'batch'], error='exactly one batch or checkpoint')
+        self.cli('slice', extra=['--resume', 'batch/../batch'], error='invalid evidence path')
+
+    def test_resume_prefers_host_deferred_by_short_budget(self):
+        first = self.plan['hosts']['node']['shards'][0]['tests']
+        self._make_batch('one', [first])
+        batch = json.loads(self.cli('slice', extra=['--count', '1', '--resume', 'one']).stdout)
+        self.assertEqual(batch['selected'], ['native-0000.json', 'node-0001.json'])
 
     def test_time_budget_and_resume_run_in_process(self):
         # Set up a real temporary git repo + fake built binaries and WPT/Kitesurf git repos.
@@ -766,10 +845,11 @@ class ScheduledResumableShards(unittest.TestCase):
 
         def fake_execute(directory, dest, host, shard, config):
             build = dict(hostMode=host, gitCommit=head_commit, ksEngineSha256=engine_sha, hostSha256=host_shas[host])
-            self._write_raw_shard(dest.parent, shard['tests'], build)
+            self._write_raw_shard(dest.parent, shard['tests'], build,
+                                  outcomes={'/svg/geometry/bbox.html': 'FAIL'})
             now[0] += 6.0  # 2 shards = 12s >= 10s budget!
 
-        env = {'WPT_SRC': str(fake_wpt), 'KITESURF_SRC': str(fake_ks)}
+        env = {'WPT_SRC': str(fake_wpt), 'KITESURF_SRC': str(fake_ks), 'GITHUB_RUN_ATTEMPT': '1'}
         plan, files = mod.generate(self.root / 'inventory', 'all', 2)
 
         def invoke(argv):
@@ -796,6 +876,21 @@ class ScheduledResumableShards(unittest.TestCase):
         self.assertEqual(b1['runAttempt'], 1)
         self.assertEqual(set(b1['builds']), {'node', 'native'})
 
+        # Exit 1 for real WPT failures is reconciled, retained and resumable.
+        for receipt in b1['shardReceipts'].values():
+            self.assertEqual(receipt['exitCode'], 1)
+        invoke(['run', str(self.root / 'inventory'), 'all', str(self.root / 'plan'), '--size', '2',
+                '--host', 'both', '--feature', 'svg', '--count', '3', '--time-budget', '1',
+                '--receipts', str(self.root / 'short')])
+        short = json.loads((self.root / 'short/batch.json').read_bytes())
+        self.assertEqual(set(short['builds']), {'node'})
+        self.assertEqual(short['executedShards'] + short['deferredShards'], b1['requestedShards'])
+        self.assertEqual(len(short['executedShards']), 1)
+        with mock.patch.dict(env, GITHUB_RUN_ATTEMPT='2'), self.assertRaises(SystemExit):
+            invoke(['run', str(self.root / 'inventory'), 'all', str(self.root / 'plan'), '--size', '2',
+                    '--host', 'node', '--count', '1', '--receipts', str(self.root / 'wrong-attempt')])
+        self.assertFalse((self.root / 'wrong-attempt').exists())
+
         # Batch 2: resume from run1 with large budget -> completes remaining 4 SVG shards.
         now[0] = 0.0
         invoke(['run', str(self.root / 'inventory'), 'all', str(self.root / 'plan'), '--size', '2',
@@ -819,6 +914,15 @@ class ScheduledResumableShards(unittest.TestCase):
         self.assertEqual(b3['status'], 'complete')
         self.assertTrue(b3['done'])
         self.assertEqual(b3['executedShards'], [])
+
+        # Even a completed checkpoint needs the exact host and engine.
+        engine = self.root / 'out/ks-engine'
+        engine.unlink()
+        with self.assertRaises(SystemExit):
+            invoke(['run', str(self.root / 'inventory'), 'all', str(self.root / 'plan'), '--size', '2',
+                    '--feature', 'svg', '--resume', str(self.root / 'run-merged'),
+                    '--receipts', str(self.root / 'missing')])
+        self.assertFalse((self.root / 'missing').exists())
 
         # Changing engine binary prevents resuming against stale build.
         (self.root / 'out/ks-engine').write_bytes(b'fake-engine-v2')
@@ -912,6 +1016,42 @@ class ScheduledResumableShards(unittest.TestCase):
         self.assertEqual(sum2['totals']['hosts']['node']['retries'].get('pass', 0), 2)
         self.cli('progress', extra=['--receipts', 'b-rerun', '--markdown', 'rerun.md'])
         self.assertIn('runAttempt=2', (self.root / 'rerun.md').read_text())
+        retry = json.loads(self.cli('progress', extra=['--receipts', 'b-rerun']).stdout)
+        self.assertEqual(retry['hosts']['node']['tested'], 0)
+        self.assertEqual(retry['hosts']['node']['completedShards'], 0)
+        proc = subprocess.run(
+            [sys.executable, '-B', 'tools/wpt-ledger.py', 'inventory', 'ledger-wrong-attempt',
+             '--snapshot', 'snapshot.json', '--shards', 'b-rerun/report.json', '--shards-plan', 'plan'],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('workflow attempt mismatch', proc.stderr)
+
+    def test_cache_identity_separates_refs_builds_hosts_and_attempts(self):
+        text = (ROOT / '.github/workflows/wpt-shards-scheduled.yml').read_text()
+        block = text.split('id: config', 1)[1].split('run: |', 1)[1].split('      - name:', 1)[0]
+        env = dict(GITHUB_REF='refs/heads/main', PLAN_SHA=self.plan_sha, GIT_COMMIT=self.COMMIT,
+                   GIT_TREE=self.TREE, ENGINE_SHA=self.ENGINE, TARGET_HOST='node',
+                   HOST_SHA=self.HOST_SHA['node'], GITHUB_RUN_ATTEMPT='1', GITHUB_RUN_ID='42',
+                   INPUT_START_SHARD='', INPUT_BATCH_INDEX='', INPUT_RESUME_FROM_CACHE='true')
+
+        def config(**changes):
+            output = self.root / 'outputs'
+            output.write_text('')
+            subprocess.run(['bash', '-eu', '-c', block], check=True,
+                           env=dict(os.environ, **env, GITHUB_OUTPUT=str(output)) | changes)
+            return dict(line.split('=', 1) for line in output.read_text().splitlines())
+
+        base = config()
+        self.assertEqual(base['use_cache'], 'true')
+        self.assertEqual(base['cache_prefix'], config(GITHUB_RUN_ID='43')['cache_prefix'])
+        self.assertNotEqual(base['cache_key'], config(GITHUB_RUN_ID='43')['cache_key'])
+        for key in ('GITHUB_REF', 'PLAN_SHA', 'GIT_COMMIT', 'GIT_TREE', 'ENGINE_SHA',
+                    'TARGET_HOST', 'HOST_SHA', 'GITHUB_RUN_ATTEMPT'):
+            self.assertNotEqual(base['cache_prefix'], config(**{key: env[key] + '2'})['cache_prefix'], key)
+        for changes in (dict(GITHUB_RUN_ATTEMPT='2'), dict(INPUT_START_SHARD='0'),
+                        dict(INPUT_BATCH_INDEX='0'), dict(INPUT_RESUME_FROM_CACHE='false')):
+            self.assertEqual(config(**changes)['use_cache'], 'false')
 
     def test_scheduled_workflow_yaml_contract(self):
         workflow_path = ROOT / '.github/workflows/wpt-shards-scheduled.yml'
@@ -976,13 +1116,22 @@ class ScheduledResumableShards(unittest.TestCase):
                 if stripped and indent <= run_indent:
                     in_run = False
                 else:
-                    self.assertNotIn('${{ inputs.', line, f'unsafe inputs interpolation in run block: {line}')
+                    self.assertNotIn('${{', line, f'unsafe inputs interpolation in run block: {line}')
             if re.match(r'^\s*run:\s*\|?\s*$', line) or re.match(r'^\s*run:\s+\S', line):
-                if '${{ inputs.' in line:
+                if '${{' in line:
                     self.fail(f'unsafe inputs interpolation in run line: {line}')
                 if stripped.endswith('|'):
                     in_run = True
                     run_indent = indent
+
+        self.assertNotIn('continue-on-error:', text)
+        self.assertIn('if: always()\n        uses: actions/upload-artifact@', text)
+        self.assertIn('pattern: wpt-shards-state-${{ github.run_attempt }}-*', text)
+        self.assertIn('name: wpt-shards-state-${{ github.run_attempt }}-${{ matrix.host }}', text)
+        self.assertEqual(text.count('name: ${{ needs.prepare.outputs.build_name }}'), 2)
+        self.assertIn('mv out/host-state out/prev-state', text)
+        cache_paths = re.findall(r'uses: actions/cache/(?:save|restore)@.*\n        with:\n          path: (.*)\n          key: \$\{\{ steps.config', text)
+        self.assertEqual(cache_paths, ['out/host-state', 'out/host-state'])
 
         # If PyYAML is installed in the test environment, also parse with yaml.safe_load.
         try:
