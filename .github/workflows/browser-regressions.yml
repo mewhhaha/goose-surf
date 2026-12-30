@@ -1817,6 +1817,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/style-writes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/style-writes.mjs
+      - &changed_only
+        name: Check what is kept beside a changed style, text or transition on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/changed-only.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/changed-only.mjs
       - &paper
         name: Compare column breaks, page fragments and both PDF transfer modes
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3239,6 +3247,7 @@ jobs:
       - *crypto_many_bytes
       - *curve_keys
       - *style_writes
+      - *changed_only
       - *playwright_source
       - *jpeg_images
       - *playwright_fill

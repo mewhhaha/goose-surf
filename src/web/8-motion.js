@@ -3059,7 +3059,7 @@ const applyPendingRate = st => {
 // Does a transition only wait to begin? It was sampled at its first moment, where
 // it still is when it begins, so that nothing about it is new then.
 const atItsStart = st => st.kind === 'transition' && st.hold === 0 && st.start === null && st.pending && !st.paused && !st.gone && !st.told &&
-  st.timeline === timeline && st.rate === 1 && st.nextRate === undefined && !st.autoAlign && !st.heldTarget && st.phase !== 'idle' && animEnd(st) > 0;
+  st.timeline === timeline && st.rate === 1 && st.nextRate === undefined && !st.autoAlign && !st.heldTarget && animEnd(st) > 0;
 const completePlayback = (onlyDriven = false) => {
   if (!onlyDriven) playbackQueued = false;
   if (K.renderHeld) return;
@@ -3068,7 +3068,7 @@ const completePlayback = (onlyDriven = false) => {
   for (const a of [...waitingPlayback]) {
     const st = a[MOTION];
     if (onlyDriven && !st.driven) continue;
-    if (atItsStart(st) && !dirtyEffects.has(a)) {
+    if (atItsStart(st) && st.phase !== 'idle' && !dirtyEffects.has(a)) {
       st.start = motionNow();
       st.hold = null;
       becomeReady(a);
@@ -4413,8 +4413,13 @@ const underWay = (st, s, clock) => {
   return { local, progress: s.ease(at, false), iteration: 0, phase: 'active', before: false, underWay: true };
 };
 const sampleNow = (a, st, s) => {
-  animSettle(a, st);
-  const sample = s && effectNow(s);
+  let sample;
+  // Those that were made alike also start alike.
+  if (s && atItsStart(st) && s.timing === st.made.effect.timing) sample = st.made.sample ??= effectNow(s);
+  else {
+    animSettle(a, st);
+    sample = s && effectNow(s);
+  }
   passPhase(a, sample);
   return sample;
 };
