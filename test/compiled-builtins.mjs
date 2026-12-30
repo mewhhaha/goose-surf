@@ -27,7 +27,7 @@ const both = (name, f, ...sets) => {
   for (const a of sets) lines.push(name + ' compiled ' + attempt(f, ...a()));
 };
 
-const getters = ['getTime', 'valueOf', 'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds',
+const getters = ['getTime', 'valueOf', 'getYear', 'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds',
   'getTimezoneOffset', 'getUTCFullYear', 'getUTCMonth', 'getUTCDate', 'getUTCDay', 'getUTCHours', 'getUTCMinutes', 'getUTCSeconds', 'getUTCMilliseconds'];
 const times = [5e11, 0, -1, -62198755200001, 951782400000, 8.64e15, -8.64e15, NaN, 1709251199999];
 for (const name of getters) {

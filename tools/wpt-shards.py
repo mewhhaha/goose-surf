@@ -96,7 +96,9 @@ def load_cases(inventory, selection, pin):
         raise ValueError('expected root-relative WPT manifest v9')
     wanted = None
     if selection not in ('all', 'runner'):
-        urls = json.loads(Path(selection).read_bytes())
+        urls = selection
+        if not isinstance(selection, list):
+            urls = json.loads(Path(selection).read_bytes())
         if not isinstance(urls, list) or not urls or len(set(urls)) != len(urls):
             raise ValueError('expected a nonempty coverage list with unique URLs')
         wanted = set(urls)

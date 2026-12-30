@@ -29,6 +29,25 @@ These are URL outcomes. The aggregate included the core 824 Node and 800 native 
 For [#508](https://github.com/mewhhaha/goose-surf/issues/508), [build `23b2a25c`](https://github.com/mewhhaha/goose-surf/commit/23b2a25cc9c8bc1772547e010cd002616ac8a02b) eliminated all 333 Surf-only failures across the three pinned HTTPS HTML IDL variants on Node (508 to 167 total failing assertions, with 0 Surf-only failures remaining across `?include=(Document|Window)` 296/298, `?include=HTML.+` 3908/3979, and `?exclude=(Document|Window|HTML.+)` 1784/1878 versus Chromium 1259 at 296/298, 3815/3979, and 1777/1878), and passed `/html/dom/idlharness.any.worker.html` (808/808) on both Node and native hosts on the first attempt. URL-level HTTPS receipts remain `fail` because 167 Chromium-shared assertions still fail; native HTTPS remains unrun pending `#480`.
 
 The [five Surf receipts](wpt-ledger-508.json) belong to a separate local run at the pinned revision below. Run the ledger with `--receipts docs/wpt-ledger-508.json` in a fresh output directory. The [original shard results](wpt-shards.md) and historical counts above remain unchanged.
+## Issue #515 · Test262 first attempts
+
+[Local receipts for PR #522](wpt-ledger-522.json) cover Surf `c80dd91021bfd4cccd7f974768c3f3b56a400d61`
+at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Keep this run separate from the historical sample.
+The [Test262 adapter](wpt-test262.md) ran the original pilot and controls plus the six other
+`getYear` wrappers. The pinned WPT manifest code supplied the selected URLs from a sparse checkout.
+Each host used a fresh page per supported URL, a 31-second deadline and no retries.
+
+| Host | Selected | Attempted | Pass | Fail | Unsupported | Timeout or setup error |
+|---|---:|---:|---:|---:|---:|---:|
+| Node | 32 | 30 | 25 | 5 | 2 | 0 |
+| Native | 32 | 30 | 25 | 5 | 2 | 0 |
+
+Both hosts reported a parse-time `SyntaxError` for `negative-early` and passed all seven
+`getYear` tests. The basic, strict and module failure controls failed their assertions,
+`negative-error` threw the wrong type and `negative-failure` did not throw.
+Of 53,858 Test262 URLs, 53,828 were unattempted on each host, including the blocking-mode
+and harness-source exclusions. The engine SHA-256 was
+`841d29fa096d9a3ce647c8b1aed5e38394ac147d51684fade90d13d0e7eac2b0`.
 
 ## Reproduce the inventory and historical join
 
@@ -67,7 +86,7 @@ The root-relative v9 manifest must have SHA-256 `eafdc124a9e848c038ea79d281224b6
 - `summary.json` binds the export to its pin, manifest digest and optional tree/run snapshot. `totals`, `types` and `features` use the same structure. For each host the counts in `first` sum to the group's `denominator`. Absent counts are zero. `retries` counts later attempts and `unattributed` counts final results without a known attempt. Neither changes the first-attempt counts.
 - `receipts.json` appears when evidence is supplied. Pass it back with `--receipts` for byte-identical replay. Input order and repeated copies have no effect. Every JSON input rejects duplicate keys, including nested fields and repeated result URLs.
 
-A normalized envelope contains `version` 1, the WPT `pin`, a 40-character Git `tree`, a string `run` ID and an array of `rows`. Each row has this form.
+The historical normalized envelope contains `version` 1, the WPT `pin`, a 40-character Git `tree`, a string `run` ID and an array of `rows`. Each row has this form.
 
 ```json
 {"url":"/dom/idlharness.window.html?include=Node","host":"node","runAttempt":1,"attempt":1,"status":"pass"}
@@ -79,13 +98,15 @@ Workflow and test attempts are positive integers starting at 1. Only the pair `(
 
 | State | Meaning |
 |---|---|
-| `pass`, `fail`, `timeout` | Reported URL outcome |
-| `harness_error` | Surf ERROR or explicit HARNESS_ERROR |
-| `setup_error` | Explicit setup failure. No guessing from messages |
-| `skipped`, `unsupported` | Explicit skip or unavailable capability |
+| `pass`, `fail`, `timeout` | Reported URL outcome (including Surf `CRASH` mapped to `fail`, and human-reviewed `PASS`/`FAIL` for `manual`/`visual`) |
+| `harness_error` | Surf `ERROR`, explicit `HARNESS_ERROR`, or print capture `ERROR` |
+| `setup_error` | Explicit `SETUP_ERROR`, Test262 `harness_setup`, print `MALFORMED`, or blocked `manual`/`visual` capture |
+| `skipped`, `unsupported` | Explicit skip or unavailable capability (including unsupported print, Test262, or `wdspec` cases) |
+| `manual-required` | Executed `manual`/`visual` capture awaiting human review (`verdict: null`); never credited as a pass |
+| `unavailable-platform-api` | `aamtest` lacking an applicable OS accessibility provider (`atspi`, `axapi`, `uia`, `ia2`); never credited from CDP or Classic strings |
 | `unrun` | No receipt. A selection list or policy restriction alone gives no result |
-| `incomplete` | Explicit missing result, NOTRUN, incomplete comparison, or no attributable first attempt despite evidence |
-| `conflicting` | Distinct reported states for the same attempt. Both remain visible |
+| `incomplete` | Explicit missing result, `NOTRUN`, incomplete comparison, or no attributable `(1, 1)` first attempt despite evidence |
+| `conflicting` | Distinct reported states for the same attempt. Both remain visible in `observed` |
 
 The ledger derives `unrun` and `conflicting`. Supply the underlying states for a conflict. An entire absent report contributes no evidence. A supplied summary with no corresponding result file, mismatched totals, duplicate targets or unexpected targets is rejected.
 
@@ -112,7 +133,8 @@ EOF_SNAPSHOT
 python3 -B tools/wpt-ledger.py out/MANIFEST.json out/wpt-ci \
   --snapshot out/245-snapshot.json --archive out/issue-245.zip \
   98d3bfa6ca7122b4cd2b1a4a8b9505d780bba90c00e912feb30c3fef5a18e1d9
-diff -qr out/wpt-ci out/wpt-joined
+# Raw imports now add build provenance to summary.json and receipts.json.
+cmp out/wpt-ci/coverage.jsonl out/wpt-joined/coverage.jsonl
 ```
 
 For local runs, use a unique local run ID, the tested clean commit and its tree, the independently checked WPT pin and the real attempt number. Supply the original files from `test/wpt-suite.mjs`.
@@ -122,4 +144,70 @@ python3 -B tools/wpt-ledger.py out/MANIFEST.json out/wpt-local \
   --snapshot out/local-snapshot.json --pair out/results.json out/summary.json
 ```
 
-Repeat `--pair`, `--archive` or `--receipts` to combine reports. Each ZIP requires its expected SHA-256 and is read without extraction. Within any directory, `summary.json` pairs with `results.json` and `NAME-summary.json` pairs with `NAME.json`. Other suites and Chromium references are excluded. The adapter checks the tested commit, suite manifest verification, coverage and actual outcome counts. Only once-mode reports with zero retries supply known test attempt 1. When Surf only has aggregate retry metadata, all final results in that report remain unattributed. Use normalized rows for individually verified attempts.
+Repeat `--pair`, `--archive`, `--shards`, `--print`, `--test262`, `--manual`, `--manual-evidence`, `--wdspec`, `--aamtest`, or `--receipts` to combine validated reports for a single Git tree and build. Each ZIP requires its expected SHA-256 and is read without extraction. Within any directory, `summary.json` pairs with `results.json` and `NAME-summary.json` pairs with `NAME.json`. Other suites and Chromium references are excluded. The adapter checks the tested commit, suite manifest verification, coverage and actual outcome counts. Both host and engine artifact hashes are required. Only once-mode reports with zero retries supply known test attempt 1. When Surf only has aggregate retry metadata, all final results in that report remain unattributed. Use normalized rows for individually verified attempts.
+
+## Unified current-tree ledger across all nine manifest types
+
+[Issue #475](https://github.com/mewhhaha/goose-surf/issues/475) extends `tools/wpt-ledger.py` to ingest validated receipts from every runner family into one single-tree ledger covering all **133,634 exact URLs** across all nine manifest types (`testharness`, `reftest`, `crashtest`, `print-reftest`, `wdspec`, `visual`, `manual`, `aamtest`, `test262`). Historical snapshots remain separate and are never mixed with current-tree builds.
+
+| Flag | Manifest types | Accepted input and verification |
+|---|---|---|
+| `--pair RESULTS SUMMARY` / `--archive ZIP SHA256` | Primary (`testharness`, `reftest`, `crashtest`) | Surf `test/wpt-suite.mjs` reports and CI ZIP archives. Verifies `pin`, `commit`, `manifest.ok`, `coverage`, `actual`, and first-attempt provenance. |
+| `--shards REPORT` (optional `--shards-plan DIR`) | Primary (`testharness`, `reftest`, `crashtest`) | Rebuilds the full size-five plan by default. Supply `--shards-plan` for other sizes or selections. Checks the plan digest, every shard file when supplied, membership, deferred URLs and mode, runner and host totals. |
+| `--print RECEIPT` | `print-reftest` | `tools/print-ledger.py` v2/v3 host `results.json` or audited `--local` report JSON. Replays page selection, counts, geometry, RGB hash comparisons, fuzzy bounds, capability exclusions and verdicts. For independent PDF and pixel verification run `print-ledger.py --local` against the original PDFs first. |
+| `--test262 RECEIPT` | `test262` | `tools/wpt-test262.mjs` host adapter receipt JSON. Checks source blobs, selection, negative controls, exclusions, harness scripts, totals and first-attempt trace classification. Supply `--test262-plan out/test262-full.json` for shards beyond 0 and 1. |
+| `--manual AUDIT` / `--manual-evidence AUDIT DIR` | `manual`, `visual` | `tools/manual_wpt.py` card audit JSON or `--summary` JSON for pending, blocked or absent results. Reviewed verdicts require `--manual-evidence` with the card audit, `attempt.json`, original PNGs and a human `review.json` bound to the attempt. Pending captures stay `manual-required`. |
+| `--wdspec RECEIPT` | `wdspec` | Version-1 `wdspec` receipt JSON (`runner`: `"wptrunner-pytest"` or `"unsupported"`). Rejects local Classic smoke and CDP; `pass`/`fail` requires `wptrunner-pytest` and matching `subtests` counts. |
+| `--aamtest RECEIPT` | `aamtest` | Version-1 `aamtest` receipt JSON (`provider`: `"none"`, `"atspi"`, `"axapi"`, `"uia"`, or `"ia2"`). Rejects CDP/Classic browser fields; `pass`/`fail` requires an applicable OS `provider` in the URL's pinned fixture set and matching `subtests` counts. |
+
+Current imports write version 2 of `receipts.json`. It retains the manifest, commit, workflow attempt, builds and original input digests. The content digest detects changes to the normalized payload. Treat the producer as the source of the assertion and verify the published summary against the raw inputs for an independent audit. Version 1 receipts lack this provenance and remain separate. Use the historical join above to replay them.
+
+The [receipt pins](../tools/wpt-receipt-pins.json) contain only input metadata. The fixture table comes from [the AAM inventory](wpt-accessibility-mappings.md) and lists every exception to the single `atspi` fixture. The two pilot shards come from [the full Test262 plan](wpt-test262.md) in shard URL order. Each entry contains the URL, negative expectation, exclusion reason and harness scripts following `assert.js` and `sta.js`. The same plan digest applies to every shard.
+
+Every raw or suite receipt requires `--snapshot` (`pin`, `tree`, `commit`, `run`, `runAttempt`). All combined receipts must agree on `pin`, `manifestSha256`, Git `tree`, `commit`, shared `ksEngineSha256`, and per-host `hostSha256`. Duplicate JSON keys at any depth, duplicate URL variants, retry flags (`attempt != 1`, `retried`, `rerun`), and mixed trees or builds are rejected. A rerun with `runAttempt > 1` records attempts under `retries` and leaves `first` as `incomplete`.
+
+```sh
+python3 -B tools/wpt-ledger.py out/MANIFEST.json out/wpt-current \
+  --snapshot out/current-snapshot.json \
+  --archive out/issue-wpt-results.zip "$ARCHIVE_SHA256" \
+  --shards out/shards/report.json --shards-plan out/shards-plan \
+  --print out/print-node/results.json --print out/print-native/results.json \
+  --test262 out/262-node.json --test262 out/262-native.json \
+  --manual-evidence out/manual-audit.json out/manual-evidence \
+  --wdspec out/wdspec-node.json --wdspec out/wdspec-native.json \
+  --aamtest out/aam-node.json --aamtest out/aam-native.json
+
+# Byte-identical replay from normalized receipts:
+python3 -B tools/wpt-ledger.py out/MANIFEST.json out/wpt-current-replay \
+  --receipts out/wpt-current/receipts.json
+diff -qr out/wpt-current out/wpt-current-replay
+```
+
+Minimal version-1 envelopes for `--wdspec` and `--aamtest` receipts:
+
+```json
+{
+  "version": 1, "type": "wdspec", "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+  "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+  "tree": "<40-hex>", "commit": "<40-hex>", "host": "node",
+  "build": {"gitCommit": "<40-hex>", "hostMode": "node", "ksEngineSha256": "<64-hex>", "hostSha256": "<64-hex>"},
+  "runner": "wptrunner-pytest", "attempt": 1,
+  "rows": [
+    {"url": "/webdriver/tests/classic/get_title/get.py", "family": "classic", "status": "pass", "subtests": {"pass": 3}},
+    {"url": "/webdriver/tests/bidi/session/status/status.py", "family": "bidi", "status": "unsupported", "reason": "BiDi unsupported"}
+  ]
+}
+```
+
+```json
+{
+  "version": 1, "type": "aamtest", "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+  "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+  "tree": "<40-hex>", "commit": "<40-hex>", "host": "node",
+  "build": {"gitCommit": "<40-hex>", "hostMode": "node", "ksEngineSha256": "<64-hex>", "hostSha256": "<64-hex>"},
+  "provider": "none", "attempt": 1,
+  "rows": [
+    {"url": "/core-aam/aamtests/role/button.py", "fixtures": ["atspi", "axapi", "uia"], "status": "unavailable-platform-api", "reason": "headless host"}
+  ]
+}
+```

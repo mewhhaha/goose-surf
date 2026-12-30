@@ -155,7 +155,7 @@ def png_size(image):
     raise ValueError('incomplete PNG')
 
 
-def audit(card, folder, surf=ROOT):
+def audit(card, folder, surf=ROOT, *, expected_build=None):
     result = dict(card=card, execution='no-result', state='no-result', verdict=None)
     if not folder.exists():
         return result
@@ -175,7 +175,9 @@ def audit(card, folder, surf=ROOT):
                 attempt.pop('verdict', False) is None, 'attempt cannot supply a verdict')
     fields(attempt, ['card', 'execution', 'producer', 'responses', 'captures'])
     require(attempt['execution'] == 'executed', 'unknown execution')
-    build = producer(surf, card['host'])
+    build = expected_build
+    if build is None:
+        build = producer(surf, card['host'])
     require(card['surf'] == {k: build[k] for k in ('gitCommit', 'gitTree')}, 'changed Surf source')
     require(attempt['producer'] == build, 'producer differs from selected host or source')
     require(attempt['responses'] == card['expectedResponses'], 'missing or changed resource')

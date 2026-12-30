@@ -1,6 +1,13 @@
 """Offline conformance accounting tests. No engine, external checkout or network."""
+from collections import Counter
+from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
+import json
+from manual_wpt import png_size
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -193,6 +200,317 @@ class Audit(unittest.TestCase):
             triage = summary['cohorts']['206']['after']['hosts'][host]
             self.assertEqual(triage['passRate'], '46/175')
             self.assertEqual(triage['workerIdlPass'], 808)
+
+
+class CurrentTreeUnifiedLedger(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in (
+            'tools/wpt-conformance.py',
+            'tools/wpt-non-automatic.py',
+            'tools/wpt-ledger.py',
+            'tools/wpt-shards.py',
+            'tools/print-ledger.py',
+            'tools/manual_wpt.py',
+            'tools/aam_wpt.py',
+            'test/scorecard-manifest.json',
+            'test/wpt-suite.mjs',
+            'docs/wpt-conformance/summary.json',
+        ):
+            dest = self.root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(audit.ROOT / name, dest)
+        self.pin = audit.PIN
+        self.snapshot = dict(pin=self.pin, tree='a'*40, commit='b'*40, run='current-1', runAttempt=1)
+        self.urls = {
+            'testharness': ['/dom/a.html', '/dom/b.html?x=1', '/dom/b.html?x=2'],
+            'reftest': ['/css/css-grid/ref.html'],
+            'crashtest': ['/css/css-grid/crash.html'],
+            'print-reftest': ['/css/css-page/ok-print.html', '/infrastructure/reftest/testdriver-print.html'],
+            'wdspec': ['/webdriver/tests/classic/title/get.py', '/webdriver/tests/bidi/status.py'],
+            'visual': ['/css/CSS2/colors/vis-reviewed.xht', '/css/CSS2/colors/vis-pending.xht'],
+            'manual': ['/css/css-backgrounds/man-reviewed.html'],
+            'aamtest': ['/core-aam/aamtests/role/button.py'],
+            'test262': ['/infrastructure/test262/basic.test262.html', '/third_party/test262/harness/assert.test262.html'],
+        }
+        self.blobs = {u: sha256(u.encode()).hexdigest()[:40] for g in self.urls.values() for u in g}
+        self._write_manifest()
+        self.save('snapshot.json', self.snapshot)
+
+    def save(self, name, obj):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(obj).encode()
+        path.write_bytes(raw)
+        return path
+
+    def _write_manifest(self):
+        items = {'support': {'support.png': ['0'*40, []]}}
+        for url in self.urls['testharness']:
+            source = url.split('?')[0][1:]
+            leaf = items.setdefault('testharness', {}).setdefault(source, [self.blobs[url]])
+            leaf.append([None if url == '/' + source else url[1:], {}])
+        for url in self.urls['reftest']:
+            items.setdefault('reftest', {})[url[1:]] = [self.blobs[url], [None, [['/ref.html', '==']], {}]]
+        for url in self.urls['crashtest']:
+            items.setdefault('crashtest', {})[url[1:]] = [self.blobs[url], [None, {}]]
+        items['print-reftest'] = {
+            'css/css-page/ok-print.html': [self.blobs['/css/css-page/ok-print.html'], [None, [['/ref.html', '==']], {}]],
+            'infrastructure/reftest/testdriver-print.html': [
+                self.blobs['/infrastructure/reftest/testdriver-print.html'],
+                [None, [['/ref.html', '==']], {'testdriver': True}],
+            ],
+        }
+        for kind in ('wdspec', 'visual', 'manual', 'aamtest'):
+            for url in self.urls[kind]:
+                items.setdefault(kind, {})[url[1:]] = [self.blobs[url], [None, {}]]
+        for url in self.urls['test262']:
+            src = url[1:].removesuffix('.test262.html') + '.js'
+            items.setdefault('test262', {})[src] = [self.blobs[url], [url[1:], {}]]
+        mpath = self.save('manifest.json', dict(version=9, url_base='/', items=items))
+        self.manifest_sha = sha256(mpath.read_bytes()).hexdigest()
+        all_urls = [u for g in self.urls.values() for u in g]
+        runner = sorted(u for k in ('testharness', 'reftest', 'crashtest', 'print-reftest') for u in self.urls[k])
+        types_counts = {'support': [1, 0, 0]}
+        for k, g in self.urls.items():
+            types_counts[k] = [len(items[k]), len(g), len(g)]
+        areas = Counter('/'.join(u.split('/')[1:3 if u.startswith('/css/') else 2]) for u in all_urls)
+        counts = dict(types=types_counts, areas=dict(areas))
+        self.save('tools/wpt-shards-baseline.json', dict(
+            wpt=self.pin, sourceFiles=sum(v[0] for v in types_counts.values()),
+            allUrls=len(all_urls), runnerUrls=len(runner), manifestSha256=self.manifest_sha,
+            countsSha256=sha256((json.dumps(counts, sort_keys=True, indent=2) + '\n').encode()).hexdigest(),
+            runnerSha256=sha256(''.join(u + '\n' for u in runner).encode()).hexdigest(),
+            missingReceipts=dict(node=len(runner), native=len(runner), either=len(runner)),
+        ))
+
+    def _build(self, host, engine='e'*64):
+        return dict(gitCommit=self.snapshot['commit'], hostMode=host,
+                    ksEngineSha256=engine, hostSha256=('1' if host == 'node' else '2')*64)
+
+    def _suite_receipts(self):
+        # Primary pair (testharness + reftest + crashtest)
+        pair_res = self.save('pair-res.json', {
+            '/dom/a.html': {'actual': 'PASS'},
+            '/dom/b.html?x=1': {'actual': 'FAIL'},
+            '/dom/b.html?x=2': {'actual': 'ERROR'},
+            '/css/css-grid/ref.html': {'actual': 'PASS'},
+            '/css/css-grid/crash.html': {'actual': 'TIMEOUT'},
+        })
+        pair_sum = self.save('pair-sum.json', dict(
+            suite='wpt', build=self._build('node'), manifest=dict(ok=True, issues=[]),
+            once=True, retries=0, total=5, actual={'PASS': 2, 'FAIL': 1, 'ERROR': 1, 'TIMEOUT': 1},
+            coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
+        ))
+        # Print receipt (1 pass, 1 unsupported testdriver)
+        doc = dict(pdf='5'*64, count=1, pages=[dict(number=1, width=480, height=288, blank=False, rgb='6'*64)])
+        paper = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=True,
+                     margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
+        print_path = self.save('print-node.json', dict(
+            version=3, pin=self.pin, manifestSha256=self.manifest_sha,
+            tree=self.snapshot['tree'], commit=self.snapshot['commit'], mode='node', run='p1',
+            dpi=96, paper=paper, build=self._build('node'),
+            selection=self.urls['print-reftest'],
+            results=[
+                dict(url='/css/css-page/ok-print.html', feature='/css/css-page',
+                     refs=[['/ref.html', '==']], meta={}, status='PASS', test=doc,
+                     comparisons=[dict(ref=doc, status='PASS', pairs=[dict(testPage=1, refPage=1, difference=None)])]),
+                dict(url='/infrastructure/reftest/testdriver-print.html', feature='/infrastructure/reftest',
+                     refs=[['/ref.html', '==']], meta={'testdriver': True}, status='UNSUPPORTED', reason='testdriver'),
+            ],
+        ))
+        # Test262 receipt (1 pass, 1 unsupported)
+        trace = dict(
+            reports=[0], completion=dict(status=0, tests=[['Test', 0]]),
+            child=dict(started=True, errors=[]),
+            scripts=sorted([
+                '/resources/testharness.js', '/resources/testharnessreport.js',
+                '/resources/test262/test262-reporter.js', '/resources/test262/test262-provider.js',
+                '/third_party/test262/harness/assert.js', '/third_party/test262/harness/sta.js',
+                '/infrastructure/test262/basic.js',
+            ]),
+            failed=[], resources=[], phases=[],
+        )
+        t262_path = self.save('t262-node.json', dict(
+            version=1, planSha256='f'*64, manifestSha256=self.manifest_sha, vendor='d'*40,
+            host='node', build=dict(self._build('node'), tree=self.snapshot['tree']),
+            indexes=[0], attempt=1,
+            totals={'cohort': 2, 'selected': 2, 'attempted': 1, 'unrun': 1, 'semanticDenominator': 1,
+                    'pass': 1, 'fail': 0, 'harness_setup': 0, 'timeout': 0, 'unsupported': 1},
+            rows=[
+                dict(wpt=self.pin, type='test262', url='/infrastructure/test262/basic.test262.html',
+                     host='node', path='infrastructure/test262/basic.js',
+                     blob=self.blobs['/infrastructure/test262/basic.test262.html'],
+                     mode='script', negative=None, trace=trace, observedPhase=None, observedType=None, status='pass'),
+                dict(wpt=self.pin, type='test262', url='/third_party/test262/harness/assert.test262.html',
+                     host='node', path='third_party/test262/harness/assert.js',
+                     blob=self.blobs['/third_party/test262/harness/assert.test262.html'],
+                     mode='script', negative=None, trace=None, status='unsupported', reason='harness-source'),
+            ],
+        ))
+        # Manual & visual audit (1 reviewed visual PASS, 1 pending visual manual-required, 1 reviewed manual FAIL)
+        surf = dict(gitCommit=self.snapshot['commit'], gitTree=self.snapshot['tree'])
+        prod = dict(self._build('node'), gitTree=self.snapshot['tree'])
+        self.save('tools/wpt-receipt-pins.json', dict(
+            manifestSha256=self.manifest_sha, sourcesSha256='9'*64, vendor='d'*40, planSha256='f'*64,
+            fixtures={}, shards=[[[self.urls['test262'][0], None, None, []],
+                                  [self.urls['test262'][1], None, 'harness-source', []]]]))
+        manual = {}
+        png = (audit.DOCS / 'rendering-examples/line-break-anywhere-001/goose.png').read_bytes()
+        for key, kind, url, verdict in [('visual', 'visual', self.urls['visual'][0], 'PASS'),
+                                       ('pending', 'visual', self.urls['visual'][1], None),
+                                       ('manual', 'manual', self.urls['manual'][0], 'FAIL')]:
+            frames, checks = ['view'], ['greenText']
+            if kind == 'manual':
+                frames, checks = ['before', 'after'], ['catVisibleBefore', 'catScrolledOut']
+            card = dict(host='node', surf=surf, wpt=self.pin, manifestSha256=self.manifest_sha,
+                        url=url, kind=kind, criterion='check', checks=checks, frames=frames,
+                        expectedResponses={url: dict(status=200)})
+            captures = {}
+            directory = self.root / 'evidence' / key
+            directory.mkdir(parents=True)
+            for i, frame in enumerate(frames):
+                (directory / (frame + '.png')).write_bytes(png)
+                captures[frame] = dict(sha256=audit.digest(png), viewport=png_size(png),
+                                       windowScroll=[0, 0])
+                if kind == 'manual':
+                    captures[frame].update(target='#test-container', scrollTop=i * 100)
+            attempt = self.save(directory / 'attempt.json', dict(card=card, execution='executed',
+                                producer=prod, responses=card['expectedResponses'], captures=captures))
+            record = dict(card=card, execution='executed', state='manual-required', verdict=verdict,
+                          attemptSha256=audit.digest(attempt.read_bytes()), producer=prod)
+            if verdict:
+                observations = {c: dict(met=c != 'catScrolledOut', note='checked') for c in checks}
+                review = self.save(directory / 'review.json', dict(kind='human', reviewer='human-1',
+                                   attemptSha256=record['attemptSha256'], observations=observations,
+                                   verdict=verdict))
+                record.update(state='reviewed', reviewer='human-1', reviewSha256=audit.digest(review.read_bytes()))
+            manual[key] = record
+        manual_path = self.save('manual.json', manual)
+        # WebDriver & AAM receipts
+        wd_path = self.save('wd-node.json', dict(
+            version=1, type='wdspec', wpt=self.pin, manifestSha256=self.manifest_sha,
+            tree=self.snapshot['tree'], commit=self.snapshot['commit'], host='node',
+            build=self._build('node'), runner='wptrunner-pytest', attempt=1,
+            rows=[
+                dict(url='/webdriver/tests/classic/title/get.py', family='classic', status='pass', subtests={'pass': 1}),
+                dict(url='/webdriver/tests/bidi/status.py', family='bidi', status='unsupported', reason='bidi unsupported'),
+            ],
+        ))
+        aam_path = self.save('aam-node.json', dict(
+            version=1, type='aamtest', wpt=self.pin, manifestSha256=self.manifest_sha,
+            tree=self.snapshot['tree'], commit=self.snapshot['commit'], host='node',
+            build=self._build('node'), provider='none', sourcesSha256='9'*64, attempt=1,
+            rows=[
+                dict(url='/core-aam/aamtests/role/button.py', fixtures=['atspi'],
+                     status='unavailable-platform-api', reason='headless host'),
+            ],
+        ))
+        return [
+            '--snapshot', 'snapshot.json',
+            '--pair', str(pair_res), str(pair_sum),
+            '--print', str(print_path),
+            '--test262', str(t262_path),
+            '--manual-evidence', str(manual_path), 'evidence',
+            '--wdspec', str(wd_path),
+            '--aamtest', str(aam_path),
+        ]
+
+    def run_cli(self, *args, expect_error=None):
+        proc = subprocess.run([sys.executable, '-B', 'tools/wpt-conformance.py', '--manifest', 'manifest.json', *args],
+                              cwd=self.root, capture_output=True)
+        if expect_error:
+            self.assertEqual(proc.returncode, 2, proc.stderr.decode())
+            self.assertIn(expect_error, proc.stderr.decode())
+            return None
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        return proc.stdout
+
+    def test_current_tree_all_nine_types_publish_verify_and_ledger_audit(self):
+        flags = self._suite_receipts()
+        raw = self.run_cli('--current-tree', *flags, '--out', 'ledger-out')
+        summary = audit.parse(raw)
+        self.assertEqual(summary['version'], 2)
+        self.assertEqual(summary['scope'], 'single-tree unified WPT ledger across all nine manifest types')
+        self.assertEqual(summary['partition']['overlap'], 0)
+        self.assertEqual(summary['partition']['gaps'], 0)
+        self.assertEqual(summary['partition']['total'], 15)
+        self.assertEqual(summary['snapshot']['tree'], self.snapshot['tree'])
+        self.assertEqual(summary['snapshot']['commit'], self.snapshot['commit'])
+        self.assertEqual(summary['historical']['separate'], True)
+        self.assertEqual(summary['historical']['summarySha256'], audit.digest(SUMMARY.read_bytes()))
+
+        node = summary['hosts']['node']
+        self.assertNotIn('passRate', node)
+        # Exercised on node: 2 testharness (pass+fail), 1 reftest (pass), 1 crashtest (timeout),
+        # 1 print-reftest (pass), 1 wdspec (pass), 1 visual (reviewed PASS), 1 manual (reviewed FAIL),
+        # 1 test262 (pass) = 9 exercised.
+        # Non-exercised: 1 testharness (harness_error), 1 print-reftest (unsupported), 1 wdspec (unsupported),
+        # 1 visual (manual-required), 1 aamtest (unavailable-platform-api), 1 test262 (unsupported) = 6.
+        self.assertEqual(node['urls'], 15)
+        self.assertEqual(node['exercised'], 9)
+        self.assertEqual(node['notExercised'], 6)
+        self.assertEqual(node['withReceipt'], 15)
+        self.assertEqual(node['unrun'], 0)
+        self.assertEqual(node['primaryExercised'], 5)
+        self.assertEqual(node['coverage'], '9/15')
+        self.assertEqual(node['types']['visual']['exercised'], 1)
+        self.assertEqual(node['types']['visual']['first'], {'pass': 1, 'manual-required': 1})
+        self.assertEqual(node['types']['aamtest']['exercised'], 0)
+        self.assertEqual(node['types']['aamtest']['first'], {'unavailable-platform-api': 1})
+        self.assertEqual(node['types']['wdspec']['exercised'], 1)
+        self.assertEqual(node['types']['wdspec']['first'], {'pass': 1, 'unsupported': 1})
+
+        native = summary['hosts']['native']
+        self.assertEqual((native['exercised'], native['unrun'], native['withReceipt']), (0, 15, 0))
+
+        # Exact byte verification succeeds and rejects modified bytes / changed input bytes.
+        published = self.root / 'current-summary.json'
+        published.write_bytes(raw)
+        self.run_cli('--current-tree', *flags, '--verify', str(published))
+        published.write_bytes(raw + b' ')
+        self.run_cli('--current-tree', *flags, '--verify', str(published), expect_error='summary differs')
+        published.write_bytes(raw)
+        # Changing a single whitespace byte in an input receipt changes evidenceSha256 and fails --verify.
+        (self.root / 'wd-node.json').write_bytes((self.root / 'wd-node.json').read_bytes() + b'\n')
+        self.run_cli('--current-tree', *flags, '--verify', str(published), expect_error='summary differs')
+
+        # Auditing the exported ledger directory via --ledger reproduces exact host totals & ledgerSha256.
+        ledger_raw = self.run_cli('--current-tree', '--ledger', 'ledger-out')
+        self.assertEqual(raw, ledger_raw)
+        self.assertEqual(raw, self.run_cli('--current-tree', '--receipts', 'ledger-out/receipts.json'))
+        self.run_cli('--current-tree', '--ledger', 'ledger-out', '--verify', str(published))
+        ledger_sum = audit.parse(ledger_raw)
+        self.assertEqual(ledger_sum['hosts'], summary['hosts'])
+        self.assertEqual(ledger_sum['ledgerSha256'], summary['ledgerSha256'])
+        ledger_published = self.root / 'ledger-conformance.json'
+        ledger_published.write_bytes(ledger_raw)
+        self.run_cli('--current-tree', '--ledger', 'ledger-out', '--verify', str(ledger_published))
+
+        # Tampering with coverage.jsonl inside ledger-out must fail --ledger audit!
+        cov = self.root / 'ledger-out/coverage.jsonl'
+        orig_cov = cov.read_bytes()
+        cov.write_bytes(orig_cov.replace(b'"manual-required"', b'"pass"', 1))
+        self.run_cli('--current-tree', '--ledger', 'ledger-out', expect_error='coverage.jsonl differs')
+        cov.write_bytes(orig_cov)
+
+    def test_current_tree_guards_and_retry_substitution(self):
+        flags = self._suite_receipts()
+        # Current-tree flags without --current-tree must be rejected.
+        self.run_cli(*flags, expect_error='use --current-tree')
+        # --current-tree --verify without explicit path must be rejected (never touches historical summary).
+        self.run_cli('--current-tree', '--verify', expect_error='requires an explicit summary path')
+        # --out cannot be combined with --verify.
+        self.run_cli('--current-tree', *flags, '--out', 'd', '--verify', 's.json', expect_error='cannot be combined')
+        # Workflow retry runAttempt=2 leaves exercised=0 and records retries separately.
+        self.save('snap2.json', dict(self.snapshot, runAttempt=2))
+        retry_flags = ['--snapshot', 'snap2.json', *flags[2:]]
+        retry_sum = audit.parse(self.run_cli('--current-tree', *retry_flags))
+        self.assertEqual(retry_sum['hosts']['node']['exercised'], 0)
+        self.assertEqual(retry_sum['hosts']['node']['first']['incomplete'], 15)
+        self.assertEqual(retry_sum['hosts']['node']['retries']['pass'], 6)
 
 
 if __name__ == '__main__':
