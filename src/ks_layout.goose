@@ -4475,7 +4475,9 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     let was_laid = es.boxes[b].laid;
     if li >= 0 && (was_laid == es.lay_gen || !es.keeping) {
         let bl = es.b_lay[li];
-        if (bfc || es.flow_reuse) && bl.lw == bw && bl.lh == bh && bl.lc == cbh && b != es.pad_shim_box { if es.boxes[b].pct { es.pct_miss += 1; } return; }
+        // What is in it may have been measured since, and is then owed.
+        let apart = es.storing && b < es.lay_in.len && es.lay_in[b] <= LAY_NOT;
+        if (bfc || es.flow_reuse) && !apart && bl.lw == bw && bl.lh == bh && bl.lc == cbh && b != es.pad_shim_box { if es.boxes[b].pct { es.pct_miss += 1; } return; }
         // A one-line block with a fixed origin only changes its right edge.
         if es.flow_reuse && bl.line_fit >= 0.0 && bw >= bl.line_fit && bl.lh == bh && bl.lc == cbh {
             es.boxes[b].w = bw;
@@ -4565,13 +4567,14 @@ fn lay_kept(es: Es&, b: i64) -> bool {
     return true;
 }
 const LAY_NOT: i32 = -2;          // the contents of a box are not those of any layout of it
-// What is in b, or in what it is in, is laid out on its own.
+// What is in b, or in what it is in, is laid out on its own. If b was done, it owes the contents it had:
+// this is -3 less the memo of those.
 fn lay_apart(es: Es&, from: i64) {
     var b = from;
     while b >= 0 {
         if b < es.lay_in.len {
-            if es.lay_in[b] == LAY_NOT { return; }
-            if es.lay_in[b] >= 0 { es.lay_in[b] = LAY_NOT; }
+            if es.lay_in[b] <= LAY_NOT { return; }
+            if es.lay_in[b] >= 0 { es.lay_in[b] = -3 - es.lay_in[b]; es.lay_owed = true; }
         }
         b = es.boxes[b].parent;
     }
@@ -4617,6 +4620,10 @@ fn cell_around(es: const Es&, b: i64) -> i64 {
 // Put in place what b and the boxes in it owe, from the outside in.
 recursive fn lay_owing(es: Es&, b: i64) {
     if es.keeping && es.boxes[b].laid != es.lay_gen && es.boxes[b].kind != BX_ROW && es.boxes[b].kind != BX_GROUP && es.boxes[b].kind != BX_INLINE { return; }
+    if !es.boxes[b].owed && es.boxes[b].laid == es.lay_gen && es.storing && b < es.lay_in.len && es.lay_in[b] < LAY_NOT {
+        es.lay_debt[b] = -3 - es.lay_in[b];
+        es.boxes[b].owed = true;
+    }
     if es.boxes[b].owed {
         let m = es.lay_memos[es.lay_debt[b]];
         // Its container may have given it another size since.
