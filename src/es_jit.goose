@@ -3674,49 +3674,6 @@ fn jit_truthy_fast(strs: const Str[:], u: u64) -> i64 {
     return -1;
 }
 
-// The first entries of jit_ic belong to no instruction. They hold what the nodes
-// of a prototype inherit for a key, for instructions that see many kinds of nodes.
-const NODE_ICS: i64 = 1024;
-fn jit_node_ic(proto: i64, key: i64) -> i64 { return (proto * 37 + key * 101 + (key >> 7)) & (NODE_ICS - 1); }
-fn jit_share_node_ic(es: Es&, ic_idx: i64, proto: i64, isolated: bool) {
-    let ic = es.jit_ic[ic_idx];
-    if ic.key < 0 || ic.obj != proto || ic.gc_gen != -1 || (ic.kind != 9 && ic.kind != 10 && ic.kind != 11) { return; }
-    let at = jit_node_ic(proto, ic.key as i64);
-    es.jit_ic[at] = ic;
-    es.jit_ic[at].gc_gen = if isolated { -2 } else { -3 };
-}
-// The shared entry that answers for a node, or -1.
-fn jit_find_node_ic(objs: const Obj[:], props: const Prop[:], ics: const JIC[:], ou: u64, key: i32, iso_realm: i32, lver: i32) -> i64 {
-    if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ || key < 0 { return -1; }
-    let o = ((ou as! u32) as! i32) as i64;
-    let proto: i64 = objs[o].proto;
-    if objs[o].cls != OC_NODE || proto < 0 { return -1; }
-    let at = jit_node_ic(proto, key as i64);
-    let ic = ics[at];
-    if ic.key != key || ic.obj != proto || ic.ver != lver || ic.gc_gen != (if iso_realm == -2 { -3 } else { -2 }) ||
-       !jit_getter_cls_ok(objs, props, o, ic, iso_realm, lver) { return -1; }
-    return at;
-}
-fn jit_get_node_prop(objs: const Obj[:], props: const Prop[:], ics: const JIC[:], ou: u64, ic_idx: i64, iso_realm: i32, lver: i32) -> u64, bool {
-    let at = jit_find_node_ic(objs, props, ics, ou, ics[ic_idx].key, iso_realm, lver);
-    if at < 0 || ics[at].kind == 11 { return PV_UNDEF, false; }
-    return (if ics[at].kind == 9 { props[ics[at].prop].v } else { PV_UNDEF }), true;
-}
-// A property that is read and tested in one instruction can turn out to have a
-// getter. Only a separate read can call it without leaving compiled code, so
-// give both back what they were. The second left all but its name behind.
-fn jit_split_test(es: Es&, jpc: i64, ic_idx: i64, ou: u64, lver: i32) -> bool {
-    if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ { return false; }
-    let ic = es.jit_ic[ic_idx];
-    if ic.kind != 11 || ic.ver != lver || ic.obj != es.objs[pv_r(ou)].proto || es.objs[ic.prop].cls != OC_FUNC { return false; }
-    let test = es.jit_ops[jpc];
-    let rest = es.jit_ops[jpc + 1];
-    // Copies of a function in its callers have other places to jump to.
-    if (rest & 255) != (JOP_NOP as u64) || (rest >> 32) != (test >> 32) { return false; }
-    es.jit_ops[jpc] = jit_pack_op(JOP_GET_PROP_IC, ((rest >> 8) & 255) as! i64, ((test >> 8) & 255) as! i64, 0, ic_idx);
-    es.jit_ops[jpc + 1] = (rest & ~(255 as u64)) | ((if (test & 255) == (JOP_GET_PROP_IC_JF as u64) { JOP_JF } else { JOP_SEQ_RI_JF }) as u64);
-    return true;
-}
 fn jit_get_prop_poly(
     objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: const JIC[:],
     ou: u64, ic_idx: i64, lver_iso: i64, cur_str_proto: i32
@@ -4756,6 +4713,49 @@ fn jit_switch_world(ctx: const JCallCtx&, target_w: i64) -> i32, i32, u64, bool 
     return -1, -1, PV_UNDEF, false;
 }
 
+// The first entries of jit_ic belong to no instruction. They hold what the nodes
+// of a prototype inherit for a key, for instructions that see many kinds of nodes.
+const NODE_ICS: i64 = 1024;
+fn jit_node_ic(proto: i64, key: i64) -> i64 { return (proto * 37 + key * 101 + (key >> 7)) & (NODE_ICS - 1); }
+fn jit_share_node_ic(es: Es&, ic_idx: i64, proto: i64, isolated: bool) {
+    let ic = es.jit_ic[ic_idx];
+    if ic.key < 0 || ic.obj != proto || ic.gc_gen != -1 || (ic.kind != 9 && ic.kind != 10 && ic.kind != 11) { return; }
+    let at = jit_node_ic(proto, ic.key as i64);
+    es.jit_ic[at] = ic;
+    es.jit_ic[at].gc_gen = if isolated { -2 } else { -3 };
+}
+// The shared entry that answers for a node, or -1.
+fn jit_find_node_ic(objs: const Obj[:], props: const Prop[:], ics: const JIC[:], ou: u64, key: i32, iso_realm: i32, lver: i32) -> i64 {
+    if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ || key < 0 { return -1; }
+    let o = ((ou as! u32) as! i32) as i64;
+    let proto: i64 = objs[o].proto;
+    if objs[o].cls != OC_NODE || proto < 0 { return -1; }
+    let at = jit_node_ic(proto, key as i64);
+    let ic = ics[at];
+    if ic.key != key || ic.obj != proto || ic.ver != lver || ic.gc_gen != (if iso_realm == -2 { -3 } else { -2 }) ||
+       !jit_getter_cls_ok(objs, props, o, ic, iso_realm, lver) { return -1; }
+    return at;
+}
+fn jit_get_node_prop(objs: const Obj[:], props: const Prop[:], ics: const JIC[:], ou: u64, ic_idx: i64, iso_realm: i32, lver: i32) -> u64, bool {
+    let at = jit_find_node_ic(objs, props, ics, ou, ics[ic_idx].key, iso_realm, lver);
+    if at < 0 || ics[at].kind == 11 { return PV_UNDEF, false; }
+    return (if ics[at].kind == 9 { props[ics[at].prop].v } else { PV_UNDEF }), true;
+}
+// A property that is read and tested in one instruction can turn out to have a
+// getter. Only a separate read can call it without leaving compiled code, so
+// give both back what they were. The second left all but its name behind.
+fn jit_split_test(es: Es&, jpc: i64, ic_idx: i64, ou: u64, lver: i32) -> bool {
+    if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ { return false; }
+    let ic = es.jit_ic[ic_idx];
+    if ic.kind != 11 || ic.ver != lver || ic.obj != es.objs[pv_r(ou)].proto || es.objs[ic.prop].cls != OC_FUNC { return false; }
+    let test = es.jit_ops[jpc];
+    let rest = es.jit_ops[jpc + 1];
+    // Copies of a function in its callers have other places to jump to.
+    if (rest & 255) != (JOP_NOP as u64) || (rest >> 32) != (test >> 32) { return false; }
+    es.jit_ops[jpc] = jit_pack_op(JOP_GET_PROP_IC, ((rest >> 8) & 255) as! i64, ((test >> 8) & 255) as! i64, 0, ic_idx);
+    es.jit_ops[jpc + 1] = (rest & ~(255 as u64)) | ((if (test & 255) == (JOP_GET_PROP_IC_JF as u64) { JOP_JF } else { JOP_SEQ_RI_JF }) as u64);
+    return true;
+}
 fn jit_getter_cls_ok(objs: const Obj[:], props: const Prop[:], o: i64, ic: JIC, iso_realm: i32, lver: i32) -> bool {
     let kept_pre = (lver & 1) != 0;
     if kept_pre && objs[o].seed_idx == (SEED_KEPT as i32) { return false; }
