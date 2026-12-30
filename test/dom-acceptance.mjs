@@ -1333,6 +1333,92 @@ export function domAcceptance(base) {
       });
     },
 
+    async xmlNamespaceScopes({page}) {
+      await page.goto(base + '/two');
+      const result = await page.evaluate(() => {
+        const X = 'http://www.w3.org/2000/xmlns/', XML = 'http://www.w3.org/XML/1998/namespace';
+        const parser = new DOMParser(), serializer = new XMLSerializer();
+        const parse = s => parser.parseFromString(s, 'application/xml').documentElement;
+        const serialize = e => serializer.serializeToString(e);
+        const info = e => [e.localName, e.namespaceURI, e.prefix, e.lookupNamespaceURI('p'),
+          e.lookupNamespaceURI('ns1'), e.lookupNamespaceURI(null)];
+        const inspect = root => [root, ...root.querySelectorAll('*')].map(info);
+        const roundtrip = root => {
+          const s = serialize(root), copy = parse(s);
+          if (copy.localName === 'parsererror') throw Error(s);
+          return copy;
+        };
+
+        // Literal and namespace-aware attributes can share a qualified name.
+        const root = parse('<root xmlns:p="uri2"/>'), doc = root.ownerDocument;
+        const child = doc.createElementNS('uri1', 'p:child');
+        root.append(child, doc.createElementNS('uri2', 'p:sibling'));
+        child.setAttribute('xmlns:p', 'literal');
+        child.setAttributeNS('uri3', 'p:id', '3');
+        child.setAttributeNS('uri2', 'p:id', '2');
+        child.setAttributeNS(X, 'xmlns:p', 'uri2');
+        root.lastChild.setAttributeNS(X, 'xmlns:p', 'uri2');
+        child.append(doc.createElementNS('uri1', 'grand'), doc.createElementNS('uri2', 'p:other'));
+        const copy = roundtrip(root);
+        const ids = [...copy.firstChild.attributes].filter(a => a.localName === 'id')
+          .map(a => [a.prefix, a.namespaceURI, a.value, a.lookupNamespaceURI(a.prefix)]);
+
+        const literal = doc.createElementNS('uri1', 'p:child');
+        literal.setAttribute('xmlns:p', 'uri2');
+        literal.setAttribute('xmlns', 'uri1');
+        literal.append(doc.createElementNS(null, 'grand'));
+        const reset = parse('<r xmlns="uri2"><p:c xmlns:p="uri2" xmlns=""><g/></p:c><s/></r>');
+        const nearest = parse('<r xmlns:p="u" xmlns:q="u"><c xmlns:p="u"/></r>');
+        nearest.firstChild.setAttributeNS('u', 'id', 'v');
+
+        const reserved = parse('<r/>');
+        reserved.setAttributeNS(X, 'xmlns:xml', 'bad');
+        reserved.setAttributeNS(X, 'xmlns:xmlns', 'bad');
+        reserved.setAttributeNS(X, 'xmlns:p', X);
+        reserved.setAttributeNS(XML, 'xml:lang', 'en');
+        reserved.append(doc.createElementNS(XML, 'item'));
+        const xml = roundtrip(reserved);
+        const invalid = ['<xmlns:item/>', '<r xmlns:xml="bad"/>', '<r xmlns:xmlns="bad"/>',
+          '<r xmlns:p="a" xmlns:p="b"/>', '<r xmlns:p=""/>'];
+
+        // A prefix undeclaration is scoped to its subtree in XML 1.1.
+        const v11 = '<?xml version="1.1"?>';
+        const unbound = parse(v11 + '<r xmlns="u" xmlns:p="uri2"><c xmlns:p=""><g xmlns=""/></c><p:s/></r>');
+        const s = serialize(unbound);
+        const rejected = markup => parse(markup).localName === 'parsererror';
+        let strict;
+        try { strict = unbound.firstChild.outerHTML; } catch (e) { strict = e.name; }
+        return {
+          nodes: inspect(copy), ids, literal: inspect(roundtrip(literal)), reset: inspect(roundtrip(reset)),
+          nearest: roundtrip(nearest).firstChild.getAttributeNodeNS('u', 'id').prefix,
+          reserved: [serialize(reserved), xml.getAttributeNS(XML, 'lang'), xml.firstChild.namespaceURI],
+          invalid: invalid.map(rejected), unbound: inspect(parse(v11 + s)), strict,
+          rejected: [rejected('<?xml version="1.0"?>' + s), rejected(v11 + '<r xmlns:p=""><p:c/></r>'),
+            rejected(v11 + '<r xmlns:p="" p:id="1"/>'), rejected(v11 + '<r xmlns:xml=""/>')],
+        };
+      });
+      assert.deepEqual(result, {
+        nodes: [
+          ['root', null, null, 'uri2', null, null],
+          ['child', 'uri1', 'ns1', 'uri2', 'uri1', null],
+          ['grand', 'uri1', 'ns1', 'uri2', 'uri1', null],
+          ['other', 'uri2', 'p', 'uri2', 'uri1', null],
+          ['sibling', 'uri2', 'p', 'uri2', null, null],
+        ],
+        ids: [['ns2', 'uri3', '3', 'uri3'], ['p', 'uri2', '2', 'uri2']],
+        literal: [['child', 'uri1', 'ns1', 'uri2', 'uri1', 'uri1'], ['grand', null, null, 'uri2', 'uri1', null]],
+        reset: [['r', 'uri2', null, null, null, 'uri2'], ['c', 'uri2', 'p', 'uri2', null, null],
+          ['g', null, null, 'uri2', null, null], ['s', 'uri2', null, null, null, 'uri2']],
+        nearest: 'p',
+        reserved: ['<r xml:lang="en"><xml:item/></r>', 'en', 'http://www.w3.org/XML/1998/namespace'],
+        invalid: [true, true, true, true, true],
+        unbound: [['r', 'u', null, 'uri2', null, 'u'], ['c', 'u', null, null, null, 'u'],
+          ['g', null, null, null, null, null], ['s', 'uri2', 'p', 'uri2', null, 'u']],
+        strict: 'InvalidStateError',
+        rejected: [true, true, true, true],
+      });
+    },
+
     // Issue #498 (F8): Independent control for #206 ID 105 (tentative/fragment/sanitize-regular.html).
     async templateSanitizeDisposition({page}) {
       await page.setContent(`<!doctype html><div id="container">
@@ -1524,11 +1610,15 @@ export function domAcceptance(base) {
         const matrix = [];
         for (const method of ['innerHTML', 'iframe', 'template', 'parse', 'contextualFragment', 'stream']) {
           for (const n of [1, 2, 4]) {
-            const chunks = n === 1 ? [onlyStart] : Array.from({length: n}, (_, i) => {
-              const step = Math.floor(onlyStart.length / n);
-              return onlyStart.slice(i * step, i === n - 1 ? onlyStart.length : (i + 1) * step);
-            });
+            // The pinned fixture truncates the remainder (the last ">").
+            // Exercise both its exact input and a lossless split.
+            const step = Math.floor(onlyStart.length / n);
+            const chunks = Array.from({length: n}, (_, i) => onlyStart.slice(i * step, (i + 1) * step));
             matrix.push([method, n, await parseHTML(method, chunks)]);
+            if (n * step < onlyStart.length) {
+              chunks[n - 1] += onlyStart.slice(n * step);
+              matrix.push([method + ' complete', n, await parseHTML(method, chunks)]);
+            }
           }
         }
         const withEnd = await parseHTML('innerHTML', ['<div><?start name="p">Old<?end> content</div><template for="p"><span>New</template>']);
@@ -1544,6 +1634,7 @@ export function domAcceptance(base) {
         pis: [],
       });
       assert.deepEqual(result.selfRemovingPrev, [true, 'A']);
+      assert.equal(result.matrix.length, 30);
       for (const [method, n, html] of result.matrix) {
         assert.equal(html, '<div><span>New</span></div>', `${method} (${n} chunks)`);
       }

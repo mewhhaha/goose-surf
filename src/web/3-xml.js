@@ -21,7 +21,7 @@ const xmlReader = (src, root, { context = null, seen = () => {}, construct = () 
     if (remaining < 0) bad('entity expansion limit exceeded');
     return text;
   };
-  let i = 0, xhtml = false, top = false, ended = false;
+  let i = 0, xhtml = false, top = false, xml11 = false;
   let at = root, scope = new Map([['xml', NS[5]], ['xmlns', XMLNS]]);
   if (context) {
     for (const e of (function up(e) { return e ? [...up(e.parentElement), e] : []; })(context)) {
@@ -115,9 +115,24 @@ const xmlReader = (src, root, { context = null, seen = () => {}, construct = () 
       if (a.startsWith('xmlns')) declares = true;
     }
     const outer = scope;
-    if (declares) { scope = new Map(scope); for (const [a, v] of list) if (a === 'xmlns') { if (v === XMLNS || v === NS[5]) bad('reserved namespace URI'); scope.set('', v || null); } else if (a.startsWith('xmlns:')) { const p = a.slice(6); if (p === 'xmlns' || v === '' || v === XMLNS || (p === 'xml') !== (v === NS[5])) bad('invalid namespace declaration'); scope.set(p, v); } }
+    if (declares) {
+      scope = new Map(scope);
+      for (const [a, v] of list) {
+        if (a === 'xmlns') {
+          if (v === XMLNS || v === NS[5]) bad('reserved namespace URI');
+          scope.set('', v || null);
+        } else if (a.startsWith('xmlns:')) {
+          const p = a.slice(6);
+          if (p === 'xmlns' || v === XMLNS || (p === 'xml') !== (v === NS[5])) bad('invalid namespace declaration');
+          if (v) scope.set(p, v);
+          else if (xml11) scope.delete(p);
+          else bad('invalid namespace declaration');
+        }
+      }
+    }
     const [prefix, local] = q.includes(':') ? split(q) : ['', q];
-    if (prefix && !scope.has(prefix)) bad(`Namespace prefix ${prefix} on ${local} is not defined`);
+    if (prefix === 'xmlns') bad('reserved element prefix');
+    if (prefix && !scope.get(prefix)) bad(`Namespace prefix ${prefix} on ${local} is not defined`);
     const uri = scope.get(prefix) || null, is = uri === NS[0] ? list.find(x => x[0] === 'is')?.[1] ?? null : null;
     const made = uri === NS[0] && !$.noRegistry(at) ? construct(local, is) : null;
     const el = made || $.create(1, local, nsIndex(uri));
@@ -128,7 +143,7 @@ const xmlReader = (src, root, { context = null, seen = () => {}, construct = () 
       if (!a.includes(':')) $.putAttr(el, a, v, a === 'xmlns' ? attrNs(XMLNS) : 0, a);
       else {
         const [p, l] = split(a);
-        if (!scope.has(p)) bad(`Namespace prefix ${p} for ${l} on ${local} is not defined`);
+        if (!scope.get(p)) bad(`Namespace prefix ${p} for ${l} on ${local} is not defined`);
         // Two names can only mean the same if both have a prefix.
         const ns = scope.get(p), key = ns + '|' + l;
         if (names?.has(key)) bad(`Namespaced Attribute ${l} in '${ns}' redefined`);
@@ -168,7 +183,11 @@ const xmlReader = (src, root, { context = null, seen = () => {}, construct = () 
     return done(last[0]);
   };
   return () => {
-    if (i === 0 && /^<\?xml[ \t\n]/.test(src) && isDoc) { const t = until('?>', 'the declaration'); if (!/^<\?xml\s+version\s*=/.test(t)) bad('the XML declaration is malformed'); }
+    if (i === 0 && /^<\?xml[ \t\n]/.test(src) && isDoc) {
+      const t = until('?>', 'the declaration');
+      if (!/^<\?xml\s+version\s*=/.test(t)) bad('the XML declaration is malformed');
+      xml11 = /^<\?xml\s+version\s*=\s*(?:"1\.1"|'1\.1')/.test(t);
+    }
     while (i < src.length || inputs.length) {
       if (i === src.length) {
         const parent = inputs.pop();
@@ -257,47 +276,73 @@ const xmlText = (node, inherited, prefixes, counter, strict = false) => {
   }
   const ns = NS[$.ns(node)], local = $.name(node);
   if (strict && (local.includes(':') || !XMLNAME.test(local))) fail('InvalidStateError', `Invalid XML element local name '${local}'.`);
-  const map = new Map([...prefixes].map(([k, v]) => [k, v.slice()])), localMap = new Map();
+  if (strict && ns === XMLNS) fail('InvalidStateError', 'Reserved element namespace.');
+  // One binding per prefix, ordered from outermost to nearest. Repeating
+  // a declaration locally still reserves the prefix on this start tag.
+  const map = new Map(prefixes), localMap = new Map();
   const note = (u, p) => {
-    // The nearest binding wins. Do not select an ancestor's old meaning
-    // for the same prefix when serializing another namespace here.
-    for (const [uri, list] of map) {
-      if (uri === u) continue;
-      const at = list.indexOf(p);
-      if (at < 0) continue;
-      list.splice(at, 1);
-      if (!list.length) map.delete(uri);
-    }
-    const list = map.get(u);
-    if (list) list.push(p);
-    else map.set(u, [p]);
+    map.delete(p);
+    map.set(p, u);
   };
-  let localDefault = null;
-  for (const a of attrsOf(node)) if (a.ns === XMLNS) {
-    if (a.name === 'xmlns') { localDefault = a.value; continue; }
-    if (a.value === NS[5]) continue;
-    const u = a.value || null;
-    localMap.set(a.local, u);
-    if ((map.get(u) || []).includes(a.local)) continue;
-    note(u, a.local);
+  const attrs = attrsOf(node);
+  const declaration = a => a.ns === XMLNS || (a.ns === null && (a.name === 'xmlns' || a.name.startsWith('xmlns:')));
+  for (const a of attrs) {
+    if (strict) {
+      if (a.local.includes(':') || !XMLNAME.test(a.local)) fail('InvalidStateError', `Invalid XML attribute local name '${a.local}'.`);
+      checkXmlText(a.value);
+    }
+    // setAttribute and setAttributeNS can create two attributes spelled
+    // xmlns:p. Only the XMLNS attribute can survive under that name.
+    if (!declaration(a)) continue;
+    if (a.ns === null && localMap.has(a.name)) continue;
+    localMap.delete(a.name);
+    localMap.set(a.name, a);
   }
-  const prefer = (u, want) => { const l = map.get(u); return l ? (l.includes(want) ? want : l[l.length - 1]) : null; };
-  const prefixInUse = p => localMap.has(p) || [...map.values()].some(list => list.includes(p));
+  let localDefault = null, undeclares = false;
+  for (const [name, a] of localMap) {
+    const u = a.value;
+    if (name === 'xmlns') {
+      if (strict && u === XMLNS) fail('InvalidStateError', 'Reserved default namespace.');
+      if (u === NS[5] || u === XMLNS || (a.ns === null && u !== (ns || ''))) localMap.delete(name);
+      else localDefault = u;
+      continue;
+    }
+    const p = name.slice(6);
+    if (p === 'xml' || p === 'xmlns' || u === NS[5] || u === XMLNS || p.includes(':') || !XMLNAME.test(p)) {
+      if (strict && !(p === 'xml' && u === NS[5])) fail('InvalidStateError', 'Invalid namespace declaration.');
+      localMap.delete(name);
+      continue;
+    }
+    if (!u) {
+      if (strict) fail('InvalidStateError', 'Cannot undeclare a prefix in XML 1.0.');
+      undeclares = true;
+    }
+    note(u || null, p);
+  }
+  const prefer = (u, want) => {
+    if (u === null) return null;
+    if (map.get(want) === u) return want;
+    let found = null;
+    for (const [p, uri] of map) if (uri === u) found = p;
+    return found;
+  };
   const freshPrefix = () => {
     let p;
-    do { p = 'ns' + counter.n++; } while (prefixInUse(p));
+    do { p = 'ns' + counter.n++; } while (map.has(p));
     return p;
   };
   let name, out = '', inner = inherited, dropDefault = false;
-  if (inherited === ns) {
-    if (localDefault !== null && !(localDefault === '' && [...localMap.values()].includes(null))) dropDefault = true;
+  // Dropping a prefix must not also discard a change of default scope.
+  const changesDefault = localDefault !== null && (localDefault || null) !== inherited;
+  if (inherited === ns && !(node.prefix && changesDefault)) {
+    dropDefault = !(ns === null && localDefault === '' && undeclares);
     name = ns === NS[5] ? 'xml:' + local : local;
   } else {
     let prefix = node.prefix, found = prefer(ns, prefix);
     if (prefix === 'xmlns') found = 'xmlns';
-    if (found !== null) { name = found + ':' + local; if (localDefault !== null && localDefault !== NS[5]) inner = localDefault || null; }
+    if (found !== null) { name = found + ':' + local; if (localDefault !== null) inner = localDefault || null; }
     else if (prefix !== null) {
-      if (localMap.has(prefix)) prefix = freshPrefix();
+      if (localMap.has('xmlns:' + prefix)) prefix = freshPrefix();
       note(ns, prefix);
       name = prefix + ':' + local;
       out += ` xmlns:${prefix}="${xmlEscape(ns || '', true)}"`;
@@ -309,29 +354,22 @@ const xmlText = (node, inherited, prefixes, counter, strict = false) => {
       out += ` xmlns="${xmlEscape(ns || '', true)}"`;
     } else { name = local; inner = ns; }
   }
-  for (const a of attrsOf(node)) {
-    if (strict) {
-      if (a.local.includes(':') || !XMLNAME.test(a.local)) fail('InvalidStateError', `Invalid XML attribute local name '${a.local}'.`);
-      checkXmlText(a.value);
+  for (const a of attrs) {
+    if (declaration(a)) {
+      if (a.name === 'xmlns' && dropDefault) continue;
+      if (localMap.get(a.name) !== a) continue;
+      out += ` ${a.name}="${xmlEscape(a.value, true)}"`;
+      continue;
     }
     let p = null;
-    if (a.ns === null && a.local === 'xmlns') {
-      if (dropDefault || (ns || '') !== a.value) continue;
-    }
     if (a.ns !== null) {
       const own = a.name !== a.local ? a.name.slice(0, a.name.length - a.local.length - 1) : null;
-      if (a.ns === NS[5]) p = 'xml';
-      else {
-        p = prefer(a.ns, own);
-        if (a.ns === XMLNS) {
-          if (a.value === NS[5] || (a.name === 'xmlns' && dropDefault)) continue;
-          p = own !== null ? 'xmlns' : null;
-        } else if (p === null) {
-          p = own !== null && !prefixInUse(own) ? own : freshPrefix();
-          note(a.ns, p);
-          localMap.set(p, a.ns);
-          out += ` xmlns:${p}="${xmlEscape(a.ns, true)}"`;
-        }
+      p = prefer(a.ns, own);
+      if (p === null) {
+        p = own;
+        if (!p || map.has(p)) p = freshPrefix();
+        note(a.ns, p);
+        out += ` xmlns:${p}="${xmlEscape(a.ns, true)}"`;
       }
     }
     out += ` ${p !== null ? p + ':' : ''}${a.local}="${xmlEscape(a.value, true)}"`;
@@ -340,8 +378,8 @@ const xmlText = (node, inherited, prefixes, counter, strict = false) => {
   if (!$.first(from)) return $.ns(node) === 0 ? (VOID.has(local) ? `<${name}${out} />` : `<${name}${out}></${name}>`) : `<${name}${out}/>`;
   return `<${name}${out}>${kids(from, inner, map)}</${name}>`;
 };
-const xmlOf = n => xmlText(n, null, new Map([[NS[5], ['xml']]]), { n: 1 }, false);
+const xmlOf = n => xmlText(n, null, new Map([['xml', NS[5]]]), { n: 1 }, false);
 K.xmlOf = (n, outer) => {
-  const serialize = c => xmlText(c, null, new Map([[NS[5], ['xml']]]), { n: 1 }, true);
+  const serialize = c => xmlText(c, null, new Map([['xml', NS[5]]]), { n: 1 }, true);
   return outer ? serialize(n) : $.kids(xmlContent(n), false).map(serialize).join('');
 };
