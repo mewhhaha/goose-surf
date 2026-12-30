@@ -286,7 +286,7 @@ const videoMP4 = (bytes, picture = false, timingOnly = false) => {
 // the response, just as for MP4. Only descend into known containers.
 let webmNext = 0;
 let webmBudget = 0;
-const WEBM_VINT_UNKNOWN = [0, 0x7f, 0x3fff, 0x1fffff, 0x0fffffff, 0x07ffffffff, 0x03ffffffffff, 0x01ffffffffffff, 2 ** 56 - 1];
+const WEBM_VINT_UNKNOWN = [0, 0x7f, 0x3fff, 0x1fffff, 0x0fffffff, 0x07ffffffff, 0x03ffffffffff, 0x01ffffffffffff];
 const webmCheck = valid => { if (!valid) throw new TypeError('Invalid or unsupported WebM'); };
 // EBML IDs retain the leading length bit, sizes and track numbers do not.
 // Writes the byte offset after the VINT into webmNext to avoid per-element array allocation.
@@ -305,7 +305,12 @@ const webmVint = (bytes, at, end, isId) => {
   if ((isId && n > 4) || at + n > end) throw new TypeError('Invalid or unsupported WebM');
   let value = isId ? b0 : (b0 & (bit - 1));
   for (let i = 1; i < n; i++) value = value * 256 + bytes[at + i];
-  if (!isId && value === WEBM_VINT_UNKNOWN[n]) value = -1;
+  // The eight-byte sentinel has 56 payload bits. Comparing rounded
+  // numbers would mistake nearby finite sizes for an open-ended segment.
+  if (n === 8 && value > Number.MAX_SAFE_INTEGER) {
+    for (let i = 1; i < n; i++) webmCheck(bytes[at + i] === 255);
+    value = -1;
+  } else if (!isId && value === WEBM_VINT_UNKNOWN[n]) value = -1;
   if (!Number.isSafeInteger(value)) throw new TypeError('Invalid or unsupported WebM');
   webmNext = at + n;
   return value;
@@ -395,6 +400,7 @@ const webmFile = bytes => {
         const block = item.id === 0xa0 ? webmField(webmChildren(bytes, item.at, item.end), 0xa1) : item.id === 0xa3 ? item : null;
         if (block) {
           webmVint(bytes, block.at, block.end, false);
+          webmCheck(webmNext + 3 <= block.end); // timestamp and flags belong to this block
           duration = Math.max(duration, (base + view.getInt16(webmNext)) * seconds);
         }
       }
