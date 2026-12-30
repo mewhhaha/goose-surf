@@ -287,6 +287,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/long-captures.mjs
           KS_HOST=out/ks-serve timeout 60s node test/long-captures.mjs
+      - &opacity_repaints
+        name: Check pages with opacity that are painted again in part on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/opacity-repaints.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/opacity-repaints.mjs
       - &unchanged_pictures
         name: Check that every change gives a new picture on both hosts
         env:
@@ -3194,6 +3202,7 @@ jobs:
       - *adopter_lifetime
       - *scene_stream
       - *long_captures
+      - *opacity_repaints
       - *unchanged_pictures
       - *transparent_captures
       - *svg_layers

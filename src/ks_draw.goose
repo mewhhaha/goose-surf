@@ -3702,7 +3702,7 @@ recursive fn paint_effects_opacity(es: Es&, b: i64, lo: i64, hi: i64, opacity: f
     var immediate_new = false;
     var keep = false;
     var revision: i64 = -1;
-    if !canvas && bytes <= 524288 && !(lb_tf(es, q) >= 0 && es.in_layer) &&
+    if !canvas && es.band_now < 0 && bytes <= 524288 && !(lb_tf(es, q) >= 0 && es.in_layer) &&
        (!es.in_layer || es.in_replace > 0 || es.raster_motion.contains(node)) &&
        !filter_has_url(es, st, X_FILTER) && local_clip_path(es, st) && local_mask(es, st) {
         if holds_backdrop(es, st) || !sees_behind(es, lo, hi) { revision = raster_revision(es, b, lo, hi, !es.in_layer || es.in_replace > 0); }

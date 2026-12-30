@@ -5727,6 +5727,10 @@ recursive fn paint_range(es: Es&, lo: i64, hi: i64) {
         let next_i = if d.k == 3 || d.k == 4 || d.k == DL_CAPTURED { d.f as i64 } else { i + 1 };
         if d.k == DL_CAPTURED { i = if es.vt_whole { i + 1 } else { next_i }; continue; }
         if d.k == DL_APART { i = d.f; continue; }
+        if es.band_now >= 0 {
+            let rng = es.band_ranges[i];
+            if rng == 0xFFFFFFFF || es.band_now < (rng & 65535) as i64 || es.band_now > (rng >> 16) as i64 { i = next_i; continue; }
+        }
         if strip {
             let rng = es.band_ranges[i];
             if rng == 0xFFFFFFFF { i = next_i; continue; }
@@ -8898,6 +8902,25 @@ fn band_line_reach(es: Es&, box: i64) -> f64 {
 // Computes per-band content signatures from the display list so unchanged bands
 // reuse cached PNG bytes with zero framebuffer allocation and dirty bands paint
 // only into a tiny L2-resident 16-row strip buffer.
+// A group that is only see-through can be cut into bands. Not one that holds
+// so much that painting it once a band would take longer than all of it once.
+fn band_group_cuts(es: Es&, d: DItem, i: i64) -> bool {
+    let q = es.boxes[d.box];
+    return q.st >= 0 && lb_tf(es, q) < 0 && !inner_effects(es, q.st) && s_kw(es, q.st, X_MIX_BLEND_MODE) == W_NORMAL &&
+        es.clips[max(q.clip, 0)].r < 0 && (d.f as i64) - i <= BAND_GROUP_ITEMS;
+}
+// What the items of a group show besides themselves: how much of it, and where
+// its layer ends.
+fn band_group_hash(es: Es&, d: DItem, i: i64, around: u64, ordinal: i64) -> u64 {
+    let q = es.boxes[d.box];
+    let x0, y0, x1, y1 = items_bounds(es, i + 1, d.f, -1);
+    let cl = es.clips[max(q.clip, 0)];
+    var h = bh_mix(bh_mix(around | 1, ordinal as! u64), q.node as! u64);
+    h = bh_f64(h, s_num(es, q.st, X_OPACITY, 1.0));
+    h = bh_f64(bh_f64(bh_f64(bh_f64(h, x0), y0), x1), y1);
+    return bh_f64(bh_f64(bh_f64(bh_f64(h, cl.x0), cl.y0), cl.x1), cl.y1);
+}
+let BAND_GROUP_ITEMS = 256;
 fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
     if !es.band_allow || !es.frame_allow || es.print || es.any_blend || es.has_emphasis ||
         es.sel_lo.len > 0 || es.hi_spans.len > 0 ||
@@ -8917,8 +8940,27 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
     }
     es.band_ranges.clear();
     es.band_ranges.resize(es.dl.len, 0xFFFFFFFF);
+    // The groups around an item: where they start and end, and their hashes.
+    var g_at: i64[16] = [0; 16];
+    var g_end: i64[16] = [0; 16];
+    var g_hash: u64[16] = [0; 16];
+    var groups: i64 = 0;
+    var ordinal: i64 = 0;
+    var past: i64 = 0;
     for i in es.dl.len {
+        if i < past { continue; }
+        while groups > 0 && i >= g_end[groups - 1] { groups -= 1; band_group_close(es, g_at[groups], g_end[groups]); }
         let d = es.dl[i];
+        if d.k == 4 {
+            if es.any_backdrop || groups == 16 || !band_group_cuts(es, d, i) { es.band_ranges.clear(); return false; }
+            if s_num(es, es.boxes[d.box].st, X_OPACITY, 1.0) <= 0.0 { past = d.f; continue; }
+            ordinal += 1;
+            g_at[groups] = i; g_end[groups] = d.f;
+            g_hash[groups] = band_group_hash(es, d, i, if groups > 0 { g_hash[groups - 1] } else { 0 }, ordinal);
+            groups += 1;
+            continue;
+        }
+        let around = if groups > 0 { g_hash[groups - 1] } else { 0 as u64 };
         if d.k != 1 && d.k != 2 { es.band_ranges.clear(); return false; }
         let bd = if d.k == 2 { es.frags[d.f].box } else { d.box };
         if bd >= 0 && es.boxes[bd].ext >= 0 && es.b_ext[es.boxes[bd].ext].copies_n > 0 {
@@ -9003,6 +9045,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
                 h = band_hash_cval(es, h, bsh);
             }
             if img_h != 0 { h = bh_mix(h, img_h); }
+            if around != 0 { h = bh_mix(h, around); }
             for b in b0..b1 + 1 {
                 es.band_sig[b] = bh_mix(es.band_sig[b], h);
                 if i32_cur < es.band_dl_lo[b] { es.band_dl_lo[b] = i32_cur; }
@@ -9064,6 +9107,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
             h = bh_mix(h, f.n as! u64);
             let s0 = f.s as i64;
             for k in f.n { h = bh_mix(h, es.ltext[s0 + k] as u64); }
+            if around != 0 { h = bh_mix(h, around); }
             for b in b0..b1 + 1 {
                 es.band_sig[b] = bh_mix(es.band_sig[b], h);
                 if i32_cur < es.band_dl_lo[b] { es.band_dl_lo[b] = i32_cur; }
@@ -9071,6 +9115,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
             }
         }
     }
+    while groups > 0 { groups -= 1; band_group_close(es, g_at[groups], g_end[groups]); }
     let prev_ok = can_reuse && es.band_has_prev && es.band_w == es.pw && es.band_h == es.ph &&
         es.band_bg == bg && es.band_px == es.p_x && es.band_py == es.p_y &&
         es.band_count == count && es.png_bands.len == count;
@@ -9097,6 +9142,19 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
     es.fb.clear();
     return true;
 }
+// A group is painted in all the bands that something in it is in, from its own
+// item on.
+fn band_group_close(es: Es&, at: i64, end: i64) {
+    var b0: u32 = 65535; var b1: u32 = 0;
+    for i in at + 1..end {
+        let rng = es.band_ranges[i];
+        if rng == 0xFFFFFFFF { continue; }
+        b0 = min(b0, rng & 65535); b1 = max(b1, rng >> 16);
+    }
+    if b0 > b1 { return; }
+    es.band_ranges[at] = b0 | (b1 << 16);
+    for b in (b0 as i64)..(b1 as i64) + 1 { es.band_dl_lo[b] = min(es.band_dl_lo[b], at as! i32); }
+}
 fn band_paint_strip(es: Es&, band_idx: i64, start: i64, bh: i64, bg: i64) {
     let orig_py = es.p_y;
     let orig_ph = es.ph;
@@ -9108,13 +9166,22 @@ fn band_paint_strip(es: Es&, band_idx: i64, start: i64, bh: i64, bg: i64) {
     es.cm_for = -1;
     let lo = es.band_dl_lo[band_idx] as i64;
     let hi = es.band_dl_hi[band_idx] as i64;
+    es.frame_clip = InkRect { x: 0, y: 0, end: es.pw, bottom: bh };
+    var next = lo;
     for i in lo..hi {
+        if i < next { continue; }
+        let d = es.dl[i];
+        next = if d.k == 4 { d.f as i64 } else { i + 1 };
         let rng = es.band_ranges[i];
         if rng == 0xFFFFFFFF { continue; }
         let b0 = (rng & 65535) as i64;
         let b1 = (rng >> 16) as i64;
         if band_idx < b0 || band_idx > b1 { continue; }
-        paint_item(es, es.dl[i]);
+        if d.k == 4 {
+            es.band_now = band_idx;
+            paint_effects(es, d.box, i + 1, d.f);
+            es.band_now = -1;
+        } else { paint_item(es, d); }
     }
     es.p_y = orig_py;
     es.ph = orig_ph;
