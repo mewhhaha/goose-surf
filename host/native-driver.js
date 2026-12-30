@@ -47,7 +47,7 @@ globalThis.dispatch = (kind, id, text, raw) => {
     case 3: clients.get(id)?.close(); clients.delete(id); break;
     case 4: engines.get(id)?.data(text); break;
     case 21: {
-      const bytes = new EventBytes(raw);
+      const bytes = eventBytes(raw);
       try { engines.get(id)?.data(text, bytes); } finally { bytes.gone = true; }
       break;
     }

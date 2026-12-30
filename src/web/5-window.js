@@ -399,7 +399,7 @@ expose('reportError', function reportError(e) {
 const postArgs = (args, what) => {
   need(1, args, "'postMessage' on 'Window'");
   let target = '/', transfer = [];
-  const [, o, list] = args;
+  const o = args[1], list = args[2];
   if (args.length >= 3 || (o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function')) { target = usv(str(o)); transfer = transferList(list); }
   else if (o !== undefined && o !== null) { if (o.targetOrigin !== undefined) target = usv(str(o.targetOrigin)); transfer = transferList(o.transfer); }
   if (target !== '*' && target !== '/') { try { target = new URL(target).origin; } catch { fail('SyntaxError', `Failed to execute 'postMessage' on 'Window': Invalid target origin '${target}' in a call to 'postMessage'.`); } }
@@ -634,7 +634,7 @@ K.windowEvent = m => {
   } else if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
   else if (m.type === 'fragment' && m.url.split('#')[0] === K.url.split('#')[0]) hashTo(m.url,m.replace,null,false,true);
   else if (m.type === 'message' && (m.targetOrigin === '*' || m.targetOrigin === K.originHere())) {
-    const ev = { origin: m.origin, source: m.from ? windowNamed(m.from) : null };
+    const ev = { origin: usv(m.origin), source: m.from ? windowNamed(m.from) : null };
     queueTask(() => {
       const record = unwire(m.data), sender = originRecord(m.origin, m.opaqueId);
       // A module is tied to its agent cluster, even inside another object.

@@ -1494,9 +1494,9 @@ onHandlers(XMLHttpRequest.prototype, ['readystatechange']);
 for (const [k, v] of [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]) for (const o of [XMLHttpRequest, XMLHttpRequest.prototype]) Object.defineProperty(o, k, { value: v, enumerable: true });
 tag(XMLHttpRequest, 'XMLHttpRequest');
 // Capture the network sender separately from the public origin property.
-const receivedMessage = (type, init) => {
-  const event = new MessageEvent(type, init);
-  hide(event, MESSAGE_ORIGIN, originRecord(init.origin));
+const receivedMessage = (type, data, origin, lastEventId = '') => {
+  const event = messageEvent(type, data, origin, lastEventId);
+  hide(event, MESSAGE_ORIGIN, originRecord(origin));
   return event;
 };
 class EventSource extends EventTarget {
@@ -1518,12 +1518,12 @@ class EventSource extends EventTarget {
     const line = l => {
       if (l === '') {
         s.last = id;
-        if (data.length) fire(this, receivedMessage(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
+        if (data.length) fire(this, receivedMessage(type || 'message', data.join('\n'), origin, s.last));
         type = ''; data = [];
         return;
       }
-      const m = /^([^:]*)(?:: ?([\s\S]*))?$/.exec(l), v = m[2] || '';
-      if (m[1] === 'data') data.push(v); else if (m[1] === 'event') type = v; else if (m[1] === 'id') { if (!v.includes('\0')) id = v; } else if (m[1] === 'retry' && /^\d+$/.test(v)) s.retry = +v;
+      const at = l.indexOf(':'), field = at < 0 ? l : l.slice(0, at), v = at < 0 ? '' : l.slice(l[at + 1] === ' ' ? at + 2 : at + 1);
+      if (field === 'data') data.push(v); else if (field === 'event') type = v; else if (field === 'id') { if (!v.includes('\0')) id = v; } else if (field === 'retry' && /^\d+$/.test(v)) s.retry = +v;
     };
     s.id = loadURL({ kind: 'eventsource', url: s.url, method: 'GET', headers: [['accept', 'text/event-stream'], ['cache-control', 'no-cache'], ...(s.last ? [['last-event-id', utf8(s.last)]] : [])], body: null, cache: 'no-store', credentials: s.with ? 'include' : 'same-origin' }, r => {
       if (s.state === 2) return;
@@ -1543,7 +1543,8 @@ class EventSource extends EventTarget {
       if (first) { first = false; if (bytes.startsWith('\xef\xbb\xbf')) { bytes = bytes.slice(3); cut -= 3; } }
       const ready = unutf8(bytes.slice(0, cut + 1));
       bytes = bytes.slice(cut + 1);
-      for (const l of ready.replace(/\r\n?/g, '\n').split('\n').slice(0, -1)) { line(l); if (s.state === 2) return; }
+      const lines = (ready.includes('\r') ? ready.replace(/\r\n?/g, '\n') : ready).split('\n');
+      for (let i = 0; i < lines.length - 1; i++) { line(lines[i]); if (s.state === 2) return; }
     });
   }
   close() { const s = this._s; if (s.state === 2) return; s.state = 2; clearTimeout(s.timer); inflight.delete(s.id); $.post('cancel', JSON.stringify({ id: s.id })); }
@@ -1573,7 +1574,7 @@ class WebSocket extends EventTarget {
     const s = { id: ++fetchSeq, url: u.href, state: 0, buffered: 0, protocol: '', extensions: '', binary: 'blob' };
     hide(this, WS_STATE, s);
     const origin = originOf(urlState(u));
-    const says = data => fire(this, receivedMessage('message', { data, origin }));
+    const says = data => fire(this, receivedMessage('message', data, origin));
     inflight.set(s.id, r => {
       if (r.opened) { if (s.state === 0) { s.state = 1; s.protocol = r.opened.protocol; s.extensions = r.opened.extensions; fireSimple(this, 'open'); } }
       else if (r.sent !== undefined) s.buffered = Math.max(0, s.buffered - r.sent);

@@ -143,6 +143,8 @@ const LIST = $.symbol('listeners'), HAND = $.symbol('handlers'), EV = $.symbol('
 const trustGetter = { get isTrusted() { return this[EV].trusted; } };
 const isTrusted = { get: Object.getOwnPropertyDescriptor(trustGetter, 'isTrusted').get, enumerable: true, configurable: false };
 const HIT_PSEUDO = $.symbol('hit pseudo');
+// What an event keeps about itself and its way.
+const eventState = (type, bubbles, cancelable, composed) => ({ type, bubbles, cancelable, composed, mouse: false, target: null, current: null, phase: 0, stop: false, now: false, prevented: false, passive: false, trusted: false, path: [], plain: false, time: K.now ? K.now() : 0, related: null, dispatching: false, ready: true });
 class Event {
   constructor(type, init = undefined) {
     if (arguments.length === 0) throw new TypeError("Failed to construct 'Event': 1 argument required, but only 0 present.");
@@ -150,7 +152,7 @@ class Event {
     init = init || {};
     type = str(type);
     const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
-    hide(this, EV, { type, bubbles, cancelable, composed, mouse: false, target: null, current: null, phase: 0, stop: false, now: false, prevented: false, passive: false, trusted: false, path: [], plain: false, time: K.now ? K.now() : 0, related: null, dispatching: false, ready: true });
+    hide(this, EV, eventState(type, bubbles, cancelable, composed));
     Object.defineProperty(this, 'isTrusted', isTrusted);
   }
   get type() { return this[EV].type; }
@@ -447,7 +449,8 @@ subEvent('AnimationEvent', Event, { animationName: '', elapsedTime: 0, pseudoEle
 subEvent('TransitionEvent', Event, { propertyName: '', elapsedTime: 0, pseudoElement: '', animation: null }, pseudoTarget);
 const ErrorEvent = subEvent('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: undefined });
 const PromiseRejectionEvent = subEvent('PromiseRejectionEvent', Event, { promise: null, reason: undefined });
-const MessageEvent = subEvent('MessageEvent', Event, { data: null, origin: '', lastEventId: '', source: null, ports: Object.freeze([]), userActivation: null }, {
+const NO_PORTS = Object.freeze([]);
+const MessageEvent = subEvent('MessageEvent', Event, { data: null, origin: '', lastEventId: '', source: null, ports: NO_PORTS, userActivation: null }, {
   initMessageEvent(type, bubbles = false, cancelable = false, data = null, origin = '', lastEventId = '', source = null, ports = []) {
     if (!(this instanceof MessageEvent) || !this[DATA]) throw new TypeError('Illegal invocation');
     need(1, arguments, "'initMessageEvent' on 'MessageEvent'");
@@ -460,6 +463,15 @@ const MessageEvent = subEvent('MessageEvent', Event, { data: null, origin: '', l
     }
   }
 });
+// The same event as from the constructor, for a message that came in. Pages
+// can get thousands of them, and this doesn't convert what is known to fit.
+const messageEvent = (type, data, origin = '', lastEventId = '', source = null, ports = NO_PORTS, userActivation = null) => {
+  const ev = Object.create(MessageEvent.prototype);
+  hide(ev, EV, eventState(type, false, false, false));
+  Object.defineProperty(ev, 'isTrusted', isTrusted);
+  hide(ev, DATA, { data, lastEventId, origin, ports, source, userActivation });
+  return ev;
+};
 const ProgressEvent = subEvent('ProgressEvent', Event, { lengthComputable: false, loaded: 0, total: 0 });
 const PopStateEvent = subEvent('PopStateEvent', Event, { state: null, hasUAVisualTransition: false });
 const HashChangeEvent = subEvent('HashChangeEvent', Event, { oldURL: '', newURL: '' });
@@ -631,12 +643,16 @@ const hasInlineSlot = arr => {
   for (let i = 0; i < arr.length; i++) if (arr[i].handler) return true;
   return false;
 };
+const hasPhase = (arr, capture) => {
+  for (let i = 0; i < arr.length; i++) if (arr[i].capture === capture) return true;
+  return false;
+};
 const runListeners = (ev, t, capture, type, inShadow) => {
   const e = ev[EV], map = t[LIST], arr = map && map.get(type);
   let found = false;
   // an inline handler nothing has looked at yet comes before any listener
   const late = !capture && !(arr && hasInlineSlot(arr)) ? handlerOf(t, type) : null;
-  if ((!arr || !arr.length) && !late) return false;
+  if (!late && !(arr && hasPhase(arr, capture))) return false;
   const list = arr ? arr.slice() : [];
   if (late) list.unshift({ handler: true, capture: false });
   for (let i = 0; i < list.length; i++) {
@@ -771,8 +787,34 @@ const collectTouches = ev => {
 };
 // The events that begin or end an animation of a drawing, see 3-j-svg.js.
 let svgEvents = null;
+// A target that no other is around, such as a window, a worker, a port or a
+// socket: the path is the target alone, and all of it is at the target.
+const isAlone = (target, ev, e) => !$.isNode(target) && !target[K.PARENT] && e.related === null && !(ev instanceof TouchEvent) && (svgEvents === null || !svgEvents.has(e.type));
+const dispatchAlone = (target, ev, e) => {
+  let completed = false;
+  e.dispatching = true;
+  try {
+    e.target = target;
+    e.path = [target];
+    e.plain = true;
+    const map = target[LIST], arr = map && map.get(e.type);
+    if (!e.stop && (LEGACY[e.type] || arr && hasPhase(arr, true))) hearAt(ev, e, target, 2, true, false);
+    if (!e.stop) hearAt(ev, e, target, 2, false, false);
+    completed = true;
+    return !e.prevented;
+  } finally {
+    e.phase = 0;
+    e.current = null;
+    e.path = [];
+    e.plain = false;
+    e.dispatching = e.stop = e.now = e.passive = false;
+    if (!completed) e.target = null;
+  }
+};
 const dispatch = (target, ev, shown) => {
-  const e = ev[EV], path = [];
+  const e = ev[EV];
+  if (shown === undefined && isAlone(target, ev, e)) return dispatchAlone(target, ev, e);
+  const path = [];
   let clear = false, touches = null, completed = false;
   e.dispatching = true;
   try {
@@ -922,7 +964,7 @@ const addListener = (t, type, l) => {
   arr[arr.length] = l;
 };
 const onAbortRemove = (signal, t, key, l) => onAbort(signal, () => { if (!l.gone) removeListener(t, key, l); });
-if (K._prejit) K._prejit.push(checkGlobal, listOf, addListener, hasInlineSlot, runListeners, hearAt, plainPath, dispatchPlain, dispatchStep, dispatch, pathParent, hasEventPath, retarget, isRootShadow, isClosed, isClosedRoot, handlerOf);
+if (K._prejit) K._prejit.push(checkGlobal, listOf, addListener, hasInlineSlot, hasPhase, runListeners, hearAt, plainPath, dispatchPlain, dispatchStep, isAlone, dispatchAlone, dispatch, pathParent, hasEventPath, retarget, isRootShadow, isClosed, isClosedRoot, handlerOf);
 // Nodes consult their current document, including after adoption. An
 // inert HTML document is usable even though it also has no defaultView.
 const LEFT_DOC = $.symbol('document left');
