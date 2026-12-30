@@ -329,7 +329,7 @@ fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
         if len < 0 { break; }
         if body + len > n {
             // Show what there is of a file that ends too early.
-            if src_is(es, at + 4, "IDAT") { for i in n - body { es.itmp.push(es.isrc[body + i]); } }
+            if src_is(es, at + 4, "IDAT") { es.itmp.append(es.isrc[body..n]); }
             break;
         }
         if src_is(es, at + 4, "IHDR") && len >= 13 { w = be32(es, body); h = be32(es, body + 4); depth = es.isrc[body + 8] as i64; kind = es.isrc[body + 9] as i64; lace = es.isrc[body + 12] as i64; }
@@ -345,7 +345,7 @@ fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
         else if src_is(es, at + 4, "tRNS") { trans = body; trans_n = len; }
         else if src_is(es, at + 4, "cICP") && len >= 4 { p3 = es.isrc[body] == 12 && es.isrc[body + 1] == 13 && es.isrc[body + 2] == 0; }
         else if src_is(es, at + 4, "acTL") && !saw_data && len >= 8 { es.img_moves = true; }
-        else if src_is(es, at + 4, "IDAT") { saw_data = true; for i in len { es.itmp.push(es.isrc[body + i]); } }
+        else if src_is(es, at + 4, "IDAT") { saw_data = true; es.itmp.append(es.isrc[body..body + len]); }
         else if src_is(es, at + 4, "IEND") { break; }
         at = body + len + 4;
     }
@@ -354,7 +354,7 @@ fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
     if !known { return -1; }
     look.wide = p3;
     es.isrc.clear();
-    for x in es.itmp { es.isrc.push(x); }
+    es.isrc.append(es.itmp[..]);
     es.idat.clear();
     let id = if orientation >= 5 { img_new(es, h, w, reuse) } else { img_new(es, w, h, reuse) };
     es.imgs[id].orientation = orientation;
