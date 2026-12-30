@@ -1,14 +1,20 @@
 """Offline CLI tests for WPT shard planning and independent replay."""
 
 from collections import Counter
+import contextlib
 from hashlib import sha256
+import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -346,6 +352,646 @@ class Shards(unittest.TestCase):
         self.urls.append(self.urls[0])
         self.inputs()
         self.cli(error='unique URLs')
+
+
+class ScheduledResumableShards(unittest.TestCase):
+    COMMIT = 'c' * 40
+    TREE = 'd' * 40
+    ENGINE = 'e' * 64
+    HOST_SHA = {'node': 'a' * 64, 'native': 'b' * 64}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in (
+            'tools/wpt-shards.py',
+            'tools/wpt-ledger.py',
+            'tools/wpt-conformance.py',
+            'tools/wpt-non-automatic.py',
+            'tools/print-ledger.py',
+            'tools/manual_wpt.py',
+            'tools/aam_wpt.py',
+            'test/scorecard-manifest.json',
+            'test/wpt-suite.mjs',
+        ):
+            (self.root / name).parent.mkdir(exist_ok=True)
+            shutil.copyfile(ROOT / name, self.root / name)
+        self.cases = [
+            case('/css/css-display/display-a.html'),
+            case('/css/css-display/display-b.html'),
+            case('/css/css-display/display-c.html'),
+            case('/svg/shapes/rect-01.svg', 'reftest'),
+            case('/svg/shapes/rect-02.svg', 'reftest'),
+            case('/svg/shapes/rect-03.svg', 'reftest'),
+            case('/svg/geometry/bbox.html'),
+            case('/svg/geometry/viewbox.html'),
+            case('/html/semantics/secure.https.html'),
+            case('/svg/shapes/print-only.html', 'print-reftest'),
+            case('/svg/shapes/inspect.html', 'manual'),
+        ]
+        self.manifest_sha = self._write_inventory()
+        self.cli('plan', output='plan', selection='all')
+        self.plan = json.loads((self.root / 'plan/plan.json').read_bytes())
+        self.plan_sha = sha256((self.root / 'plan/plan.json').read_bytes()).hexdigest()
+
+    def _write_inventory(self):
+        items = {'support': {'resources/testharness.js': ['supporthash']}}
+        for row in self.cases:
+            kind, url, source = row['type'], row['url'], row['source']
+            leaf = items.setdefault(kind, {}).setdefault(source[1:], ['a' * 40])
+            variant = [None] if url == source else [url[1:]]
+            if kind in ('reftest', 'print-reftest'):
+                variant.append([['/ref.html', '==']])
+            leaf.append([*variant, {}])
+        manifest = {'version': 9, 'url_base': '/', 'items': items}
+        (self.root / 'inventory').write_text(json.dumps(manifest))
+        manifest_sha = sha256((self.root / 'inventory').read_bytes()).hexdigest()
+        runner = sorted(row['url'] for row in self.cases if row['type'] in ('testharness', 'reftest', 'crashtest', 'print-reftest'))
+        types = Counter(row['type'] for row in self.cases)
+        type_counts = {'support': [1, 0, 0]}
+        for kind, count in types.items():
+            type_counts[kind] = [len(items[kind]), count, count]
+        areas = Counter('/'.join(row['url'].split('/')[1:3 if row['url'].startswith('/css/') else 2]) for row in self.cases)
+        counts = {'types': type_counts, 'areas': dict(areas)}
+        (self.root / 'tools/wpt-shards-baseline.json').write_text(json.dumps({
+            'wpt': PIN,
+            'manifestSha256': manifest_sha,
+            'runnerSha256': sha256(''.join(url + '\n' for url in runner).encode()).hexdigest(),
+            'sourceFiles': sum(row[0] for row in type_counts.values()),
+            'allUrls': len(self.cases),
+            'runnerUrls': len(runner),
+            'countsSha256': sha256((json.dumps(counts, sort_keys=True, indent=2) + '\n').encode()).hexdigest(),
+            'historicalRun': 1,
+            'missingReceipts': {'node': len(runner), 'native': len(runner), 'either': len(runner)},
+        }))
+        return manifest_sha
+
+    def cli(self, action, output='plan', error=None, selection='all', extra=()):
+        result = subprocess.run(
+            [sys.executable, '-B', self.root / 'tools/wpt-shards.py', action, 'inventory',
+             selection, output, '--size', '2', *extra],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        if error:
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn(error, result.stderr)
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def _build(self, host, commit=None, engine=None, host_sha=None):
+        return {
+            'hostMode': host,
+            'gitCommit': commit or self.COMMIT,
+            'ksEngineSha256': engine or self.ENGINE,
+            'hostSha256': host_sha or self.HOST_SHA[host],
+        }
+
+    def _write_raw_shard(self, batch_dir, shard_name, build, outcomes=None):
+        host = shard_name.split('-')[0]
+        shard = next(s for s in self.plan['hosts'][host]['shards'] if s['tests'] == shard_name)
+        urls = json.loads((self.root / 'plan' / shard_name).read_bytes())
+        outcomes = outcomes or {}
+        dest = batch_dir / Path(shard_name).stem
+        dest.mkdir(parents=True, exist_ok=True)
+        raw_results = []
+        rows = {}
+        actual_counts = Counter()
+        for url in urls:
+            actual = outcomes.get(url, 'PASS')
+            actual_counts[actual] += 1
+            if shard['type'] == 'reftest':
+                reason = 'reftest [match] byte-equal' if actual == 'PASS' else 'reftest [mismatch] 4px'
+                raw_results.append(dict(test=url, expected='PASS', unexpected=(actual != 'PASS'),
+                                        actual=actual, reason=reason, subtests=[]))
+                rows[url] = dict(theirs='UNLISTED', actual=actual, reason=reason, pass_=0, failed=[])
+                rows[url]['pass'] = rows[url].pop('pass_')
+            else:
+                if actual == 'PASS':
+                    subtests = [dict(name='ok', status='PASS', message=None)]
+                    failed = []
+                    harness = dict(status='OK')
+                    passed = 1
+                    reason = None
+                elif actual == 'FAIL':
+                    subtests = [dict(name='bad', status='FAIL', message='boom')]
+                    failed = [['bad', 'FAIL', 'boom']]
+                    harness = dict(status='OK')
+                    passed = 0
+                    reason = None
+                else:
+                    subtests = []
+                    failed = []
+                    harness = dict(status='TIMEOUT', message='timed out')
+                    passed = 0
+                    reason = 'timed out'
+                raw_results.append(dict(test=url, expected='PASS', unexpected=(actual != 'PASS'),
+                                        actual=actual, harness=harness, subtests=subtests))
+                rows[url] = dict(theirs='UNLISTED', actual=actual, reason=reason, failed=failed)
+                rows[url]['pass'] = passed
+        summary = dict(
+            suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
+            workers=5, timeoutMs=31000, freshContext=False,
+            wptHost='web-platform.test' if host == 'node' else 'localhost',
+            build=build,
+            coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
+            total=len(urls), actual=dict(actual_counts),
+        )
+        if host == 'native':
+            summary['alternateHost'] = '127.0.0.1'
+            summary['nativeLimitations'] = dict(loadingPolicyPreserved=True, skippedHttpsCount=0)
+        raw = dict(
+            summary=dict(total=len(urls), byOutcome=dict(actual_counts),
+                         expected=actual_counts['PASS'],
+                         unexpectedFail=len(urls) - actual_counts['PASS'],
+                         unexpectedPass=0),
+            truncated=False, requested=len(urls), results=raw_results,
+        )
+        raw_name = shard['protocol'] + '-report.json'
+        (dest / 'summary.json').write_text(json.dumps(summary, sort_keys=True))
+        (dest / raw_name).write_text(json.dumps(raw, sort_keys=True))
+        (dest / 'results.json').write_text(json.dumps(rows, sort_keys=True))
+        exit_code = int(any(r['actual'] != 'PASS' for r in rows.values()))
+        (dest / 'exit-code').write_text(f'{exit_code}\n')
+        (dest / 'runner.log').write_text(f'log for {shard_name}\n')
+        return {
+            'shard': shard_name,
+            'host': host,
+            'feature': shard['feature'],
+            'type': shard['type'],
+            'global': shard['global'],
+            'protocol': shard['protocol'],
+            'count': shard['count'],
+            'exitCode': exit_code,
+            'rawReport': raw_name,
+            'rawReportSha256': sha256((dest / raw_name).read_bytes()).hexdigest(),
+            'resultsSha256': sha256((dest / 'results.json').read_bytes()).hexdigest(),
+            'summarySha256': sha256((dest / 'summary.json').read_bytes()).hexdigest(),
+            'runnerLogSha256': sha256((dest / 'runner.log').read_bytes()).hexdigest(),
+        }
+
+    def _make_batch(self, name, shard_names, *, commit=None, tree=None, engine=None,
+                    host_sha=None, run_attempt=1, outcomes=None, write_batch_json=True):
+        batch_dir = self.root / name
+        batch_dir.mkdir(parents=True)
+        hosts = sorted({s.split('-')[0] for s in shard_names})
+        builds = {h: self._build(h, commit=commit, engine=engine,
+                                 host_sha=(host_sha or {}).get(h)) for h in hosts}
+        run = dict(planSha256=self.plan_sha, shards=list(shard_names), builds=builds)
+        (batch_dir / 'run.json').write_text(json.dumps(run, sort_keys=True))
+        receipts = {}
+        for shard_name in shard_names:
+            host = shard_name.split('-')[0]
+            receipts[shard_name] = self._write_raw_shard(batch_dir, shard_name, builds[host], outcomes=outcomes)
+        self.cli('report', extra=['--receipts', name])
+        if write_batch_json:
+            batch_meta = dict(
+                version=1,
+                status='ok',
+                planSha256=self.plan_sha,
+                gitCommit=commit or self.COMMIT,
+                gitTree=self.TREE if tree is None else tree,
+                runAttempt=run_attempt,
+                once=True,
+                retries=0,
+                builds=builds,
+                reportSha256=sha256((batch_dir / 'report.json').read_bytes()).hexdigest(),
+                filter=dict(host='both', features=[]),
+                requestedShards=list(shard_names),
+                executedShards=list(shard_names),
+                deferredShards=[],
+                stoppedByTimeBudget=False,
+                timeBudgetSeconds=None,
+                elapsedSeconds=0.1,
+                shardReceipts=receipts,
+            )
+            (batch_dir / 'batch.json').write_text(json.dumps(batch_meta, sort_keys=True, indent=2) + '\n')
+        return batch_dir
+
+    def test_deterministic_slicing_batch_and_svg_feature_filter(self):
+        svg_all = json.loads(self.cli('slice', extra=['--host', 'both', '--feature', 'svg']).stdout)
+        # svg/geometry (1 shard per host) + svg/shapes (2 shards per host) = 3 per host -> 6 total, interleaved.
+        self.assertEqual(len(svg_all['selected']), 6)
+        self.assertEqual(svg_all['hosts']['node']['eligibleShards'], 3)
+        self.assertEqual(svg_all['hosts']['native']['eligibleShards'], 3)
+        self.assertTrue(svg_all['selected'][0].startswith('node-'))
+        self.assertTrue(svg_all['selected'][1].startswith('native-'))
+
+        shapes_only = json.loads(self.cli('slice', extra=['--host', 'both', '--feature', 'svg/shapes']).stdout)
+        self.assertEqual(shapes_only['hosts']['node']['eligibleShards'], 2)
+        self.assertEqual(shapes_only['hosts']['native']['eligibleShards'], 2)
+
+        b0 = json.loads(self.cli('slice', extra=['--host', 'node', '--batch', '0', '--count', '2']).stdout)
+        b1 = json.loads(self.cli('slice', extra=['--host', 'node', '--batch', '1', '--count', '2']).stdout)
+        s2 = json.loads(self.cli('slice', extra=['--host', 'node', '--start', '2', '--count', '2']).stdout)
+        self.assertEqual(b1['selected'], s2['selected'])
+        self.assertTrue(set(b0['selected']).isdisjoint(b1['selected']))
+        self.assertEqual(b0['hosts']['node']['nextStart'], 2)
+
+        # Native defers .https.html, so Node has 1 more shard than Native.
+        all_node = json.loads(self.cli('slice', extra=['--host', 'node']).stdout)
+        all_native = json.loads(self.cli('slice', extra=['--host', 'native']).stdout)
+        self.assertEqual(len(all_node['selected']), 6)
+        self.assertEqual(len(all_native['selected']), 5)
+
+        # Invalid slicing options rejected.
+        self.cli('slice', extra=['--host', 'node', '--start', '99', '--count', '2'], error='out of range')
+        self.cli('slice', extra=['--batch', '0'], error='--batch requires --count')
+        self.cli('slice', extra=['--batch', '0', '--start', '0', '--count', '2'], error='cannot be combined')
+        self.cli('slice', extra=['--feature', 'nonexistent/area'], error='no shards match')
+        self.cli('slice', extra=['--feature', '/'], error='empty --feature')
+
+    def test_resumable_cursor_progression_and_merge_order_independence(self):
+        svg_slice = json.loads(self.cli('slice', extra=['--host', 'both', '--feature', 'svg']).stdout)['selected']
+        first_pair = svg_slice[:2]
+        second_pair = svg_slice[2:4]
+        third_pair = svg_slice[4:]
+
+        self._make_batch('batch1', first_pair, outcomes={'/svg/geometry/bbox.html': 'FAIL'})
+        resumed1 = json.loads(self.cli(
+            'slice', extra=['--host', 'both', '--feature', 'svg', '--resume', 'batch1', '--count', '1']).stdout)
+        self.assertEqual(resumed1['selected'], second_pair)
+        self.assertEqual(resumed1['hosts']['node']['completedShards'], 1)
+        self.assertEqual(resumed1['hosts']['node']['remainingAfterSlice'], 1)
+        self.assertFalse(resumed1['done'])
+
+        self._make_batch('batch2', second_pair, outcomes={'/svg/shapes/rect-01.svg': 'FAIL'})
+        self.cli('merge', extra=['--out', 'merged-ab', '--inputs', 'batch1', 'batch2'])
+        self.cli('merge', extra=['--out', 'merged-ba', '--inputs', 'batch2', 'batch1'])
+
+        # Order-independent byte-identical report.json and raw offline replay.
+        self.assertEqual((self.root / 'merged-ab/report.json').read_bytes(),
+                         (self.root / 'merged-ba/report.json').read_bytes())
+        before = (self.root / 'merged-ab/report.json').read_bytes()
+        self.cli('report', extra=['--receipts', 'merged-ab'])
+        self.assertEqual((self.root / 'merged-ab/report.json').read_bytes(), before)
+
+        # Checkpoint preserves shard exit codes, raw digests, builds, and gitTree.
+        ckpt = json.loads((self.root / 'merged-ab/checkpoint.json').read_bytes())
+        self.assertEqual(ckpt['gitCommit'], self.COMMIT)
+        self.assertEqual(ckpt['gitTree'], self.TREE)
+        self.assertEqual(ckpt['runAttempt'], 1)
+        self.assertEqual(ckpt['reportSha256'], sha256(before).hexdigest())
+        self.assertEqual(set(ckpt['shardReceipts']), set(first_pair + second_pair))
+        self.assertEqual(ckpt['shardReceipts'][first_pair[0]]['exitCode'], 1)
+
+        # Progress tracks /svg/ area and subfeatures accurately.
+        prog = json.loads((self.root / 'merged-ab/progress.json').read_bytes())
+        self.assertEqual(prog['areas']['svg']['hosts']['node']['completedShards'], 2)
+        self.assertEqual(prog['areas']['svg']['hosts']['node']['plannedShards'], 3)
+        self.assertEqual(prog['areas']['svg']['hosts']['native']['completedShards'], 2)
+        self.assertEqual(prog['features']['svg/shapes']['hosts']['node']['completedShards'], 1)
+
+        # Incremental checkpoint-only merge (--no-copy-raw) + final completion.
+        self.cli('merge', extra=['--out', 'ckpt1', '--no-copy-raw', '--inputs', 'batch1'])
+        self.assertFalse((self.root / 'ckpt1/run.json').exists())
+        self.cli('merge', extra=['--out', 'ckpt2', '--no-copy-raw', '--inputs', 'ckpt1', 'batch2'])
+        self.assertEqual((self.root / 'ckpt2/report.json').read_bytes(), before)
+
+        self._make_batch('batch3', third_pair)
+        self.cli('merge', extra=['--out', 'merged-svg-all', '--no-copy-raw', '--inputs', 'ckpt2', 'batch3'])
+        done = json.loads(self.cli(
+            'slice', extra=['--host', 'both', '--feature', 'svg', '--resume', 'merged-svg-all', '--count', '5']).stdout)
+        self.assertTrue(done['done'])
+        self.assertEqual(done['selected'], [])
+        self.assertTrue(done['hosts']['node']['done'])
+        self.assertTrue(done['hosts']['native']['done'])
+
+    def test_reject_mixed_commits_trees_builds_overlaps_retries_and_errors(self):
+        node_shards = [s['tests'] for s in self.plan['hosts']['node']['shards']]
+        self._make_batch('b1', [node_shards[0]])
+        self._make_batch('b2', [node_shards[1]])
+
+        # Overlapping shard rejected.
+        self._make_batch('b-overlap', [node_shards[0]])
+        self.cli('merge', extra=['--out', 'm-overlap', '--inputs', 'b1', 'b-overlap'], error='overlapping or duplicate shard')
+
+        # Mixed commit rejected.
+        self._make_batch('b-commit', [node_shards[1]], commit='9' * 40)
+        self.cli('merge', extra=['--out', 'm-commit', '--inputs', 'b1', 'b-commit'], error='mixed git commits')
+
+        # Mixed gitTree rejected; missing gitTree against batch with gitTree rejected; --git-tree mismatch rejected.
+        self._make_batch('b-tree', [node_shards[1]], tree='8' * 40)
+        self.cli('merge', extra=['--out', 'm-tree', '--inputs', 'b1', 'b-tree'], error='mismatched gitTree')
+        self._make_batch('b-notree', [node_shards[1]], write_batch_json=False)
+        self.cli('merge', extra=['--out', 'm-notree', '--inputs', 'b1', 'b-notree'], error='mismatched gitTree')
+        self.cli('merge', extra=['--out', 'm-argtree', '--git-tree', '7' * 40, '--inputs', 'b1'], error='gitTree mismatch')
+
+        # Mixed engine and host hashes rejected.
+        self._make_batch('b-engine', [node_shards[1]], engine='1' * 64)
+        self.cli('merge', extra=['--out', 'm-engine', '--inputs', 'b1', 'b-engine'], error='mixed engine builds')
+        self._make_batch('b-host', [node_shards[1]], host_sha={'node': '2' * 64})
+        self.cli('merge', extra=['--out', 'm-host', '--inputs', 'b1', 'b-host'], error='mixed node host builds')
+
+        # Workflow rerun (runAttempt=2) rejected for first-attempt merge and resume.
+        self._make_batch('b-rerun', [node_shards[1]], run_attempt=2)
+        self.cli('merge', extra=['--out', 'm-rerun', '--inputs', 'b1', 'b-rerun'], error='runAttempt must be 1')
+        self.cli('slice', extra=['--resume', 'b-rerun'], error='runAttempt must be 1')
+
+        # Retry flags in batch.json or report.json rejected.
+        b2_meta_path = self.root / 'b2/batch.json'
+        orig_meta = b2_meta_path.read_bytes()
+        tampered = json.loads(orig_meta)
+        tampered['retried'] = True
+        b2_meta_path.write_text(json.dumps(tampered))
+        self.cli('merge', extra=['--out', 'm-retried', '--inputs', 'b1', 'b2'], error='retry substitution')
+        b2_meta_path.write_bytes(orig_meta)
+
+        # Tampered reportSha256 in checkpoint.json rejected.
+        self.cli('merge', extra=['--out', 'ckpt', '--no-copy-raw', '--inputs', 'b1'])
+        ckpt_path = self.root / 'ckpt/checkpoint.json'
+        ckpt = json.loads(ckpt_path.read_bytes())
+        ckpt['reportSha256'] = '0' * 64
+        ckpt_path.write_text(json.dumps(ckpt))
+        self.cli('merge', extra=['--out', 'm-badsha', '--inputs', 'ckpt', 'b2'], error='reportSha256 mismatch')
+
+        # Retry flag smuggled into standalone report.json rejected.
+        standalone = self.root / 'standalone-report.json'
+        rep = json.loads((self.root / 'b2/report.json').read_bytes())
+        first_url = next(iter(rep['hosts']['node']['results']))
+        rep['hosts']['node']['results'][first_url]['retried'] = True
+        standalone.write_text(json.dumps(rep))
+        self.cli('merge', extra=['--out', 'm-rep-retry', '--inputs', str(standalone)], error='invalid first attempt')
+
+        # Duplicate JSON key in batch.json rejected.
+        b2_meta_path.write_text('{"dup":1,' + orig_meta.decode().strip()[1:-1] + ',"dup":2}')
+        self.cli('merge', extra=['--out', 'm-dupkey', '--inputs', 'b1', 'b2'], error='duplicate JSON key')
+        b2_meta_path.write_bytes(orig_meta)
+
+        # Setup error or missing raw shard rejected (no silent drop).
+        (self.root / 'b2/setup-error').write_text('boom')
+        self.cli('merge', extra=['--out', 'm-err', '--inputs', 'b1', 'b2'], error='setup-error')
+        (self.root / 'b2/setup-error').unlink()
+        shutil.rmtree(self.root / 'b2' / Path(node_shards[1]).stem)
+        self.cli('merge', extra=['--out', 'm-missing', '--inputs', 'b1', 'b2'], error='missing receipt directory')
+
+    def test_time_budget_and_resume_run_in_process(self):
+        # Set up a real temporary git repo + fake built binaries and WPT/Kitesurf git repos.
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], cwd=self.root, check=True)
+        subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=self.root, check=True)
+        (self.root / 'host').mkdir(exist_ok=True)
+        (self.root / 'host/ks-serve.mjs').write_text('// fake node host\n')
+        (self.root / 'out').mkdir(exist_ok=True)
+        (self.root / 'out/ks-engine').write_bytes(b'fake-engine-v1')
+        (self.root / 'out/ks-serve').write_bytes(b'fake-native-host-v1')
+        subprocess.run(['git', 'add', 'host/ks-serve.mjs', 'tools/wpt-shards.py'], cwd=self.root, check=True)
+        subprocess.run(['git', 'commit', '-q', '-m', 'init'], cwd=self.root, check=True)
+        head_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.root, text=True).strip()
+        head_tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=self.root, text=True).strip()
+
+        fake_wpt = self.root / 'fake-wpt'
+        fake_ks = self.root / 'fake-ks'
+        for repo in (fake_wpt, fake_ks):
+            repo.mkdir()
+            subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+            subprocess.run(['git', 'config', 'user.email', 'test@example.com'], cwd=repo, check=True)
+            subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=repo, check=True)
+            (repo / 'README').write_text('ok\n')
+            subprocess.run(['git', 'add', 'README'], cwd=repo, check=True)
+            subprocess.run(['git', 'commit', '-q', '-m', 'init'], cwd=repo, check=True)
+
+        spec = importlib.util.spec_from_file_location('wpt_shards_mod', self.root / 'tools/wpt-shards.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.ROOT = self.root
+
+        engine_sha = sha256((self.root / 'out/ks-engine').read_bytes()).hexdigest()
+        host_shas = {
+            'node': sha256((self.root / 'host/ks-serve.mjs').read_bytes()).hexdigest(),
+            'native': sha256((self.root / 'out/ks-serve').read_bytes()).hexdigest(),
+        }
+        now = [0.0]
+
+        def fake_execute(directory, dest, host, shard, config):
+            build = dict(hostMode=host, gitCommit=head_commit, ksEngineSha256=engine_sha, hostSha256=host_shas[host])
+            self._write_raw_shard(dest.parent, shard['tests'], build)
+            now[0] += 6.0  # 2 shards = 12s >= 10s budget!
+
+        env = {'WPT_SRC': str(fake_wpt), 'KITESURF_SRC': str(fake_ks)}
+        plan, files = mod.generate(self.root / 'inventory', 'all', 2)
+
+        def invoke(argv):
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with mock.patch.object(mod, 'execute', side_effect=fake_execute), \
+                 mock.patch.object(mod.time, 'monotonic', side_effect=lambda: now[0]), \
+                 mock.patch.dict(os.environ, env), \
+                 mock.patch.object(sys, 'argv', ['wpt-shards.py', *argv]), \
+                 contextlib.redirect_stdout(buf_out), \
+                 contextlib.redirect_stderr(buf_err):
+                mod.main()
+
+        # Batch 1: request 6 SVG shards with 10s budget -> executes exactly 2 (1 node + 1 native), defers 4.
+        invoke(['run', str(self.root / 'inventory'), 'all', str(self.root / 'plan'), '--size', '2',
+                '--host', 'both', '--feature', 'svg', '--count', '3', '--time-budget', '10',
+                '--receipts', str(self.root / 'run1')])
+        b1 = json.loads((self.root / 'run1/batch.json').read_bytes())
+        self.assertEqual(b1['status'], 'ok')
+        self.assertTrue(b1['stoppedByTimeBudget'])
+        self.assertEqual(len(b1['executedShards']), 2)
+        self.assertEqual(len(b1['deferredShards']), 4)
+        self.assertEqual(b1['gitCommit'], head_commit)
+        self.assertEqual(b1['gitTree'], head_tree)
+        self.assertEqual(b1['runAttempt'], 1)
+        self.assertEqual(set(b1['builds']), {'node', 'native'})
+
+        # Batch 2: resume from run1 with large budget -> completes remaining 4 SVG shards.
+        now[0] = 0.0
+        invoke(['run', str(self.root / 'inventory'), 'all', str(self.root / 'plan'), '--size', '2',
+                '--host', 'both', '--feature', 'svg', '--resume', str(self.root / 'run1'),
+                '--count', '10', '--time-budget', '1000', '--receipts', str(self.root / 'run2')])
+        b2 = json.loads((self.root / 'run2/batch.json').read_bytes())
+        self.assertEqual(b2['status'], 'ok')
+        self.assertFalse(b2['stoppedByTimeBudget'])
+        self.assertEqual(len(b2['executedShards']), 4)
+        self.assertTrue(set(b1['executedShards']).isdisjoint(b2['executedShards']))
+
+        # Merge run1 + run2 -> all 6 SVG shards completed.
+        invoke(['merge', str(self.root / 'inventory'), 'all', str(self.root / 'plan'), '--size', '2',
+                '--out', str(self.root / 'run-merged'), '--inputs', str(self.root / 'run1'), str(self.root / 'run2')])
+
+        # Batch 3: resume from completed SVG checkpoint -> exits cleanly with status=complete, 0 shards run.
+        invoke(['run', str(self.root / 'inventory'), 'all', str(self.root / 'plan'), '--size', '2',
+                '--host', 'both', '--feature', 'svg', '--resume', str(self.root / 'run-merged'),
+                '--count', '5', '--receipts', str(self.root / 'run3')])
+        b3 = json.loads((self.root / 'run3/batch.json').read_bytes())
+        self.assertEqual(b3['status'], 'complete')
+        self.assertTrue(b3['done'])
+        self.assertEqual(b3['executedShards'], [])
+
+        # Changing engine binary prevents resuming against stale build.
+        (self.root / 'out/ks-engine').write_bytes(b'fake-engine-v2')
+        with self.assertRaises(SystemExit) as cm:
+            invoke(['run', str(self.root / 'inventory'), 'all', str(self.root / 'plan'), '--size', '2',
+                    '--host', 'both', '--resume', str(self.root / 'run-merged'),
+                    '--count', '5', '--receipts', str(self.root / 'run4')])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertFalse((self.root / 'run4').exists())
+
+    def test_byte_identical_ledger_and_current_tree_conformance_ingestion(self):
+        svg_slice = json.loads(self.cli('slice', extra=['--host', 'both', '--feature', 'svg']).stdout)['selected']
+        self._make_batch('b1', svg_slice[:2], outcomes={'/svg/geometry/bbox.html': 'FAIL'})
+        self._make_batch('b2', svg_slice[2:4], outcomes={'/svg/shapes/rect-01.svg': 'FAIL'})
+        self.cli('merge', extra=['--out', 'merged', '--inputs', 'b1', 'b2'])
+
+        snapshot = dict(pin=PIN, tree=self.TREE, commit=self.COMMIT, run='99999', runAttempt=1)
+        (self.root / 'snapshot.json').write_text(json.dumps(snapshot, sort_keys=True))
+
+        # Ingest both individual batches vs single merged report -> byte-identical coverage.jsonl & summary.json!
+        for out_name, shard_args in [
+            ('ledger-split', ['--shards', 'b1/report.json', '--shards', 'b2/report.json']),
+            ('ledger-merged', ['--shards', 'merged/report.json']),
+        ]:
+            proc = subprocess.run(
+                [sys.executable, '-B', 'tools/wpt-ledger.py', 'inventory', out_name,
+                 '--snapshot', 'snapshot.json', '--shards-plan', 'plan', *shard_args],
+                cwd=self.root, capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        self.assertEqual((self.root / 'ledger-split/coverage.jsonl').read_bytes(),
+                         (self.root / 'ledger-merged/coverage.jsonl').read_bytes())
+        self.assertEqual((self.root / 'ledger-split/summary.json').read_bytes(),
+                         (self.root / 'ledger-merged/summary.json').read_bytes())
+
+        # Replay from receipts.json is byte-identical.
+        replay = subprocess.run(
+            [sys.executable, '-B', 'tools/wpt-ledger.py', 'inventory', 'ledger-replay',
+             '--receipts', 'ledger-merged/receipts.json'],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        for fname in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((self.root / 'ledger-merged' / fname).read_bytes(),
+                             (self.root / 'ledger-replay' / fname).read_bytes())
+
+        # Current-tree conformance summary + exact --verify passes!
+        conf = subprocess.run(
+            [sys.executable, '-B', 'tools/wpt-conformance.py', '--current-tree',
+             '--manifest', 'inventory', '--ledger', 'ledger-merged'],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertEqual(conf.returncode, 0, conf.stderr)
+        (self.root / 'conformance.json').write_text(conf.stdout)
+        verify = subprocess.run(
+            [sys.executable, '-B', 'tools/wpt-conformance.py', '--current-tree',
+             '--manifest', 'inventory', '--ledger', 'ledger-merged', '--verify', 'conformance.json'],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertEqual(verify.returncode, 0, verify.stderr)
+        conf_data = json.loads(conf.stdout)
+        self.assertEqual(conf_data['version'], 2)
+        self.assertEqual(conf_data['hosts']['node']['exercised'], 4)
+        self.assertEqual(conf_data['hosts']['native']['exercised'], 4)
+
+        # Progress JSON + Markdown with --ledger-summary includes /svg/ and unified table.
+        self.cli('progress', extra=[
+            '--receipts', 'merged', '--ledger-summary', 'ledger-merged/summary.json',
+            '--out', 'prog.json', '--markdown', 'summary.md',
+        ])
+        md = (self.root / 'summary.md').read_text()
+        self.assertIn('### `/svg/` screen shard progress', md)
+        self.assertIn('Unified current-tree ledger', md)
+        self.assertIn(self.COMMIT, md)
+        self.assertIn(self.TREE, md)
+
+        # Workflow rerun (runAttempt=2) records under retries in ledger and prints retry warning in progress.
+        self._make_batch('b-rerun', svg_slice[:2], run_attempt=2)
+        snap2 = dict(snapshot, runAttempt=2)
+        (self.root / 'snapshot2.json').write_text(json.dumps(snap2, sort_keys=True))
+        proc2 = subprocess.run(
+            [sys.executable, '-B', 'tools/wpt-ledger.py', 'inventory', 'ledger-rerun',
+             '--snapshot', 'snapshot2.json', '--shards', 'b-rerun/report.json', '--shards-plan', 'plan'],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        sum2 = json.loads((self.root / 'ledger-rerun/summary.json').read_bytes())
+        self.assertEqual(sum2['totals']['hosts']['node']['first'].get('pass', 0), 0)
+        self.assertEqual(sum2['totals']['hosts']['node']['first'].get('incomplete', 0), 2)
+        self.assertEqual(sum2['totals']['hosts']['node']['retries'].get('pass', 0), 2)
+        self.cli('progress', extra=['--receipts', 'b-rerun', '--markdown', 'rerun.md'])
+        self.assertIn('runAttempt=2', (self.root / 'rerun.md').read_text())
+
+    def test_scheduled_workflow_yaml_contract(self):
+        workflow_path = ROOT / '.github/workflows/wpt-shards-scheduled.yml'
+        self.assertTrue(workflow_path.is_file(), 'scheduled workflow file missing')
+        text = workflow_path.read_text()
+        self.assertNotIn('\t', text, 'YAML must not contain tab characters')
+
+        # Parse top-level sections and verify triggers never include pull_request or push.
+        lines = text.splitlines()
+        top_keys = [line.split(':', 1)[0] for line in lines if line and not line.startswith((' ', '#'))]
+        self.assertIn('on', top_keys)
+        self.assertIn('jobs', top_keys)
+        self.assertIn('permissions', top_keys)
+
+        on_idx = next(i for i, line in enumerate(lines) if line == 'on:')
+        on_block = []
+        for line in lines[on_idx + 1:]:
+            if line and not line.startswith((' ', '#')):
+                break
+            on_block.append(line)
+        on_triggers = {line.strip().split(':', 1)[0] for line in on_block if re.match(r'^  [a-z_]+:', line)}
+        self.assertEqual(on_triggers, {'schedule', 'workflow_dispatch'})
+        self.assertNotIn('pull_request', on_triggers)
+        self.assertNotIn('push', on_triggers)
+
+        # Verify read-only permissions and non-canceling concurrency.
+        self.assertIn('permissions:\n  contents: read\n', text)
+        self.assertIn('cancel-in-progress: false', text)
+
+        # Verify all expected workflow_dispatch inputs exist.
+        for field in ('host', 'start_shard', 'shard_count', 'batch_index', 'feature_filter', 'time_budget', 'resume_from_cache'):
+            self.assertRegex(text, rf'(?m)^      {field}:$')
+
+        # Verify every uses: reference is pinned to a 40-hex commit SHA.
+        uses = re.findall(r'uses:\s*([^\s#]+)', text)
+        self.assertTrue(uses)
+        for ref in uses:
+            self.assertRegex(ref, r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[a-f0-9]{40}$', f'unpinned action: {ref}')
+
+        # Verify pinned WPT commit, manifest digest, size-five plan digest, and Kitesurf pin.
+        self.assertIn('ed5a113c628a2fe255aad1861b2b6e6c230b1817', text)
+        self.assertIn('eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4', text)
+        self.assertIn('767d3a0d0c043b0840ff136accb34e9fe8f1dbf9c68ef20eb16990e4a9361072', text)
+        self.assertIn('7c050cb21480ae52cc9a811806bcdf9bc76f69be', text)
+
+        # Verify workflow wires tools/wpt-shards.py, wpt-ledger.py, wpt-conformance.py --current-tree --verify,
+        # and retains raw per-shard artifacts + unified ledger artifacts.
+        self.assertIn('tools/wpt-shards.py', text)
+        self.assertIn('tools/wpt-ledger.py', text)
+        self.assertIn('tools/wpt-conformance.py --current-tree', text)
+        self.assertIn('--verify out/current-tree-conformance.json', text)
+        self.assertIn('wpt-shards-raw-', text)
+        self.assertIn('wpt-shards-ledger-', text)
+
+        # Verify no direct `${{ inputs.* }}` interpolation inside `run:` shell blocks.
+        in_run = False
+        run_indent = 0
+        for line in lines:
+            stripped = line.lstrip(' ')
+            indent = len(line) - len(stripped)
+            if in_run:
+                if stripped and indent <= run_indent:
+                    in_run = False
+                else:
+                    self.assertNotIn('${{ inputs.', line, f'unsafe inputs interpolation in run block: {line}')
+            if re.match(r'^\s*run:\s*\|?\s*$', line) or re.match(r'^\s*run:\s+\S', line):
+                if '${{ inputs.' in line:
+                    self.fail(f'unsafe inputs interpolation in run line: {line}')
+                if stripped.endswith('|'):
+                    in_run = True
+                    run_indent = indent
+
+        # If PyYAML is installed in the test environment, also parse with yaml.safe_load.
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            return
+        parsed = yaml.safe_load(text)
+        triggers = parsed.get('on', parsed.get(True))
+        self.assertEqual(set(triggers), {'schedule', 'workflow_dispatch'})
 
 
 if __name__ == '__main__':

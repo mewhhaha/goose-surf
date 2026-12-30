@@ -1,0 +1,495 @@
+name: Scheduled WPT shards
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      host:
+        description: Host to execute (both, node, or native)
+        type: choice
+        default: both
+        options:
+          - both
+          - node
+          - native
+      start_shard:
+        description: Optional 0-indexed starting shard offset per host (disables cache resume when set)
+        type: string
+        default: ''
+      shard_count:
+        description: Maximum shards per host in this bounded batch
+        type: string
+        default: '50'
+      batch_index:
+        description: Optional 0-indexed batch number (start = batch_index * shard_count; disables cache resume)
+        type: string
+        default: ''
+      feature_filter:
+        description: Optional comma-separated feature prefix filter (e.g. svg, svg/shapes, css/css-grid)
+        type: string
+        default: ''
+      time_budget:
+        description: Soft wall-clock budget in seconds per host before stopping cleanly between shards
+        type: string
+        default: '1800'
+      resume_from_cache:
+        description: Resume from same-commit/tree/build cached checkpoint when start_shard and batch_index are unset
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wpt-shards-scheduled-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WPT_PIN: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+  WPT_MANIFEST_SHA256: eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4
+  WPT_PLAN_SHA256: 767d3a0d0c043b0840ff136accb34e9fe8f1dbf9c68ef20eb16990e4a9361072
+  KITESURF_PIN: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+
+jobs:
+  prepare:
+    name: Build Surf and verify pinned WPT plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      git_commit: ${{ steps.meta.outputs.git_commit }}
+      git_tree: ${{ steps.meta.outputs.git_tree }}
+      engine_sha256: ${{ steps.meta.outputs.engine_sha256 }}
+      node_host_sha256: ${{ steps.meta.outputs.node_host_sha256 }}
+      native_host_sha256: ${{ steps.meta.outputs.native_host_sha256 }}
+      plan_sha256: ${{ steps.meta.outputs.plan_sha256 }}
+      manifest_sha256: ${{ steps.meta.outputs.manifest_sha256 }}
+      hosts_matrix: ${{ steps.meta.outputs.hosts_matrix }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Install browser build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1 python3-venv
+
+      - name: Build Goose Surf once for both hosts
+        run: |
+          mkdir -p out
+          bash build.sh --browser
+
+      - name: Restore cached pinned WPT v9 manifest
+        id: manifest_cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: out/MANIFEST.json
+          key: wpt-manifest-v9-${{ env.WPT_PIN }}-${{ env.WPT_MANIFEST_SHA256 }}
+
+      - name: Check out pinned WPT to generate manifest on cache miss
+        if: steps.manifest_cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-manifest-src
+          persist-credentials: false
+
+      - name: Generate pinned WPT v9 manifest on cache miss
+        if: steps.manifest_cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p out/manifest-cache
+          (cd .wpt-manifest-src && python3 wpt manifest --no-download \
+            -p "$GITHUB_WORKSPACE/out/MANIFEST.json" \
+            --tests-root "$PWD" \
+            --cache-root "$GITHUB_WORKSPACE/out/manifest-cache")
+
+      - name: Verify pinned manifest digest and size-five shard plan
+        id: meta
+        env:
+          INPUT_HOST: ${{ inputs.host || 'both' }}
+        run: |
+          echo "${WPT_MANIFEST_SHA256}  out/MANIFEST.json" | sha256sum -c -
+          python3 -B tools/wpt-shards.py plan out/MANIFEST.json all out/shards-plan --size 5
+          python3 -B tools/wpt-shards.py verify out/MANIFEST.json all out/shards-plan --size 5
+          echo "${WPT_PLAN_SHA256}  out/shards-plan/plan.json" | sha256sum -c -
+
+          git_commit="$(git rev-parse HEAD)"
+          git_tree="$(git rev-parse 'HEAD^{tree}')"
+          engine_sha="$(sha256sum out/ks-engine | awk '{print $1}')"
+          node_host_sha="$(sha256sum host/ks-serve.mjs | awk '{print $1}')"
+          native_host_sha="$(sha256sum out/ks-serve | awk '{print $1}')"
+          case "$INPUT_HOST" in
+            both) hosts_matrix='["node","native"]' ;;
+            node) hosts_matrix='["node"]' ;;
+            native) hosts_matrix='["native"]' ;;
+            *) echo "Invalid host input: $INPUT_HOST" >&2; exit 1 ;;
+          esac
+          {
+            echo "git_commit=${git_commit}"
+            echo "git_tree=${git_tree}"
+            echo "engine_sha256=${engine_sha}"
+            echo "node_host_sha256=${node_host_sha}"
+            echo "native_host_sha256=${native_host_sha}"
+            echo "plan_sha256=${WPT_PLAN_SHA256}"
+            echo "manifest_sha256=${WPT_MANIFEST_SHA256}"
+            echo "hosts_matrix=${hosts_matrix}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Save verified pinned WPT v9 manifest to cache
+        if: steps.manifest_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: out/MANIFEST.json
+          key: wpt-manifest-v9-${{ env.WPT_PIN }}-${{ env.WPT_MANIFEST_SHA256 }}
+
+      - name: Upload shared build binaries and verified manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wpt-shards-build
+          retention-days: 1
+          path: |
+            out/ks-engine
+            out/ks-serve
+            out/engine.so
+            out/assets
+            out/MANIFEST.json
+
+  run-shards:
+    name: Run bounded WPT shard batch (${{ matrix.host }})
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        host: ${{ fromJson(needs.prepare.outputs.hosts_matrix) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.git_commit }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Install browser runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core liblz4-1
+
+      - name: Download shared Surf build and manifest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wpt-shards-build
+          path: out
+
+      - name: Verify shared build hashes and regenerate size-five plan
+        env:
+          TARGET_HOST: ${{ matrix.host }}
+          EXPECTED_ENGINE_SHA: ${{ needs.prepare.outputs.engine_sha256 }}
+          EXPECTED_NODE_HOST_SHA: ${{ needs.prepare.outputs.node_host_sha256 }}
+          EXPECTED_NATIVE_HOST_SHA: ${{ needs.prepare.outputs.native_host_sha256 }}
+          EXPECTED_PLAN_SHA: ${{ needs.prepare.outputs.plan_sha256 }}
+          EXPECTED_MANIFEST_SHA: ${{ needs.prepare.outputs.manifest_sha256 }}
+        run: |
+          chmod +x out/ks-engine out/ks-serve
+          echo "${EXPECTED_ENGINE_SHA}  out/ks-engine" | sha256sum -c -
+          echo "${EXPECTED_MANIFEST_SHA}  out/MANIFEST.json" | sha256sum -c -
+          if [ "$TARGET_HOST" = "node" ]; then
+            echo "${EXPECTED_NODE_HOST_SHA}  host/ks-serve.mjs" | sha256sum -c -
+          else
+            echo "${EXPECTED_NATIVE_HOST_SHA}  out/ks-serve" | sha256sum -c -
+          fi
+          python3 -B tools/wpt-shards.py plan out/MANIFEST.json all out/shards-plan --size 5
+          python3 -B tools/wpt-shards.py verify out/MANIFEST.json all out/shards-plan --size 5
+          echo "${EXPECTED_PLAN_SHA}  out/shards-plan/plan.json" | sha256sum -c -
+
+      - name: Check out pinned Web Platform Tests
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+
+      - name: Check out pinned WPT runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+
+      - name: Install pinned WPT runner dependencies
+        working-directory: .kitesurf-wpt-ci
+        run: CI=1 npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts --prod=false
+
+      - name: Resolve resumable batch configuration
+        id: config
+        env:
+          TARGET_HOST: ${{ matrix.host }}
+          INPUT_START_SHARD: ${{ inputs.start_shard }}
+          INPUT_BATCH_INDEX: ${{ inputs.batch_index }}
+          INPUT_RESUME_FROM_CACHE: ${{ github.event_name == 'schedule' && 'true' || format('{0}', inputs.resume_from_cache) }}
+          PLAN_SHA: ${{ needs.prepare.outputs.plan_sha256 }}
+          GIT_COMMIT: ${{ needs.prepare.outputs.git_commit }}
+          GIT_TREE: ${{ needs.prepare.outputs.git_tree }}
+          ENGINE_SHA: ${{ needs.prepare.outputs.engine_sha256 }}
+          HOST_SHA: ${{ matrix.host == 'node' && needs.prepare.outputs.node_host_sha256 || needs.prepare.outputs.native_host_sha256 }}
+        run: |
+          use_cache="false"
+          if [ "$GITHUB_RUN_ATTEMPT" = "1" ] && [ "$INPUT_RESUME_FROM_CACHE" = "true" ] \
+             && [ -z "$INPUT_START_SHARD" ] && [ -z "$INPUT_BATCH_INDEX" ]; then
+            use_cache="true"
+          fi
+          prefix="wpt-shards-ckpt-v1-${PLAN_SHA:0:12}-${GIT_COMMIT:0:12}-${GIT_TREE:0:12}-${ENGINE_SHA:0:12}-${TARGET_HOST}-${HOST_SHA:0:12}"
+          {
+            echo "use_cache=${use_cache}"
+            echo "cache_prefix=${prefix}"
+            echo "cache_key=${prefix}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore cumulative same-build checkpoint
+        if: steps.config.outputs.use_cache == 'true'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: out/prev-state
+          key: ${{ steps.config.outputs.cache_key }}
+          restore-keys: |
+            ${{ steps.config.outputs.cache_prefix }}-
+
+      - name: Execute bounded resumable WPT shard batch
+        id: execute
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          TARGET_HOST: ${{ matrix.host }}
+          INPUT_START_SHARD: ${{ inputs.start_shard }}
+          INPUT_SHARD_COUNT: ${{ inputs.shard_count || '50' }}
+          INPUT_BATCH_INDEX: ${{ inputs.batch_index }}
+          INPUT_FEATURE_FILTER: ${{ inputs.feature_filter }}
+          INPUT_TIME_BUDGET: ${{ inputs.time_budget || '1800' }}
+          USE_CACHE: ${{ steps.config.outputs.use_cache }}
+        run: |
+          args=(
+            run out/MANIFEST.json all out/shards-plan
+            --size 5
+            --host "$TARGET_HOST"
+            --count "$INPUT_SHARD_COUNT"
+            --time-budget "$INPUT_TIME_BUDGET"
+            --run-attempt "$GITHUB_RUN_ATTEMPT"
+            --receipts out/batch-receipts
+          )
+          if [ -n "$INPUT_START_SHARD" ]; then
+            args+=(--start "$INPUT_START_SHARD")
+          fi
+          if [ -n "$INPUT_BATCH_INDEX" ]; then
+            args+=(--batch "$INPUT_BATCH_INDEX")
+          fi
+          if [ -z "$INPUT_START_SHARD" ] && [ -z "$INPUT_BATCH_INDEX" ] \
+             && [ "$USE_CACHE" = "true" ] && [ -f out/prev-state/checkpoint.json ]; then
+            args+=(--resume out/prev-state)
+          fi
+          if [ -n "$INPUT_FEATURE_FILTER" ]; then
+            IFS=',' read -r -a features <<< "$INPUT_FEATURE_FILTER"
+            for feat in "${features[@]}"; do
+              trimmed="$(printf '%s' "$feat" | xargs)"
+              if [ -n "$trimmed" ]; then
+                args+=(--feature "$trimmed")
+              fi
+            done
+          fi
+          python3 -B tools/wpt-shards.py "${args[@]}"
+
+      - name: Merge batch into cumulative same-build host checkpoint
+        id: merge
+        env:
+          GIT_TREE: ${{ needs.prepare.outputs.git_tree }}
+          USE_CACHE: ${{ steps.config.outputs.use_cache }}
+        run: |
+          status="$(python3 -c 'import json; print(json.load(open("out/batch-receipts/batch.json"))["status"])')"
+          save_cache="false"
+          if [ "$status" = "complete" ]; then
+            cp -R out/prev-state out/host-state
+          elif [ "$GITHUB_RUN_ATTEMPT" = "1" ]; then
+            inputs=()
+            if [ "$USE_CACHE" = "true" ] && [ -f out/prev-state/checkpoint.json ]; then
+              inputs+=(out/prev-state)
+            fi
+            inputs+=(out/batch-receipts)
+            python3 -B tools/wpt-shards.py merge out/MANIFEST.json all out/shards-plan \
+              --size 5 --out out/host-state --git-tree "$GIT_TREE" --no-copy-raw \
+              --inputs "${inputs[@]}"
+            if [ "$USE_CACHE" = "true" ]; then
+              save_cache="true"
+            fi
+          else
+            mkdir -p out/host-state
+            cp out/batch-receipts/report.json out/batch-receipts/batch.json out/host-state/
+          fi
+          echo "save_cache=${save_cache}" >> "$GITHUB_OUTPUT"
+
+      - name: Save updated cumulative same-build checkpoint
+        if: steps.config.outputs.use_cache == 'true' && steps.merge.outputs.save_cache == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: out/host-state
+          key: ${{ steps.config.outputs.cache_key }}
+
+      - name: Upload raw per-shard reports, logs, exit codes and build hashes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wpt-shards-raw-${{ matrix.host }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: warn
+          path: out/batch-receipts
+
+      - name: Upload verified host checkpoint state
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wpt-shards-state-${{ matrix.host }}
+          retention-days: 14
+          path: out/host-state
+
+  publish:
+    name: Publish unified current-tree ledger and progress summary
+    needs: [prepare, run-shards]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.run-shards.result == 'success' || needs.run-shards.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.git_commit }}
+          persist-credentials: false
+
+      - name: Download shared manifest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wpt-shards-build
+          path: out
+
+      - name: Download verified host states
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: wpt-shards-state-*
+          path: out/downloaded-states
+
+      - name: Merge host checkpoints and publish unified current-tree ledger
+        env:
+          GIT_COMMIT: ${{ needs.prepare.outputs.git_commit }}
+          GIT_TREE: ${{ needs.prepare.outputs.git_tree }}
+          EXPECTED_PLAN_SHA: ${{ needs.prepare.outputs.plan_sha256 }}
+          EXPECTED_MANIFEST_SHA: ${{ needs.prepare.outputs.manifest_sha256 }}
+        run: |
+          echo "${EXPECTED_MANIFEST_SHA}  out/MANIFEST.json" | sha256sum -c -
+          python3 -B tools/wpt-shards.py plan out/MANIFEST.json all out/shards-plan --size 5
+          python3 -B tools/wpt-shards.py verify out/MANIFEST.json all out/shards-plan --size 5
+          echo "${EXPECTED_PLAN_SHA}  out/shards-plan/plan.json" | sha256sum -c -
+
+          mkdir -p out/downloaded-states
+          mapfile -t states < <(find out/downloaded-states -mindepth 1 -maxdepth 1 -type d | sort)
+          if [ "${#states[@]}" -eq 0 ]; then
+            echo "No verified host shard states available to publish." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          snapshot = {
+              'pin': os.environ['WPT_PIN'],
+              'commit': os.environ['GIT_COMMIT'],
+              'tree': os.environ['GIT_TREE'],
+              'run': os.environ['GITHUB_RUN_ID'],
+              'runAttempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
+          }
+          Path('out/snapshot.json').write_text(json.dumps(snapshot, sort_keys=True, indent=2) + '\n')
+          PY
+
+          if [ "$GITHUB_RUN_ATTEMPT" = "1" ]; then
+            python3 -B tools/wpt-shards.py merge out/MANIFEST.json all out/shards-plan \
+              --size 5 --out out/combined --git-tree "$GIT_TREE" --no-copy-raw \
+              --inputs "${states[@]}"
+            python3 -B tools/wpt-ledger.py out/MANIFEST.json out/unified-ledger \
+              --snapshot out/snapshot.json \
+              --shards out/combined/report.json \
+              --shards-plan out/shards-plan
+            python3 -B tools/wpt-conformance.py --current-tree \
+              --manifest out/MANIFEST.json \
+              --ledger out/unified-ledger \
+              > out/current-tree-conformance.json
+            python3 -B tools/wpt-conformance.py --current-tree \
+              --manifest out/MANIFEST.json \
+              --ledger out/unified-ledger \
+              --verify out/current-tree-conformance.json
+            python3 -B tools/wpt-shards.py progress out/MANIFEST.json all out/shards-plan \
+              --size 5 --receipts out/combined \
+              --ledger-summary out/unified-ledger/summary.json \
+              --out out/progress.json \
+              --markdown out/summary.md
+          else
+            shard_args=()
+            for state in "${states[@]}"; do
+              shard_args+=(--shards "$state/report.json")
+            done
+            python3 -B tools/wpt-ledger.py out/MANIFEST.json out/unified-ledger \
+              --snapshot out/snapshot.json \
+              "${shard_args[@]}" \
+              --shards-plan out/shards-plan
+            python3 -B tools/wpt-conformance.py --current-tree \
+              --manifest out/MANIFEST.json \
+              --ledger out/unified-ledger \
+              > out/current-tree-conformance.json
+            python3 -B tools/wpt-conformance.py --current-tree \
+              --manifest out/MANIFEST.json \
+              --ledger out/unified-ledger \
+              --verify out/current-tree-conformance.json
+            : > out/summary.md
+            for state in "${states[@]}"; do
+              python3 -B tools/wpt-shards.py progress out/MANIFEST.json all out/shards-plan \
+                --size 5 --receipts "$state" \
+                --ledger-summary out/unified-ledger/summary.json \
+                --markdown out/part.md > /dev/null
+              cat out/part.md >> out/summary.md
+            done
+          fi
+          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unified current-tree ledger and progress report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wpt-shards-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: warn
+          path: |
+            out/snapshot.json
+            out/combined
+            out/unified-ledger
+            out/current-tree-conformance.json
+            out/progress.json
+            out/summary.md
+
+      - name: Surface batch execution errors after publishing available evidence
+        if: needs.run-shards.result != 'success'
+        run: |
+          echo "One or more shard batches failed setup or receipt reconciliation; inspect raw batch artifacts." >&2
+          exit 1
