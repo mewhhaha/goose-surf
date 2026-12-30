@@ -90,9 +90,13 @@ try {
     const r = id => document.getElementById(id).getBoundingClientRect();
     const i1 = r('i1'), i2 = r('i2'), i3 = r('i3'), bi = r('bi'), vi = r('vi');
     const si = closed.getElementById('si').getBoundingClientRect();
-    const cv = r('cv'), ci = r('ci');
     const audio = document.querySelector('audio'), video = document.querySelector('video');
-    const crCv = document.caretRangeFromPoint(cv.left + cv.width / 2, cv.top + cv.height / 2);
+    const controls = [audio, video, document.getElementById('cv'), document.getElementById('ci')].map(el => {
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const range = document.caretRangeFromPoint(x, y);
+      return [cp(x, y), [range.startContainer.id, range.startOffset]];
+    });
     return {
       i1: [cp(i1.left + 10, i1.top + 10), cp(i1.right - 10, i1.top + 10), cp(i1.right + 10, i1.top + 10)],
       i2: [cp(i2.left + 10, i2.top + 10), cp(i2.right - 10, i2.top + 10)],
@@ -104,10 +108,7 @@ try {
         cp(si.right - 10, si.top + 10, {shadowRoots: [closed]}),
       ],
       shadowHidden: cp(si.right - 10, si.top + 10),
-      canvasRange: [crCv.startContainer.id, crCv.startOffset],
-      audio: cp(audio.offsetLeft + audio.offsetWidth / 2, audio.offsetTop + audio.offsetHeight / 2),
-      video: cp(video.offsetLeft + video.offsetWidth / 2, video.offsetTop + video.offsetHeight / 2),
-      svgCircle: cp(ci.left + 20, ci.top + 20),
+      controls,
     };
   });
   assert.deepEqual(imgCaret.i1, [['p1', 1], ['p1', 2], ['p1', 2]]);
@@ -117,10 +118,70 @@ try {
   assert.deepEqual(imgCaret.vi, [['vert', 1], ['vert', 2], ['vert', 2]]);
   assert.deepEqual(imgCaret.shadowVisible, [['#document-fragment', 0], ['#document-fragment', 1]]);
   assert.deepEqual(imgCaret.shadowHidden, ['shWrap', 0]);
-  assert.deepEqual(imgCaret.canvasRange, ['cv', 0]);
-  assert.deepEqual(imgCaret.audio, ['ctrl', 0]);
-  assert.deepEqual(imgCaret.video, ['ctrl', 1]);
-  assert.deepEqual(imgCaret.svgCircle, ['ci', 0]);
+  const controls = [['ctrl', 0], ['ctrl', 1], ['cv', 0], ['ci', 0]];
+  assert.deepEqual(imgCaret.controls, controls.map(point => [point, point]));
+
+  // Inline coordinates are relative to the transformed border box. A caret
+  // query can still address a box when direct pointer selection is disabled.
+  await page.setContent(`<!doctype html><body style="margin:100px"><div id="line">start<img src='${svgImg}'></div>`);
+  const sides = await page.evaluate(() => {
+    const line = document.getElementById('line'), img = line.lastChild;
+    const offsets = (css, vertical = false) => {
+      img.style.cssText = 'width:100px;height:40px;' + css;
+      const r = img.getBoundingClientRect();
+      return [0.2, 0.5, 0.8].map(t => {
+        let x = r.left + r.width / 2, y = r.top + r.height / 2;
+        if (vertical) y = r.top + t * r.height;
+        else x = r.left + t * r.width;
+        const p = document.caretPositionFromPoint(x, y), range = document.caretRangeFromPoint(x, y);
+        return p.offsetNode === line && range.startContainer === line && range.startOffset === p.offset && p.offset;
+      });
+    };
+    const rows = {};
+    for (const css of ['border:6px solid;padding:7px;margin:12px', 'user-select:none',
+      'visibility:hidden', 'pointer-events:none', 'transform:translate(50px,60px)']) rows[css] = offsets(css);
+    rows.rotate = offsets('transform:rotate(90deg)', true);
+    rows.mirror = offsets('transform:scale(-1,1)');
+    line.style.cssText = 'height:200px;width:300px';
+    for (const mode of ['vertical-rl', 'vertical-lr', 'sideways-rl', 'sideways-lr']) {
+      line.style.writingMode = mode;
+      rows[mode] = offsets('', true);
+    }
+    line.style.writingMode = 'horizontal-tb';
+    img.src = 'data:image/png;base64,AAAA';
+    rows.broken = offsets('');
+    img.alt = 'altText';
+    rows.alt = offsets('');
+    rows.block = offsets('display:block');
+    const root = line.attachShadow({mode:'open'});
+    root.innerHTML = '<div><slot></slot></div>';
+    const r = img.getBoundingClientRect();
+    const p = document.caretPositionFromPoint(r.right + 10, r.top + 10, {shadowRoots:[root]});
+    rows.slot = [p.offsetNode === line, p.offset];
+    return rows;
+  });
+  assert.deepEqual(sides.slot, [true, 2]);
+  delete sides.slot;
+  for (const [name, offsets] of Object.entries(sides)) {
+    let want = [1, 1, 2];
+    if (name === 'sideways-lr' || name === 'mirror') want = [2, 1, 1];
+    assert.deepEqual(offsets, want, name);
+  }
+
+  await page.setContent(`<!doctype html><style>input,textarea,iframe,svg{display:block;font:16px/20px monospace;border:0;padding:0}</style>
+    <input value="abcde"><textarea>abcde</textarea><iframe></iframe>
+    <svg width="100" height="40"><title>svgHidden</title><image width="100" height="40" href='${svgImg}'/></svg>`);
+  assert.deepEqual(await page.evaluate(() => {
+    const rows = [];
+    for (const name of ['input', 'textarea', 'iframe', 'image']) {
+      const el = document.querySelector(name), r = el.getBoundingClientRect();
+      const p = document.caretPositionFromPoint(r.left + 20, r.top + 10);
+      const range = document.caretRangeFromPoint(r.left + 20, r.top + 10);
+      rows.push([p.offsetNode === el, p.offset, range.startContainer === el, range.startOffset]);
+    }
+    getSelection().selectAllChildren(document.body);
+    return [rows, String(getSelection()).includes('svgHidden'), window.find('svgHidden')];
+  }), [[[true, 2, true, 0], [true, 2, true, 0], [true, 0, true, 0], [true, 0, true, 0]], false, false]);
 
   // 2b. End-of-line image drag selection + deleteFromDocument() (matches select-end-of-line-image.tentative.html).
   await page.setContent(`<!doctype html>
@@ -218,6 +279,78 @@ try {
   assert.deepEqual(styleScript.modStyle, [true, 1, 'c']);
   assert.deepEqual(styleScript.modScript, [true, 1, 'e']);
   assert.deepEqual(styleScript.stepIntoStyle, ['cd', 1]);
+
+  // Rendered text uses the same visibility and block boundaries in all three trees.
+  await page.setContent('<!doctype html><head><title>TitleNeedle</title></head><body><div></div><aside></aside><iframe srcdoc="<div></div>"></iframe>');
+  await delay(100);
+  const rendered = await page.evaluate(() => {
+    const s = getSelection(), title = document.querySelector('title');
+    const read = (el, doc) => {
+      const sel = doc.defaultView.getSelection();
+      sel.selectAllChildren(el);
+      return String(sel);
+    };
+    const step = (doc, text) => {
+      const sel = doc.defaultView.getSelection();
+      sel.collapse(text, 0);
+      sel.modify('extend', 'forward', 'character');
+      const r = doc.createRange();
+      r.setStart(text, 1);
+      r.collapse(true);
+      r.expand('word');
+      return [String(sel), String(r)];
+    };
+    const head = () => {
+      s.removeAllRanges();
+      return [window.find('TitleNeedle'), read(document.head, document), ...step(document, title.firstChild)];
+    };
+    const hidden = head();
+    document.head.style.display = title.style.display = 'block';
+    const visible = head();
+    const check = (el, doc) => {
+      el.innerHTML = '<style>cssHidden</style><script type="text/plain">jsHidden</script>' +
+        '<style style="display:block">cssVisible</style><script type="text/plain" style="display:inline">jsVisible</script>' +
+        '<span style="visibility:hidden">H</span><span style="visibility:collapse">C</span>' +
+        '<div style="content-visibility:hidden">V</div><span style="user-select:none">U<i style="user-select:text">T</i></span>';
+      return [read(el, doc), el.innerText, ...step(doc, el.children[2].firstChild),
+        ...step(doc, el.children[3].firstChild), ...step(doc, el.children[4].firstChild)];
+    };
+    const find = doc => ['cssHidden', 'jsHidden', 'cssVisible', 'jsVisible'].map(term => {
+      doc.defaultView.getSelection().removeAllRanges();
+      return doc.defaultView.find(term);
+    });
+    const main = check(document.querySelector('div'), document);
+    const frame = document.querySelector('iframe').contentDocument;
+    const child = check(frame.querySelector('div'), frame);
+    const host = document.querySelector('aside'), root = host.attachShadow({mode:'closed'});
+    root.innerHTML = '<div></div>';
+    const shadow = check(root.firstChild, document);
+    host.innerHTML = 'left<style>never</style><span>right</span>';
+    root.innerHTML = 'direct<slot>fallback</slot>';
+    const direct = step(document, root.firstChild);
+    const slotted = read(host, document);
+    const whole = read(document.body, document);
+    const manual = document.body.appendChild(document.createElement('div'));
+    manual.innerHTML = '<span>A</span><span>B</span>';
+    const slots = manual.attachShadow({mode:'closed', slotAssignment:'manual'});
+    slots.innerHTML = '<slot>fallback</slot>';
+    slots.firstChild.assign(manual.lastChild, manual.firstChild);
+    const assigned = read(manual, document);
+    slots.firstChild.assign();
+    const fallback = read(slots, document);
+    return {hidden, visible, main, child, shadow, direct, slotted, whole, assigned, fallback, search:find(document), frameSearch:find(frame)};
+  });
+  assert.deepEqual(rendered.hidden, [false, '', '', '']);
+  assert.deepEqual(rendered.visible, [true, 'TitleNeedle', 'T', 'TitleNeedle']);
+  for (const tree of ['main', 'child', 'shadow']) {
+    assert.deepEqual(rendered[tree], ['cssVisible\njsVisibleT', 'cssVisible\njsVisibleUT', 'c', 'cssVisible', 'j', 'jsVisible', '', ''], tree);
+  }
+  assert.deepEqual(rendered.direct, ['d', 'direct']);
+  assert.equal(rendered.slotted, 'leftright');
+  assert.equal(rendered.assigned, 'BA');
+  assert.equal(rendered.fallback, 'fallback');
+  assert.equal(rendered.whole, 'cssVisible\njsVisibleT\ndirectleftright');
+  for (const key of ['search', 'frameSearch']) assert.deepEqual(rendered[key], [false, false, true, true]);
 
   // 4. Cross-root selection behavior & live Range updates.
   await page.setContent(`<!doctype html>
