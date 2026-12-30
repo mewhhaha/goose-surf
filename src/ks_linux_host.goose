@@ -56,6 +56,7 @@ const NR_UNLINKAT: i64 = 263;
 const NR_READLINKAT: i64 = 267;
 const NR_FACCESSAT: i64 = 269;
 const NR_PPOLL: i64 = 271;
+const NR_EPOLL_PWAIT2: i64 = 441;
 const NR_ACCEPT4: i64 = 288;
 const NR_EPOLL_CREATE1: i64 = 291;
 const NR_PIPE2: i64 = 293;
@@ -107,11 +108,20 @@ export fn ksl_discard(ptr: i64, len: i64) -> i64 {
 
 // The same for what a growable array used past its end, which has a data
 // stack of its own: `room` bytes from its last element, of 1 KB at most.
-fn release_past(ptr: i64, room: i64) -> i64 { return ksl_discard(ptr + 1024, room - 1024); }
+fn release_past(ptr: i64, room: i64) -> i64 {
+    if room <= 1024 { return 0; }
+    return ksl_discard(ptr + 1024, room - 1024);
+}
+export fn ksl_release_u8(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
+export fn ksl_release_bool(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
 export fn ksl_release_u16(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
 export fn ksl_release_i64(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
 export fn ksl_release_u64(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
+export fn ksl_release_f64(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
 export fn ksl_release_obj(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
+export fn ksl_release_past_i32(ptr: i64, room: i64) -> i64 { return release_past(ptr, room); }
+export fn ksl_release_past_i64(ptr: i64, room: i64) -> i64 { return release_past(ptr, room); }
+export fn ksl_release_past_u64(ptr: i64, room: i64) -> i64 { return release_past(ptr, room); }
 
 // Basic file descriptors and filesystem operations.
 export fn ksl_read(ptr: i64, len: i64, fd: i64) -> i64 {
@@ -291,12 +301,23 @@ export fn ksl_epoll_ctl(epfd: i64, op: i64, fd: i64, events: i64, data: i64) -> 
 }
 
 // Writes up to max_events packed pairs [events, data] into out_ev[0..2*n] (as i64).
-export fn ksl_epoll_wait(epfd: i64, out_ptr: i64, out_len: i64, timeout_ms: i64) -> i64 {
+// The timeout is in tenths of a millisecond, or -1.
+export fn ksl_epoll_wait(epfd: i64, out_ptr: i64, out_len: i64, timeout: i64) -> i64 {
     var max_ev = out_len / 2;
     if max_ev <= 0 { return 0; }
     if max_ev > 128 { max_ev = 128; }
     var raw: u8[1536] = [0; 1536]; // 128 * 12 bytes
-    let n = again(NR_EPOLL_WAIT, epfd, host_address(raw[..]), max_ev, timeout_ms);
+    var n: i64 = -38;
+    if timeout > 0 && timeout % 10 != 0 {
+        var ts: u8[16] = [0; 16];
+        put64(ts[..], 0, timeout / 10000);
+        put64(ts[..], 8, timeout % 10000 * 100000);
+        n = again(NR_EPOLL_PWAIT2, epfd, host_address(raw[..]), max_ev, host_address(ts[..]));
+    }
+    // Before Linux 5.11, and where a sandbox does not know the call.
+    if n == -38 || n == -1 {
+        n = again(NR_EPOLL_WAIT, epfd, host_address(raw[..]), max_ev, if timeout < 0 { -1 } else { (timeout + 9) / 10 });
+    }
     if n <= 0 { return n; }
     let dst = span(out_ptr, n * 16);
     for i in n {
@@ -451,6 +472,12 @@ export fn ksl_forget(ptr: i64, size: i64) -> i64 {
     if end <= start { return 0; }
     return host_syscall(NR_MADVISE, start, end - start, MADV_DONTNEED, 0, 0, 0);
 }
+export fn ksl_forget_i64(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
+export fn ksl_forget_u64(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
+export fn ksl_forget_f64(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
+export fn ksl_forget_u32(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
+export fn ksl_forget_u16(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
+export fn ksl_forget_u8(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
 
 // Monotonic clock in nanoseconds.
 export fn ksl_clock_monotonic_ns() -> i64 {

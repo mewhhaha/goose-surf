@@ -177,6 +177,14 @@ const STEPS = {
     getComputedStyle(root.firstChild).color;
     root.firstChild.setAttribute('part', 'in');
   },
+  'focus in a component that goes': () => {
+    document.head.append(Object.assign(document.createElement('style'), {textContent: '#a:focus-within .b { color: red }'}));
+    const e = document.querySelector('.d').appendChild(document.createElement('div')), root = e.attachShadow({mode: 'open'});
+    root.innerHTML = '<input>';
+    root.firstChild.focus();
+    getComputedStyle(document.querySelector('.b')).color;
+    e.parentNode.remove();
+  },
   'attachShadow': () => {
     const [e, other] = Array.from({length: 2}, () => document.querySelector('#a').appendChild(document.createElement('span')));
     document.head.append(Object.assign(document.createElement('style'), {textContent: 'span { width: 9px }'}));

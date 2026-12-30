@@ -854,7 +854,7 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
     // What a page asks to break doesn't take the margin after it away.
     else if es.cut_units.len > m && es.cut_units[m].forced && !positioned && x.out == 0 && !x.inl && x.parent >= 0 &&
         es.boxes[x.parent].kind == BX_BLOCK && !es.boxes[x.parent].ifc && x.kind != BX_REPL && !es.paginating {
-        let margin = collapsed_top(es, c, es.boxes[x.parent].w - hedge(es, x.parent as i64));
+        let margin = laid_top(es, c, es.boxes[x.parent].w - hedge(es, x.parent as i64));
         if margin != 0.0 {
             es.cut_units[m].y0 = top - margin;
             es.cut_units[m].y1 = max(top - margin, es.cut_units[m].y1);
@@ -1306,7 +1306,8 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
                 cut_unit(es, y, y + es.gsz[at + 1], split);
                 if flags & ROW_FORCE_AFTER != 0 { es.cut_next = true; }
                 let unit = es.cut_units.len - 1;
-                es.cut_units[unit].bridge = i > 0 && grid_bridged(es, b, es.gsz[at], es.gsz[at] + es.gsz[at + 1]);
+                let bridge = i > 0 && grid_bridged(es, b, es.gsz[at], es.gsz[at] + es.gsz[at + 1]);
+                es.cut_units[unit].bridge = bridge;
                 es.cut_units[unit].avoid_before = flags & ROW_AVOID_BEFORE != 0;
                 es.cut_units[unit].avoid_after = flags & ROW_AVOID_AFTER != 0;
                 if fixed && flags & ROW_MONOLITH != 0 {
@@ -4648,7 +4649,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
         if c < 0 { break; }
         if folded {
             y += if s_auto(es, st, X_ROW_GAP) { s_fs(es, st) } else { s_len(es, st, X_ROW_GAP, max(own_height, 0.0)) };
-            s0 = es.boxes[c].y - collapsed_top(es, c, w);
+            s0 = es.boxes[c].y - laid_top(es, c, w);
             spanned = true;
             between = false;
             continue;
@@ -4689,7 +4690,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
             s0 = es.boxes[k].y - bx_mt(es, k);
             continue;
         }
-        s0 = es.boxes[k].y - collapsed_top(es, k, w);
+        s0 = es.boxes[k].y - laid_top(es, k, w);
     }
     if !es.boxes[b].ifc {
         if first_line >= 0.0 {

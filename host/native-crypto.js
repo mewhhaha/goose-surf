@@ -1,7 +1,11 @@
-// RSA key generation, PBKDF2 and the private half of a long RSA key can take
-// long. The host does them beside its event loop, so that no other page waits.
+// RSA key generation, PBKDF2, the private half of a long RSA key and work on
+// many bytes can take long. The host does them beside its event loop, so that
+// no other page waits.
 const slowCrypto = new Map();
 let slowCryptoId = 0;
+// The native host runs so many jobs at once, and the rest wait for a place.
+const CRYPTO_PLACES = 16;
+let endlessJobs = 0; // running or waiting, and as long as the page likes
 const slowCryptoDone = (id, text) => { const done = slowCrypto.get(id); slowCrypto.delete(id); done?.(text); };
 // `client` is the engine of the document or worker that asks. Its work ends with it.
 class SlowCryptoJobs extends Map {
@@ -14,6 +18,22 @@ class SlowCryptoJobs extends Map {
   }
 }
 
+// Work on bytes ends soon, and comes with a way to do it here and now: when
+// longer jobs can hold every place, it would wait for them.
+const runSlowly = (context, client, request, atOnce = null) => new Promise(done => {
+  if (atOnce && endlessJobs >= CRYPTO_PLACES) { done(atOnce()); return; }
+  const id = slowCryptoId = slowCryptoId % 0x7fffffff + 1;
+  const jobs = context.slowCrypto ??= new SlowCryptoJobs();
+  jobs.add(client, id);
+  if (!atOnce) endlessJobs++;
+  const end = text => { if (!atOnce) endlessJobs--; jobs.done(client, id); done(text); };
+  slowCrypto.set(id, end);
+  if (bridge(41, id, request) < 0) { slowCrypto.delete(id); end(atOnce ? atOnce() : ''); }
+});
+// A job of its own costs a few milliseconds, and so does hashing or
+// encrypting about this much base64.
+const MANY_BYTES = 1 << 18;
+
 // The page receives a handle and public metadata. The host checks usages
 // against the original key on every operation, including after cloning.
 // `use` is what the key has to permit, where that's not the method itself.
@@ -23,18 +43,15 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
   const operation = fail('OperationError', 'Operation failed');
   const nameOf = a => String(typeof a === 'string' ? a : a?.name).toUpperCase();
   const run = params => bridge(26, 0, JSON.stringify({method, ...params}));
-  const runSlowly = params => new Promise(done => {
-    const id = slowCryptoId = slowCryptoId % 0x7fffffff + 1;
-    const jobs = context.slowCrypto ??= new SlowCryptoJobs();
-    jobs.add(client, id);
-    slowCrypto.set(id, text => { jobs.done(client, id); done(text); });
-    if (bridge(41, id, JSON.stringify({method, ...params})) < 0) slowCryptoDone(id, '');
-  });
+  const runBeside = params => runSlowly(context, client, JSON.stringify({method, ...params}));
   if (!bridge(26)) return unsupported;
   const jwkAlgorithm = alg => alg.name === 'HMAC' ? 'HS' + alg.hash.name.slice(4) :
     'A' + alg.length + alg.name.slice(4);
   const keys = context.keys ??= new Map();
-  const runWith = (key, params) => key.type === 'private' && key.algorithm.modulusLength > 4096 ? runSlowly(params) : run(params);
+  const runWith = (key, params) => key.type === 'private' && key.algorithm.modulusLength > 4096 ? runBeside(params) :
+    params.input.length > MANY_BYTES ? runSlowly(context, client, JSON.stringify({method, ...params}), () => run(params)) : run(params);
+  // Data to work on comes as base64 from the page and as text from this file.
+  const base64Of = data => data.z ?? btoa(data.b);
   const hashOf = alg => {
     if (alg?.hash === undefined) return {error:fail('TypeError','Missing hash')};
     const hash = nameOf(alg.hash);
@@ -114,7 +131,7 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
         privateKey:addKey(info.private, 'private', algorithm(), only('private'), extractable)}};
     };
     return ec || okp ? finish(asymmetric(params)) :
-      runSlowly({method:'asymmetric', ...params}).then(result => finish(plain(result)));
+      runBeside({method:'asymmetric', ...params}).then(result => finish(plain(result)));
   }
 
   function importAsymmetric(format, data, alg, name, extractable, usages) {
@@ -237,11 +254,11 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
         params.salt = salt;
       }
     }
-    params.input = btoa((method === 'verify' ? message : data).b);
+    params.input = base64Of(method === 'verify' ? message : data);
     if (method === 'verify') params.sig = btoa(data.b);
     const result = await runWith(key, {method:'asymmetric', ...params});
     if (method === 'verify') return result === 'yes' || result === 'no' ? {value:result === 'yes'} : operation;
-    return result && result[0] === '+' ? {value:{b:atob(result.slice(1))}} : operation;
+    return result && result[0] === '+' ? {value:{z:result.slice(1)}} : operation;
   }
 
   // RSAES-OAEP: the public key encrypts and the private key decrypts.
@@ -251,8 +268,8 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
     if (key.type !== (method === 'encrypt' ? 'public' : 'private'))
       return fail('InvalidAccessError','Wrong key type for this operation');
     const result = await runWith(key, {method:'asymmetric', op:method, type:'RSA', private:key.type === 'private', key:key.bytes,
-      bits:Number(key.algorithm.hash.name.slice(4)), label:btoa(alg.label?.b ?? ''), input:btoa(data.b)});
-    return result && result[0] === '+' ? {value:{b:atob(result.slice(1))}} : operation;
+      bits:Number(key.algorithm.hash.name.slice(4)), label:btoa(alg.label?.b ?? ''), input:base64Of(data)});
+    return result && result[0] === '+' ? {value:{z:result.slice(1)}} : operation;
   }
 
   // What the dictionaries of AES need before a key is looked at.
@@ -338,8 +355,8 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
     const [format, wrapped, wrapper, alg, type, extractable, usages] = args;
     const {value, ...failed} = await nativeKeyOperation(context, client, {method:'decrypt', args:[alg, wrapper, wrapped]}, 'unwrapKey');
     if (!value) return failed;
-    let data = value;
-    if (format === 'jwk') try { data = {j:JSON.parse($.unutf8(value.b))}; } catch { return fail('DataError','The wrapped key is not a JSON web key'); }
+    let data = {b:atob(value.z)};
+    if (format === 'jwk') try { data = {j:JSON.parse($.unutf8(data.b))}; } catch { return fail('DataError','The wrapped key is not a JSON web key'); }
     return nativeKeyOperation(context, client, {method:'importKey', args:[format, data, type, extractable, usages]});
   }
   if (!['exportKey','encrypt','decrypt','sign','verify','deriveKey','deriveBits'].includes(method)) return unsupported;
@@ -446,11 +463,11 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
     }
     derive.bytes = length / 8;
     const finish = encoded => encoded && encoded[0] === '+' ? derived({b:atob(encoded.slice(1))}) : operation;
-    return kdf === 'PBKDF2' ? runSlowly(derive).then(finish) : finish(run(derive));
+    return kdf === 'PBKDF2' ? runBeside(derive).then(finish) : finish(run(derive));
   }
   if (key.algorithm.name === 'RSA-OAEP' && (method === 'encrypt' || method === 'decrypt')) return oaep(alg, key, data);
   if (key.type === 'public' || key.type === 'private') return signOrVerify(alg, key, data, message);
-  const params = {key:key.bytes, input:btoa((method === 'verify' ? message : data).b)};
+  const params = {key:key.bytes, input:base64Of(method === 'verify' ? message : data)};
   if (key.algorithm.name === 'HMAC') {
     params.bits = Number(key.algorithm.hash.name.slice(4));
     if (method === 'verify') params.sig = btoa(data.b);
@@ -464,7 +481,8 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
     const bits = Math.trunc(Number(alg.length));
     if (!(bits >= 0 && bits <= 255)) return fail('TypeError','Invalid counter length');
     if (!bits || bits > 128 || alg.counter.b.length !== 16) return operation;
-    if (Math.ceil(data.b.length / 16) > 2 ** bits) return fail('DataError','Counter would repeat');
+    const size = params.input.length / 4 * 3 - /=*$/.exec(params.input.slice(-2))[0].length;
+    if (Math.ceil(size / 16) > 2 ** bits) return fail('DataError','Counter would repeat');
     params.mode = 'CTR';
     params.bits = bits;
     params.iv = btoa(alg.counter.b);
@@ -477,7 +495,7 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
     params.iv = btoa(alg.iv.b);
     params.aad = btoa(alg.additionalData?.b ?? '');
   }
-  const result = run(params);
+  const result = await runWith(key, params);
   if (method === 'verify' && (result === 'yes' || result === 'no')) return {value:result === 'yes'};
-  return result && result[0] === '+' ? {value:{b:atob(result.slice(1))}} : operation;
+  return result && result[0] === '+' ? {value:{z:result.slice(1)}} : operation;
 }

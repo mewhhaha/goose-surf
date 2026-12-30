@@ -49,13 +49,51 @@ fn compile_source(es: Es&, start: i64, end: i64, async_top: bool) -> i64 {
 
 // Automation installs the same setup scripts in every child document.
 // Reuse only code already retained by the VM. ScriptMark disappears with
-// its bytecode, so a lookup cannot resurrect a collected program. Each
+// its bytecode, so a lookup cannot resurrect a collected program; the
+// persistent hash-indexed script_cache also survives pin_scripts(es) while
+// script_cache_sync() evicts any entry truncated/packed by script GC. Each
 // execution creates a fresh closure bound to the calling world.
+fn script_cache_hash(es: Es&, bytes: const u8[:], url: i64, line: i64, host: i64) -> i64 {
+    var h: u64 = 14695981039346656037;
+    h = (h ^ (bytes.len as u64)) * 1099511628211;
+    h = (h ^ (line as! u64)) * 1099511628211;
+    h = (h ^ (host as! u64)) * 1099511628211;
+    if url >= 0 { h = (h ^ str_hash(es, url)) * 1099511628211; }
+    h = jit_hash_u8_fast(bytes, h);
+    return h as! i64;
+}
 fn compile_repeated(es: Es&, start: i64, end: i64) -> i64 {
     if es.hosted && end == es.src.len {
+        script_cache_sync(es);
         let said = es.src_host;
         let host = script_host(es, es.compile_world);
         es.src_host = if said < -1 { said } else { host };
+        let line = es.src_line;
+        let url = source_url(es, start, end);
+        let chash = script_cache_hash(es, es.src[start..end], url, line, host);
+        var already_cached = false;
+        let head = es.script_cache_at.get(chash);
+        if head {
+            var idx: i64 = head;
+            while idx >= 0 {
+                let e = es.script_cache[idx];
+                if e.tmpl >= 0 && e.tmpl < es.tmpls.len && e.src_end <= es.src.len &&
+                   e.src_end - e.src_start == end - start && e.line == line && e.host == host &&
+                   (e.url == url || (e.url >= 0 && url >= 0 && str_eq(es, e.url, url))) &&
+                   es.src[e.src_start..e.src_end] == es.src[start..end] {
+                    already_cached = true;
+                    if !es.redeclare && !(es.eval_code && script_owns_names(es, e.tmpl)) && script_fits(es, e.tmpl, es.compile_world) {
+                        es.src.resize(start);
+                        es.src_url = -1;
+                        es.src_line = 1;
+                        es.src_host = -1;
+                        es.eval_code = false;
+                        return e.tmpl;
+                    }
+                }
+                idx = e.next;
+            }
+        }
         var i = es.scripts.len;
         let lo = max(0, i - 32);
         while i > lo {
@@ -63,17 +101,30 @@ fn compile_repeated(es: Es&, start: i64, end: i64) -> i64 {
             let unit = es.scripts[i];
             if unit.entry < 0 { continue; }
             let file = es.srcs[unit.files];
-            if file.end - file.start != end - start || file.line != es.src_line || file.host != host { continue; }
+            if file.end - file.start != end - start || file.line != line || file.host != host { continue; }
             if es.src[file.start..file.end] != es.src[start..end] { continue; }
-            let url = source_url(es, start, end);
             if file.url != url && (file.url < 0 || url < 0 || !str_eq(es, file.url, url)) { continue; }
             if es.redeclare || (es.eval_code && script_owns_names(es, unit.entry)) || !script_fits(es, unit.entry, es.compile_world) { continue; }
             es.src.resize(start);
             es.src_url = -1;
             es.src_line = 1;
             es.src_host = -1;
+            es.eval_code = false;
             return unit.entry;
         }
+        let t = compile_source(es, start, end, false);
+        if t >= 0 && !already_cached && es.script_cache.len < 512 &&
+           es.scripts.len > 0 && es.scripts[es.scripts.len - 1].entry == t {
+            let prev = dict_or(es.script_cache_at, chash, -1);
+            let eid = es.script_cache.len;
+            let eurl = if url >= 0 { intern(es, url) } else { -1 };
+            es.script_cache.push(ScriptCacheEntry {
+                hash: chash, src_start: start, src_end: end, url: eurl, line: line, host: host,
+                tmpl: t, next: prev,
+            });
+            es.script_cache_at.insert(chash, eid);
+        }
+        return t;
     }
     return compile_source(es, start, end, false);
 }
@@ -228,9 +279,11 @@ recursive fn report_uncaught(es: Es&, v: Val) {
     emit_console(es, mark);
 }
 
-// Run timers due within budget_ms of now, advancing the virtual clock.
-recursive fn run_event_loop(es: Es&, budget_ms: i64) {
-    let limit = es.now_ms + budget_ms;
+// Run timers due within `budget` tenths of a millisecond from now, advancing
+// the clock. Without a budget it is a real one: timers due until the running
+// millisecond is over have their turn too, but none before its time.
+recursive fn run_event_loop(es: Es&, budget: i64) {
+    let limit = if budget > 0 { es.now_ticks + budget } else { es.now_ticks / 10 * 10 + 9 };
     var loop_guard: i64 = 0;
     let full = task_limit(es);
     loop {
@@ -249,8 +302,13 @@ recursive fn run_event_loop(es: Es&, budget_ms: i64) {
         if best < 0 { break; }
         let tm = es.timers[best];
         if tm.due > limit { break; }
-        if tm.due > es.now_ms { es.now_ms = tm.due; }
-        if tm.interval >= 0 { es.timers[best].due = es.now_ms + tm.interval; }
+        if budget == 0 && tm.due > es.now_ticks {
+            host_clock(es);
+            if tm.due > es.now_ticks { break; }
+        }
+        if tm.due > es.now_ticks { es.now_ticks = tm.due; }
+        // An interval keeps its beat, however late this turn is.
+        if tm.interval >= 0 { es.timers[best].due = es.now_ticks + tm.interval - (es.now_ticks - tm.due) % tm.interval; }
         else { es.timers[best].live = false; }
         loop_guard += 1;
         if loop_guard > 100000 { break; }

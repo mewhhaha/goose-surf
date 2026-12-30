@@ -84,7 +84,7 @@ const scriptHost = (url, { credentials, policy, nonce }, muted = false) => {
 };
 const PLAIN = { credentials: 'same-origin', policy: undefined };
 const runningScript = () => scriptHosts[$.scriptHost() >> 1] || { url: K.baseURL(), ...PLAIN };
-const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
+const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], byName: null, stars: null, origins: new Map(), body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
 const isJsMime = e => /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/.test(e);
 const mimeEssence = headers => mimeOf({ list: lowerHeaders(headers || []) })?.essence || '';
 const moduleMimeOk = (headers, type) => {
@@ -113,7 +113,55 @@ const compileWasmESM = (url, body) => {
   }
   return mod;
 };
-const fillModule = (m, text, type, essence = '') => {
+const noopModuleBody = () => {};
+const makeConstModule = v => () => [noopModuleBody, () => v];
+const rememberModuleScript = (s, u, l) => rememberScript(s, u, l, true);
+const fillWasmModule = (m, text) => {
+  const mod = compileWasmESM(m.url, text);
+  const imps = G.WebAssembly.Module.imports(mod);
+  const exps = G.WebAssembly.Module.exports(mod);
+  for (let i = 0; i < imps.length; i++) {
+    const imp = imps[i];
+    if (wasmReserved(imp.module) || wasmReserved(imp.name)) {
+      throw new G.WebAssembly.LinkError(`Reserved WebAssembly ESM import name: "${imp.module}" "${imp.name}"`);
+    }
+  }
+  for (let i = 0; i < exps.length; i++) {
+    const exp = exps[i];
+    if (wasmReserved(exp.name)) {
+      throw new G.WebAssembly.LinkError(`Reserved WebAssembly ESM export name: "${exp.name}"`);
+    }
+  }
+  m.isWasm = true;
+  m.wasmMod = mod;
+  m.wasmImports = imps;
+  m.wasmExports = exps;
+  const depOrder = [];
+  const depIdx = new Map();
+  for (let i = 0; i < imps.length; i++) {
+    const modName = imps[i].module;
+    if (!depIdx.has(modName)) {
+      depIdx.set(modName, depOrder.length);
+      depOrder.push(modName);
+    }
+  }
+  const reqs = new Array(depOrder.length);
+  const deps = new Array(depOrder.length);
+  for (let i = 0; i < depOrder.length; i++) {
+    const spec = depOrder[i];
+    reqs[i] = [spec, undefined];
+    deps[i] = fetchModule(resolveModule(spec, m.url), undefined, m);
+  }
+  const imports = new Array(imps.length);
+  for (let i = 0; i < imps.length; i++) imports[i] = [depIdx.get(imps[i].module), imps[i].name];
+  const exports = new Array(exps.length);
+  for (let i = 0; i < exps.length; i++) exports[i] = [exps[i].name, -1, null];
+  m.reqs = reqs;
+  m.imports = imports;
+  m.exports = exports;
+  m.deps = deps;
+};
+const fillModule = (m, text, type, essence) => {
   try {
     if (type === '%source') {
       const mod = compileWasmESM(m.url, text);
@@ -124,42 +172,24 @@ const fillModule = (m, text, type, essence = '') => {
       return;
     }
     if (type === undefined && essence === 'application/wasm') {
-      const mod = compileWasmESM(m.url, text);
-      const imps = G.WebAssembly.Module.imports(mod);
-      const exps = G.WebAssembly.Module.exports(mod);
-      for (const imp of imps) {
-        if (wasmReserved(imp.module) || wasmReserved(imp.name)) {
-          throw new G.WebAssembly.LinkError(`Reserved WebAssembly ESM import name: "${imp.module}" "${imp.name}"`);
-        }
-      }
-      for (const exp of exps) {
-        if (wasmReserved(exp.name)) {
-          throw new G.WebAssembly.LinkError(`Reserved WebAssembly ESM export name: "${exp.name}"`);
-        }
-      }
-      m.isWasm = true;
-      m.wasmMod = mod;
-      m.wasmImports = imps;
-      m.wasmExports = exps;
-      const depOrder = [];
-      const depIdx = new Map();
-      for (const imp of imps) {
-        if (!depIdx.has(imp.module)) {
-          depIdx.set(imp.module, depOrder.length);
-          depOrder.push(imp.module);
-        }
-      }
-      m.reqs = depOrder.map(spec => [spec, undefined]);
-      m.imports = imps.map(imp => [depIdx.get(imp.module), imp.name]);
-      m.exports = exps.map(exp => [exp.name, -1, null]);
-      m.deps = depOrder.map(spec => fetchModule(resolveModule(spec, m.url), undefined, m));
+      fillWasmModule(m, text);
       return;
     }
-    if (type === 'json') { m.at = [m.url, 1, 1]; const v = JSON.parse(text); m.exports = [['default', -1, null]]; m.make = () => [() => {}, () => v]; return; }
-    if (type === 'text') { m.exports = [['default', -1, null]]; m.make = () => [() => {}, () => text]; return; }
-    if (type === 'css') { const v = new G.CSSStyleSheet({ baseURL: m.url }); v.replaceSync(text); m.exports = [['default', -1, null]]; m.make = () => [() => {}, () => v]; return; }
-    [m.make, m.reqs, m.imports, m.exports, m.async] = $.module(text, m.url, m.line || 1, (s, u, l) => rememberScript(s, u, l, true), 2 * (scriptHosts.push(m) - 1));
-    m.deps = m.reqs.map(([spec, t]) => fetchModule(resolveModule(spec, m.url), t, m));
+    if (type === 'json') { m.at = [m.url, 1, 1]; const v = JSON.parse(text); m.exports = [['default', -1, null]]; m.make = makeConstModule(v); return; }
+    if (type === 'text') { m.exports = [['default', -1, null]]; m.make = makeConstModule(text); return; }
+    if (type === 'css') { const v = new G.CSSStyleSheet({ baseURL: m.url }); v.replaceSync(text); m.exports = [['default', -1, null]]; m.make = makeConstModule(v); return; }
+    const res = $.module(text, m.url, m.line || 1, rememberModuleScript, 2 * (scriptHosts.push(m) - 1));
+    m.make = res[0];
+    const reqs = m.reqs = res[1];
+    m.imports = res[2];
+    m.exports = res[3];
+    m.async = res[4];
+    const deps = new Array(reqs.length);
+    for (let i = 0; i < reqs.length; i++) {
+      const r = reqs[i];
+      deps[i] = fetchModule(resolveModule(r[0], m.url), r[1], m);
+    }
+    m.deps = deps;
   } catch (e) { m.failure = { e, at: m.at }; }
 };
 const MODULE_ACCEPT = { json: 'application/json,*/*;q=0.5', css: 'text/css,*/*;q=0.1', text: 'text/plain,*/*;q=0.5' };
@@ -267,19 +297,13 @@ const loadGraph = async m => {
         if (leaf) x.names.set(name, leaf);
       }
     }
-    const star = new Map();
-    const AMBIGUOUS = {};
-    for (const [name, dep, origMod, origName] of starNames(x, new Set())) {
+    for (const name of starNames(x)) {
       if (x.names.has(name)) continue;
-      const prev = star.get(name);
-      if (!prev) star.set(name, { dep, origMod, origName });
-      else if (prev !== AMBIGUOUS && (prev.origMod !== origMod || prev.origName !== origName)) star.set(name, AMBIGUOUS);
+      const from = resolveExport(x, name);
+      if (!from || from === CLASH) continue;
+      x.names.set(name, from[1] === null ? () => from[0].ns : from[0].names.get(from[1]));
     }
-    for (const [name, entry] of star) if (entry !== AMBIGUOUS) {
-      const leaf = entry.origName !== null && entry.origMod?.names?.get(entry.origName);
-      x.names.set(name, leaf || (() => entry.dep.ns[name]));
-    }
-    for (const [name, get] of [...x.names].sort((a, b) => (a[0] < b[0] ? -1 : 1))) Object.defineProperty(x.ns, name, { get, enumerable: true });
+    for (const name of [...x.names.keys()].sort()) Object.defineProperty(x.ns, name, { get: x.names.get(name), enumerable: true });
   }
   for (const x of fresh) Object.preventExtensions(x.ns);
   for (const x of order) for (const [dep, name] of [...x.exports.filter(e => e[1] >= 0 && e[0] !== null).map(e => [e[1], e[2]]), ...x.imports]) {
@@ -293,22 +317,41 @@ const loadGraph = async m => {
 // all of that module. null if there is none, and CLASH if two `export *`
 // disagree. A named re-export may itself refer to a star export, so this
 // remembers both the module and the name: an alias can come back to a module.
-const CLASH = {};
-const resolveExport = (m, name, seen = new Map()) => {
-  let names = seen.get(m);
-  if (!names) seen.set(m, names = new Set());
-  if (names.has(name)) return null;
-  names.add(name);
-  for (const [n, dep, imported] of m.exports) {
-    if (n !== name) continue;
+// Modules keep the answers. One that was cut short by coming back to an OPEN
+// question may lack a part, so unless the walk began there it is asked again.
+const CLASH = {}, OPEN = {};
+const exportWalk = { on: false, cut: false, unsure: [] };
+const resolveExport = (m, name) => {
+  const known = m.origins.get(name), walk = exportWalk;
+  if (known === OPEN) { walk.cut = true; return null; }
+  if (known !== undefined) return known;
+  m.origins.set(name, OPEN);
+  const { on, cut } = walk;
+  walk.on = true;
+  walk.cut = false;
+  const found = findExport(m, name);
+  walk.on = on;
+  if (on && walk.cut) walk.unsure.push([m, name]);
+  else m.origins.set(name, found);
+  walk.cut = on && (walk.cut || cut);
+  if (!on) while (walk.unsure.length) { const [d, n] = walk.unsure.pop(); d.origins.delete(n); }
+  return found;
+};
+const findExport = (m, name) => {
+  if (!m.byName) {
+    m.byName = new Map(m.exports.map(e => [e[0], e]));
+    m.stars = m.exports.filter(e => e[0] === null).map(e => m.deps[e[1]]);
+  }
+  const named = m.byName.get(name);
+  if (named) {
+    const [, dep, imported] = named;
     if (dep < 0) return [m, name];
     if (imported === null) return [m.deps[dep], null];
-    return resolveExport(m.deps[dep], imported, seen);
+    return resolveExport(m.deps[dep], imported);
   }
   let found = null;
-  if (name !== 'default') for (const [n, dep] of m.exports) {
-    if (n !== null) continue;
-    const origin = resolveExport(m.deps[dep], name, seen);
+  if (name !== 'default') for (const d of m.stars) {
+    const origin = resolveExport(d, name);
     if (origin === CLASH) return CLASH;
     if (origin && found && (origin[0] !== found[0] || origin[1] !== found[1])) return CLASH;
     found ||= origin;
@@ -316,41 +359,42 @@ const resolveExport = (m, name, seen = new Map()) => {
   return found;
 };
 const exportOrigin = (m, name) => { const r = resolveExport(m, name); return r === CLASH ? null : r; };
-// [name, directDep, origMod, origName] of everything `export *` brings in.
-const starNames = (m, seen) => {
-  const out = [];
-  seen.add(m);
+// The names that `export *` may bring in.
+const starNames = (m, names = new Set(), seen = new Set([m])) => {
   for (const [name, dep] of m.exports) if (name === null && !seen.has(m.deps[dep])) {
     const d = m.deps[dep];
-    for (const [n] of d.exports) if (n !== null && n !== 'default') {
-      const [om, on] = exportOrigin(d, n) || [d, n];
-      out.push([n, d, om, on]);
-    }
-    const explicit = new Set(d.exports.map(e => e[0]));
-    for (const [n, , om, on] of starNames(d, seen)) if (!explicit.has(n)) out.push([n, d, om, on]);
+    seen.add(d);
+    for (const [n] of d.exports) if (n !== null && n !== 'default') names.add(n);
+    starNames(d, names, seen);
   }
-  seen.delete(m);
-  return out;
+  return names;
 };
 // Runs a linked module after those it imports. Returns a promise when any of
 // them awaits at its top level.
+const moduleFailed = (m, e) => { m.threw = { e }; m.waiting = undefined; throw e; };
+const awaitModule = (m, waits) => {
+  const p = waits ? Promise.all(waits).then(() => m.body()) : m.waiting;
+  m.waiting = p.then(() => { m.waiting = undefined; }, e => moduleFailed(m, e));
+  return m.waiting;
+};
 const evalModule = m => {
   if (m.ran) { if (m.threw) throw m.threw.e; return m.waiting; }
   m.ran = true;
-  const failed = e => { m.threw = { e }; m.waiting = undefined; throw e; };
   try {
-    const waits = [];
-    for (const d of m.deps) {
-      const w = evalModule(d);
-      if (w) waits.push(w);
+    const deps = m.deps;
+    let waits = null;
+    for (let i = 0; i < deps.length; i++) {
+      const w = evalModule(deps[i]);
+      if (w) (waits ||= []).push(w);
     }
-    if (waits.length) m.waiting = Promise.all(waits).then(() => m.body());
-    else { const r = m.body(); if (m.async) m.waiting = r; }
-    if (m.waiting) m.waiting = m.waiting.then(() => { m.waiting = undefined; }, failed);
+    if (waits) return awaitModule(m, waits);
+    const r = m.body();
+    if (m.async && r) { m.waiting = r; return awaitModule(m, null); }
     return m.waiting;
-  } catch (e) { failed(e); }
+  } catch (e) { moduleFailed(m, e); }
 };
 const runModule = m => { try { return evalModule(m); } catch (e) { return Promise.reject(e); } };
+if (K._prejit) K._prejit.push(fillModule, fillWasmModule, evalModule, runModule, moduleFailed);
 // import() for the code of a script.
 // What a module script's element runs at once writes nothing.
 const writeless = f => { const q = K.quiet; K.quiet = true; try { return f(); } finally { K.quiet = q; } };

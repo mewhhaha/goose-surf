@@ -99,6 +99,7 @@ K.advanceScrolls = time => {
       continue;
     }
     const progress = (time - (job.start ??= time)) / job.duration;
+    job.seen = time;
     if (progress <= 0) continue;
     const k = scrollCurve(progress);
     const x = progress >= 1 ? job.x : Math.round(job.left + job.dx * k);
@@ -142,8 +143,12 @@ K.scroll = (n, x, y, gesture, behavior = 'instant', way = SNAP_TO, axes = 3, by 
       // Repeating the destination replaces the promise but keeps the
       // animation clock running, even if requests arrive every frame.
       // Measured at 60 Hz, a 1000px move takes about 32 frames.
+      // Another one takes over where the last frame left the old one, or
+      // a new destination in every frame would never get anywhere. What a
+      // busy page missed since then is not made up for.
       const job = active && active.x === x && active.y === y ? active :
-        {left,top,x,y,dx,dy,duration:Math.min(1500,Math.sqrt(distance)*1000/60)};
+        {left,top,x,y,dx,dy,duration:Math.min(1500,Math.sqrt(distance)*1000/60),
+          start:active?.seen && Math.max(active.seen,K.now()-1000/60)};
       job.promise = new Promise(resolve => { job.resolve = resolve; });
       scrollMotions.set(t,job);
       $.snapHold(t, true);
@@ -684,7 +689,7 @@ K.click = (target, ev, trusted, onLabel = false) => {
   let undo = null;
   if (t === 'checkbox' || t === 'radio') {
     if (trusted && $.disabled(a)) return send();
-    const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? radioGroup(a).find(r => r.checked) : null;
+    const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? chosenRadios(a)[0] : null;
     if (t === 'checkbox') { userSets(a, 'checked', !before); userSets(a, 'indeterminate', false); } else userSets(a, 'checked', true);
     undo = () => { userSets(a, 'checked', before); userSets(a, 'indeterminate', ind); if (prev) userSets(prev, 'checked', true); };
     if (!send()) { undo(); return false; }
@@ -1057,13 +1062,14 @@ const restoreEditSelection = (host, point) => {
 // A deletion can be a supported command even when there is nothing to
 // remove. Keep that distinct from failure and from an actual edit.
 const unchangedDeletion = {};
+const logEdit = log => { treeState.editLog = log; for (const w of watches.doms) w[4] = !!log; };
 const recordEdit = (host, inputType, act, compositionGroup = null) => {
   if (!host || treeState.editLog) return act();
   const h = historyOf(host), start = editSelection(host);
   const changes = [];
-  treeState.editLog = { host, changes, removed: new Set() };
+  logEdit({ host, changes, removed: new Set() });
   let result;
-  try { result = act(); } finally { treeState.editLog = null; }
+  try { result = act(); } finally { logEdit(null); }
   if (!changes.length) {
     // Committing the last provisional value can move only the selection.
     // Redo must restore the committed caret.
@@ -1940,8 +1946,8 @@ const fastEditStyle = e => {
   return new EditStyle(e);
 };
 const commands = () => editCommands ??= new Function('document', 'getSelection', 'getComputedStyle', 'Node',
-  'isAtomicEditChild', 'richDeleteRange', K.ask('editing', {}).text)(
-    document, () => theSelection, fastEditStyle, Node, isAtomicEditChild, richDeleteRange);
+  'isAtomicEditChild', 'richDeleteRange', 'nodeIndex', K.ask('editing', {}).text)(
+    document, () => theSelection, fastEditStyle, Node, isAtomicEditChild, richDeleteRange, indexOf);
 // ------------------------------------------------------------- clipboard
 // What was copied last, as pairs of a type and its text. The number tells
 // a paste whether a listener copied something else in the meantime.
@@ -2465,12 +2471,10 @@ const applyCapture = (who,p,end = false) => {
 };
 // The control of the label around an element, which is :hover and :active with it.
 const labeledBy = n => { const l = n && $.closest(n, 'label'); return l && $.ns(l) === 0 ? labelControl(l) : null; };
-let hovered = null;
 const hover = (t, p) => {
   const inPicker = p?.[HIT_PICKER] || false;
-  if (hovered !== t || overPicker !== inPicker || !mouseAt.over || t && $.name(t) === 'use') $.hover(t, inPicker, labeledBy(t));
+  $.hover(t, inPicker, labeledBy(t));
   overPicker = inPicker;
-  hovered = t;
   if (p[HIT_PSEUDO]) p = { ...p, [HIT_PSEUDO]:null };
   if (!p.touched) pointerCrosses(p.who, t, p);
   if (!t || $.connected(t)) mouseCrosses(t, p);
@@ -2605,7 +2609,7 @@ let quiet = false;
 // Whether the last press was dragged from.
 let dragged = false;
 // Whether user-select keeps an element's text from being selected.
-const unselectable = e => { for (; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) { if ($.kind(e) !== 1) continue; const v = $.style(e, 'user-select'); if (richHost(e) === e) return false; if (v === 'none') return true; if (v !== 'auto' && v !== '') return false; } return false; };
+const unselectable = e => { for (; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) { if ($.kind(e) !== 1) continue; const v = $.style(e, 'user-select'); if ($.attr(e, 'contenteditable') !== null && richHost(e) === e) return false; if (v === 'none') return true; if (v !== 'auto' && v !== '') return false; } return false; };
 // The text nearest to a point in the box an element is in, or one around that.
 const textAt = (t, x, y, out) => {
   for (let e = t; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) {

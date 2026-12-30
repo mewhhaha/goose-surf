@@ -146,7 +146,12 @@ export class Page {
   #mouseQueue = null;
   #pendingMouse = 0;
   #mouseDone = () => { if (--this.#pendingMouse === 0) this.#mouseQueue = null; };
-  #mouseReleased = () => { this.#mouseDone(); this.main.refreshTitle(); };
+  #mouseReleased = () => {
+    this.#mouseDone();
+    if (this.browser.hasDiscover) this.main.refreshTitle();
+    else this.main.titleDirty = true;
+  };
+  #keyUpRefresh = result => { this.main.refreshTitle(); return result; };
   #grab = null; // the frame the mouse button went down in
   #dialog = null;
   #streams = new Map();
@@ -383,7 +388,7 @@ export class Page {
       this.#sendEvent(id,method,params);
     }
   }
-  infoChanged() { if (this.main && this.browser.page(this.id)) this.browser.emit('Target.targetInfoChanged', { targetInfo: this.info }); }
+  infoChanged() { if (this.browser.hasDiscover && this.main && this.browser.page(this.id)) this.browser.emit('Target.targetInfoChanged', { targetInfo: this.info }); }
   cookiesChanged(from) { for (const f of this.main.tree()) if (f !== from && !f.opaque && /^https?:/.test(f.site)) f.engine?.fetched(-1, { cookies: this.context.cookies.forScript(f.site) }); }
   // ------------------------------------------------------------ frames
   adopt(frame) { this.#frames.set(this.#nextFrame, frame); return this.#nextFrame++; }
@@ -1012,8 +1017,10 @@ export class Page {
       if (p.backendNodeId >= NODE_STEP) p.backendNodeId %= NODE_STEP;
     }
     const pending = frame.call(method, p);
-    // Geometry is entirely numeric. There are no node ids in its coordinates.
-    if (method === 'DOM.getBoxModel' || method === 'DOM.getContentQuads') return pending;
+    // These methods never return node ids.
+    if (method === 'DOM.getBoxModel' || method === 'DOM.getContentQuads' ||
+        method === 'DOM.resolveNode' || method === 'DOM.scrollIntoViewIfNeeded' ||
+        method === 'DOM.focus') return pending;
     if (method.startsWith('DOM.') || method === 'Kitesurf.getPaintDamageSince')
       return this.#translateNodes(pending, frame.number * NODE_STEP);
     return pending;
@@ -1254,6 +1261,37 @@ export class Page {
   tabOn(frame, { key, backward }) {
     const to = key ? frame.children.get(key) : frame.parent;
     if (to?.engine) this.#tabbing = to.hook(key ? 'tabInto' : 'tabFrom', { key: frame.key, backward }).catch(() => {});
+  }
+  async #drainTabbing(result) {
+    for (let tab; (tab = this.#tabbing);) { this.#tabbing = null; await tab; }
+    return result;
+  }
+  #dispatchKey(frame, p) {
+    const isUp = p.type === 'keyUp';
+    const watchTitle = isUp && this.browser.hasDiscover;
+    if (isUp && !watchTitle) this.main.titleDirty = true;
+    const mayTab = !!this.#tabbing || p.key === 'Tab' || p.code === 'Tab' || p.windowsVirtualKeyCode === 9 || p.nativeVirtualKeyCode === 9;
+    const pending = frame.call('Input.dispatchKeyEvent', p);
+    if (frame.main && !mayTab) {
+      return watchTitle ? pending.then(this.#keyUpRefresh) : pending;
+    }
+    if (!mayTab) {
+      return pending.then(
+        watchTitle ? this.#keyUpRefresh : undefined,
+        error => { if (this.#frameWent(frame, error)) return {}; throw error; }
+      );
+    }
+    return pending.then(
+      result => {
+        if (this.#tabbing) {
+          const drained = this.#drainTabbing(result);
+          return watchTitle ? drained.then(this.#keyUpRefresh) : drained;
+        }
+        if (watchTitle) this.main.refreshTitle();
+        return result;
+      },
+      error => { if (this.#frameWent(frame, error)) return {}; throw error; }
+    );
   }
   async #input(frame, method, p) {
     try {
@@ -1677,6 +1715,9 @@ export class Page {
   // debugger, zoom and domain setup in the general handler.
   handle(method, p, sessionId, reply) {
     switch (method) {
+      case 'Page.enable':
+        this.sessions.get(sessionId)?.add('Page');
+        return {};
       case 'Input.setInterceptDrags':
         if (p.enabled) this.#interceptDrags.add(sessionId);
         else this.#interceptDrags.delete(sessionId);
@@ -1684,6 +1725,10 @@ export class Page {
       case 'Input.dispatchMouseEvent':
         if (!this.#ignoreInput.size && !this.#visual) return this.#mouse(p);
         break;
+      case 'Input.dispatchKeyEvent':
+        if (this.#ignoreInput.size) return {};
+        if (p.key === 'Escape' && (p.type === 'keyDown' || p.type === 'rawKeyDown') && (this.#mouseQueue || this.#dragSource)) break;
+        return this.#dispatchKey(this.focused.engine ? this.focused : this.main, p);
       case 'Runtime.evaluate':
       case 'Runtime.callFunctionOn':
         if (p.uniqueContextId || this.#debuggers.size ||
@@ -2225,7 +2270,9 @@ export class Page {
       }
       case 'Page.reload': this.main.reload(!!p.ignoreCache); return {};
       case 'Page.stopLoading': await this.main.stopLoading(); return {};
-      case 'Page.getNavigationHistory': return this.tabHistory.describe();
+      case 'Page.getNavigationHistory':
+        if (this.main.titleDirty && !this.main.engine?.isLazy && !this.main.opening) await this.main.refreshTitle();
+        return this.tabHistory.describe();
       case 'Page.navigateToHistoryEntry': {
         const at = this.tabHistory.steps.indexOf(p.entryId);
         if (at < 0) throw new Error('No entry with passed id');
@@ -2246,10 +2293,10 @@ export class Page {
       case 'Page.close': this.browser.closePage(this); return {};
       case 'Host.print': throw new Error('Internal print command');
       case 'Page.printToPDF': {
-        const { data } = await this.#printPDF(p);
-        if (p.transferMode !== 'ReturnAsStream') return { data };
+        const result = await this.#printPDF(p);
+        if (p.transferMode !== 'ReturnAsStream') return result;
         const handle = newId();
-        this.#streams.set(handle, data);
+        this.#streams.set(handle, result.data);
         return { data: '', stream: handle };
       }
       case 'IO.read': {
@@ -2602,12 +2649,18 @@ export class Page {
       // change the offset used by input mapping, metrics and capture.
       if (frame.main && p.type === 'touchMove' && (this.#visual || this.#touchActive > 1))
         await this.#setZoom({read:true});
-      if (p.type === 'touchEnd') this.main.refreshTitle();
+      if (p.type === 'touchEnd') {
+        if (this.browser.hasDiscover) this.main.refreshTitle();
+        else this.main.titleDirty = true;
+      }
       return result;
     }
     if (domain === 'Input') {
       const result = await this.#input(this.focused.engine ? this.focused : this.main, method, p);
-      if (method !== 'Input.dispatchKeyEvent' || p.type === 'keyUp') this.main.refreshTitle(); // scripts may have changed the title
+      if (method !== 'Input.dispatchKeyEvent' || p.type === 'keyUp') {
+        if (this.browser.hasDiscover) this.main.refreshTitle();
+        else this.main.titleDirty = true;
+      }
       return result;
     }
     return domain === 'Page' || domain === 'Emulation' ? this.#frameOf(p.frameId ? { frameId: p.frameId } : {}).call(method, p) : this.#call(this.#frameOf(p), method, p);

@@ -115,6 +115,13 @@ export class Worker {
     this.#script = null;
     for (const id of this.sessions.keys()) this.#frame.page.browser.send({ method: 'Inspector.workerScriptLoaded', params: {}, sessionId: id });
   }
+  // The engine of the page or worker that made this one, while it is there.
+  get #creator() { return this.#parent ? this.#parent.#closed ? null : this.#parent.engine : this.#frame.closed ? null : this.#frame.engine; }
+  #says({ plain, data, bytes }) {
+    if (this.#shared || this.#service) return;
+    if (bytes instanceof Buffer) this.#creator?.pass(`{"worker":{"id":${JSON.stringify(this.#number)},"type":"message"${plain ? ',"plain":true' : ''}},"raw":"bytes","buffer":true}`, bytes);
+    else this.#tell({ type: 'message', data });
+  }
   #tell(event) {
     if (this.#shared) { this.#shared.tell(event); return; }
     if (this.#service) return;
@@ -124,7 +131,12 @@ export class Worker {
     }
     if (!this.#frame.closed) this.#frame.engine?.fetched(-1, { worker: { id: this.#number, ...event } });
   }
-  message(data) { if (!this.#closed) this.#engine.fetched(-1, { message: data }); }
+  // With bytes there is nothing to read here on the way.
+  message({ plain, data, bytes }) {
+    if (this.#closed) return;
+    if (bytes instanceof Buffer) this.#engine.pass(plain ? '{"message":{"plain":true},"raw":"bytes","buffer":true}' : '{"message":{},"raw":"bytes","buffer":true}', bytes);
+    else this.#engine.fetched(-1, { message: { data } });
+  }
   emit(domain, method, params) {
     for (const [id, domains] of this.sessions) if (domains.has(domain)) this.#frame.page.browser.send({ method, params, sessionId: id });
   }
@@ -144,9 +156,9 @@ export class Worker {
     else if (/^socket/.test(m.post ?? '')) this.#sockets.post(this.#frame, m.post, m.data, (id, r) => { if (!this.#closed) this.#engine.fetched(id, r); });
     else if (m.post === 'cancel') this.#streams.get(m.data.id)?.control.abort();
     else if (m.post === 'worker') this.workers.set(m.data.id, new Worker(this.#frame, { ...m.data, parent: this }));
-    else if (m.post === 'workerMessage') this.workers.get(m.data.id)?.message(m.data.data);
+    else if (m.post === 'workerMessage') this.workers.get(m.data.id)?.message(m.data);
     else if (m.post === 'workerGone') { this.workers.get(m.data.id)?.close(); this.workers.delete(m.data.id); }
-    else if (m.post === 'workerSays') this.#tell({ type: 'message', data: m.data.data });
+    else if (m.post === 'workerSays') this.#says(m.data);
     else if (m.post === 'blobURL') this.context.blobURL(this.#engine,this.#origin,m.data,this.#originKey);
     else if (m.post === 'port') this.context.ports.post(m.data, this.#engine);
     else if (m.post === 'broadcast') this.#frame.page.browser.broadcast(this, this.#engine, m.data);
@@ -184,7 +196,7 @@ export class Worker {
     const load = () => answer(this.#frame.page.network, this.#frame, o, undefined, this.#asker(o));
     const r = this.#service && o.what === 'load' && o.kind === 'worker'
       ? await this.#service.importScript(o.url,load)
-      : o.what === 'opfs' ? this.context.opfs.ask(this.#engine, this.#origin, this.storageSite, o) : await load();
+      : o.what === 'opfs' ? this.context.opfs.askFor(this.#engine, this.#origin, this.storageSite, o) : await load();
     if (!this.#closed) this.#engine.answerDialog(true, JSON.stringify(r));
   }
   async #ask(data) {
@@ -664,7 +676,7 @@ export class SharedWorkers {
     if (!shared.documents.size) shared.source.page = frame.page;
     if (!shared.documents.has(frame)) shared.documents.set(frame,[]);
     shared.documents.get(frame).push(id);
-    shared.worker.message(port);
+    shared.worker.message({ data: port });
   }
   *clients(origin,controller,all) {
     for (const {source:f} of this.#entries.values()) if (f.origin === origin && f.storageSite === controller.reg.storageSite && (all || f.controller === controller))
@@ -676,7 +688,7 @@ export class SharedWorkers {
   }
   broadcast(originKey,from,broadcast,matches) {
     for (const {worker} of this.#entries.values()) if (worker.originKey === originKey && worker.engine !== from && matches(worker.page))
-      worker.engine.fetched(-1,{broadcast});
+      worker.engine.message('broadcast',broadcast);
   }
   leave(frame) {
     for (const entry of [...this.#entries.values()]) {

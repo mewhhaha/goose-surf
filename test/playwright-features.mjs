@@ -16950,6 +16950,461 @@ T.reversedCounterMath = async ({page}) => {
   }));
 };
 
+T.runtimeFastPaths = async ({ page, context }) => {
+  await page.setContent('<!doctype html><main id="m"></main><div id="ed" contenteditable="true">hi</div>');
+
+  // 1. Hot JIT DOM host_leaf getters/setters/methods, prototype/own shadowing, MutationObserver,
+  //    live NodeList/HTMLCollection, XML/multiple documents, SVG className, and scoped registries.
+  const domRes = await page.evaluate(() => {
+    const main = document.getElementById('m');
+    const out = {};
+
+    // Warm JIT host_leaf paths (>200 iterations).
+    const nodes = main.childNodes;
+    const kids = main.children;
+    for (let i = 0; i < 260; i++) {
+      const el = document.createElement('div');
+      el.className = 'c' + (i & 3);
+      el.id = 'n' + i;
+      el.setAttribute('data-k', String(i));
+      const sp = document.createElement('span');
+      sp.textContent = 't' + i;
+      el.append(sp);
+      main.appendChild(el);
+    }
+    let gettersOk = true;
+    for (let i = 0; i < 260; i++) {
+      const el = nodes[i];
+      if (el.getAttribute('data-k') !== String(i)) gettersOk = false;
+      if (el.getAttribute('DATA-K') !== String(i)) gettersOk = false;
+      if (!el.hasAttribute('data-k') || el.hasAttribute('data-missing')) gettersOk = false;
+      if (el.parentElement !== main || el.localName !== 'div' || !el.isConnected) gettersOk = false;
+      if (!el.hasChildNodes() || el.id !== 'n' + i || el.className !== 'c' + (i & 3)) gettersOk = false;
+      if (el.firstElementChild !== el.lastElementChild || el.childElementCount !== 1) gettersOk = false;
+      if (el.ownerDocument !== document || document.documentElement.localName !== 'html' || document.body.localName !== 'body') gettersOk = false;
+      if (el.childNodes.length !== 1 || el.childNodes !== el.childNodes) gettersOk = false;
+      if (i > 0 && el.previousElementSibling !== nodes[i - 1]) gettersOk = false;
+      if (i + 1 < 260 && el.nextElementSibling !== nodes[i + 1]) gettersOk = false;
+    }
+    out.gettersOk = gettersOk;
+    out.liveLens = [nodes.length, kids.length];
+
+    // Own-property shadowing on a node that ALSO has [CACHE] installed (from childNodes).
+    const probe = nodes[0];
+    void probe.childNodes;
+    let shadowSet = '';
+    Object.defineProperty(probe, 'className', {
+      configurable: true,
+      get() { return 'shadow-get'; },
+      set(v) { shadowSet = v; }
+    });
+    let shadowAttr = '';
+    probe.setAttribute = (k, v) => { shadowAttr = k + '=' + v; };
+    for (let i = 0; i < 220; i++) {
+      const t = i === 210 ? probe : nodes[1];
+      t.className = 'w' + i;
+      t.setAttribute('data-k', String(i));
+    }
+    out.ownShadow = [probe.className, shadowSet, shadowAttr, nodes[1].className, nodes[1].getAttribute('data-k')];
+    delete probe.className;
+    delete probe.setAttribute;
+
+    // Prototype setter/method/getter override mid-loop.
+    const origClassDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'className');
+    const origFirstDesc = Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild');
+    const origCreate = Document.prototype.createElement;
+    let protoSetCount = 0, protoGetCount = 0, protoCreateCount = 0;
+    for (let i = 0; i < 240; i++) {
+      if (i === 180) {
+        Object.defineProperty(Element.prototype, 'className', {
+          configurable: true,
+          get() { return origClassDesc.get.call(this); },
+          set(v) { protoSetCount++; origClassDesc.set.call(this, v); }
+        });
+        Object.defineProperty(Node.prototype, 'firstChild', {
+          configurable: true,
+          get() { protoGetCount++; return origFirstDesc.get.call(this); }
+        });
+        Document.prototype.createElement = function (tag, opts) {
+          protoCreateCount++;
+          return origCreate.call(this, tag, opts);
+        };
+      }
+      const d = document.createElement('div');
+      d.className = 'p' + i;
+      void nodes[0].firstChild;
+    }
+    Object.defineProperty(Element.prototype, 'className', origClassDesc);
+    Object.defineProperty(Node.prototype, 'firstChild', origFirstDesc);
+    Document.prototype.createElement = origCreate;
+    out.protoOverrides = [protoSetCount, protoGetCount, protoCreateCount];
+
+    // MutationObserver attached mid-loop (childList + attributes).
+    const moHost = document.createElement('section');
+    main.appendChild(moHost);
+    const seen = [];
+    const mo = new MutationObserver(recs => { for (const r of recs) seen.push(r.type + ':' + (r.attributeName || r.addedNodes.length)); });
+    for (let i = 0; i < 240; i++) {
+      if (i === 180) mo.observe(moHost, { childList: true, attributes: true, attributeFilter: ['class', 'data-x'] });
+      moHost.className = 'm' + i;
+      moHost.setAttribute('data-x', String(i));
+      moHost.setAttribute('data-ignored', String(i));
+      const c = document.createElement('i');
+      moHost.appendChild(c);
+    }
+    const extra = mo.takeRecords();
+    for (const r of extra) seen.push(r.type + ':' + (r.attributeName || r.addedNodes.length));
+    mo.disconnect();
+    out.moCounts = [
+      seen.filter(s => s === 'attributes:class').length,
+      seen.filter(s => s === 'attributes:data-x').length,
+      seen.filter(s => s === 'attributes:data-ignored').length,
+      seen.filter(s => s === 'childList:1').length,
+    ];
+
+    // SVG className must return SVGAnimatedString, not string.
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'vec');
+    let svgAnimOk = true;
+    for (let i = 0; i < 220; i++) {
+      if (typeof svg.className !== 'object' || svg.className.baseVal !== 'vec') svgAnimOk = false;
+    }
+    out.svgAnimOk = svgAnimOk;
+
+    // Document named property shadowing (names_used) + createElement invalid tag / options.
+    const namedForm = document.createElement('form');
+    namedForm.setAttribute('name', 'myNamedForm');
+    main.appendChild(namedForm);
+    let namedHits = 0;
+    for (let i = 0; i < 220; i++) {
+      if (document.myNamedForm === namedForm) namedHits++;
+    }
+    let badTagThrew = false;
+    try { document.createElement('bad tag'); } catch { badTagThrew = true; }
+    out.namedAndBad = [namedHits, badTagThrew];
+
+    // Live NodeList length + textContent='' clearing after childNodes access + prototype override.
+    main.textContent = '';
+    out.clearedLens = [nodes.length, kids.length];
+    const origNLLen = Object.getOwnPropertyDescriptor(NodeList.prototype, 'length');
+    let nlOverrideHits = 0;
+    for (let i = 0; i < 240; i++) {
+      if (i === 180) {
+        Object.defineProperty(NodeList.prototype, 'length', {
+          configurable: true,
+          get() { nlOverrideHits++; return origNLLen.get.call(this); }
+        });
+      }
+      if (nodes.length !== 0) nlOverrideHits = -999;
+    }
+    Object.defineProperty(NodeList.prototype, 'length', origNLLen);
+    out.nlOverrideHits = nlOverrideHits;
+
+    // Multiple documents, <template>.content, XML attribute case, and detached Attr ownerDocument.
+    const d2 = document.implementation.createHTMLDocument('second');
+    const tpl = document.createElement('template');
+    const xdoc = document.implementation.createDocument(null, 'root');
+    const xel = xdoc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+    xel.setAttribute('Foo', 'upper');
+    xel.setAttribute('foo', 'lower');
+    const attrNode = d2.createAttribute('bar');
+    let multiDocOk = true;
+    for (let i = 0; i < 220; i++) {
+      if (d2.body.ownerDocument !== d2) multiDocOk = false;
+      if (tpl.content.ownerDocument === document) multiDocOk = false;
+      if (attrNode.ownerDocument !== d2) multiDocOk = false;
+      if (xel.getAttribute('Foo') !== 'upper' || xel.getAttribute('foo') !== 'lower') multiDocOk = false;
+    }
+    out.multiDocOk = multiDocOk;
+
+    // Shadow DOM isConnected + scoped CustomElementRegistry activated mid-loop.
+    const shHost = document.createElement('div');
+    main.appendChild(shHost);
+    const sr = shHost.attachShadow({ mode: 'open' });
+    const shChild = document.createElement('span');
+    sr.appendChild(shChild);
+    const det = document.createElement('div');
+    let connOk = true;
+    for (let i = 0; i < 220; i++) {
+      if (!shChild.isConnected || !sr.isConnected || det.isConnected) connOk = false;
+    }
+    out.connOk = connOk;
+
+    let scopedCtor = 0;
+    if (typeof CustomElementRegistry === 'function') {
+      const reg = new CustomElementRegistry();
+      class ScopedEl extends HTMLElement { constructor() { super(); scopedCtor++; } }
+      reg.define('x-scoped-fp', ScopedEl);
+      const sHost = document.createElement('div');
+      let sRoot = null;
+      for (let i = 0; i < 220; i++) {
+        if (i === 180) sRoot = sHost.attachShadow({ mode: 'open', customElementRegistry: reg });
+        const made = sRoot ? sRoot.ownerDocument.createElement('x-scoped-fp', { customElementRegistry: reg }) : document.createElement('div');
+        if (sRoot && !(made instanceof ScopedEl)) scopedCtor = -999;
+      }
+    }
+    out.scopedCtor = scopedCtor;
+
+    // Frameset document.body check.
+    const fdoc = document.implementation.createHTMLDocument('f');
+    fdoc.body.remove();
+    const fs = fdoc.createElement('frameset');
+    fdoc.documentElement.appendChild(fs);
+    let fsOk = true;
+    for (let i = 0; i < 220; i++) { if (fdoc.body !== fs) fsOk = false; }
+    out.fsOk = fsOk;
+
+    return out;
+  });
+
+  assert.equal(domRes.gettersOk, true);
+  assert.deepEqual(domRes.liveLens, [260, 260]);
+  assert.deepEqual(domRes.ownShadow, ['shadow-get', 'w210', 'data-k=210', 'w219', '219']);
+  assert.deepEqual(domRes.protoOverrides, [60, 60, 60]);
+  assert.deepEqual(domRes.moCounts, [60, 60, 0, 60]);
+  assert.equal(domRes.svgAnimOk, true);
+  assert.deepEqual(domRes.namedAndBad, [220, true]);
+  assert.deepEqual(domRes.clearedLens, [0, 0]);
+  assert.equal(domRes.nlOverrideHits, 60);
+  assert.equal(domRes.multiDocOk, true);
+  assert.equal(domRes.connOk, true);
+  assert.equal(domRes.scopedCtor, 40);
+  assert.equal(domRes.fsOk, true);
+
+  // 2. Isolated world + Reflect.get isolation on DOM wrappers and styleProxy under hot JIT loops.
+  const cdp = await context.newCDPSession(page);
+  const { frameTree } = await cdp.send('Page.getFrameTree');
+  const { executionContextId: isoId } = await cdp.send('Page.createIsolatedWorld', {
+    frameId: frameTree.frame.id, worldName: 'fp-iso'
+  });
+  await page.evaluate(() => {
+    const m = document.getElementById('m');
+    m.style.color = 'red';
+    m.pageExpando = 'page-secret';
+    document.pageOnly = 'doc-secret';
+    for (let i = 0; i < 200; i++) m.className = 'main-' + i;
+    // Also exercise contenteditable execCommand / undo (treeState.editLog) alongside DOM mutations.
+    const ed = document.getElementById('ed');
+    ed.focus();
+    const sel = getSelection();
+    sel.collapse(ed.firstChild, 2);
+    document.execCommand('insertText', false, '!');
+    document.execCommand('undo');
+    if (ed.textContent !== 'hi') throw new Error('undo failed: ' + ed.textContent);
+  });
+  const isoRes = await cdp.send('Runtime.evaluate', {
+    contextId: isoId,
+    returnByValue: true,
+    expression: `(() => {
+      const m = document.getElementById('m');
+      const other = document.createElement('div');
+      other.className = 'other-cls';
+      other.style.color = 'blue';
+      m.isoExpando = 'iso-val';
+      let ok = true;
+      for (let i = 0; i < 240; i++) {
+        m.className = 'iso-' + i;
+        if (Reflect.get(m, 'pageExpando') !== undefined) ok = false;
+        if (Reflect.get(document, 'pageOnly') !== undefined) ok = false;
+        if (Reflect.get(m, 'className', other) !== 'other-cls') ok = false;
+        if (Reflect.get(m.style, 'color') !== 'red') ok = false;
+        if (Reflect.get(m.style, 'color', other.style) !== 'red') ok = false;
+        const d = document.createElement('span');
+        d.textContent = 'x' + i;
+        if (d.ownerDocument !== document) ok = false;
+      }
+      return { ok, cls: m.className, isoExpando: m.isoExpando };
+    })()`
+  });
+  assert.equal(isoRes.exceptionDetails, undefined, isoRes.exceptionDetails?.exception?.description);
+  assert.deepEqual(isoRes.result.value, { ok: true, cls: 'iso-239', isoExpando: 'iso-val' });
+  assert.deepEqual(await page.evaluate(() => [document.getElementById('m').isoExpando === undefined, document.getElementById('m').pageExpando]), [true, 'page-secret']);
+  await cdp.detach();
+
+  // 3. Array.prototype.sort / toSorted, filter / map / some / every, JOP_NEW_OBJ_LIT,
+  //    JOP_REDUCE, JOP_SCAN_FILL, and String(num) cache edge cases.
+  const jsRes = await page.evaluate(() => {
+    // 3a. sort / toSorted fast paths & bailouts.
+    const rows = [];
+    for (let i = 0; i < 64; i++) rows.push({ id: i, score: (i * 19) % 13, tag: 't' + i });
+    const s1 = rows.toSorted((a, b) => b.score - a.score || a.id - b.id);
+    // Verify original untouched, descending score then ascending id, and stability.
+    const origOk = rows[0].id === 0 && rows[63].id === 63;
+    let sort2Ok = s1.length === 64;
+    for (let i = 1; i < s1.length; i++) {
+      if (s1[i - 1].score < s1[i].score) sort2Ok = false;
+      if (s1[i - 1].score === s1[i].score && s1[i - 1].id > s1[i].id) sort2Ok = false;
+    }
+    // Stability on equal keys.
+    const eq = [];
+    for (let i = 0; i < 50; i++) eq.push({ k: i % 5, ord: i });
+    eq.sort((a, b) => a.k - b.k);
+    let stableOk = true;
+    for (let i = 1; i < eq.length; i++) {
+      if (eq[i - 1].k > eq[i].k || (eq[i - 1].k === eq[i].k && eq[i - 1].ord > eq[i].ord)) stableOk = false;
+    }
+    // Undefined elements sorted to end; single non-undef never invokes getter/comparator.
+    let undefGetterCalled = false;
+    const oneObj = { get k() { undefGetterCalled = true; return 1; } };
+    const uArr = [undefined, oneObj, undefined, undefined];
+    uArr.sort((a, b) => a.k - b.k);
+    const undefSingleOk = uArr[0] === oneObj && uArr[1] === undefined && !undefGetterCalled;
+
+    // Undefined mixed with >=2 objects.
+    const uMix = [undefined, { k: 3 }, { k: 1 }, undefined, { k: 2 }];
+    uMix.sort((a, b) => a.k - b.k);
+    const undefMixOk = uMix[0].k === 1 && uMix[1].k === 2 && uMix[2].k === 3 && uMix[3] === undefined && uMix[4] === undefined;
+
+    // NaN / Infinity / -Infinity / -0 bailout and correctness.
+    const special = [Infinity, -Infinity, 2, -0, 0, -5, 1];
+    special.sort((a, b) => a - b);
+    const specialOk = special[0] === -Infinity && special[1] === -5 && special[5] === 2 && special[6] === Infinity;
+
+    // Accessor getter throwing mid-sort must throw and not silently corrupt.
+    let sortGetterThrew = false;
+    const badSort = Array.from({ length: 24 }, (_, i) => i === 12 ? { get k() { throw new Error('boom'); } } : { k: 24 - i });
+    try { badSort.sort((a, b) => a.k - b.k); } catch (e) { sortGetterThrew = e.message === 'boom'; }
+
+    // Frozen array must throw TypeError on sort.
+    let frozenThrew = false;
+    const frz = Object.freeze(Array.from({ length: 24 }, (_, i) => ({ k: 24 - i })));
+    try { frz.sort((a, b) => a.k - b.k); } catch (e) { frozenThrew = e instanceof TypeError; }
+
+    // Sparse array with holes.
+    const spArr = [];
+    spArr[0] = { k: 3 }; spArr[10] = { k: 1 }; spArr[20] = { k: 2 };
+    spArr.sort((a, b) => a.k - b.k);
+    const sparseSortOk = spArr[0].k === 1 && spArr[1].k === 2 && spArr[2].k === 3 && !(3 in spArr) && spArr.length === 21;
+
+    // 3b. filter / map / some / every fast paths & bailouts.
+    const items = [];
+    for (let i = 0; i < 60; i++) items.push({ score: i * 2, active: i % 3 === 0, kind: i % 2 ? 'a' : 'b' });
+    const minScore = 50;
+    const f1 = items.filter(x => x.score >= minScore);
+    const f2 = items.filter(x => x.active);
+    const targetKind = 'a';
+    const f3 = items.filter(x => x.kind === targetKind);
+    const m1 = items.map(x => x.score + 1);
+    const some1 = items.some(x => x.score >= 118);
+    const every1 = items.every(x => x.score >= 0);
+    const every2 = items.every(x => x.score < 100);
+
+    // Holes in map preserve holes; getter mid-array bails out cleanly.
+    const holey = new Array(24);
+    holey[2] = { score: 10 }; holey[15] = { score: 20 };
+    const hm = holey.map(x => x.score * 2);
+    const holeMapOk = !(0 in hm) && hm[2] === 20 && hm[15] === 40 && !(23 in hm) && hm.length === 24;
+
+    let accCount = 0;
+    const mixed = items.slice(0, 30);
+    mixed[20] = { get score() { accCount++; return 999; } };
+    const mf = mixed.filter(x => x.score >= 50);
+    const accFilterOk = accCount === 1 && mf.some(x => x.score === 999);
+
+    // Symbol.species override must be respected.
+    class SubArr extends Array { static get [Symbol.species]() { return Array; } }
+    const sub = SubArr.from(items.slice(0, 30));
+    const subF = sub.filter(x => x.score >= 40);
+    const speciesOk = !(subF instanceof SubArr) && Array.isArray(subF) && subF.length === 10;
+
+    // 3c. JOP_NEW_OBJ_LIT (ternaries, side-effect order, duplicate keys, throwing init, indexed keys).
+    function makeObjs(n) {
+      const a = [];
+      let side = 0;
+      for (let i = 0; i < n; i++) {
+        let lv = i;
+        a.push({ x: lv, y: (lv = i + 100), kind: i % 3 ? 'a' : 'b', active: i % 2 === 0 });
+        side += lv;
+      }
+      return { a, side };
+    }
+    const lit = makeObjs(260);
+    const litOk = lit.a[5].x === 5 && lit.a[5].y === 105 && lit.a[5].kind === 'a' && lit.a[6].kind === 'b' && lit.a[6].active === true;
+
+    function dupAndIdx(n) {
+      let last;
+      for (let i = 0; i < n; i++) last = { 0: 'zero', a: i, b: i + 1, a: i + 2 };
+      return [last[0], last.a, last.b, Object.keys(last).join(',')];
+    }
+    const dupRes = dupAndIdx(260);
+
+    // 3d. JOP_REDUCE conditional loop with non-atom string comparison & mixed shapes.
+    function condScore(arr, kTarget) {
+      let sum = 0;
+      for (let i = 0; i < arr.length; i++) {
+        const r = arr[i];
+        if (r.active && r.kind === kTarget) sum += r.x * r.y;
+        else sum -= r.x;
+      }
+      return sum;
+    }
+    const dynA = ['a', ''].join(''); // non-atom runtime string!
+    const cRows = [];
+    for (let i = 0; i < 300; i++) {
+      cRows.push({ x: i, y: 2, active: i % 2 === 0, kind: i === 250 ? (String.fromCharCode(97) + '') : (i % 3 ? 'a' : 'b') });
+    }
+    let csAtom = 0, csDyn = 0;
+    for (let r = 0; r < 6; r++) {
+      csAtom = condScore(cRows, 'a');
+      csDyn = condScore(cRows, dynA);
+    }
+    const condOk = csAtom === csDyn && csAtom > 0;
+
+    // 3e. JOP_SCAN_FILL dense vs sparse compact repeat arrays.
+    function sieveCount(n) {
+      const flags = new Array(n + 1).fill(1);
+      let cnt = 0;
+      for (let i = 2; i <= n; i++) {
+        if (!flags[i]) continue;
+        cnt++;
+        for (let j = i * i; j <= n; j += i) flags[j] = 0;
+      }
+      return cnt;
+    }
+    const sieveOk = sieveCount(5000) === 669;
+    const bigSparse = new Array(400000).fill(1);
+    for (let i = 0; i < bigSparse.length; i += 20000) bigSparse[i] = 0;
+    const sparseFillOk = bigSparse[0] === 0 && bigSparse[1] === 1 && bigSparse[20000] === 0 && bigSparse[399999] === 1;
+
+    // 3f. String(num) cache edge cases in hot JIT loop.
+    let strNumOk = true;
+    for (let i = 0; i < 600; i++) {
+      if (String(i) !== '' + i) strNumOk = false;
+    }
+    if (String(-0) !== '0' || String(-1) !== '-1' || String(1.5) !== '1.5' || String(NaN) !== 'NaN' || String(Infinity) !== 'Infinity') {
+      strNumOk = false;
+    }
+
+    return {
+      origOk, sort2Ok, stableOk, undefSingleOk, undefMixOk, specialOk,
+      sortGetterThrew, frozenThrew, sparseSortOk,
+      fLens: [f1.length, f2.length, f3.length, m1[0], m1[59], some1, every1, every2],
+      holeMapOk, accFilterOk, speciesOk,
+      litOk, dupRes, condOk, sieveOk, sparseFillOk, strNumOk,
+    };
+  });
+
+  assert.equal(jsRes.origOk, true);
+  assert.equal(jsRes.sort2Ok, true);
+  assert.equal(jsRes.stableOk, true);
+  assert.equal(jsRes.undefSingleOk, true);
+  assert.equal(jsRes.undefMixOk, true);
+  assert.equal(jsRes.specialOk, true);
+  assert.equal(jsRes.sortGetterThrew, true);
+  assert.equal(jsRes.frozenThrew, true);
+  assert.equal(jsRes.sparseSortOk, true);
+  assert.deepEqual(jsRes.fLens, [35, 20, 30, 1, 119, true, true, false]);
+  assert.equal(jsRes.holeMapOk, true);
+  assert.equal(jsRes.accFilterOk, true);
+  assert.equal(jsRes.speciesOk, true);
+  assert.equal(jsRes.litOk, true);
+  assert.deepEqual(jsRes.dupRes, ['zero', 261, 260, '0,a,b']);
+  assert.equal(jsRes.condOk, true);
+  assert.equal(jsRes.sieveOk, true);
+  assert.equal(jsRes.sparseFillOk, true);
+  assert.equal(jsRes.strNumOk, true);
+};
+
 // ---------------------------------------------------------------- runner
 let browser, host;
 if (real) browser = await chromium.launch({ executablePath: process.env.CHROMIUM,
