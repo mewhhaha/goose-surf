@@ -2078,6 +2078,12 @@ recursive fn empty_grid_size(es: Es&, b: i64, rows: bool, cbh: f64) -> f64, f64 
     return lo, hi;
 }
 recursive fn grid_intrinsic(es: Es&, b: i64, cbh: f64) -> f64, f64 {
+    // Without retained layout there is no lay_in entry to invalidate.
+    // Measuring a grid during placement can still give its items provisional
+    // heights. Drop the same-size shortcut before placing them again.
+    if !es.storing && es.boxes[b].laid == es.lay_gen && es.axis_box < 0 && es.horizontal_root < 0 {
+        bx_set_lw(es, b, -1.0);
+    }
     let st = es.boxes[b].st;
     let gap = s_len(es, st, X_COLUMN_GAP, 0.0);
     let ch = es.ih;
