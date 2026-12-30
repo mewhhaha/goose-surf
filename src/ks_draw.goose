@@ -3088,7 +3088,7 @@ fn cover_layer(es: Es&, base: i64, n: i64) {
 }
 
 // ----------------------------------------------------------------- filters
-const LAYER_AREA: i64 = 1 << 26; // the most pixels that a shadow makes a layer have
+const LAYER_AREA: i64 = 1 << 25; // the most pixels that a shadow makes a layer have
 const FAR_REACH: i64 = 600; // from so many pixels on the sides are told apart
 fn filter_amount(es: Es&, t: VTok, other: f64) -> f64 {
     let mark = es.vt.len;

@@ -2791,6 +2791,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/canvas-extremes.mjs
           KS_HOST=out/ks-serve timeout 90s node test/canvas-extremes.mjs
+      - &effect_extremes
+        name: Filter, shadow and clip with extreme numbers on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/effect-extremes.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/effect-extremes.mjs
       - &playwright_source
         name: Check out the scorecard Playwright tests
         if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' && steps.build.outcome == 'success' }}
@@ -3253,6 +3261,7 @@ jobs:
       - *enlarged_canvas
       - *canvas_drawing
       - *canvas_extremes
+      - *effect_extremes
       - *report_attempt
       - *send_report
 
