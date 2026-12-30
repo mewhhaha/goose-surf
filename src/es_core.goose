@@ -1335,6 +1335,7 @@ struct JFn {
     osr_len: i32 = 0,
     ic_start: i32 = 0,
     ic_len: i32 = 0,
+    leaf: bool = false, // answered by the host in the page's own world, called like others in an isolated one
     short: bool = false, // interpreted when interpreted code calls it
 }
 struct JOsr {
@@ -1451,7 +1452,7 @@ root struct Es {
     gc_free: i64 = -1, gc_holes: i64 = 0, gc_epoch: u32 = 1,
     gc_base_bigs: i64 = 0, gc_big_live: bool[>..] = [], gc_limb_next: i64 = 0, gc_limb_due: i64 = 8388608,
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
-    gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
+    gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0, gc_text_end: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
     gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
     // Strings from here on, and the recycled IDs in text_given from
@@ -2812,7 +2813,11 @@ fn manage_result(es: Es&, id: i64) -> i64 {
     }
     es.strs[slot].managed = true;
     es.gc_candidates.push(slot);
-    es.gc_text_size += es.strs[slot].len + 32;
+    // Strings can share their text, such as the steps of a long one that is
+    // put together piece by piece. Count only text not counted before.
+    let end = es.strs[slot].start + es.strs[slot].len;
+    es.gc_text_size += min(es.strs[slot].len, max(0, end - es.gc_text_end)) + 32;
+    es.gc_text_end = max(es.gc_text_end, end);
     return slot;
 }
 fn text_escape(es: Es&, v: Val) {

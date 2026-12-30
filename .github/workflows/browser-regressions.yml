@@ -491,6 +491,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/isolated-members.mjs
           KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
+      - &node_getters
+        name: Check getters of nodes and classes in compiled loops on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/node-getters.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/node-getters.mjs
       - &hover_leaves
         name: Check what is hovered after the element under the pointer goes on both hosts
         env:
@@ -1756,6 +1764,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/memory-given-back.mjs
           KS_HOST=out/ks-serve timeout 90s node test/memory-given-back.mjs
+      - &shared_text_cost
+        name: Check that strings which share text count once for collections on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/shared-text-cost.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/shared-text-cost.mjs
       - &kept_code
         name: Check that the code of scripts and modules is kept while used and no longer on both hosts
         env:
@@ -2106,6 +2122,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/rich-text-edits.mjs
           KS_HOST=out/ks-serve timeout 60s node test/rich-text-edits.mjs
+      - &paste_blocks
+        name: Check pasting blocks into a paragraph on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/paste-blocks.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/paste-blocks.mjs
       - &editor_text
         name: Check long texts in editors and ranges on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3215,6 +3239,7 @@ jobs:
       - *kept_text
       - *kept_objects
       - *memory_given_back
+      - *shared_text_cost
       - *kept_code
       - *timing
       - *timer_clock
@@ -3351,6 +3376,7 @@ jobs:
       - *has_focus_empty
       - *selection_depth
       - *isolated_members
+      - *node_getters
       - *hover_leaves
       - *fragment_ranges
       - *animation_effect_changes
@@ -3375,6 +3401,7 @@ jobs:
       - *decorations
       - *sheet_rules
       - *rich_text_edits
+      - *paste_blocks
       - *retained
       - *editor_text
       - *word_steps

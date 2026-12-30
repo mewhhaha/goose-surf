@@ -1033,6 +1033,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     let code_mark = es.jit_code.len;
     let const_mark = es.jit_consts.len;
     let f64_mark = es.jit_f64s.len;
+    if es.jit_ic.len < NODE_ICS { es.jit_ic.resize(NODE_ICS, JIC {}); }
     let ic_mark = es.jit_ic.len;
     let osr_mark = es.jit_osr.len;
 
@@ -2733,6 +2734,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
         osr_len: (es.jit_osr.len - osr_mark) as i32,
         ic_start: ic_mark as i32,
         ic_len: meta_ic as i32,
+        leaf: is_host_leaf && !has_own_env && !uses_other_pseudo,
         short: short,
     });
     return fn_id;
@@ -4711,6 +4713,49 @@ fn jit_switch_world(ctx: const JCallCtx&, target_w: i64) -> i32, i32, u64, bool 
     return -1, -1, PV_UNDEF, false;
 }
 
+// The first entries of jit_ic belong to no instruction. They hold what the nodes
+// of a prototype inherit for a key, for instructions that see many kinds of nodes.
+const NODE_ICS: i64 = 1024;
+fn jit_node_ic(proto: i64, key: i64) -> i64 { return (proto * 37 + key * 101 + (key >> 7)) & (NODE_ICS - 1); }
+fn jit_share_node_ic(es: Es&, ic_idx: i64, proto: i64, isolated: bool) {
+    let ic = es.jit_ic[ic_idx];
+    if ic.key < 0 || ic.obj != proto || ic.gc_gen != -1 || (ic.kind != 9 && ic.kind != 10 && ic.kind != 11) { return; }
+    let at = jit_node_ic(proto, ic.key as i64);
+    es.jit_ic[at] = ic;
+    es.jit_ic[at].gc_gen = if isolated { -2 } else { -3 };
+}
+// The shared entry that answers for a node, or -1.
+fn jit_find_node_ic(objs: const Obj[:], props: const Prop[:], ics: const JIC[:], ou: u64, key: i32, iso_realm: i32, lver: i32) -> i64 {
+    if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ || key < 0 { return -1; }
+    let o = ((ou as! u32) as! i32) as i64;
+    let proto: i64 = objs[o].proto;
+    if objs[o].cls != OC_NODE || proto < 0 { return -1; }
+    let at = jit_node_ic(proto, key as i64);
+    let ic = ics[at];
+    if ic.key != key || ic.obj != proto || ic.ver != lver || ic.gc_gen != (if iso_realm == -2 { -3 } else { -2 }) ||
+       !jit_getter_cls_ok(objs, props, o, ic, iso_realm, lver) { return -1; }
+    return at;
+}
+fn jit_get_node_prop(objs: const Obj[:], props: const Prop[:], ics: const JIC[:], ou: u64, ic_idx: i64, iso_realm: i32, lver: i32) -> u64, bool {
+    let at = jit_find_node_ic(objs, props, ics, ou, ics[ic_idx].key, iso_realm, lver);
+    if at < 0 || ics[at].kind == 11 { return PV_UNDEF, false; }
+    return (if ics[at].kind == 9 { props[ics[at].prop].v } else { PV_UNDEF }), true;
+}
+// A property that is read and tested in one instruction can turn out to have a
+// getter. Only a separate read can call it without leaving compiled code, so
+// give both back what they were. The second left all but its name behind.
+fn jit_split_test(es: Es&, jpc: i64, ic_idx: i64, ou: u64, lver: i32) -> bool {
+    if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ { return false; }
+    let ic = es.jit_ic[ic_idx];
+    if ic.kind != 11 || ic.ver != lver || ic.obj != es.objs[pv_r(ou)].proto || es.objs[ic.prop].cls != OC_FUNC { return false; }
+    let test = es.jit_ops[jpc];
+    let rest = es.jit_ops[jpc + 1];
+    // Copies of a function in its callers have other places to jump to.
+    if (rest & 255) != (JOP_NOP as u64) || (rest >> 32) != (test >> 32) { return false; }
+    es.jit_ops[jpc] = jit_pack_op(JOP_GET_PROP_IC, ((rest >> 8) & 255) as! i64, ((test >> 8) & 255) as! i64, 0, ic_idx);
+    es.jit_ops[jpc + 1] = (rest & ~(255 as u64)) | ((if (test & 255) == (JOP_GET_PROP_IC_JF as u64) { JOP_JF } else { JOP_SEQ_RI_JF }) as u64);
+    return true;
+}
 fn jit_getter_cls_ok(objs: const Obj[:], props: const Prop[:], o: i64, ic: JIC, iso_realm: i32, lver: i32) -> bool {
     let kept_pre = (lver & 1) != 0;
     if kept_pre && objs[o].seed_idx == (SEED_KEPT as i32) { return false; }
@@ -6050,7 +6095,14 @@ fn jit_run_call(
                 if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
                     let o = ((ou as! u32) as! i32) as i64;
                     let cls = objs[o].cls;
-                    let ic = ics[aux];
+                    var ic = ics[aux];
+                    if cls == OC_NODE && (ic.obj != objs[o].proto || ic.ver != lver) {
+                        let at = jit_find_node_ic(objs, props, ics, ou, ic.key, ctx.iso_realm, lver);
+                        if at >= 0 {
+                            ic = ics[at];
+                            if ic.kind != 11 { regs[rbase + a] = if ic.kind == 9 { props[ic.prop].v } else { PV_UNDEF }; jpc += 1; continue; }
+                        }
+                    }
                     if ic.kind == 11 && ic.ver == lver && ic.obj >= 0 && ic.obj == objs[o].proto &&
                        jit_getter_cls_ok(objs, props, o, ic, ctx.iso_realm, lver) {
                         let gf: i64 = ic.prop;
@@ -6077,7 +6129,7 @@ fn jit_run_call(
                                         let g_outer = objs[gf].b;
                                         let child_rbase = rbase + cur_nregs;
                                         let gnregs: i64 = gfn.nregs;
-                                        if (gflags & (JF_FAST_CALL | (TF_CTOR as u16))) == JF_FAST_CALL &&
+                                        if ((gflags & (JF_FAST_CALL | (TF_CTOR as u16))) == JF_FAST_CALL || gfn.leaf && ctx.iso_realm != -2) &&
                                            g_outer >= -1 && cfp < max_cfp && child_rbase + gnregs <= regs.len {
                                             frames_out[cfp] = JFrame {
                                                 fn_id: fn_id as i32, jpc: (jpc + 1) as i32, rbase: rbase as i32,
@@ -6126,6 +6178,7 @@ fn jit_run_call(
                 if !hit && ics[ic_idx].kind == 16 {
                     v, hit = jit_get_prop_ns(ics, env_vals, ou, ic_idx, gc_gen, lver);
                 }
+                if !hit { v, hit = jit_get_node_prop(objs, props, ics, ou, ic_idx, ctx.iso_realm, lver); }
                 if hit {
                     let tr = jit_truthy_fast(strs, v);
                     if tr >= 0 { jpc = if tr != 0 { jpc + 1 } else { aux }; continue; }
@@ -6153,6 +6206,7 @@ fn jit_run_call(
                 if !hit && ics[ic_idx].kind == 16 {
                     v, hit = jit_get_prop_ns(ics, env_vals, ou, ic_idx, gc_gen, lver);
                 }
+                if !hit { v, hit = jit_get_node_prop(objs, props, ics, ou, ic_idx, ctx.iso_realm, lver); }
                 if hit {
                     let eq = jit_u64_seq_fast(strs, v, consts[const_base + c]);
                     if eq >= 0 { jpc = if eq != 0 { jpc + 1 } else { aux }; continue; }
@@ -6228,6 +6282,7 @@ fn jit_run_call(
                 if !hit && ics[aux].kind == 16 {
                     v, hit = jit_get_prop_ns(ics, env_vals, ou, aux, gc_gen, lver);
                 }
+                if !hit { v, hit = jit_get_node_prop(objs, props, ics, ou, aux, ctx.iso_realm, lver); }
                 if hit {
                     regs[rbase + a] = v;
                     regs[rbase + b] = ou;
@@ -7433,7 +7488,9 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64, is_pre: bool) -> 
                 if proto >= 0 {
                     let lver = jit_lver(es, is_pre);
                     let nkind = if es.objs[o].b <= 0 { 1 } else { 2 };
-                    return jit_ic_cache_proto(es, ic_idx, proto, key, lver, true, nkind, is_pre);
+                    let v, hit = jit_ic_cache_proto(es, ic_idx, proto, key, lver, true, nkind, is_pre);
+                    if nkind == 1 { jit_share_node_ic(es, ic_idx, proto, false); }
+                    return v, hit;
                 }
             } else if !key_is_sym(key) && !(es.objs[o].b == NODE_DOC && str_eq_ascii(es, key, "location")) &&
                       pv_k(es.objs[o].pv) != VK_OBJ {
@@ -7445,7 +7502,9 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64, is_pre: bool) -> 
                     let can_ic = !es.node_proto_mutated && proto == (es.objs[o].proto as i64) &&
                                  ((pr < 0 && wr == 0) || pr == (wr as i32));
                     if can_ic {
-                        return jit_ic_cache_proto(es, ic_idx, proto, key, lver, es.objs[o].b <= 0, 0, is_pre);
+                        let v, hit = jit_ic_cache_proto(es, ic_idx, proto, key, lver, es.objs[o].b <= 0, 0, is_pre);
+                        jit_share_node_ic(es, ic_idx, proto, true);
+                        return v, hit;
                     }
                     let pp, sure = jit_proto_find(es, proto, key, is_pre);
                     if sure {
@@ -12017,11 +12076,13 @@ recursive fn jit_exec(
                             if hok { if !jit_truthy_u(es, hres) { jpc = aux; } continue; }
                         }
                     }
+                    if jit_split_test(es, cur_jpc, ic_idx, ou, jit_lver(es, cur_is_pre)) { jpc = cur_jpc; continue; }
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                     let r, ok = get(es, val_unpack(ou), es.jit_ic[ic_idx].key as i64);
                     jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                     if !ok { if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; } jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
-                    if !truthy(es, r) { jpc = aux; }
+                    // The getter can have run this code too, and split the test.
+                    jpc = if truthy(es, r) { cur_jpc + 2 } else { aux };
                 }
             },
             61 => { // JOP_PROP_SEQ_JF miss
@@ -12032,11 +12093,12 @@ recursive fn jit_exec(
                 if hit {
                     if !jit_seq_u(es, v, cv) { jpc = aux; }
                 } else {
+                    if jit_split_test(es, cur_jpc, ic_idx, ou, jit_lver(es, cur_is_pre)) { jpc = cur_jpc; continue; }
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                     let r, ok = get(es, val_unpack(ou), es.jit_ic[ic_idx].key as i64);
                     jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                     if !ok { if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; } jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
-                    if !jit_seq_u(es, val_pack(r), cv) { jpc = aux; }
+                    jpc = if jit_seq_u(es, val_pack(r), cv) { cur_jpc + 2 } else { aux };
                 }
             },
             62 => { // JOP_SET_PROP_IC miss (+ constructor/field-init burst!)
