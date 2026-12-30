@@ -21,6 +21,14 @@ const cases = [
     '300 40, 0 0 90 20, 0 20 80 20'],
   ['grid-template-rows:minmax(10px,auto) min-content', ['grid-row:1/span 2;height:60px', 'grid-area:1/2', 'grid-area:2/2'],
     '300 70, 0 0 150 60, 150 0 150 20, 150 20 150 50'],
+  // A second track of at most max-content or min-content does grow first, as in
+  // css/css-grid/grid-model/grid-gutters-and-flex-content-001.html of WPT, unlike in Chromium.
+  ['width:100px;column-gap:19px;grid-template-columns:min-content minmax(20px,min-content) 2fr',
+    ['grid-column:2/span 2', 'grid-area:2/1/auto/span 2;width:40px', 'grid-area:3/1;width:0;height:0'],
+    '100 60, 19 0 81 20, 0 20 40 40, 0 60 0 0'],
+  ['width:100px;column-gap:19px;grid-template-columns:max-content minmax(20px,max-content) 1fr',
+    ['grid-column:2/span 2', 'grid-area:2/1/auto/span 2;width:90px', 'grid-area:3/1;width:0;height:0'],
+    '100 40, 19 0 90 20, 0 20 90 20, 0 40 0 0'],
   // fit-content() tracks grow past what their own items need, up to their argument.
   ['grid-template-columns:fit-content(80px) 20px', ['width:10px', 'grid-column:span 2'],
     '300 60, 0 0 10 40, 0 40 72.3 20'],

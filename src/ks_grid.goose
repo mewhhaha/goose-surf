@@ -1568,21 +1568,24 @@ fn track_spread_at(es: Es&, g: GItem, at: i64, sp: i64, gap: f64, span: i64, ste
                 space -= d;
             }
         }
-        // An item in a column lane can be placed at several starts. Its minimum
+        // Then tracks with a fixed minimum grow to their limits, as in the
+        // specification. Chromium leaves this out, and outside column lanes
+        // it is followed where such a track is at most `auto`.
+        // An item in a row lane can be placed at several starts. Its minimum
         // must fit at each one, without relying on fixed-minimum
         // neighbours to grow to their provisional limits.
-        if space > 0.0001 && g.lane_axis == 1 {
+        if space > 0.0001 && g.lane_axis != 2 {
             for round in sp + 1 {
                 var open: i64 = 0;
                 for k in at..at + sp {
                     let t = es.gt[k];
-                    if !t.on && t.mink == GK_PX && t.fit < 0.0 && track_beyond(t, step) && t.base + t.inc < t.limit - 0.0001 { open += 1; }
+                    if track_yields(t, g, step) { open += 1; }
                 }
                 if open == 0 || space <= 0.0001 { break; }
                 let each = space / (open as f64);
                 for k in at..at + sp {
                     let t = es.gt[k];
-                    if t.on || t.mink != GK_PX || t.fit >= 0.0 || !track_beyond(t, step) || t.base + t.inc >= t.limit - 0.0001 { continue; }
+                    if !track_yields(t, g, step) { continue; }
                     let d = min(each, t.limit - t.base - t.inc);
                     es.gt[k].inc += d;
                     space -= d;
@@ -1634,6 +1637,10 @@ fn track_spread_at(es: Es&, g: GItem, at: i64, sp: i64, gap: f64, span: i64, ste
         }
     }
     for k in at..at + sp { let t = es.gt[k]; if t.on || t.inc > 0.0 { es.gt[k].plan = max(t.plan, t.inc); } }
+}
+// May this track with a fixed minimum grow for an item that spans it and others?
+fn track_yields(t: GTrack, g: GItem, step: i64) -> bool {
+    return !t.on && t.mink == GK_PX && t.fit < 0.0 && track_beyond(t, step) && (g.lane_axis == 1 || t.maxk != GK_AUTO) && t.base + t.inc < t.limit - 0.0001;
 }
 fn track_beyond(t: GTrack, step: i64) -> bool {
     if step == 3 { return t.maxk == GK_MAX || t.maxk == GK_AUTO; }
