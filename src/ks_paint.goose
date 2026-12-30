@@ -183,7 +183,10 @@ fn seg_quad(es: Es&, x0: f64, y0: f64, cx: f64, cy: f64, x1: f64, y1: f64) {
 fn acc_line(es: Es&, w: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) { acc_rows(es, w, 0, h, x0, y0, x1, y1); }
 // The same for a buffer that holds only the rows from `top` to h. The edge is
 // followed from the first row on, so that it rounds as in a whole buffer.
-fn acc_rows(es: Es&, w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) {
+fn acc_rows(es: Es&, w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) { acc_edge(es.acc[..], es.cv_spans[0..0], w, top, h, x0, y0, x1, y1); }
+// spans: for each row from `top` on the first and the last number that an edge
+// added to, or nothing for who doesn't ask.
+fn acc_edge(acc: f64[:], spans: i64[:], w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) {
     if y0 == y1 { return; }
     var dir = 1.0;
     var ax = x0; var ay = y0; var bx = x1; var by = y1;
@@ -208,7 +211,7 @@ fn acc_rows(es: Es&, w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f6
         let last = (w - 2) as f64;
         if xa < 0.0 {
             if xb <= 0.0 { xb = 0.0; }
-            else { let out = d * xa / (xa - xb); es.acc[row] += out; d -= out; }
+            else { let out = d * xa / (xa - xb); acc[row] += out; d -= out; }
             xa = 0.0;
         }
         if xb > last {
@@ -220,26 +223,31 @@ fn acc_rows(es: Es&, w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f6
         let x0i = x0f as! i64;
         let x1c = ceil_f(xb);
         let x1i = x1c as! i64;
+        if spans.len > 0 {
+            let at = (yi - top) * 2;
+            spans[at] = min(spans[at], x0i);
+            spans[at + 1] = max(spans[at + 1], max(x0i + 1, x1i));
+        }
         if x1i <= x0i + 1 {
             let m = 0.5 * (xa + xb) - x0f;
-            es.acc[row + x0i] += d - d * m;
-            es.acc[row + x0i + 1] += d * m;
+            acc[row + x0i] += d - d * m;
+            acc[row + x0i + 1] += d * m;
         } else {
             let s = 1.0 / (xb - xa);
             let f0 = xa - x0f;
             let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0);
             let f1 = xb - x1c + 1.0;
             let am = 0.5 * s * f1 * f1;
-            es.acc[row + x0i] += d * a0;
-            if x1i == x0i + 2 { es.acc[row + x0i + 1] += d * (1.0 - a0 - am); }
+            acc[row + x0i] += d * a0;
+            if x1i == x0i + 2 { acc[row + x0i + 1] += d * (1.0 - a0 - am); }
             else {
                 let a1 = s * (1.5 - f0);
-                es.acc[row + x0i + 1] += d * (a1 - a0);
-                for xi in x0i + 2..x1i - 1 { es.acc[row + xi] += d * s; }
+                acc[row + x0i + 1] += d * (a1 - a0);
+                for xi in x0i + 2..x1i - 1 { acc[row + xi] += d * s; }
                 let a2 = a1 + ((x1i - x0i - 3) as f64) * s;
-                es.acc[row + x1i - 1] += d * (1.0 - a2 - am);
+                acc[row + x1i - 1] += d * (1.0 - a2 - am);
             }
-            es.acc[row + x1i] += d * am;
+            acc[row + x1i] += d * am;
         }
         x = xn;
     }
