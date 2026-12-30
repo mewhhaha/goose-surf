@@ -5,6 +5,7 @@ import ks_realm;
 import ks_encoding;
 import es_typed;
 import ks_audio;
+import ks_film;
 import es_clone;
 import ks_image;
 import ks_html;
@@ -651,6 +652,8 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "audioPlay", 2406);
     web_fn(es, o, "audioTurn", 2407);
     web_fn(es, o, "audioTimes", 2408);
+    web_fn(es, o, "filmBlocks", 2409);
+    web_fn(es, o, "filmTimes", 2410);
     web_fn(es, o, "dataView", 1469);
     web_fn(es, o, "dataViewInfo", 1470);
     web_fn(es, o, "dataViewMethods", 1745);
@@ -3013,6 +3016,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     // They never retain raw string IDs, even when passed a JS object.
     if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
     if id >= 2401 && id <= 2408 { return native_audio(es, id, ab, argc); }
+    if id == 2409 || id == 2410 { return native_film(es, id, ab, argc); }
     if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
     // Fast early dispatch for hot pure read-only DOM/host primitives that
     // neither retain untracked strings nor depend on es.shown (about_document).

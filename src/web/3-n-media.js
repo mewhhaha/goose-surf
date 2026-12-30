@@ -538,6 +538,13 @@ const mediaSpan = url => {
   const [from, to] = m ? [time(m[1]), time(m[2])] : [];
   return to <= (from ?? 0) ? [] : [from, to];
 };
+// The bytes of a file that came in parts, without a string of all of it.
+const unpackAll = (parts, size) => {
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) { $.unlatin1(part, all.buffer, at); at += part.length; }
+  return all;
+};
 const fetchMedia = (n, s, url, bad, own = false) => {
   const run = s.run;
   const cross = $.attr(n, 'crossorigin');
@@ -574,7 +581,7 @@ const fetchMedia = (n, s, url, bad, own = false) => {
         const timingOnly = pictures && $.connected(n) && !$.rects(n).length && K.playsHidden();
         if (early && !decode && pictures && !timingOnly && mayHavePictures(unpack(parts[0]))) throw new TypeError('No decoder');
         if (whole || early && size < 1 << 17) {
-          const bytes = unpack(parts.join(''));
+          const bytes = unpackAll(parts, size);
           if (timingOnly && whole && mediaKind(bytes) === 'mp4' && !($.videoCodec() & 28) && hasPictures(bytes, 'mp4'))
             movie = videoMP4(bytes, false, true);
           else movie = openMedia(bytes, whole ? 0 : total, pictures);

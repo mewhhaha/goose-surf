@@ -1,34 +1,17 @@
 // Seeks in paused films: the picture is the one a film that was never sought
 // before shows, whatever came first, and paused films leave decoders to others.
-// Also films with many pictures. The WebM files are made here, of VP8 pictures.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pictures, webm } from './make-webm.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const { chromium } = createRequire(resolve(process.env.KITESURF_TEST_DEPS || join(root, 'examples'), 'package.json'))('playwright-core');
-
-const number = (n, size) => { const b = Buffer.alloc(size); b.writeUIntBE(n, 0, size); return b; };
-const part = (id, ...body) => {
-  const b = Buffer.concat(body.map(x => typeof x === 'string' ? Buffer.from(x) : x)), size = Buffer.alloc(8);
-  size.writeBigUInt64BE(1n << 56n | BigInt(b.length));
-  return Buffer.concat([Buffer.from(id.toString(16).padStart(id.toString(16).length + 1 & ~1, '0'), 'hex'), size, b]);
-};
-// packets: [bytes, whether it is a key picture]; `ms` apart, `many` in a cluster
-const webm = (packets, w, h, ms, many = 25) => {
-  const clusters = [];
-  for (let i = 0; i < packets.length; i += many)
-    clusters.push(part(0x1f43b675, part(0xe7, number(i * ms, 4)), ...packets.slice(i, i + many).map(([bytes, key], j) => part(0xa3, Buffer.from([0x81]), number(j * ms, 2), Buffer.from([key ? 128 : 0]), bytes))));
-  const length = Buffer.alloc(8); length.writeDoubleBE(packets.length * ms);
-  return Buffer.concat([part(0x1a45dfa3, part(0x4282, 'webm')), part(0x18538067, part(0x1549a966, part(0x2ad7b1, number(1000000, 3)), part(0x4489, length)),
-    part(0x1654ae6b, part(0xae, part(0xd7, number(1, 1)), part(0x83, number(1, 1)), part(0x86, 'V_VP8'), part(0xe0, part(0xb0, number(w, 2)), part(0xba, number(h, 2))))), ...clusters)]);
-};
 
 const files = {}, server = createServer((request, reply) => {
   const file = files[request.url];
@@ -44,8 +27,7 @@ try {
   page.setDefaultTimeout(20000);
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   // 90 pictures, a key one every 30, of ffmpeg's moving test picture.
-  const ivf = readFileSync(new URL('fixtures/film-vp8.ivf', import.meta.url)), film = [];
-  for (let at = 32; at < ivf.length;) { const size = ivf.readUInt32LE(at), bytes = ivf.subarray(at + 12, at += 12 + size); film.push([bytes, !(bytes[0] & 1)]); }
+  const film = pictures();
   assert.deepEqual(film.flatMap(([, key], i) => key ? [i] : []), [0, 30, 60]);
   files['/film.webm'] = webm(film, 64, 48, 40);
   await page.evaluate(() => {

@@ -2684,6 +2684,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/video-seeking.mjs
           KS_HOST=out/ks-serve timeout 60s node test/video-seeking.mjs
+      - &webm_files
+        name: Open long, unusual and damaged WebM files on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/webm-files.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/webm-files.mjs
       - &media
         name: Verify timed text, built-in VP8 decoding, codec refusal and Chromium playback
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -3158,6 +3166,7 @@ jobs:
       - *kept_positioned
       - *webaudio_samples
       - *video_seeking
+      - *webm_files
       - *media
       - *page_replies
       - *private_file_bytes
