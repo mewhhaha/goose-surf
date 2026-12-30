@@ -151,6 +151,7 @@ recursive fn sync_frame_layout(es: Es&, r: i64) {
             es.realms[q].dpr = dpr;
         }
         es.realms[q].render_ver = es.dom_ver;
+        if es.dom_ver > es.render_tree { es.render_tree = es.dom_ver; }
     }
 }
 // The script compiled next is a URL's, from a line of it.
@@ -369,6 +370,12 @@ var any_node_listeners_ever: bool = false;
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
 var html_proto_arr: i32[512] = [0; 512];
+var html_proto_child_realm: i64 = -1;
+var html_proto_child_global: i64 = -1;
+var html_proto_child_gc: i64 = -1;
+var html_proto_child_gen: i64 = 0;
+var html_proto_child_count: i64 = -1;
+var html_proto_child_arr: i32[512] = [0; 512];
 
 fn valid_custom_name(es: const Es&, nm: i64) -> bool {
     if nm < 0 { return false; }
@@ -391,10 +398,9 @@ fn node_interface(es: Es&, n: i64, nr: i64) -> i64 {
     let kind = es.nodes[n].kind;
     let ns = es.nodes[n].ns;
     let nm: i64 = es.nodes[n].name;
-    let pb = nr << 40;
     var proto = P_OBJECT;
     if kind == NK_ELEMENT && ns == 0 {
-        if pb == 0 && nm >= 0 && nm < 512 {
+        if nr == 0 && nm >= 0 && nm < 512 {
             if html_proto_gen != proto_cache_gen || html_proto_count != es.protos.count {
                 for i in 512 { html_proto_arr[i] = 0; }
                 html_proto_gen = proto_cache_gen;
@@ -412,6 +418,32 @@ fn node_interface(es: Es&, n: i64, nr: i64) -> i64 {
                     if fhit { proto = fhit; }
                 }
                 html_proto_arr[nm] = (proto + 1) as! i32;
+            }
+        } else if nr > 0 && nr < es.realms.len && nm >= 0 && nm < 512 {
+            let rg = es.realms[nr].global;
+            if html_proto_child_realm != nr || html_proto_child_global != rg || html_proto_child_gc != es.collections ||
+               html_proto_child_gen != proto_cache_gen || html_proto_child_count != es.protos.count {
+                for i in 512 { html_proto_child_arr[i] = 0; }
+                html_proto_child_realm = nr;
+                html_proto_child_global = rg;
+                html_proto_child_gc = es.collections;
+                html_proto_child_gen = proto_cache_gen;
+                html_proto_child_count = es.protos.count;
+            }
+            let cached = html_proto_child_arr[nm] as i64;
+            if cached > 0 {
+                proto = cached - 1;
+            } else {
+                let hit = realm_proto(es, nr, nm);
+                if hit >= 0 { proto = hit; }
+                else {
+                    let fk = if valid_custom_name(es, nm) { PK_HTML_DEFAULT } else { -6 };
+                    let fhit = realm_proto(es, nr, fk);
+                    if fhit >= 0 { proto = fhit; }
+                }
+                html_proto_child_gen = proto_cache_gen;
+                html_proto_child_count = es.protos.count;
+                html_proto_child_arr[nm] = (proto + 1) as! i32;
             }
         } else {
             let hit = realm_proto(es, nr, nm);
@@ -719,6 +751,19 @@ fn number_script(es: Es&, t: i64, serial: i64) {
     let file = src_index_at(es, es.tmpls[t].src_start);
     if file >= 0 && es.srcs[file].script_id == 0 { es.srcs[file].script_id = -serial; }
 }
+struct ModSidHit {
+    sid: i32 = -1,
+    url: i32 = -1,
+    line: i32 = 0,
+    script_idx: i32 = -1,
+    tmpl: i32 = -1,
+    files: i32 = -1,
+    str_len: i32 = 0,
+    str_start: i32 = 0,
+    gc_gen: i64 = -1,
+}
+var mod_sid_cache: ModSidHit[512] = [ModSidHit {}; 512];
+
 fn module_value(es: Es&, t: i64, world: i64) -> i64 {
     let out = array_new(es);
     let f = closure_in_world(es, t, -1, world);
@@ -730,24 +775,22 @@ fn module_value(es: Es&, t: i64, world: i64) -> i64 {
         let n = es.mod_out[at];
         at += 1;
         if n > 0 {
-            el_reserve(es, l, n);
-            es.objs[l].el_len = n as u32;
-            for i in n {
-                let row = array_new(es);
-                el_reserve(es, row, width);
-                let rs: i64 = es.objs[row].el_start;
+            let total = n * width;
+            el_reserve(es, l, total);
+            let ls: i64 = es.objs[l].el_start;
+            var k: i64 = 0;
+            for _i in n {
                 for j in width {
                     let x = es.mod_out[at];
                     at += 1;
                     // request numbers, and the rest strings
                     let number = (part == 1 && j == 0) || (part == 2 && j == 1);
                     let v = if number { v_int(x) } else if x < 0 { v_null() } else { v_str(x) };
-                    es.els[rs + j] = val_pack(v);
+                    es.els[ls + k] = val_pack(v);
+                    k += 1;
                 }
-                es.objs[row].el_len = width as u32;
-                let ls: i64 = es.objs[l].el_start;
-                es.els[ls + i] = val_pack(v_obj(row));
             }
+            es.objs[l].el_len = total as u32;
         }
         parts[part] = l;
     }
@@ -870,6 +913,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "frameDisplay", 1645);
     web_fn(es, o, "showImage", 1475);
     web_fn(es, o, "module", 1473);
+    web_fn(es, o, "defineModuleNS", 1852);
     web_fn(es, o, "disabled", 1442);
     web_fn(es, o, "hooks", 1443);
     web_fn(es, o, "closest", 1444);
@@ -1484,8 +1528,8 @@ inline fn own_window(es: Es&) -> OwnWindow {
         if ws < 0 || es.els[ws + WATCH_EDIT] != PV_FALSE { return OwnWindow {}; }
         return OwnWindow { ws: ws, doc: es.doc };
     }
-    let r = realm_now(es);
-    if es.realms[r].gone || es.realms[r].retired { return OwnWindow {}; }
+    let r = builtin_world(es);
+    if r < 0 || r >= es.realms.len || es.realms[r].gone || es.realms[r].retired { return OwnWindow {}; }
     let ws = window_watch(es, r);
     if ws < 0 || es.els[ws + WATCH_EDIT] != PV_FALSE { return OwnWindow {}; }
     return OwnWindow { ws: ws, realm: r, doc: if r == es.shown { es.doc } else { es.realms[r].doc } };
@@ -1500,9 +1544,21 @@ fn watched_none(es: const Es&, w: const OwnWindow&, i: i64) -> bool {
     return v.k == VK_OBJ && es.objs[v.r].cls == OC_ARRAY && es.objs[v.r].el_len == 0;
 }
 // May any element have a custom element definition, perhaps of another window?
-fn any_customs(es: const Es&, w: const OwnWindow&) -> bool {
+fn any_customs(es: Es&, w: const OwnWindow&) -> bool {
     let v = val_unpack(es.els[w.ws + WATCH_CUSTOMS]);
-    return es.realms.len > 1 || es.els[w.ws + WATCH_SCOPED] != PV_FALSE || v.k != VK_OBJ || es.objs[v.r].cls != OC_MAP || es.maptabs[es.objs[v.r].a].size != 0;
+    if es.els[w.ws + WATCH_SCOPED] != PV_FALSE || v.k != VK_OBJ || es.objs[v.r].cls != OC_MAP || es.objs[v.r].a < 0 || es.maptabs[es.objs[v.r].a].size != 0 {
+        return true;
+    }
+    if es.realms.len == 1 { return false; }
+    if es.realms.len > 8 { return true; }
+    for i in es.realms.len {
+        if i == w.realm || es.realms[i].gone || es.realms[i].retired { continue; }
+        let ws = window_watch(es, i);
+        if ws < 0 || es.els[ws + WATCH_SCOPED] != PV_FALSE { return true; }
+        let cv = val_unpack(es.els[ws + WATCH_CUSTOMS]);
+        if cv.k != VK_OBJ || es.objs[cv.r].cls != OC_MAP || es.objs[cv.r].a < 0 || es.maptabs[es.objs[cv.r].a].size != 0 { return true; }
+    }
+    return false;
 }
 // Is it, by its tag or `is`, one that a definition can be for?
 fn custom_named(es: const Es&, n: i64) -> bool {
@@ -1781,7 +1837,7 @@ fn node_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
     if n < 0 || es.nodes[n].kind != (if op == 38 { NK_ELEMENT } else { NK_DOCUMENT }) { return false; }
     if op == 38 {
         let w = es.dom_watch;
-        if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 20 || es.objs[w].el_cap < 20 { return false; }
+        if w < 0 || es.objs[w].el_len < 20 || es.objs[w].el_cap < 20 { return false; }
         let sym = val_unpack(es.els[(es.objs[w].el_start as i64) + 19]);
         let c = if sym.k == VK_SYM { own_prop(es, this.r, key_sym(sym.r)) } else { -1 };
         if c < 0 { return false; }
@@ -2019,19 +2075,48 @@ const WATCH_STYLES: i64 = 28;
 // (styleProxy in web/2-c-css-style.js). Its target says which element it is of,
 // and gets the rest of its data once something asks the JavaScript.
 fn style_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
-    let w = if es.realms.len == 1 { watch_values(es, es.dom_watch) } else { -1 };
-    if w < 0 { return false; }
     let this = es.stack[base - 1];
     let a0 = arg(es, base, argc, 0);
     if op == 35 { // getPropertyValue
-        if this.k != VK_OBJ || a0.k != VK_STR { return false; }
-        let v, known = computed_of(es, w, this.r, a0, true);
+        if this.k != VK_OBJ || a0.k != VK_STR || es.objs[this.r].cls != OC_PROXY { return false; }
+        var r: i64 = 0;
+        var w: i64 = -1;
+        if es.realms.len == 1 {
+            w = watch_values(es, es.dom_watch);
+        } else {
+            let hp: i64 = es.objs[this.r].b;
+            if hp < 0 || hp >= es.objs.len { return false; }
+            r = if es.objs[hp].owner_realm >= 0 { es.objs[hp].owner_realm } else { 0 };
+            if r < 0 || r >= es.realms.len || es.realms[r].gone || es.realms[r].retired { return false; }
+            w = window_watch(es, r);
+        }
+        if w < 0 { return false; }
+        let v, known = computed_of(es, w, r, this.r, a0, true);
         if !known { return false; }
         es.stack[base - 2] = v;
         es.sp = base - 1;
         return true;
     }
-    if this.k != VK_UNDEF && this.k != VK_NULL && !(this.k == VK_OBJ && (this.r == es.realms[0].global || es.fp > 0 && this.r == realm_this(es, es.frames[es.fp - 1].world))) { return false; }
+    var r: i64 = 0;
+    var w: i64 = -1;
+    if es.realms.len == 1 {
+        w = watch_values(es, es.dom_watch);
+    } else {
+        let cf = es.stack[base - 2];
+        if cf.k == VK_OBJ && es.objs[cf.r].cls == OC_FUNC {
+            r = world_realm(fn_world(es.objs[cf.r].pv));
+        } else {
+            r = builtin_world(es);
+        }
+        if r < 0 || r >= es.realms.len || es.realms[r].gone || es.realms[r].retired { return false; }
+        w = window_watch(es, r);
+    }
+    if w < 0 { return false; }
+    let ok_this = this.k == VK_UNDEF || this.k == VK_NULL ||
+        (this.k == VK_OBJ && (this.r == es.realms[r].global ||
+            (es.realms[r].window_proxy >= 0 && this.r == es.realms[r].window_proxy) ||
+            (es.fp > 0 && world_realm(es.frames[es.fp - 1].world) == r && this.r == realm_this(es, es.frames[es.fp - 1].world))));
+    if !ok_this { return false; }
     let n = node_of(es, a0);
     if n < 0 || es.nodes[n].kind != NK_ELEMENT { return false; }
     let pseudo = arg(es, base, argc, 1);
@@ -2041,14 +2126,21 @@ fn style_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         else if str_eq_ascii(es, pseudo.r, "::after") || str_eq_ascii(es, pseudo.r, ":after") { part = val_unpack(es.els[w + WATCH_STYLE_PART + 2]); }
         else if es.strs[pseudo.r].len > 0 { return false; }
     } else if pseudo.k != VK_UNDEF && pseudo.k != VK_NULL { return false; }
-    let proto = val_unpack(es.els[w + WATCH_STYLE_PROTO]).r as i64;
-    let handler = val_unpack(es.els[w + WATCH_STYLE_PROXY]).r as i64;
-    let element = -(val_unpack(es.els[w + WATCH_STYLE_OF]).r as i64) - 1;
-    let part_key = -(val_unpack(es.els[w + WATCH_STYLE_PART]).r as i64) - 1;
+    let proto_v = val_unpack(es.els[w + WATCH_STYLE_PROTO]);
+    let handler_v = val_unpack(es.els[w + WATCH_STYLE_PROXY]);
+    let of_v = val_unpack(es.els[w + WATCH_STYLE_OF]);
+    let pk_v = val_unpack(es.els[w + WATCH_STYLE_PART]);
+    if proto_v.k != VK_OBJ || handler_v.k != VK_OBJ || of_v.k != VK_SYM || pk_v.k != VK_SYM { return false; }
+    let proto = proto_v.r as i64;
+    let handler = handler_v.r as i64;
+    let element = -(of_v.r as i64) - 1;
+    let part_key = -(pk_v.r as i64) - 1;
     let target = obj_new(es, proto, OC_PLAIN);
+    es.objs[target].owner_realm = r as i32;
     add_prop(es, target, element, a0, PF_HIDDEN);
     if part.k == VK_STR { add_prop(es, target, part_key, part, PF_HIDDEN); }
     let style = obj_new(es, proto, OC_PROXY);
+    es.objs[style].owner_realm = r as i32;
     es.objs[style].a = target;
     es.objs[style].b = handler;
     es.stack[base - 2] = v_obj(style);
@@ -2056,12 +2148,22 @@ fn style_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
     return true;
 }
 // A property of a computed style that its proxy is asked for.
-fn host_style_get(es: Es&, p: i64, key: i64) -> Val, bool {
-    if key_is_sym(key) || es.realms.len != 1 { return v_undef(), false; }
-    let w = watch_values(es, es.dom_watch);
+recursive fn host_style_get(es: Es&, p: i64, key: i64) -> Val, bool {
+    if key_is_sym(key) { return v_undef(), false; }
+    var r: i64 = 0;
+    var w: i64 = -1;
+    if es.realms.len == 1 {
+        w = watch_values(es, es.dom_watch);
+    } else {
+        let hp: i64 = es.objs[p].b;
+        if hp < 0 || hp >= es.objs.len { return v_undef(), false; }
+        r = if es.objs[hp].owner_realm >= 0 { es.objs[hp].owner_realm } else { 0 };
+        if r < 0 || r >= es.realms.len || es.realms[r].gone || es.realms[r].retired { return v_undef(), false; }
+        w = window_watch(es, r);
+    }
     if w < 0 { return v_undef(), false; }
     let handler = val_unpack(es.els[w + WATCH_STYLE_PROXY]);
-    if handler.k != VK_OBJ || handler.r as i64 != es.objs[p].b as i64 { return v_undef(), false; }
+    if handler.k != VK_OBJ || handler.r != es.objs[p].b { return v_undef(), false; }
     // Its methods, and whatever the page has put in the way.
     var o: i64 = es.objs[p].a;
     while o >= 0 {
@@ -2071,7 +2173,7 @@ fn host_style_get(es: Es&, p: i64, key: i64) -> Val, bool {
         if at >= 0 { return val_unpack(es.props[at].v), (es.props[at].flags & PF_ACCESSOR) == 0; }
         o = es.objs[o].proto;
     }
-    return computed_of(es, w, p, v_str(key), false);
+    return computed_of(es, w, r, p, v_str(key), false);
 }
 fn mentions_display(es: Es&, text: i64) -> bool {
     let want = "display";
@@ -2086,22 +2188,40 @@ fn mentions_display(es: Es&, text: i64) -> bool {
 // The value of a property of a computed style, by its name in CSS or, unless
 // `css`, in script. False leaves it to the JavaScript. The prelude lists in
 // domWatch which names it answers with what layout says, see `direct` there.
-recursive fn computed_of(es: Es&, w: i64, p: i64, name: Val, css: bool) -> Val, bool {
+recursive fn computed_of(es: Es&, w: i64, r: i64, p: i64, name: Val, css: bool) -> Val, bool {
     let no = v_undef();
-    if es.objs[p].cls != OC_PROXY || es.objs[p].b as i64 != val_unpack(es.els[w + WATCH_STYLE_PROXY]).r as i64 { return no, false; }
+    if es.objs[p].cls != OC_PROXY || es.objs[p].b != val_unpack(es.els[w + WATCH_STYLE_PROXY]).r { return no, false; }
     let names = val_unpack(es.els[w + WATCH_STYLES]);
     if names.k != VK_OBJ { return no, false; }
     let e = map_find(es, es.objs[names.r].a, name);
     if e < 0 { return no, false; }
     let prop = val_unpack(es.mapents[e].v);
     if css && !str_eq(es, prop.r, name.r) { return no, false; }
-    // Animations may have to start or go on first, see motionCheck.
-    let seen = val_unpack(es.els[w + WATCH_MOTION]);
-    if seen.k != VK_NUM || seen.n != max(es.render_all, es.render_tree) as f64 { return no, false; }
     let target: i64 = es.objs[p].a;
     let of = own_prop(es, target, -(val_unpack(es.els[w + WATCH_STYLE_OF]).r as i64) - 1);
     if of < 0 { return no, false; }
     let element = val_unpack(es.props[of].v);
+    let n = node_of(es, element);
+    if n < 0 { return no, false; }
+    let outer = node_outer_root(es, n);
+    let connected = es.nodes[outer].kind == NK_DOCUMENT;
+    if connected {
+        if es.realms.len > 1 {
+            let hit = es.doc_realm.get(outer);
+            if !hit { return no, false; }
+            let er: i64 = hit;
+            if er < 0 || er >= es.realms.len || es.realms[er].gone || es.realms[er].retired || er != r { return no, false; }
+            sync_frame_layout(es, er);
+            show_realm(es, er);
+        }
+    } else if es.realms.len > 1 && !wrapper_of(es, w, element.r) {
+        return no, false;
+    }
+    // Animations may have to start or go on first, see motionCheck.
+    let seen = val_unpack(es.els[w + WATCH_MOTION]);
+    let cur_ver = max(es.render_all, es.render_tree);
+    if seen.k != VK_NUM || seen.n != cur_ver { return no, false; }
+    if !connected { return v_str(A_EMPTY), true; }
     let id = dict_or(es.css_ids, intern(es, prop.r), -1);
     let part = own_prop(es, target, -(val_unpack(es.els[w + WATCH_STYLE_PART]).r as i64) - 1);
     if part >= 0 {
@@ -2113,7 +2233,6 @@ recursive fn computed_of(es: Es&, w: i64, p: i64, name: Val, css: bool) -> Val, 
     let value, _ = native_layout(es, 1452, element, prop, no);
     let text: i64 = value.r;
     if es.strs[text].len == 0 { return value, true; }
-    let n = node_of(es, element);
     if id == X_DISPLAY || id == X_CURSOR || id == X_CONTENT {
         // Layout keeps less than all of some values. Others say what they mean.
         let st: i64 = es.nodes[n].style;
@@ -2131,15 +2250,23 @@ recursive fn computed_of(es: Es&, w: i64, p: i64, name: Val, css: bool) -> Val, 
     return value, !str_starts_ascii(es, text, "calc-size(");
 }
 // The document of a node that isn't one, or -1 if only docOf in web/2-dom.js can tell.
-fn document_of(es: const Es&, n: i64) -> i64 {
+fn document_of(es: Es&, n: i64) -> i64 {
     let root = node_root(es, n);
     if es.nodes[root].kind == NK_DOCUMENT { return root; }
     // Templates and shadow trees have a host to ask, and nodes
     // of other documents a note at the root of their tree.
     let w = es.nodes[root].wrap;
-    if es.realms.len != 1 || es.nodes[root].kind == NK_FRAGMENT ||
+    if es.nodes[root].kind == NK_FRAGMENT ||
         (w >= 0 && (es.objs[w].count != 0 || es.objs[w].seed_idx >= 0)) { return -1; }
-    return es.doc;
+    if es.realms.len == 1 { return es.doc; }
+    if w < 0 { return -1; }
+    let wp: i64 = es.objs[w].proto;
+    if wp < 0 || wp >= es.objs.len { return -1; }
+    let dr: i64 = if es.objs[wp].owner_realm >= 0 { es.objs[wp].owner_realm } else { 0 };
+    if dr < 0 || dr >= es.realms.len || es.realms[dr].gone || es.realms[dr].retired { return -1; }
+    let ws = window_watch(es, dr);
+    if ws < 0 || !wrapper_of(es, ws, w) { return -1; }
+    return if dr == es.shown { es.doc } else { es.realms[dr].doc };
 }
 // What scripts ask nodes about themselves, by the order of the members in
 // 5-window.js from Document's head on.
@@ -2186,7 +2313,20 @@ fn question_leaf(es: Es&, question: i64, base: i64, argc: i64) -> bool {
         4, 5 => { // matches, closest
             let v = arg(es, base, argc, 0);
             // Class names fold in quirks mode, and each document has its own.
-            if kind != NK_ELEMENT || v.k != VK_STR || es.realms.len != 1 || document_of(es, n) != es.doc { return false; }
+            if kind != NK_ELEMENT || v.k != VK_STR { return false; }
+            let doc = document_of(es, n);
+            if doc < 0 { return false; }
+            if es.realms.len == 1 {
+                if doc != es.doc { return false; }
+            } else {
+                let hit = es.doc_realm.get(doc);
+                if !hit { return false; }
+                let dr: i64 = hit;
+                if dr < 0 || dr >= es.realms.len || es.realms[dr].gone || es.realms[dr].retired { return false; }
+                let rdoc = if dr == es.shown { es.doc } else { es.realms[dr].doc };
+                if rdoc != doc { return false; }
+                show_realm(es, dr);
+            }
             let l = sel_compile(es, v.r);
             if l < 0 { return false; }
             if question == 4 { r = v_bool(sel_list_match(es, n, l, n)); }
@@ -2202,15 +2342,41 @@ fn question_leaf(es: Es&, question: i64, base: i64, argc: i64) -> bool {
             if p >= 0 && nd_shadow(es, p) >= 0 { return false; }
         },
         7, 8 => { // scrollTop, scrollLeft
-            if kind != NK_ELEMENT || es.realms.len != 1 { return false; }
-            r = v_num(scrolled_by(es, n, question == 7));
+            if kind != NK_ELEMENT { return false; }
+            if !node_connected(es, n) {
+                r = v_num(0.0);
+            } else {
+                if es.realms.len > 1 {
+                    let outer = node_outer_root(es, n);
+                    let hit = es.doc_realm.get(outer);
+                    if !hit { return false; }
+                    let dr: i64 = hit;
+                    if dr < 0 || dr >= es.realms.len || es.realms[dr].gone || es.realms[dr].retired { return false; }
+                    sync_frame_layout(es, dr);
+                    show_realm(es, dr);
+                }
+                r = v_num(scrolled_by(es, n, question == 7));
+            }
         },
         9 => { // checkVisibility without options
             let o = arg(es, base, argc, 0);
-            if kind != NK_ELEMENT || es.realms.len != 1 || o.k != VK_UNDEF && o.k != VK_NULL { return false; }
-            let shown = shows_boxes(es, n);
-            if shown < 0 { return false; }
-            r = v_bool(shown == 1);
+            if kind != NK_ELEMENT || o.k != VK_UNDEF && o.k != VK_NULL { return false; }
+            if !node_connected(es, n) {
+                r = v_bool(false);
+            } else {
+                if es.realms.len > 1 {
+                    let outer = node_outer_root(es, n);
+                    let hit = es.doc_realm.get(outer);
+                    if !hit { return false; }
+                    let dr: i64 = hit;
+                    if dr < 0 || dr >= es.realms.len || es.realms[dr].gone || es.realms[dr].retired { return false; }
+                    sync_frame_layout(es, dr);
+                    show_realm(es, dr);
+                }
+                let shown = shows_boxes(es, n);
+                if shown < 0 { return false; }
+                r = v_bool(shown == 1);
+            }
         },
         _ => { return false; },
     }
@@ -2236,14 +2402,30 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         }
         if cls == OC_PROXY {
             let items = live_snapshot(es, o);
-            let dw = es.dom_watch;
-            if items >= 0 && dw >= 0 && es.objs[dw].el_len > 15 && es.objs[dw].el_cap > 15 {
-                let target = es.objs[o].a;
-                let pu = es.els[(es.objs[dw].el_start as i64) + (if op == 4 { 14 } else { 15 })];
-                if target >= 0 && pu >= PV_TAG && ((pu >> 32) & 0xFFFF) == VK_OBJ && es.objs[target].proto == pv_r(pu) {
-                    es.stack[base - 2] = v_int(es.objs[items].el_len);
-                    es.sp = base - 1;
-                    return true;
+            let target = es.objs[o].a;
+            if items >= 0 && target >= 0 && target < es.objs.len {
+                var ws: i64 = -1;
+                if es.realms.len == 1 {
+                    let dw = es.dom_watch;
+                    if dw >= 0 && es.objs[dw].el_len > 15 && es.objs[dw].el_cap > 15 {
+                        ws = es.objs[dw].el_start;
+                    }
+                } else {
+                    let tp: i64 = es.objs[target].proto;
+                    if tp >= 0 && tp < es.objs.len {
+                        let r: i64 = if es.objs[tp].owner_realm >= 0 { es.objs[tp].owner_realm } else { 0 };
+                        if r >= 0 && r < es.realms.len && !es.realms[r].gone && !es.realms[r].retired {
+                            ws = window_watch(es, r);
+                        }
+                    }
+                }
+                if ws >= 0 {
+                    let pu = es.els[ws + (if op == 4 { 14 } else { 15 })];
+                    if pu >= PV_TAG && ((pu >> 32) & 0xFFFF) == VK_OBJ && es.objs[target].proto == pv_r(pu) {
+                        es.stack[base - 2] = v_int(es.objs[items].el_len);
+                        es.sp = base - 1;
+                        return true;
+                    }
                 }
             }
         }
@@ -2294,10 +2476,19 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             return true;
         }
         if k == NK_ELEMENT {
-            let dw = es.dom_watch;
-            var no_sym = dw >= 0 && es.realms.len == 1 &&
-                es.objs[dw].el_len >= 7 && es.objs[dw].el_cap >= 7 &&
-                es.els[(es.objs[dw].el_start as i64) + 6] == PV_FALSE;
+            var ws: i64 = -1;
+            if es.realms.len == 1 || (!es.realms[0].gone && !es.realms[0].retired) {
+                let dw = es.dom_watch;
+                if dw >= 0 && es.objs[dw].el_len >= 7 && es.objs[dw].el_cap >= 7 {
+                    ws = es.objs[dw].el_start;
+                }
+            } else {
+                let r = builtin_world(es);
+                if r >= 0 && r < es.realms.len && !es.realms[r].gone && !es.realms[r].retired {
+                    ws = window_watch(es, r);
+                }
+            }
+            var no_sym = ws >= 0 && es.els[ws + 6] == PV_FALSE;
             if !no_sym && es.objs[v.r].seed_idx < 0 {
                 if es.objs[v.r].count == 0 {
                     no_sym = true;
@@ -2627,7 +2818,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -4037,31 +4228,189 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         // module(source, url, line, notify, host): [function, requests, imports, exports, async], see
         // compile_module_source
         let sid = web_str(es, a0);
-        let start = es.src.len;
         let su = es.strs[sid];
+        let orig_realm = realm_now(es);
+        let world = world_make(orig_realm, 0);
+        let line_arg = arg(es, ab, argc, 2);
+        let line_num: i64 = if line_arg.k == VK_NUM { line_arg.n as! i64 } else { 1 };
+        let url_sid: i64 = if a1.k == VK_STR { a1.r } else { -1 };
+        let host_arg = arg(es, ab, argc, 4);
+        let can_cache = es.hosted && orig_realm >= 0 && orig_realm < es.realms.len && (es.realms[orig_realm].debug_mask & 8) == 0;
+        let slot = (sid ^ (line_num * 31)) & 511;
+        if can_cache {
+            let hit = mod_sid_cache[slot];
+            if hit.gc_gen == es.collections && hit.sid == sid && hit.line == line_num &&
+               hit.str_len == su.len && hit.str_start == su.start &&
+               hit.script_idx >= 0 && hit.script_idx < es.scripts.len {
+                let hu: i64 = hit.url;
+                if hu == url_sid || (hu >= 0 && url_sid >= 0 && str_eq(es, hu, url_sid)) {
+                    let si: i64 = hit.script_idx;
+                    let unit = es.scripts[si];
+                    if unit.out >= 0 && unit.entry == hit.tmpl && unit.files == hit.files &&
+                       unit.idle <= KEEP_COLLECTIONS {
+                        es.compile_world = world;
+                        let ran_sites = sites_ran(es, unit.entry);
+                        if !ran_sites {
+                            if host_arg.k == VK_NUM { es.src_host = host_arg.n as! i64; }
+                            let hval = script_host(es, world);
+                            let key = (orig_realm << 32) | unit.files;
+                            if hval != es.srcs[unit.files].host { es.mod_realm_hosts.insert(key, hval); }
+                            else { es.mod_realm_hosts.remove(key); }
+                            es.mod_out.clear();
+                            for at in unit.constants + unit.out..script_end(es, si).constants {
+                                es.mod_out.push(val_unpack(es.consts[at]).n as! i64);
+                            }
+                            use_script(es, si, es.src.len);
+                            es.compile_world = 0;
+                            let notify = arg(es, ab, argc, 3);
+                            if is_callable(es, notify) {
+                                let serial, ok = call3(es, notify, v_undef(), a0, a1, line_arg);
+                                if !ok { return v_undef(), false; }
+                                if serial.k == VK_NUM { number_script(es, unit.entry, serial.n as! i64); }
+                            }
+                            return v_obj(module_value(es, unit.entry, world)), true;
+                        }
+                        es.compile_world = 0;
+                    }
+                }
+            }
+        }
+        let start = es.src.len;
         fast_units_to_utf8(es.src, es.units[su.start..su.start + su.len]);
         let end = es.src.len;
-        source_is(es, a1, arg(es, ab, argc, 2));
-        let host = arg(es, ab, argc, 4);
-        if host.k == VK_NUM { es.src_host = host.n as! i64; }
+        source_is(es, a1, line_arg);
+        if host_arg.k == VK_NUM { es.src_host = host_arg.n as! i64; }
         let file = es.srcs.len;
-        let world = world_make(realm_now(es), 0);
+        let sc_before = es.scripts.len;
         es.compile_world = world;
         let t = compile_module_source(es, start, end);
         es.compile_world = 0;
         if t < 0 {
-            if (es.realms[realm_now(es)].debug_mask & 8) != 0 && es.srcs.len > file {
+            if (es.realms[orig_realm].debug_mask & 8) != 0 && es.srcs.len > file {
                 host_script_event(es, file, world, true);
             }
             return v_undef(), false;
         }
+        if can_cache && es.scripts.len > 0 {
+            var sc_idx: i64 = -1;
+            if es.scripts.len > sc_before {
+                let last = es.scripts.len - 1;
+                if es.scripts[last].entry == t && es.scripts[last].out >= 0 { sc_idx = last; }
+            } else {
+                var k = es.scripts.len - 1;
+                while k >= 0 {
+                    if es.scripts[k].entry == t && es.scripts[k].out >= 0 { sc_idx = k; break; }
+                    k -= 1;
+                }
+            }
+            if sc_idx >= 0 {
+                mod_sid_cache[slot] = ModSidHit {
+                    sid: sid as i32,
+                    url: url_sid as i32,
+                    line: line_num as i32,
+                    script_idx: sc_idx as i32,
+                    tmpl: t as i32,
+                    files: es.scripts[sc_idx].files as i32,
+                    str_len: su.len as i32,
+                    str_start: su.start as i32,
+                    gc_gen: es.collections,
+                };
+            }
+        }
         let notify = arg(es, ab, argc, 3);
         if is_callable(es, notify) {
-            let serial, ok = call3(es, notify, v_undef(), a0, a1, arg(es, ab, argc, 2));
+            let serial, ok = call3(es, notify, v_undef(), a0, a1, line_arg);
             if !ok { return v_undef(), false; }
             if serial.k == VK_NUM { number_script(es, t, serial.n as! i64); }
         }
         return v_obj(module_value(es, t, world)), true;
+    }
+    if id == 1852 { // defineModuleNS(ns, namesMap): install sorted enumerable getters and prevent extensions
+        if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PLAIN && a1.k == VK_OBJ && es.objs[a1.r].cls == OC_MAP && es.objs[a1.r].a >= 0 {
+            let ns = a0.r;
+            let tab = es.objs[a1.r].a;
+            let sz: i64 = es.maptabs[tab].size;
+            if sz > 0 {
+                var keys: i64[>..] = [];
+                var gets: i64[>..] = [];
+                keys.resize(sz, 0);
+                gets.resize(sz, 0);
+                var n: i64 = 0;
+                var e: i64 = es.maptabs[tab].first;
+                while e >= 0 && n < sz {
+                    let ent = es.mapents[e];
+                    if ent.live && pv_k(ent.key) == VK_STR {
+                        keys[n] = intern(es, pv_r(ent.key));
+                        gets[n] = if pv_k(ent.v) == VK_OBJ { pv_r(ent.v) } else { -1 };
+                        n += 1;
+                    }
+                    e = ent.next;
+                }
+                if n <= 16 {
+                    for i in 1..n {
+                        let kv = keys[i];
+                        let gv = gets[i];
+                        var j = i - 1;
+                        while j >= 0 && str_cmp(es, keys[j], kv) > 0 {
+                            keys[j + 1] = keys[j];
+                            gets[j + 1] = gets[j];
+                            j -= 1;
+                        }
+                        keys[j + 1] = kv;
+                        gets[j + 1] = gv;
+                    }
+                } else {
+                    var start = n / 2;
+                    while start > 0 {
+                        start -= 1;
+                        var root = start;
+                        while root * 2 + 1 < n {
+                            var child = root * 2 + 1;
+                            if child + 1 < n && str_cmp(es, keys[child], keys[child + 1]) < 0 { child += 1; }
+                            if str_cmp(es, keys[root], keys[child]) >= 0 { break; }
+                            let tk = keys[root]; keys[root] = keys[child]; keys[child] = tk;
+                            let tg = gets[root]; gets[root] = gets[child]; gets[child] = tg;
+                            root = child;
+                        }
+                    }
+                    var end = n - 1;
+                    while end > 0 {
+                        let tk = keys[end]; keys[end] = keys[0]; keys[0] = tk;
+                        let tg = gets[end]; gets[end] = gets[0]; gets[0] = tg;
+                        var root: i64 = 0;
+                        while root * 2 + 1 < end {
+                            var child = root * 2 + 1;
+                            if child + 1 < end && str_cmp(es, keys[child], keys[child + 1]) < 0 { child += 1; }
+                            if str_cmp(es, keys[root], keys[child]) >= 0 { break; }
+                            let sk = keys[root]; keys[root] = keys[child]; keys[child] = sk;
+                            let sg = gets[root]; gets[root] = gets[child]; gets[child] = sg;
+                            root = child;
+                        }
+                        end -= 1;
+                    }
+                }
+                var fresh_ns = true;
+                var pp: i64 = es.objs[ns].first;
+                while pp >= 0 {
+                    if (es.props[pp].flags & PF_DELETED) == 0 && !key_is_sym(es.props[pp].key) {
+                        fresh_ns = false;
+                        break;
+                    }
+                    pp = es.props[pp].next;
+                }
+                for i in n {
+                    if fresh_ns {
+                        let p = add_prop(es, ns, keys[i], v_undef(), PF_ENUM | PF_ACCESSOR);
+                        set_access(es, p, gets[i], -1);
+                    } else {
+                        put_own_accessor(es, ns, keys[i], gets[i], -1, PF_ENUM);
+                    }
+                }
+            }
+            proto_touch(es, ns);
+            es.objs[ns].extensible = false;
+        }
+        return v_undef(), true;
     }
     if id == 1445 {
         // document.open can replace an unfinished network parser.

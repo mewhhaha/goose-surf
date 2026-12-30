@@ -121,7 +121,7 @@ const xmlReader = (src, root, { context = null, seen = () => {}, construct = () 
     const uri = scope.get(prefix) || null, is = uri === NS[0] ? list.find(x => x[0] === 'is')?.[1] ?? null : null;
     const made = uri === NS[0] && !$.noRegistry(at) ? construct(local, is) : null;
     const el = made || $.create(1, local, nsIndex(uri));
-    if (prefix) { treeState.prefixes = domWatch[6] = true; hide(el, PREFIX, prefix); }
+    if (prefix) { treeState.prefixes = domWatch[6] = true; for (const dw of watches.doms) dw[6] = true; hide(el, PREFIX, prefix); }
     let names = null;
     for (let k = 0; k < list.length; k++) {
       const a = list[k][0], v = list[k][1];
