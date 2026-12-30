@@ -65,7 +65,29 @@ function countReddish(sheet) {
   return count;
 }
 
-async function capturePdfSheets(page, paper = PAPER) {
+const nextFrames = page => page.evaluate(() => new Promise(resolve =>
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
+
+// These vector-only fixtures have a single stream per sheet and no text
+// strings. qpdf --check alone doesn't check graphics state operators.
+function checkGraphicsState(path, count) {
+  const pages = execFileSync('qpdf', ['--show-pages', path], { encoding: 'utf8' });
+  const streams = [...pages.matchAll(/content:\s+(\d+) 0 R/g)];
+  assert.equal(streams.length, count);
+  for (const [, id] of streams) {
+    const data = execFileSync('qpdf', ['--show-object=' + id, '--filtered-stream-data', path], { encoding: 'utf8' });
+    let depth = 0;
+    for (const token of data.split(/\s+/)) {
+      if (token === 'q') depth++;
+      if (token === 'Q') depth--;
+      assert(depth >= 0, 'PDF graphics state underflow');
+      if (Number.isFinite(Number(token))) assert(Math.abs(Number(token)) < 10000, 'unexpectedly large PDF operand');
+    }
+    assert.equal(depth, 0, 'unclosed PDF graphics state');
+  }
+}
+
+async function capturePdfSheets(page, paper = PAPER, vectorOnly = false) {
   const id = ++counter;
   const pdfPath = join(dir, `doc-${id}.pdf`);
   const prefix = join(dir, `doc-${id}`);
@@ -77,6 +99,7 @@ async function capturePdfSheets(page, paper = PAPER) {
     .filter(f => f.startsWith(`doc-${id}-`) && f.endsWith('.ppm'))
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   assert(files.length > 0, 'Expected at least one rasterized sheet');
+  if (vectorOnly) checkGraphicsState(pdfPath, files.length);
   return files.map(f => parsePPM(readFileSync(join(dir, f))));
 }
 
@@ -137,6 +160,26 @@ try {
     });
     assert.deepEqual(dyn, [false, false, true, false, false], 'dynamic meta color-scheme screen queries');
 
+    const scheme = await browser.newPage();
+    await scheme.setContent(makeDoc('light dark').replace('color-scheme: light', 'color-scheme: only dark'));
+    await scheme.evaluate(() => { window.query = matchMedia('(prefers-color-scheme: dark)'); });
+    for (const [value, screen, print] of [
+      ['light dark', false, false], ['only dark', true, true], ['dark', true, false],
+      ['dark only', true, true], ['only dark only', false, false], [null, false, false],
+    ]) {
+      const current = await scheme.evaluate(value => {
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        if (value) meta.content = value;
+        else meta.remove();
+        return [query.matches, getComputedStyle(document.querySelector('div')).backgroundColor];
+      }, value);
+      assert.deepEqual(current, [screen, ['rgb(0, 0, 255)', 'rgb(128, 0, 128)'][Number(screen)]], String(value));
+      const [sheet] = await capturePdfSheets(scheme);
+      assert.equal(pixelAt(sheet, 80, 80), [0x0000ff, 0x800080][Number(print)], String(value));
+      assert.equal(await scheme.evaluate(() => query.matches), screen);
+    }
+    await scheme.close();
+
     await pDark.emulateMedia({ media: 'print', colorScheme: 'dark' });
     assert.equal(await pDark.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches), true,
       'explicit dark print emulation must still match prefers-color-scheme: dark');
@@ -195,7 +238,7 @@ try {
         target.getBoundingClientRect();
         target.classList.add('print');
       </script>`);
-    await pTrans.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await nextFrames(pTrans);
     assert.equal(await pTrans.evaluate(() => getComputedStyle(target).color), 'rgb(255, 0, 0)',
       'transition should be active on screen before printing');
     const sheets = await capturePdfSheets(pTrans);
@@ -207,11 +250,78 @@ try {
     assert.equal(pixelAt(sheets[0], 145, 85), 0x008000, '@keyframes animation target position must be green in print');
     assert.equal(await pTrans.evaluate(() => getComputedStyle(target).color), 'rgb(255, 0, 0)',
       'screen transition state must be restored after printing');
+    const invalid = { ...PAPER, margin: { ...PAPER.margin, left: '6in' } };
+    await assert.rejects(pTrans.pdf(invalid), /content area is empty/);
+    await nextFrames(pTrans);
+    assert.equal(await pTrans.evaluate(() => getComputedStyle(target).color), 'rgb(255, 0, 0)');
     await pTrans.close();
+
+    const pMedia = await browser.newPage();
+    await pMedia.setContent(`<!doctype html>
+      <style>
+        body { margin: 0 }
+        #box { transition: background-color 60s; background: blue; width: 40px; height: 40px }
+        #scroller { overflow: scroll; width: 100px; height: 60px }
+        @media print { #box { background: green } #scroller { height: 145px } }
+      </style>
+      <div id="box"></div><div id="scroller"><div style="height:140px"></div></div>
+      <script>
+        scroller.scrollTop = 70;
+        window.events = [];
+        document.addEventListener('transitionrun', e => events.push(e.propertyName));
+      </script>`);
+    const screenState = () => pMedia.evaluate(() =>
+      [scroller.scrollTop, getComputedStyle(box).backgroundColor, document.getAnimations().length, window.events]);
+    await nextFrames(pMedia);
+    const before = await screenState();
+    assert.deepEqual(before, [70, 'rgb(0, 0, 255)', 0, []]);
+    await assert.rejects(pMedia.pdf(invalid), /content area is empty/);
+    await nextFrames(pMedia);
+    assert.deepEqual(await screenState(), before);
+    const [print] = await capturePdfSheets(pMedia);
+    assert.equal(countColor(print, 0x008000), 1600);
+    await nextFrames(pMedia);
+    assert.deepEqual(await screenState(), before);
+    await pMedia.close();
   }
 
   // 4. Transformed overflow pagination (offset-path & translateY onto page 2; abspos scale stays 1 page).
   {
+    const pTransform = await browser.newPage();
+    const transform = async (css, paper = PAPER, outer = '') => {
+      await pTransform.setContent(`<!doctype html><style>body{margin:0}</style>
+        <div style="width:50px;${outer}"><div style="width:50px;height:40px;background:green;${css}"></div></div>`);
+      const sheets = await capturePdfSheets(pTransform, paper, true);
+      return sheets.map(s => countColor(s, 0x008000));
+    };
+    assert.deepEqual(await transform('transform:translateY(152px)'), [2000]);
+    assert.deepEqual(await transform('transform:translateY(175px)'), [850, 1150]);
+    assert.deepEqual(await transform('transform-origin:top left;transform:scaleY(12)'), [9600, 9600, 4800]);
+    assert.deepEqual(await transform('transform:translateY(10000000px)'), [0]);
+    assert.deepEqual(await transform('opacity:0;transform:translateY(225px)'), [0]);
+    assert.deepEqual(await transform('transform:translateY(225px)', { ...PAPER, printBackground: false }), [0]);
+    assert.deepEqual(await transform('transform:rotate(-45deg)', PAPER, 'transform:translateY(145px) rotate(45deg)'), [2000]);
+    await pTransform.setContent(`<!doctype html><style>body{margin:0}</style>
+      <div style="overflow:hidden;width:60px;height:60px;transform:translateY(170px);border:4px solid black">
+        <div style="transform:translateX(20px);overflow:hidden;width:35px;height:48px">
+          <div style="transform:translateX(10px);background:red;opacity:.5;width:90px;height:90px"></div>
+        </div>
+      </div>
+      <div style="width:50px;height:40px;background:green;position:relative"></div>
+      <div style="break-before:page;width:25px;height:30px;background:blue;margin-left:100px"></div>`);
+    const clipped = await capturePdfSheets(pTransform, PAPER, true);
+    assert.equal(clipped.length, 2);
+    assert.equal(countColor(clipped[0], 0x008000), 2000);
+    assert.equal(countColor(clipped[1], 0x0000ff), 750);
+    const pink = pixelAt(clipped[0], 85, 230);
+    assert.equal(pink >>> 16, 255);
+    assert(Math.abs((pink & 255) - 127) <= 1);
+    assert.equal(countColor(clipped[0], pink), 25 * 18);
+    assert.equal(countColor(clipped[1], pink), 25 * 30);
+    assert.equal(countColor(clipped[0], 0), 68 * 4 + 8 * 18);
+    assert.equal(countColor(clipped[1], 0), 68 * 4 + 8 * 42);
+    await pTransform.close();
+
     const pOffset = await browser.newPage();
     await pOffset.setContent(`<!-- quirks -->
       <style>
@@ -250,7 +360,7 @@ try {
         const s = document.scrollingElement;
         s.scrollTop = 0.5 * (s.scrollHeight - s.clientHeight);
       </script>`);
-    await pRootScroll.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await nextFrames(pRootScroll);
     assert.equal(await pRootScroll.evaluate(() => getComputedStyle(box).transform), 'matrix(1, 0, 0, 1, 0, 100)');
     const sheets = await capturePdfSheets(pRootScroll);
     assert.equal(sheets.length, 2);
@@ -260,6 +370,40 @@ try {
     assert.equal(await pRootScroll.evaluate(() => getComputedStyle(box).transform), 'matrix(1, 0, 0, 1, 0, 100)',
       'root scroll() screen state must be restored after printing');
     await pRootScroll.close();
+
+    for (const timeline of ['view()', 'scroll()', 'scroll(root)']) {
+      const page = await browser.newPage();
+      await page.setContent(`<!doctype html><style>
+        @keyframes move { from, to { transform: translateX(60px) } }
+        body { margin: 0 } html { min-height: 100%; padding-bottom: 100px }
+        #root, #inner { width: 40px; height: 40px; background: green;
+          animation: move 1s linear both; animation-timeline: ${timeline} }
+        #scroller { width: 120px; height: 80px; overflow: scroll; scrollbar-width: none }
+        </style>
+        <div id="root"></div><div id="scroller"><div style="height:50px"></div>
+        <div id="inner"></div><div style="height:90px"></div></div>
+        <script>scroller.scrollTop = 50; document.scrollingElement.scrollTop = 50;</script>`);
+      const state = () => page.evaluate(() => [
+        scroller.scrollTop, document.scrollingElement.scrollTop, ...[root, inner].map(el => {
+          const a = el.getAnimations()[0];
+          return [getComputedStyle(el).transform, a.currentTime.value, a.playState];
+        }),
+      ]);
+      await nextFrames(page);
+      const before = await state();
+      for (const el of before.slice(2)) assert.equal(el[0], 'matrix(1, 0, 0, 1, 60, 0)');
+      await assert.rejects(page.pdf({ ...PAPER, margin: { left: '6in' } }), /content area is empty/);
+      await nextFrames(page);
+      assert.deepEqual(await state(), before);
+      const [sheet] = await capturePdfSheets(page);
+      const row = y => [pixelAt(sheet, 60, y), pixelAt(sheet, 120, y)];
+      assert.deepEqual(row(60), [0x008000, 0xffffff], timeline);
+      if (timeline === 'scroll(root)') assert.deepEqual(row(100), [0x008000, 0xffffff]);
+      else assert.deepEqual(row(100), [0xffffff, 0x008000], timeline);
+      await nextFrames(page);
+      assert.deepEqual(await state(), before);
+      await page.close();
+    }
 
     // Preserved progress when switching from a named scroll-timeline to animation-timeline: none.
     const pNoneProgress = await browser.newPage();
@@ -278,17 +422,29 @@ try {
         const scroller = document.getElementById('scroller');
         scroller.scrollTop = 0.5 * (scroller.scrollHeight - scroller.clientHeight);
       </script>`);
-    await pNoneProgress.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await nextFrames(pNoneProgress);
     await pNoneProgress.evaluate(() => {
       box.style.animationTimeline = 'none';
       getComputedStyle(box).marginLeft;
     });
-    await pNoneProgress.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await nextFrames(pNoneProgress);
     const sNone = await capturePdfSheets(pNoneProgress);
     assert.equal(sNone.length, 1);
     // Box starts at x=48px, y=48+60=108px; preserved 50% progress translates +50px -> x=98..148.
     assert.equal(pixelAt(sNone[0], 70, 130), 0xffffff, 'animation-timeline: none must preserve 50% translateX offset');
     assert.equal(pixelAt(sNone[0], 120, 130), 0x008000, 'preserved progress box must print at translateX(50px)');
+    await pNoneProgress.evaluate(() => box.getAnimations()[0].pause());
+    await nextFrames(pNoneProgress);
+    const held = () => pNoneProgress.evaluate(() => {
+      const a = box.getAnimations()[0];
+      return [a.playState, a.timeline, getComputedStyle(box).transform];
+    });
+    const paused = await held();
+    assert.deepEqual(paused, ['paused', null, 'matrix(1, 0, 0, 1, 50, 0)']);
+    const [pausedSheet] = await capturePdfSheets(pNoneProgress);
+    assert.deepEqual(pausedSheet.buf, sNone[0].buf);
+    await nextFrames(pNoneProgress);
+    assert.deepEqual(await held(), paused);
     await pNoneProgress.close();
 
     // Overflow:scroll container clips transformed scroll-timeline content outside its scrollport.
@@ -329,7 +485,7 @@ try {
         </script>
       '></iframe>`);
     await pFrame.evaluate(() => new Promise(r => setTimeout(r, 100)));
-    await pFrame.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await nextFrames(pFrame);
     const sFrame = await capturePdfSheets(pFrame);
     assert.equal(sFrame.length, 1);
     // Inside iframe (origin 48,48), active 50% translateY(50px) shifts green #box over red #covered at y=98..148.

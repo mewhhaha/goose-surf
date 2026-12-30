@@ -864,11 +864,10 @@ fn pdf_item_clip_id(es: Es&, d: DItem) -> i64 {
 }
 fn pdf_emit_clip_rect(es: Es&, o: u8[>..]&, g: const PdfPage&, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
     let cx0 = max(x0, -1.0e5);
-    let cy0 = max(y0, -1.0e5);
+    let cy0 = max(y0, g.top - 1.0e5);
     let cx1 = min(x1, 1.0e5);
-    let cy1 = min(y1, 1.0e5);
+    let cy1 = min(y1, g.bottom + 1.0e5);
     if cx1 <= cx0 || cy1 <= cy0 { return false; }
-    o.append("q ");
     pdf_num(es, o, g.x + cx0 * g.k);
     pdf_num(es, o, g.y - (cy1 - g.top) * g.k);
     pdf_num(es, o, (cx1 - cx0) * g.k);
@@ -890,7 +889,8 @@ fn pdf_clipped_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&,
     }
     if cg.clip_x1 <= cg.clip_x0 || cg.clip_y1 <= cg.clip_y0 { return; }
     let mark = o.len;
-    if !pdf_emit_clip_rect(es, o, cg, cg.clip_x0, cg.clip_y0, cg.clip_x1, cg.clip_y1) { return; }
+    o.append("q ");
+    if !pdf_emit_clip_rect(es, o, cg, cg.clip_x0, cg.clip_y0, cg.clip_x1, cg.clip_y1) { o.resize(mark); return; }
     let start = o.len;
     pdf_item(es, o, images, cg, d, bg);
     if o.len > start { o.append("Q\n"); } else { o.resize(mark); }
@@ -1044,7 +1044,7 @@ fn pdf_transformed(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, 
     var chain: i64[>..] = [];
     k = i;
     while k >= 0 { chain.push(k); k = es.tforms[k].parent; }
-    var saves: i64 = 1;
+    // The entire chain shares one save. Each clip stays in effect through the child transforms.
     o.append("q\n");
     var idx = chain.len - 1;
     while idx >= 0 {
@@ -1052,7 +1052,6 @@ fn pdf_transformed(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, 
         let bounded, cx0, cy0, cx1, cy1 = pdf_clip_bounds(es, es.tforms[step].clip);
         if bounded {
             if !pdf_emit_clip_rect(es, o, g, cx0, cy0, cx1, cy1) { o.resize(mark); return; }
-            saves += 1;
         }
         pdf_emit_tform_step(es, o, g, step);
         idx -= 1;
@@ -1060,7 +1059,7 @@ fn pdf_transformed(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, 
     let start = o.len;
     pdf_fragment(es, o, images, tg, d, bg);
     if o.len > start {
-        for _s in saves { o.append("Q\n"); }
+        o.append("Q\n");
     } else {
         o.resize(mark);
     }
@@ -1540,8 +1539,6 @@ fn pdf_text_span(es: Es&, st: i64, base: f64, y: f64[2]&) {
 }
 fn pdf_span(es: Es&, d: DItem) -> f64[2] {
     if d.k == 2 {
-        // Letters fitted to their line have another size while they are painted.
-        if es.has_fit && es.frags[d.f].fit > 0.0 { return [-1.0e300, 1.0e300]; }
         let f = visible_fragment(es, d.f);
         let q = es.boxes[f.box];
         if f.k == 2 || q.vertical_stack {
@@ -1550,7 +1547,12 @@ fn pdf_span(es: Es&, d: DItem) -> f64[2] {
             return y;
         }
         var y = [q.ay + f.base, q.ay + f.base];
-        pdf_text_span(es, q.st, q.ay + f.base, y);
+        // Use the painted font metrics. An unbounded sentinel here would
+        // enter the transform matrix and the overflow page calculation.
+        let fitted = es.has_fit && es.frags[d.f].fit > 0.0;
+        if fitted { fit_fragment(es, d.f); }
+        pdf_text_span(es, es.boxes[f.box].st, q.ay + f.base, y);
+        if fitted { fit_leave(es); }
         return y;
     }
     let q = es.boxes[d.box];
@@ -1602,16 +1604,16 @@ fn pdf_band_view(es: const Es&, v: PdfView&, band: const PageBand&, first: i64, 
     }
     pdf_view_close(v);
 }
-fn pdf_item_rect(es: Es&, d: DItem) -> Rect, bool {
+fn pdf_item_rect(es: Es&, d: DItem, canvas: i64 = -1, bg: bool = true) -> Rect, bool {
     if d.k == 2 {
         let f = visible_fragment(es, d.f);
         let q = es.boxes[f.box];
-        if (f.k == 1 && f.n == 0) || is_hidden(es, q.st) { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false; }
+        if (f.k == 1 && f.n == 0) || lb_alpha(es, q) <= 0.0 || is_hidden(es, q.st) { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false; }
         let y = pdf_span(es, d);
         return Rect { x: q.ax + f.x, y: y[0], w: max(0.0, f.w), h: max(0.0, y[1] - y[0]) }, true;
     }
     let q = es.boxes[d.box];
-    if is_hidden(es, q.st) { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false; }
+    if lb_alpha(es, q) <= 0.0 || is_hidden(es, q.st) { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false; }
     let y = pdf_span(es, d);
     var x0 = q.ax; var x1 = q.ax + q.w;
     if q.kind == BX_INLINE { let r = own_rect(es, d.box); x0 = min(x0, r.x); x1 = max(x1, r.x + r.w); }
@@ -1624,8 +1626,9 @@ fn pdf_item_rect(es: Es&, d: DItem) -> Rect, bool {
     }
     var visible = q.kind == BX_REPL || q.ctl == CT_GENERATED || lb_marker(es, q) >= 0 || lb_mkind(es, q) == MARK_IMAGE;
     if !visible && !q.anon {
-        if (s_color(es, q.st, X_BACKGROUND_COLOR) & 255) != 0 ||
-            sv(es, q.st, X_BACKGROUND_IMAGE).k == CV_STR || sv(es, q.st, X_MASK_IMAGE).k == CV_STR ||
+        if bg && d.box != es.root_box && d.box != canvas &&
+            ((s_color(es, q.st, X_BACKGROUND_COLOR) & 255) != 0 ||
+            sv(es, q.st, X_BACKGROUND_IMAGE).k == CV_STR || sv(es, q.st, X_MASK_IMAGE).k == CV_STR) ||
             (lb_bt(es, q) > 0.0 && (edge_color(es, q.st, 0) & 255) != 0) ||
             (lb_bb(es, q) > 0.0 && (s_color(es, q.st, X_BORDER_BOTTOM_COLOR) & 255) != 0) ||
             (lb_bl(es, q) > 0.0 && (s_color(es, q.st, X_BORDER_LEFT_COLOR) & 255) != 0) ||
@@ -1644,7 +1647,16 @@ fn pdf_intersect_clip(es: const Es&, clip_id: i64, r: Rect) -> Rect {
 fn pdf_tf_rect(es: Es&, d: DItem, tf: i64, r: Rect) -> Rect {
     var cur = pdf_intersect_clip(es, pdf_item_clip_id(es, d), r);
     if cur.w <= 0.0 || cur.h <= 0.0 { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; }
+    // With no intervening clip, transform the four corners only once.
+    // Reboxing at each step inflates even a pair of opposite rotations.
     var k = tf;
+    while k >= 0 {
+        let bounded, _, _, _, _ = pdf_clip_bounds(es, es.tforms[k].clip);
+        if bounded { break; }
+        k = es.tforms[k].parent;
+    }
+    if k < 0 { return tf_bounds(es, tf, cur.x, cur.y, cur.w, cur.h); }
+    k = tf;
     while k >= 0 {
         cur = form_bounds(es, k, cur);
         cur = pdf_intersect_clip(es, es.tforms[k].clip, cur);
@@ -1661,10 +1673,11 @@ fn pdf_in_flow_chain(es: const Es&, box: i64) -> bool {
     }
     return true;
 }
-fn pdf_transformed_extent(es: Es&, base_y: f64) -> f64 {
+fn pdf_transformed_extent(es: Es&, base_y: f64, bg: bool) -> f64 {
     var unfrag: bool[>..] = [];
     pdf_tf_unfrag_table(es, unfrag);
     let page0 = es.page_sheets[0];
+    let canvas = if bg && es.root_box >= 0 { canvas_source(es) } else { -1 };
     let limit = base_y + page0.h * 32.0;
     var end_y = base_y;
     for d in es.dl {
@@ -1673,11 +1686,14 @@ fn pdf_transformed_extent(es: Es&, base_y: f64) -> f64 {
         if b < 0 { continue; }
         let tf = bx_tf(es, b);
         if tf < 0 || !pdf_tf_chain_unfragmented(es, unfrag[..], tf) || !pdf_in_flow_chain(es, b) { continue; }
-        let raw, visible = pdf_item_rect(es, d);
+        let raw, visible = pdf_item_rect(es, d, canvas, bg);
         if !visible || raw.w <= 0.0 || raw.h <= 0.0 { continue; }
         let tr = pdf_tf_rect(es, d, tf, raw);
         if tr.w <= 0.0 || tr.h <= 0.0 || tr.x + tr.w <= 0.0 || tr.x >= page0.w { continue; }
-        let reach = min(tr.y + tr.h, max(tr.y, 0.0) + page0.h);
+        // Preserve the work bound without allocating blank sheets for
+        // ink wholly beyond it, or cutting visible ink off after one sheet.
+        if tr.y >= limit { continue; }
+        let reach = tr.y + tr.h;
         if reach > end_y { end_y = min(limit, reach); }
     }
     return end_y;
@@ -1783,7 +1799,7 @@ fn pdf_contents(es: Es&, c: u8[>..]&, images: PdfImages&, items: const i64[:], p
     }
 }
 
-fn pdf_layout(es: Es&, child: bool) -> i64 {
+fn pdf_layout(es: Es&, child: bool, bg: bool) -> i64 {
     if child {
         es.page_boxes.clear(); es.page_bands.clear(); es.page_sheets.clear();
         display_list(es);
@@ -1817,7 +1833,7 @@ fn pdf_layout(es: Es&, child: bool) -> i64 {
     es.paginating = false;
     var end_y = max(es.page_min_h, es.doc_h);
     if es.tforms.len > 0 && es.page_sheets.len > 0 {
-        end_y = pdf_transformed_extent(es, end_y);
+        end_y = pdf_transformed_extent(es, end_y, bg);
     }
     return page_at(es, end_y - 0.5) + 1;
 }
@@ -2055,6 +2071,9 @@ recursive fn pdf_import(es: Es&, job: Val, images: PdfImages&) {
     images.font_base = images.items.len << 16;
 }
 
+struct PdfOverlay { key: i64, text: i64 }
+struct PdfScroll { index: i64, x: f64, y: f64, suspend_x: bool, suspend_y: bool }
+
 recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
     let settings = pdf_paper(es, p);
     if settings.scale <= 0.0 || settings.width <= 0.0 || settings.height <= 0.0 { reply_error(es, id, "invalid print dimensions"); return; }
@@ -2062,13 +2081,53 @@ recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
     let bg = truthy(es, param(es, p, "printBackground"));
     let vw = es.vw; let vh = es.vh; let sx = es.doc_sx; let sy = es.doc_sy; let pr = es.print;
     let child = param_true(es, job, "child");
-    let had_motion = es.css_over.count > 0;
+    // Print styles can change scroll ranges and clamp nested scroll offsets.
+    var scroll: PdfScroll[>..] = [];
+    for i in es.node_ext.len {
+        let x = es.node_ext[i].sx; let y = es.node_ext[i].sy;
+        if x != 0.0 || y != 0.0 {
+            scroll.push(PdfScroll { index: i, x: x, y: y, suspend_x: es.node_ext[i].suspend_x, suspend_y: es.node_ext[i].suspend_y });
+        }
+    }
     // Evaluate print-media rules against the requested paper before using
     // the resulting page area as the containing block for pagination.
     es.print = true; es.vw = view_w; es.vh = view_h;
     dom_touch(es);
     style_update(es);
-    if had_motion { let _, _ = hook1(es, "printMotion", v_num(if child { 1.0 } else { 2.0 })); }
+    var saved: PdfOverlay[>..] = [];
+    var ok = true;
+    if es.css_over.count > 0 {
+        let changes, success = hook1(es, "printMotion", v_bool(!child));
+        ok = success;
+        if success && changes.k == VK_OBJ {
+            for i in es.objs[changes.r].el_len / 3 {
+                let n = node_of(es, el_get(es, changes.r, i * 3));
+                if n < 0 { continue; }
+                let key = motion_key(n, motion_arg(el_get(es, changes.r, i * 3 + 1)));
+                let old = dict_or(es.css_over, key, -1);
+                if old < 0 { continue; }
+                saved.push(PdfOverlay { key: key, text: old });
+                let text = el_get(es, changes.r, i * 3 + 2);
+                if text.k == VK_STR { es.css_over.insert(key, text.r); }
+                else { es.css_over.remove(key); }
+            }
+            dom_touch(es);
+            style_update(es);
+        }
+    }
+    if ok { pdf_capture(es, id, job, settings, child, bg); }
+    else { reply_error(es, id, "could not sample print animations"); }
+    for value in saved { es.css_over.insert(value.key, value.text); }
+    for pos in scroll {
+        es.node_ext[pos.index].sx = pos.x; es.node_ext[pos.index].sy = pos.y;
+        es.node_ext[pos.index].suspend_x = pos.suspend_x; es.node_ext[pos.index].suspend_y = pos.suspend_y;
+    }
+    es.page_boxes.clear(); es.page_bands.clear(); es.page_sheets.clear();
+    es.vw = vw; es.vh = vh; es.doc_sx = sx; es.doc_sy = sy; es.print = pr;
+    dom_touch(es);
+}
+
+recursive fn pdf_capture(es: Es&, id: i64, job: Val, settings: PrintSettings, child: bool, bg: bool) {
     es.page_settings = settings;
     es.page_settings.first_left = es.root_st >= 0 && s_kw(es, es.root_st, X_DIRECTION) == W_RTL;
     es.doc_sx = 0.0; es.doc_sy = 0.0;
@@ -2079,7 +2138,7 @@ recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
         let entries = if keys.k == VK_OBJ { keys } else { param(es, job, "placements") };
         pdf_children(es, entries, keys.k == VK_OBJ, images);
     }
-    let pages = pdf_layout(es, child);
+    let pages = pdf_layout(es, child, bg);
     if es.page_settings.invalid {
         reply_error(es, id, "invalid print parameters: content area is empty");
     } else if keys.k == VK_OBJ {
@@ -2090,8 +2149,4 @@ recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
         if child { pdf_export(es, id, images, bg); }
         else { pdf_document(es, id, pages, images, bg); }
     }
-    es.page_boxes.clear(); es.page_bands.clear(); es.page_sheets.clear();
-    es.vw = vw; es.vh = vh; es.doc_sx = sx; es.doc_sy = sy; es.print = pr;
-    if had_motion { let _, _ = hook1(es, "printMotion", v_num(0.0)); }
-    dom_touch(es);
 }

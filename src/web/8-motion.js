@@ -4886,9 +4886,8 @@ K.motionFrame = () => {
 };
 const resetTimeline = () => { if (K.renderHeld) return; motionAt = null; soonDirty = true; lastNowClock = NaN; if (clockDriven) sampledVersion = -1; };
 K.wake = () => { resetTimeline(); if (pendingEffects.size || painted.size || svgTracks.size || svgSamples.size) K.motion(); };
-// Temporarily reconcile CSS transitions and root scroll/view timelines for
-// print capture (mode 1: subframe, mode 2: paginated root; 0: restore).
-let printSaved = null;
+// Compute replacement overlays without touching live targets. The PDF
+// command owns their lifetime, including invalid jobs and early returns.
 const isRootScrollTimeline = line => {
   if (!(line instanceof ScrollTimeline) || line[MOTION].unresolved) return false;
   const { subject, insets, axis: requested, source, nearest, pseudo } = line[MOTION];
@@ -4896,15 +4895,8 @@ const isRootScrollTimeline = line => {
   const [el] = insets || nearest ? viewSource(subject || nearest, requested, pseudo) || [] : [source, requested];
   return !!el && el === docOf(el).scrollingElement;
 };
-K.printMotion = mode => {
-  if (!mode) {
-    if (!printSaved) return;
-    for (const [box, text] of printSaved) applyMotion(box, text);
-    printSaved = null;
-    return;
-  }
+K.printMotion = paginated => {
   if (!painted.size && !held.size) return;
-  const paginated = mode === 2;
   const byBox = new Map();
   const skip = new Set();
   const consider = a => {
@@ -4923,27 +4915,21 @@ K.printMotion = mode => {
   for (const a of live) consider(a);
   for (const a of held.values()) if (!live.has(a)) consider(a);
   if (!skip.size) return;
-  printSaved = new Map();
+  const overrides = [];
   for (const box of skip) {
-    const prev = painted.has(box) ? painted.get(box) : held.get(box)?.[MOTION].declaration ?? null;
-    if (prev === null || prev === undefined) continue;
-    printSaved.set(box, prev);
+    if (!painted.has(box) && !held.has(box)) continue;
     const list = byBox.get(box);
-    if (!list || !list.length) {
-      applyMotion(box, null);
-      continue;
-    }
-    list.sort(compositeOrder);
-    let text = '';
-    if (list.length === 1) {
-      const a = list[0], s = a[MOTION].effect[MOTION];
-      text = sampleInto(a, null, effectNow(s));
-    } else {
+    let text = svgSamples.get(box)?.text || '';
+    if (list?.length === 1) {
+      text += sampleInto(list[0], null);
+    } else if (list?.length) {
+      list.sort(compositeOrder);
       const m = new Map();
-      for (const a of list) sampleInto(a, m, effectNow(a[MOTION].effect[MOTION]));
+      for (const a of list) sampleInto(a, m);
       for (const [k, v] of m) text += (text ? ';' : '') + k + ':' + v;
     }
-    applyMotion(box, text || null);
+    overrides.push(boxNode(box), boxPart(box), text || null);
   }
+  return overrides;
 };
 if (K._prejit) K._prejit.push(bezier(0.25, 0.1, 0.25, 1));

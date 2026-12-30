@@ -5211,7 +5211,11 @@ fn page_schemes(es: Es&) -> i64 {
                 for i in mark..es.vt.len {
                     let t = es.vt[i];
                     if t.t != VT_IDENT || (css_wide(es, t) || str_eq_ascii(es, t.s, "normal")) && count > 1 || css_wide(es, t) { ok = false; break; }
-                    if str_eq_ascii(es, t.s, "only") { if i > mark && i + 1 < es.vt.len { ok = false; } says |= 4; continue; }
+                    if str_eq_ascii(es, t.s, "only") {
+                        if (says & 4) != 0 || i > mark && i + 1 < es.vt.len { ok = false; break; }
+                        says |= 4;
+                        continue;
+                    }
                     names += 1;
                     if str_eq_ascii(es, t.s, "light") { says |= 1; }
                     if str_eq_ascii(es, t.s, "dark") { says |= 2; }
