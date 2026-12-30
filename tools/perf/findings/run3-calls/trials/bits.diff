@@ -1,0 +1,36 @@
+--- a/src/es_jit.goose
++++ b/src/es_jit.goose
+@@ -5540,6 +5540,12 @@
+ // Tier-D: Multi-function fast JS call/return + method/prototype/global/closure/native-fast-op kernel!
+ // Never allocates JS objects/strings/arrays, so GC cannot run inside; writes caller frames directly
+ // into frames_out[cfp] (zero stack memset on entry, zero flush loop on exit!).
++// What a bit operation reads for undefined, null, true and false.
++fn jit_bits_of(u: u64) -> u64 {
++    if u == PV_UNDEF || u == PV_NULL || u == PV_FALSE { return 0; }
++    if u == PV_TRUE { return binary::bits_of_f64(1.0); }
++    return u;
++}
+ fn jit_run_call(
+     ops: const u64[:],
+     f64s: const f64[:],
+@@ -5708,7 +5714,9 @@
+                 break;
+             },
+             13, 15, 17, 19, 21, 23 => {
+-                let ua = regs[rbase + b]; let ub = regs[rbase + c];
++                var ua = regs[rbase + b]; var ub = regs[rbase + c];
++                if ua >= PV_TAG { ua = jit_bits_of(ua); }
++                if ub >= PV_TAG { ub = jit_bits_of(ub); }
+                 if ua < PV_TAG && ub < PV_TAG {
+                     let fa = binary::f64_of_bits(ua); let fb = binary::f64_of_bits(ub);
+                     if fa >= -4503599627370496.0 && fa <= 4503599627370496.0 && fb >= -4503599627370496.0 && fb <= 4503599627370496.0 {
+@@ -5725,7 +5733,8 @@
+                 break;
+             },
+             14, 16, 18, 20, 22, 24 => {
+-                let ua = regs[rbase + b];
++                var ua = regs[rbase + b];
++                if ua >= PV_TAG { ua = jit_bits_of(ua); }
+                 if ua < PV_TAG {
+                     let fa = binary::f64_of_bits(ua);
+                     if fa >= -4503599627370496.0 && fa <= 4503599627370496.0 {

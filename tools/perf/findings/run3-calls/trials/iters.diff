@@ -1,0 +1,26 @@
+--- a/src/es_jit.goose
++++ b/src/es_jit.goose
+@@ -6866,6 +6866,23 @@
+             118 => { // JOP_ITER_STEP (dense array fast path!)
+                 let it_u = regs[rbase + b];
+                 let nx_u = regs[rbase + b + 1];
++                if nx_u >= PV_TAG && ((nx_u >> 32) & 0xFFFF) == VK_OBJ && it_u >= PV_TAG && ((it_u >> 32) & 0xFFFF) == VK_OBJ {
++                    let mito = ((it_u as! u32) as! i32) as i64;
++                    let mnx = ((nx_u as! u32) as! i32) as i64;
++                    let mk = objs[mito].a;
++                    if objs[mito].cls == OC_ITER && (mk == ITK_MAP_KEYS || mk == ITK_MAP_VALUES || mk == ITK_SET_VALUES) &&
++                       objs[mnx].cls == OC_NATIVE && objs[mnx].a == 872 {
++                        var e = objs[mito].c;
++                        if e == -2 { e = maptabs[objs[mito].b].first as i64; }
++                        else if e >= 0 { e = mapents[e].next as i64; }
++                        else { objs[mito].a = ITK_DONE; jpc = aux; continue; }
++                        while e >= 0 && !mapents[e].live { e = mapents[e].next as i64; }
++                        if e < 0 { objs[mito].a = ITK_DONE; objs[mito].c = -1; jpc = aux; continue; }
++                        objs[mito].c = e;
++                        regs[rbase + a] = if mk == ITK_MAP_VALUES { mapents[e].v } else { mapents[e].key };
++                        jpc += 1; continue;
++                    }
++                }
+                 if nx_u >= PV_TAG && ((nx_u >> 32) & 0xFFFF) == VK_OBJ &&
+                    ((nx_u as! u32) as! i32) == (NATIVE_ITER_NEXT_OBJ as i32) &&
+                    it_u >= PV_TAG && ((it_u >> 32) & 0xFFFF) == VK_OBJ {
