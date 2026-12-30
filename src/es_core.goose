@@ -1351,6 +1351,10 @@ struct JIC {
     ver: i32 = -1,
     gc_gen: i32 = 0,
     kind: i32 = 0,
+    // This object had no such key of its own while this was its last property.
+    none_obj: i32 = -1,
+    none_last: i32 = -1,
+    none_gen: i32 = -1,
 }
 struct JFrame {
     fn_id: i32 = -1,
@@ -1504,6 +1508,7 @@ root struct Es {
     array_proto_ver: i64 = -1,
     string_iter_ver: i64 = -1,
     string_iter_ok: bool = false,
+    iter_plain_proto: i32 = -1, iter_plain_ver: i32 = -1, // see iter_no_return
     regexp_proto_ver: i64 = -1,
     regexp_proto: i64 = -1,
     regexp_ctor_slot: i64 = -1,
