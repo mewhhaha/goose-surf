@@ -1006,16 +1006,16 @@ const LOGICAL = /^(?:(margin|padding|scroll-margin|scroll-padding|border|inset)-
 const LOGICAL_MAP = new Map();
 for (const p of PROPS.keys()) { const m = LOGICAL.exec(p); if (m) LOGICAL_MAP.set(p, m); }
 for (const p of SHORTS.keys()) { const m = LOGICAL.exec(p); if (m) LOGICAL_MAP.set(p, m); }
+const physicalSide = (f, rtl, ax, e) => f[ax === 'block' ? (e === 'start' ? 0 : 1) : (e === 'start') !== rtl ? 2 : 3];
 const physical = (p, el, pe) => {
   const m = LOGICAL_MAP.get(p);
   if (!m) return p;
   const mode = $.style(el, 'writing-mode', pe), f = FLOW[mode] || FLOW['horizontal-tb'], rtl = $.style(el, 'direction', pe) === 'rtl', across = f === FLOW['horizontal-tb'];
-  const side = (ax, e) => f[ax === 'block' ? (e === 'start' ? 0 : 1) : (e === 'start') !== rtl ? 2 : 3];
-  if (m[1]) return (m[1] === 'inset' ? '' : m[1] + '-') + side(m[2], m[3]) + (m[4] || '');
+  if (m[1]) return (m[1] === 'inset' ? '' : m[1] + '-') + physicalSide(f, rtl, m[2], m[3]) + (m[4] || '');
   if (m[6]) return (m[5] || '') + ((m[6] === 'inline') === across ? 'width' : 'height');
   if (m[7]) return 'contain-intrinsic-' + ((m[7] === 'inline') === across ? 'width' : 'height');
   if (m[8]) return m[8] + '-' + ((m[9] === 'inline') === across ? 'x' : 'y');
-  const a = side('block', m[11]), b = side('inline', m[12]), v = a === 'top' || a === 'bottom' ? a : b, h = v === a ? b : a;
+  const a = physicalSide(f, rtl, 'block', m[11]), b = physicalSide(f, rtl, 'inline', m[12]), v = a === 'top' || a === 'bottom' ? a : b, h = v === a ? b : a;
   return `${m[10]}-${v}-${h}-${m[13]}`;
 };
 // Logical names that may set a physical longhand layout doesn't know.
@@ -1055,7 +1055,7 @@ const computeFor = (el, pe, p, text) => {
 };
 // Which styles are asked: 0 as they show, 1 without what moves, 2 those before.
 let castOf = 0;
-const withCast = (c, f) => { castOf = c; try { return f(); } finally { castOf = 0; } };
+const getWithCast = (c, el, p, pe) => { castOf = c; try { return get(el, p, pe); } finally { castOf = 0; } };
 // [before, after] of the kept longhands of a property that has changed since motion was last looked at.
 // [longhand, computed value, ...] of a declaration of something kept, for an animation.
 const keyframed = (el, name, text, pe = '') => {
@@ -1063,12 +1063,12 @@ const keyframed = (el, name, text, pe = '') => {
   if (r) for (const l of longsOf(name)) {
     if (!PROPS.has(l) || native(l) || !(l in r)) continue;
     const p = physical(l, el, pe), t = r[l], up = pe ? el : el.parentElement;
-    let v = WIDEWORD.has(lc(t)) ? t === 'inherit' || t === 'unset' && PROPS.get(p).inherited ? (up ? get(up, p, '') : initial(el, p, pe)) : /^revert/.test(t) ? withCast(1, () => get(el, p, pe)) : initial(el, p, pe) : computeFor(el, pe, p, t);
+    let v = WIDEWORD.has(lc(t)) ? t === 'inherit' || t === 'unset' && PROPS.get(p).inherited ? (up ? get(up, p, '') : initial(el, p, pe)) : /^revert/.test(t) ? getWithCast(1, el, p, pe) : initial(el, p, pe) : computeFor(el, pe, p, t);
     if (v !== null) out.push([p, finish(el, p, v, pe, true)]);
   }
   return out;
 };
-const underlying = (el, p, pe = '') => p.startsWith('--') || native(p) ? $.style(el, p, pe) : withCast(1, () => get(el, p, pe));
+const underlying = (el, p, pe = '') => p.startsWith('--') || native(p) ? $.style(el, p, pe) : getWithCast(1, el, p, pe);
 const longsOf = name => { const p = CSSP.resolveName(name), s = SHORTS.get(p); return s ? s.longs : [p]; };
 const EMPTY_KEPT = [];
 const KEPT_LONGS = new Map();
@@ -1085,6 +1085,10 @@ const keptLongsOf = name => {
   if (KEPT_LONGS.size >= 512) KEPT_LONGS.clear();
   KEPT_LONGS.set(name, hit);
   return hit;
+};
+const readTurnedCustom = (el, name, pe, typed, m) => {
+  const hit = $.cascaded(el, name, true, pe, m);
+  return hit ? hit[1] : typed ? $.registered(name, true) ?? '' : '';
 };
 const turned = (box, moved, list, out) => {
   let hasWork = false;
@@ -1118,11 +1122,7 @@ const turned = (box, moved, list, out) => {
       // Values without a type only go from one to the other halfway.
       if (!typed && !(discrete ??= $.style(el, 'transition-behavior', pe)).includes('allow-discrete')) continue;
       seen.add(name);
-      const read = m => {
-        const hit = $.cascaded(el, name, true, pe, m);
-        return hit ? hit[1] : typed ? $.registered(name, true) ?? '' : '';
-      };
-      const was = read(2), now = read(1);
+      const was = readTurnedCustom(el, name, pe, typed, 2), now = readTurnedCustom(el, name, pe, typed, 1);
       if (was !== now && (!typed || was && now)) out.push(box, name, was, now);
       continue;
     }
@@ -1133,7 +1133,7 @@ const turned = (box, moved, list, out) => {
       const p = physical(l, el, pe);
       if (seen.has(p) || native(p) || (wanted && !wanted.has(p) && !wanted.has(l))) continue;
       seen.add(p);
-      const was = withCast(2, () => get(el, p, pe)), now = withCast(1, () => get(el, p, pe));
+      const was = getWithCast(2, el, p, pe), now = getWithCast(1, el, p, pe);
       if (was !== now) out.push(box, p, was, now);
     }
   }
@@ -1146,7 +1146,8 @@ const kept = (el, p, pe, plain) => {
   if (!backs) {
     wantedStr = wantedFor(p);
   } else {
-    logical = backs.filter(l => physical(l, el, pe) === p);
+    logical = [];
+    for (let i = 0; i < backs.length; i++) if (physical(backs[i], el, pe) === p) logical.push(backs[i]);
     if (!logical.length) {
       logical = null;
       wantedStr = wantedFor(p);
@@ -1179,9 +1180,15 @@ const kept = (el, p, pe, plain) => {
   const useExact = !pe && !plain && hit?.[0] === p && (p === 'perspective-origin' || hit[1].includes('.') && dimensional.test(hit[1]));
   if (useExact) text = hit[1];
   const exactOrigin = useExact && p === 'perspective-origin';
-  const v = !plain && !exactOrigin
-    ? computeFor(from, from === el ? pe : '', p, text)
-    : (() => { const c = contextOf(from, from === el ? pe : ''); c.typed = plain; c.exactOrigin = exactOrigin; return compute(c, p, text); })();
+  let v;
+  if (!plain && !exactOrigin) {
+    v = computeFor(from, from === el ? pe : '', p, text);
+  } else {
+    const c = contextOf(from, from === el ? pe : '');
+    c.typed = plain;
+    c.exactOrigin = exactOrigin;
+    v = compute(c, p, text);
+  }
   return v === null ? initial(el, p, pe) : v;
 };
 const WIDEWORD = CSSV.WIDE;
@@ -1244,6 +1251,108 @@ const imageSets = v => v.replace(/-webkit-image-set\(/g, 'image-set(').replace(/
   const [img, ...w] = CSSP.splitTop(o.trim()), type = w.find(x => x.startsWith('type(')), at = w.find(x => x !== type);
   return [img, at === undefined ? '1dppx' : at[0] === '-' ? '0dppx' : at.replace(/^([\d.]+)x$/, '$1dppx'), ...(type ? [type] : [])].join(' ');
 }).join(', ')})`);
+const finishRuleWidthPart = part => {
+  if (part in WIDTHS) return WIDTHS[part];
+  const width = parseFloat(part);
+  return (width > 0 ? Math.max(1, Math.floor(width)) : 0) + 'px';
+};
+const finishLinearStop = (m, t) => `linear(${linearStops(t)})`;
+const finishPositionArea = v => {
+  const w = v.split(' ');
+  if (w.length !== 2) return v;
+  if (w.includes('span-all')) {
+    const i = w[0] === 'span-all' ? 1 : 0, m = /^(span-)?(self-)?(start|end)$/.exec(w[i]);
+    return m ? (m[1] || '') + (m[2] || '') + (i ? 'inline-' : 'block-') + m[3] : w[i] === 'center' ? v : w[i];
+  }
+  const a = w[0].replace(/(?:block|inline)-/, ''), b = w[1].replace(/(?:block|inline)-/, '');
+  return a === b ? a : `${a} ${b}`;
+};
+const finishFilter = (el, v, pe) => {
+  const parts = CSSP.splitTop(v);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part.startsWith('drop-shadow(') || !part.endsWith(')')) continue;
+    const inner = part.slice(12, -1).trim();
+    const l = CSSP.splitTop(inner), n = [];
+    let c = undefined;
+    for (let j = 0; j < l.length; j++) {
+      const x = l[j];
+      if (/^[-+.\d]|^calc\(/.test(x)) n.push(x);
+      else if (c === undefined) c = x;
+    }
+    while (n.length < 3) n.push('0px');
+    const col = c === undefined || c === 'currentcolor' ? $.style(el, 'color', pe) : c;
+    parts[i] = `drop-shadow(${col} ${n.join(' ')})`;
+  }
+  return parts.join(' ');
+};
+const finishShadow = (el, p, v, pe) => {
+  const items = CSSP.splitList(v), minN = p === 'box-shadow' ? 4 : 3;
+  for (let i = 0; i < items.length; i++) {
+    const l = CSSP.splitTop(items[i].trim()), n = [];
+    let inset = false, c = undefined;
+    for (let j = 0; j < l.length; j++) {
+      const x = l[j];
+      if (x === 'inset') inset = true;
+      else if (/^[-+.\d]/.test(x)) n.push(x);
+      else if (c === undefined) c = x;
+    }
+    while (n.length < minN) n.push('0px');
+    const col = c === undefined || c === 'currentcolor' ? $.style(el, 'color', pe) : c;
+    items[i] = inset ? `${col} ${n.join(' ')} inset` : `${col} ${n.join(' ')}`;
+  }
+  return items.join(', ');
+};
+const finishStrokePx = v => {
+  const parts = v.split(', ');
+  for (let i = 0; i < parts.length; i++) {
+    const x = parts[i];
+    if (/^[-+.\d][-+.\de]*$/.test(x)) parts[i] = x + 'px';
+  }
+  return parts.join(', ');
+};
+const finishFontSettings = v => {
+  if (v === 'normal') return v;
+  const by = new Map();
+  for (const x of CSSP.splitList(v)) {
+    const trimmed = x.trim();
+    by.set(trimmed.split(' ')[0], trimmed);
+  }
+  const keys = [...by.keys()].sort();
+  for (let i = 0; i < keys.length; i++) keys[i] = by.get(keys[i]);
+  return keys.join(', ');
+};
+const finishOrigin = (el, p, v, pe) => {
+  const m = CSSP.splitTop(v);
+  const perspective = p === 'perspective-origin';
+  if (m.length < 2 || (!perspective && !v.includes('%')) || pe) return v;
+  const zoom = $.zoom(el);
+  const parent = $.parent(el);
+  const svg = !perspective && $.ns(el) === 1 && parent && $.ns(parent) === 1 && $.name(parent) !== 'foreignObject';
+  let box;
+  if (svg) {
+    const rawBox = $.svgInfo(el, 11);
+    box = new Array(rawBox.length);
+    for (let i = 0; i < rawBox.length; i++) box[i] = rawBox[i] * zoom;
+  } else {
+    box = $.metrics(el);
+  }
+  for (let i = 0; i < m.length; i++) {
+    const x = m[i];
+    if (i > 1 || (!x.includes('%') && (!perspective || !x.endsWith('px')))) continue;
+    const c = /^calc\((-?[\d.]+)% ([-+]) ([\d.]+)px\)$/.exec(x);
+    const percent = x.includes('%') ? parseFloat(c ? c[1] : x) : 0;
+    const px = c ? (c[2] === '-' ? -c[3] : +c[3]) : x.endsWith('px') ? parseFloat(x) : 0;
+    if (!Number.isFinite(percent) || !Number.isFinite(px)) continue;
+    const distance = c ? Math.fround(percent / 100) * box[i] : percent * box[i] / 100;
+    const value = Math.fround(distance + px * zoom);
+    // Blink stores the used perspective origin in layout units, but
+    // transform origins retain floating-point coordinates.
+    const used = perspective ? Math.trunc(value * 64) / 64 : value;
+    m[i] = CSSV.numText(Math.fround(used / zoom)) + 'px';
+  }
+  return m.join(' ');
+};
 const finish = (el, p, v, pe, keyframe = false) => {
   // Retain command types until mixed shape/path interpolation has
   // paired its points. Only serialize the final computed path here.
@@ -1256,54 +1365,25 @@ const finish = (el, p, v, pe, keyframe = false) => {
     return 'auto ' + CSSV.numText(angle) + 'deg';
   }
   if (!keyframe && (p === 'column-rule-width' || p === 'row-rule-width')) {
-    return v.replace(/\b(?:thin|medium|thick|hairline)\b|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?px/g, part => {
-      if (part in WIDTHS) return WIDTHS[part];
-      const width = parseFloat(part);
-      return (width > 0 ? Math.max(1, Math.floor(width)) : 0) + 'px';
-    });
+    return v.replace(/\b(?:thin|medium|thick|hairline)\b|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?px/g, finishRuleWidthPart);
   }
   if (v in WIDTHS && p.endsWith('-width') && p !== 'scrollbar-width') return WIDTHS[v];
   if (p.startsWith('corner-') && p.endsWith('-shape')) { const k = { round: 1, scoop: -1, bevel: 0, notch: '-infinity', square: 'infinity', squircle: 2 }[v]; if (k !== undefined) return `superellipse(${k})`; }
   switch (p) {
-    case 'transition-timing-function': case 'animation-timing-function': return v.includes('linear(') ? v.replace(/linear\(([^)]*)\)/g, (m, t) => `linear(${linearStops(t)})`) : v;
+    case 'transition-timing-function': case 'animation-timing-function': return v.includes('linear(') ? v.replace(/linear\(([^)]*)\)/g, finishLinearStop) : v;
     case 'text-justify': return v === 'distribute' ? 'inter-character' : v;
     case 'text-emphasis-style': return v === 'filled' ? 'circle' : v === 'open' ? 'open circle' : v;
     case 'zoom': return v === 'normal' || parseFloat(v) === 0 ? '1' : v.endsWith('%') ? CSSV.numText(parseFloat(v) / 100) : v;
-    case 'position-area': {
-      const w = v.split(' ');
-      if (w.length !== 2) return v;
-      if (w.includes('span-all')) {
-        const i = w[0] === 'span-all' ? 1 : 0, m = /^(span-)?(self-)?(start|end)$/.exec(w[i]);
-        return m ? (m[1] || '') + (m[2] || '') + (i ? 'inline-' : 'block-') + m[3] : w[i] === 'center' ? v : w[i];
-      }
-      const [a, b] = w.map(x => x.replace(/(?:block|inline)-/, ''));
-      return a === b ? a : `${a} ${b}`;
-    }
+    case 'position-area': return finishPositionArea(v);
     case 'clip': return v && v.startsWith('rect(') && v.endsWith(')') ? 'rect(' + v.slice(5, -1).split(/[,\s]+/).filter(Boolean).join(', ') + ')' : v;
     case 'clip-path': case 'shape-outside': case 'offset-path': case 'border-shape': return insetsOf(v);
     case 'background-image': case 'list-style-image': case 'border-image-source': case 'mask-image': case 'content': return v.includes('image-set(') ? imageSets(v) : v;
-    case 'filter': case 'backdrop-filter': return v === 'none' || !v ? v : CSSP.splitTop(v).map(part => {
-      if (!part.startsWith('drop-shadow(') || !part.endsWith(')')) return part;
-      const inner = part.slice(12, -1).trim();
-      const l = CSSP.splitTop(inner), n = l.filter(x => /^[-+.\d]|^calc\(/.test(x)), c = l.find(x => !n.includes(x));
-      while (n.length < 3) n.push('0px');
-      const col = c === undefined || c === 'currentcolor' ? $.style(el, 'color', pe) : c;
-      return `drop-shadow(${col} ${n.join(' ')})`;
-    }).join(' ');
-    case 'box-shadow': case 'text-shadow': return v === 'none' || !v ? v : CSSP.splitList(v).map(t => {
-      const l = CSSP.splitTop(t.trim()), inset = l.includes('inset'), n = l.filter(x => /^[-+.\d]/.test(x)), c = l.find(x => x !== 'inset' && !n.includes(x));
-      while (n.length < (p === 'box-shadow' ? 4 : 3)) n.push('0px');
-      return [c === undefined || c === 'currentcolor' ? $.style(el, 'color', pe) : c, ...n, ...(inset ? ['inset'] : [])].join(' ');
-    }).join(', ');
+    case 'filter': case 'backdrop-filter': return v === 'none' || !v ? v : finishFilter(el, v, pe);
+    case 'box-shadow': case 'text-shadow': return v === 'none' || !v ? v : finishShadow(el, p, v, pe);
     case 'fill-opacity': case 'stroke-opacity': case 'stop-opacity': case 'flood-opacity': case 'shape-image-threshold': return /^-/.test(v) ? '0' : +v > 1 ? '1' : v;
-    case 'stroke-width': case 'stroke-dashoffset': case 'stroke-dasharray': return v.split(', ').map(x => /^[-+.\d][-+.\de]*$/.test(x) ? x + 'px' : x).join(', ');
+    case 'stroke-width': case 'stroke-dashoffset': case 'stroke-dasharray': return finishStrokePx(v);
     case 'font-width': return STRETCH[v] || v;
-    case 'font-feature-settings': case 'font-variation-settings': {
-      if (v === 'normal') return v;
-      const by = new Map();
-      for (const x of CSSP.splitList(v)) by.set(x.trim().split(' ')[0], x.trim());
-      return [...by.keys()].sort().map(k => by.get(k)).join(', ');
-    }
+    case 'font-feature-settings': case 'font-variation-settings': return finishFontSettings(v);
     case 'font-style': return v === 'oblique 0deg' ? 'normal' : v;
     case 'font-size-adjust': {
       const m = /^(?:(\S+) )?from-font$/.exec(v);
@@ -1318,28 +1398,7 @@ const finish = (el, p, v, pe, keyframe = false) => {
       const up = el.parentElement, was = up ? +get(up, p, '') : 0;
       return str(was + (a ? +a[1] : up && get(up, 'math-style', '') === 'compact' ? 1 : 0));
     }
-    case 'transform-origin': case 'perspective-origin': {
-      const m = CSSP.splitTop(v);
-      const perspective = p === 'perspective-origin';
-      if (m.length < 2 || !perspective && !v.includes('%') || pe) return v;
-      const zoom = $.zoom(el);
-      const parent = $.parent(el);
-      const svg = !perspective && $.ns(el) === 1 && parent && $.ns(parent) === 1 && $.name(parent) !== 'foreignObject';
-      const box = svg ? $.svgInfo(el, 11).map(x => x * zoom) : $.metrics(el);
-      return m.map((x, i) => {
-        if (i > 1 || !x.includes('%') && (!perspective || !x.endsWith('px'))) return x;
-        const c = /^calc\((-?[\d.]+)% ([-+]) ([\d.]+)px\)$/.exec(x);
-        const percent = x.includes('%') ? parseFloat(c ? c[1] : x) : 0;
-        const px = c ? (c[2] === '-' ? -c[3] : +c[3]) : x.endsWith('px') ? parseFloat(x) : 0;
-        if (!Number.isFinite(percent) || !Number.isFinite(px)) return x;
-        const distance = c ? Math.fround(percent / 100) * box[i] : percent * box[i] / 100;
-        const value = Math.fround(distance + px * zoom);
-        // Blink stores the used perspective origin in layout units, but
-        // transform origins retain floating-point coordinates.
-        const used = perspective ? Math.trunc(value * 64) / 64 : value;
-        return CSSV.numText(Math.fround(used / zoom)) + 'px';
-      }).join(' ');
-    }
+    case 'transform-origin': case 'perspective-origin': return finishOrigin(el, p, v, pe);
   }
   return v;
 };
@@ -1460,6 +1519,58 @@ const get = (el, name, pe, plain) => {
   }
   return resolveStyle(el, name, pe, plain);
 };
+const resolveBgPosAxis = (el, p, pe) => {
+  const own = $.cascaded(el, p + ' background-position background all', false, pe, castOf);
+  if (own && (own[0] === p || lc(own[1]) === 'inherit')) return kept(el, p, pe);
+  const i = p.endsWith('x') ? 0 : 1;
+  const parts = CSSP.splitList(position(el, pe));
+  for (let k = 0; k < parts.length; k++) parts[k] = CSSP.splitTop(parts[k])[i];
+  return parts.join(', ');
+};
+const resolveWhiteSpaceShorthand = (sh, el, pe) => sh.text(l => get(el, l, pe), true);
+const resolveGridTemplate = (sh, el, pe) => sh.text(l => {
+  const value = get(el, l, pe, true);
+  return value === 'none' && l !== 'grid-template-areas' ? get(el, l, pe) : value;
+}, true);
+const resolveShorthandText = (sh, el, p, pe) => {
+  const v = {};
+  if (p === 'text-decoration' && get(el, 'text-decoration-color', pe, true) === 'currentcolor') v['text-decoration-color'] = 'currentcolor';
+  return sh.text(l => (l in v ? v[l] : (v[l] = get(el, l, pe))), true);
+};
+const resolveShorthand = (el, p, pe, sh) => {
+  if (sh.longs.length > 100) return '';
+  // A grid-template shorthand preserves explicit track definitions.
+  // An axis with only implicit tracks uses the resolved track sizes.
+  if (p === 'grid-template') return resolveGridTemplate(sh, el, pe);
+  if (p === 'outline' || /^border-(top|right|bottom|left|(block|inline)-(start|end))$/.test(p)) {
+    return `${get(el, `${p}-width`, pe)} ${get(el, `${p}-style`, pe)} ${get(el, `${p}-color`, pe)}`;
+  }
+  if (p === 'border') {
+    const t = get(el, 'border-top', pe), r = get(el, 'border-right', pe), b = get(el, 'border-bottom', pe), l = get(el, 'border-left', pe);
+    return r === t && b === t && l === t ? t : '';
+  }
+  if (p === 'border-block' || p === 'border-inline') {
+    const s = get(el, `${p}-start`, pe), e = get(el, `${p}-end`, pe);
+    return e === s ? s : '';
+  }
+  if (p === '-webkit-text-stroke') return `${get(el, '-webkit-text-stroke-width', pe)} ${get(el, '-webkit-text-stroke-color', pe)}`;
+  if (p === 'text-emphasis') return `${get(el, 'text-emphasis-style', pe)} ${get(el, 'text-emphasis-color', pe)}`;
+  return resolveShorthandText(sh, el, p, pe);
+};
+const resolveCaretColor = (el, p, pe) => {
+  const v = kept(el, p, pe);
+  if (castOf) return v;
+  const cur = $.style(el, 'color', pe);
+  const rawParts = CSSP.splitTop(v);
+  const parts = new Array(rawParts.length);
+  for (let i = 0; i < rawParts.length; i++) {
+    const x = rawParts[i];
+    parts[i] = x === 'auto' ? cur : finish(el, p, x, pe);
+  }
+  if (parts.length === 2 && rawParts[1] === 'auto') parts.pop();
+  return parts.join(' ');
+};
+const typedCurrentColor = () => ({ text: 'currentcolor' });
 const resolveStyle = (el, name, pe, plain) => {
   // A select's picker is a node of its own while it has the base look.
   if (pe && pe.startsWith('picker(select)') && $.name(el) === 'select' && $.ns(el) === 0) {
@@ -1494,14 +1605,9 @@ const resolveStyle = (el, name, pe, plain) => {
   const sh = SHORTS.get(p);
   // Serialize the shorthand from both computed lists below. The native
   // pair alone cannot describe independently cascaded axes.
-  if (p === 'background-position-x' || p === 'background-position-y') {
-    const own = $.cascaded(el, p + ' background-position background all', false, pe, castOf);
-    if (own && (own[0] === p || lc(own[1]) === 'inherit')) return kept(el, p, pe);
-    const i = p.endsWith('x') ? 0 : 1;
-    return CSSP.splitList(position(el, pe)).map(v => CSSP.splitTop(v)[i]).join(', ');
-  }
+  if (p === 'background-position-x' || p === 'background-position-y') return resolveBgPosAxis(el, p, pe);
   if (p === 'white-space') {
-    if (get(el, 'white-space-trim', pe) !== 'none' || get(el, 'white-space-collapse', pe) === 'preserve-spaces') return sh.text(l => get(el, l, pe), true);
+    if (get(el, 'white-space-trim', pe) !== 'none' || get(el, 'white-space-collapse', pe) === 'preserve-spaces') return resolveWhiteSpaceShorthand(sh, el, pe);
     if (native(p)) return $.style(el, p, pe);
   }
   if (p === 'text-wrap-mode') {
@@ -1514,22 +1620,7 @@ const resolveStyle = (el, name, pe, plain) => {
     if (base === 'collapse' && kept(el, p, pe) === 'preserve-spaces') return 'preserve-spaces';
     return base;
   }
-  if (sh) {
-    if (sh.longs.length > 100) return '';
-    // A grid-template shorthand preserves explicit track definitions.
-    // An axis with only implicit tracks uses the resolved track sizes.
-    if (p === 'grid-template') return sh.text(l => {
-      const value = get(el, l, pe, true);
-      return value === 'none' && l !== 'grid-template-areas' ? get(el, l, pe) : value;
-    }, true);
-    if (p === 'outline' || /^border-(top|right|bottom|left|(block|inline)-(start|end))$/.test(p)) return ['width', 'style', 'color'].map(x => get(el, `${p}-${x}`, pe)).join(' ');
-    if (p === 'border' || p === 'border-block' || p === 'border-inline') { const l = (p === 'border' ? ['top', 'right', 'bottom', 'left'] : ['start', 'end']).map(x => get(el, p === 'border' ? `border-${x}` : `${p}-${x}`, pe)); return l.every(x => x === l[0]) ? l[0] : ''; }
-    const v = {};
-    if (p === 'text-decoration' && get(el, 'text-decoration-color', pe, true) === 'currentcolor') v['text-decoration-color'] = 'currentcolor';
-    if (p === '-webkit-text-stroke') return `${get(el, '-webkit-text-stroke-width', pe)} ${get(el, '-webkit-text-stroke-color', pe)}`;
-    if (p === 'text-emphasis') return `${get(el, 'text-emphasis-style', pe)} ${get(el, 'text-emphasis-color', pe)}`;
-    return sh.text(l => (l in v ? v[l] : (v[l] = get(el, l, pe))), true);
-  }
+  if (sh) return resolveShorthand(el, p, pe, sh);
   if (!PROPS.has(p)) return '';
   if ((pe === 'first-line' && !OF_FIRST_LINE.test(p)) || (pe === 'first-letter' && !OF_FIRST_LETTER.test(p))) {
     // With no applicable border style, even the initial medium width computes to zero.
@@ -1539,15 +1630,7 @@ const resolveStyle = (el, name, pe, plain) => {
   if (pe === 'marker' && !OF_MARKER.test(p)) return p === 'display' ? get(el, 'list-style-position', '') === 'inside' ? 'inline' : 'inline-block' :
     p === 'text-align' ? 'start' : p === 'text-indent' ? '0px' : PROPS.get(p).inherited ? get(el, p, '') : initial(el, p, pe);
   if (p in WHOLE && !plain) { const v = (p.endsWith('-width') || p.endsWith('-height')) && $.style(el, p, pe) !== 'fit-content' ? '' : kept(el, p, pe); if (WHOLE[p].test(v)) return v; }
-  if (p === 'caret-color' && !plain) {
-    const v = kept(el, p, pe);
-    if (castOf) return v;
-    const cur = $.style(el, 'color', pe);
-    const rawParts = CSSP.splitTop(v);
-    const parts = rawParts.map(x => x === 'auto' ? cur : finish(el, p, x, pe));
-    if (parts.length === 2 && rawParts[1] === 'auto') parts.pop();
-    return parts.join(' ');
-  }
+  if (p === 'caret-color' && !plain) return resolveCaretColor(el, p, pe);
   if (p === 'outline-color' && !plain) {
     const cas = $.cascaded(el, p, false, pe);
     if (cas) {
@@ -1615,7 +1698,7 @@ const resolveStyle = (el, name, pe, plain) => {
     if (source && /\bfrom\s/i.test(source) && /\bcurrentcolor\b/i.test(source)) {
       const c = contextOf(el, pe);
       c.typed = true;
-      c.color = () => ({text:'currentcolor'});
+      c.color = typedCurrentColor;
       const v = compute(c, p, source);
       if (v !== null) return v;
     }
@@ -1734,7 +1817,18 @@ const computedDataProto = {
 };
 makeComputedData = (el, pe) => ({ __proto__: computedDataProto, el, pe });
 const style = (el, pe) => makeStyle(makeComputedData(el, pe));
-if (K._prejit) K._prejit.push(displayValue, get, resolveStyle, computedDataProto.get, computedDataProto.names, makeComputedData, style);
+if (K._prejit) {
+  K._prejit.push(
+    initSimple, displayValue, legacyBoxDisplay, learn, get, resolveStyle,
+    resolveBgPosAxis, resolveWhiteSpaceShorthand, resolveGridTemplate, resolveShorthandText, resolveShorthand, resolveCaretColor,
+    finish, finishRuleWidthPart, finishLinearStop, finishPositionArea, finishFilter, finishShadow, finishStrokePx, finishFontSettings, finishOrigin
+  );
+  K._prejit.push(
+    insetsOf, imageSets, linearStops, native, physicalSide, physical, kept, wantedFor, compute, computeFor, initial, motionProp,
+    getWithCast, keyframed, readTurnedCustom, turned,
+    computedDataProto.get, computedDataProto.names, makeComputedData, style
+  );
+}
 // Normalize the lengths, color position and omitted components through
 // the same path used by getComputedStyle before interpolating a shadow.
 const shadow = (el, pe, p, text) => {
@@ -1747,6 +1841,14 @@ const nothing = () => makeStyle({ name: DECLS.propName, names: () => [], get: ()
 return { style, nothing, get, customs, contextOf, compute, computeFor, shadow, motionProp, longhands, physical, isLogical: p => LOGICAL_MAP.has(p) || /^(?:(?:scroll-)?(?:margin|padding)|inset|border)-(?:block|inline)/.test(p), turned, keyframed, longsOf, underlying, native, insetsOf };
 })();
 
+const inspectInlineProps = data => {
+  const names = data.names(), cssProperties = new Array(names.length);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i], value = data.get(name);
+    cssProperties[i] = data.priority(name) === 'important' ? { name, value: value + ' !important', important: true } : { name, value };
+  }
+  return cssProperties;
+};
 // Inspect the same declarations and resolved values used by the CSSOM.
 K.inspectStyle = (el, inline) => {
   if (typeof inline === 'string') return K.matchedStyles(el, inline);
@@ -1756,16 +1858,17 @@ K.inspectStyle = (el, inline) => {
       const parsed = K.inspectDeclBlock(raw, 0, raw.length);
       return JSON.stringify({inlineStyle:{cssText:raw, ...parsed}});
     }
-    const data = blockData(...inlineBlock(el));
-    const cssProperties = data.names().map(name => {
-      const value = data.get(name);
-      return data.priority(name) === 'important' ? {name, value:value+' !important', important:true} : {name, value};
-    });
+    const cssProperties = inspectInlineProps(blockData(...inlineBlock(el)));
     return JSON.stringify({inlineStyle:{cssText:raw, cssProperties, shorthandEntries:[]}});
   }
   K.motionCheck();
   const names = [...COMPUTED.longhands(), ...COMPUTED.customs(el)];
-  return JSON.stringify({computedStyle:names.map(name => ({name, value:COMPUTED.get(el, name, '')}))});
+  const computedStyle = new Array(names.length);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    computedStyle[i] = { name, value: COMPUTED.get(el, name, '') };
+  }
+  return JSON.stringify({ computedStyle });
 };
 if (K._prejit) K._prejit.push(
   kebab, DECLS.propName, dataOfTarget, styleData, declarationName,
