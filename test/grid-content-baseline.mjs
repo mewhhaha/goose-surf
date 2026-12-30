@@ -238,6 +238,8 @@ const paddingCases = [
   {name:'cyclic width', grid:'width:100px', style:'width:50%', pad:0},
   {name:'two auto margins', style:'margin:0 auto', pad:0},
   {name:'participating auto margin', style:'margin-right:auto', pad:0},
+  {name:'overflowing auto margin', area:'40px', style:'width:80px;margin-left:auto', pad:0},
+  {name:'overflow after padding', area:'40px', subs:[horizontal], style:'width:22px;margin-left:auto', pad:0},
   {name:'invalid auto padding', style:'padding-left:6px;padding-left:auto'},
   {name:'justify first', property:'justify-content', pad:0},
   {name:'justify last', last:true, property:'justify-content', pad:0},

@@ -2451,7 +2451,8 @@ recursive fn grid_resolve_columns(es: Es&, s: GridS, gap: f64) {
         let g = es.gi[i];
         if !g.cbase_col { continue; }
         let st = es.boxes[g.box].st;
-        if g.projected_parent >= 0 || pct_edges(es, st) || s_pct(es, st, X_MIN_WIDTH) || s_pct(es, st, X_MAX_WIDTH) {
+        if g.projected_parent >= 0 || pct_edges(es, st) || s_pct(es, st, X_MIN_WIDTH) || s_pct(es, st, X_MAX_WIDTH) ||
+            margin_auto(es, g.box, X_MARGIN_LEFT) || margin_auto(es, g.box, X_MARGIN_RIGHT) {
             grid_shims(es, s, false, gap, true);
             return;
         }
@@ -2537,6 +2538,14 @@ recursive fn grid_shims(es: Es&, s: GridS, rows: bool, gap: f64, placed: bool = 
             size = grid_item_width(es, parent, c, area);
             es.ih = ih;
         }
+        // An overflowing auto margin falls back to the container's
+        // start. If that moves the participating edge, this item must
+        // not supply the baseline for the rest of the group.
+        if cbase && !rows && placed && size + before + after > area &&
+            margin_auto(es, c, if end { X_MARGIN_LEFT } else { X_MARGIN_RIGHT }) {
+            let _cross, back_x, _back_y = sub_axes(es, parent, parent);
+            if end != (back_x != is_rtl(es, parent)) { continue; }
+        }
         var line = -1.0;
         if rows {
             line = if g.projected_line >= 0.0 { g.projected_line }
@@ -2617,7 +2626,7 @@ recursive fn grid_shims(es: Es&, s: GridS, rows: bool, gap: f64, placed: bool = 
                     // The unpadded minimum can already include space for
                     // the shim. Measure with it inside the same constraints.
                     let old_pb = es.pad_shim_box; let old_pt = es.pad_shim_top; let old_pbot = es.pad_shim_bot;
-                    grid_column_padding(es, es.gi[i], 0.0);
+                    grid_column_padding(es, es.gi[i], -1.0);
                     let natural = vertical_size(es, g.box, -1.0, -1.0, known);
                     es.pad_shim_box = old_pb; es.pad_shim_top = old_pt; es.pad_shim_bot = old_pbot;
                     box_edges(es, g.box, 0.0);
@@ -2679,8 +2688,8 @@ fn grid_item_height_basis(es: const Es&, s: GridS, g: GItem, gap: f64) -> f64 {
 // Add the shim to the resolved physical padding before sizing. The
 // usual width, ratio and min/max rules now see the same edges as paint.
 // turn_edges carries those edges into the item's own writing mode.
-fn grid_column_padding(es: Es&, g: GItem, aw: f64) {
-    box_edges(es, g.box, aw);
+recursive fn grid_column_padding(es: Es&, g: GItem, aw: f64) {
+    box_edges(es, g.box, max(0.0, aw));
     if !g.cbase_col || g.xshim <= 0.0 { return; }
     bx_set_imin(es, g.box, -1.0);
     if g.from_right { bx_set_pr(es, g.box, bx_pr(es, g.box) + g.xshim); }
@@ -2688,6 +2697,16 @@ fn grid_column_padding(es: Es&, g: GItem, aw: f64) {
     es.pad_shim_box = g.box;
     es.pad_shim_top = 0.0;
     es.pad_shim_bot = 0.0;
+    // The padding itself can exhaust the space for the auto margin.
+    // Test the padded width so a definite border box can still absorb it.
+    if aw >= 0.0 && margin_auto(es, g.box, if g.from_right { X_MARGIN_LEFT } else { X_MARGIN_RIGHT }) {
+        let x = es.boxes[g.box];
+        if g.from_right != is_rtl(es, x.parent) &&
+            grid_item_width(es, x.parent, g.box, aw) + lb_ml(es, x) + lb_mr(es, x) > aw {
+            box_edges(es, g.box, aw);
+            bx_set_imin(es, g.box, -1.0);
+        }
+    }
 }
 recursive fn grid_natural_heights(es: Es&, b: i64, s: GridS, ge: i64, cgap: f64, rgap: f64, cw: f64 = -1.0) {
     let gm = s.gm;
