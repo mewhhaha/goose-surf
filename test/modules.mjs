@@ -104,7 +104,17 @@ try {
   const names = async src => (await load(tag(src) + tag(src), exports)).map(l => typeof l === 'string' ? l : l[0].split(':')[0]);
   for (const src of ['lacks.js', 'both.js', 'x.js', 'bad.js', 'usesbad.js']) {
     check(`${src} is a syntax error`, await names(src), ['Uncaught SyntaxError', 'load', 'Uncaught SyntaxError', 'load']);
-    if (src !== 'both.js') check(`${src}: a new one when linking`, await page.evaluate(() => errors[0] === errors[1]), src.includes('bad'));
+    // Two simultaneous tags can share a pending link. Start a separate
+    // attempt after both have finished to distinguish link and parse errors.
+    const repeated = await page.evaluate(src => new Promise(resolve => {
+      const script = document.createElement('script');
+      script.type = 'module';
+      script.src = src;
+      script.onload = () => resolve([errors.length, errors[0] === errors[2]]);
+      script.onerror = () => resolve('fetch failed');
+      document.head.append(script);
+    }), src);
+    check(`${src}: a new one when linking`, repeated, [3, src.includes('bad')]);
   }
   check('a missing file comes first', await names('lost.js'), ['error', 'error']);
   check('a bare name is a type error', await names('bare.js'), ['Uncaught TypeError', 'load', 'Uncaught TypeError', 'load']);
