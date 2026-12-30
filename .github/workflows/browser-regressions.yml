@@ -2018,6 +2018,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/rich-text-edits.mjs
           KS_HOST=out/ks-serve timeout 60s node test/rich-text-edits.mjs
+      - &paste_blocks
+        name: Check pasting blocks into a paragraph on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/paste-blocks.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/paste-blocks.mjs
       - &editor_text
         name: Check long texts in editors and ranges on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3239,6 +3247,7 @@ jobs:
       - *decorations
       - *sheet_rules
       - *rich_text_edits
+      - *paste_blocks
       - *retained
       - *editor_text
       - *word_steps
