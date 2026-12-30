@@ -162,7 +162,7 @@ PAPER = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=
              margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
 
 
-def capability(row, version=3):
+def capability(row, version=4):
     refs, meta = row['refs'], row['meta']
     if not isinstance(refs, list) or not refs or any(
             not isinstance(ref, list) or len(ref) != 2 or not isinstance(ref[0], str)
@@ -195,8 +195,11 @@ def capability(row, version=3):
                 or not 0 <= pair[0] <= pair[1] for pair in limits) or limits[0][1] > 255:
             return 'malformed', 'invalid fuzzy limits'
     if 'testdriver' in meta:
-        return 'unsupported', 'testdriver'
-    if meta.keys() - {'page_ranges', 'timeout', 'fuzzy'}:
+        if meta['testdriver'] is not True:
+            return 'malformed', 'invalid testdriver'
+        if version < 4:
+            return 'unsupported', 'testdriver'
+    if meta.keys() - {'page_ranges', 'timeout', 'fuzzy', 'testdriver'}:
         return 'unsupported', 'unknown metadata'
     return 'supported', None
 
@@ -280,7 +283,7 @@ def raster(pdf, fuzzy):
     return dict(pdf=sha256(data).hexdigest(), count=count, pages=pages)
 
 
-def measure(directory, i, row, version=3):
+def measure(directory, i, row, version=4):
     fuzzy = 'fuzzy' in row['meta']
     test = raster(directory / f'{i}-test.pdf', fuzzy)
     # Original single-reference receipts use an unnumbered PDF and flat result.
@@ -373,11 +376,11 @@ def audit(output, path, digest, run):
 
 def current(manifest, local=()):
     pin, rows = inventory(manifest)
-    version = 3
+    version = 4
     runs = [(Path(p), h, read_run(Path(p), h)) for p, h in local]
     if runs:
         version = runs[0][2]['version']
-        require(type(version) is int and version in (2, 3), 'unknown receipt version')
+        require(type(version) is int and version in (2, 3, 4), 'unknown receipt version')
     for url, row in rows.items():
         row['support'], row['reason'] = capability(row, version)
         row['feature'] = url.rsplit('/', 1)[0]

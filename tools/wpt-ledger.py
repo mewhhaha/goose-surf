@@ -665,7 +665,7 @@ class Evidence:
         require(self.cases is not None, 'print receipts require pinned inventory')
         require(isinstance(data, dict), 'invalid print receipt')
         version = data.get('version')
-        require(type(version) is int and version in (2, 3), 'unsupported print receipt version')
+        require(type(version) is int and version in (2, 3, 4), 'unsupported print receipt version')
         require(data.get('pin') == self.pin and data.get('manifestSha256') == self.manifest_sha
                 and type(data.get('dpi')) is int and data['dpi'] == 96
                 and encode(data.get('paper')) == encode(printing['PAPER']),
@@ -1202,7 +1202,7 @@ def add_receipt_arguments(parser):
     parser.add_argument('--shards-plan', type=Path,
                         help='optional wpt-shards.py plan directory to cross-check --shards reports')
     parser.add_argument('--print', dest='print_receipts', type=Path, action='append', default=[],
-                        help='validated print-ledger.py v2/v3 host receipt or audited report JSON')
+                        help='validated print-ledger.py v2/v3/v4 host receipt or audited report JSON')
     parser.add_argument('--test262-plan', type=Path, help='pinned full plan for additional Test262 shards')
     parser.add_argument('--test262', type=Path, action='append', default=[],
                         help='validated wpt-test262.mjs host adapter receipt JSON')

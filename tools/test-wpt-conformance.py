@@ -512,6 +512,31 @@ class CurrentTreeUnifiedLedger(unittest.TestCase):
         self.assertEqual(retry_sum['hosts']['node']['first']['incomplete'], 15)
         self.assertEqual(retry_sum['hosts']['node']['retries']['pass'], 6)
 
+    def test_current_tree_print_v4_testdriver_exercised(self):
+        doc = dict(pdf='5'*64, count=1, pages=[dict(number=1, width=480, height=288, blank=False, rgb='6'*64)])
+        paper = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=True,
+                     margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
+        print_v4 = self.save('print-v4-node.json', dict(
+            version=4, pin=self.pin, manifestSha256=self.manifest_sha,
+            tree=self.snapshot['tree'], commit=self.snapshot['commit'], mode='node', run='p4',
+            dpi=96, paper=paper, build=self._build('node'),
+            selection=self.urls['print-reftest'],
+            results=[
+                dict(url='/css/css-page/ok-print.html', feature='/css/css-page',
+                     refs=[['/ref.html', '==']], meta={}, status='PASS', test=doc,
+                     comparisons=[dict(ref=doc, status='PASS', pairs=[dict(testPage=1, refPage=1, difference=None)])]),
+                dict(url='/infrastructure/reftest/testdriver-print.html', feature='/infrastructure/reftest',
+                     refs=[['/ref.html', '==']], meta={'testdriver': True}, status='PASS', test=doc,
+                     comparisons=[dict(ref=doc, status='PASS', pairs=[dict(testPage=1, refPage=1, difference=None)])]),
+            ],
+        ))
+        raw = self.run_cli('--current-tree', '--snapshot', 'snapshot.json', '--print', str(print_v4), '--out', 'v4-ledger')
+        summary = audit.parse(raw)
+        pr = summary['hosts']['node']['types']['print-reftest']
+        self.assertEqual((pr['urls'], pr['exercised'], pr['unrun']), (2, 2, 0))
+        self.assertEqual(pr['first'], {'pass': 2})
+        self.assertEqual(raw, self.run_cli('--current-tree', '--ledger', 'v4-ledger'))
+
 
 if __name__ == '__main__':
     unittest.main()
