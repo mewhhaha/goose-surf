@@ -7092,7 +7092,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let m0 = es.css_moving.len;
     let e0 = es.css_easing.len;
     es.sd_inc = true;
-    alike_old = -1;
+    for i in ALIKE_PAIRS { alike_old[i] = -1; }
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
         es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
@@ -7500,16 +7500,7 @@ recursive fn style_alike(es: const Es&, old: i64, now: i64, up: bool = false) ->
         left = x.next;
         right = y.next;
     }
-    // Many elements in a row share their values, before and after.
-    if a.values != b.values && (a.values as i64 != alike_old || b.values as i64 != alike_now) {
-        for p in NX {
-            let x = es.cvals[a.values + p];
-            let y = es.cvals[b.values + p];
-            if !cv_same(es, x, y) || !text_same(es, x.source, y.source) { return false; }
-        }
-        alike_old = a.values;
-        alike_now = b.values;
-    }
+    if a.values != b.values && !values_alike(es, a.values, b.values) { return false; }
     if a.extra < 0 && b.extra < 0 { return true; }
     let x = if a.extra >= 0 { es.style_ext[a.extra] } else { StyleExtra {} };
     let y = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
@@ -7520,8 +7511,27 @@ recursive fn style_alike(es: const Es&, old: i64, now: i64, up: bool = false) ->
     return style_alike(es, x.before, y.before, true) && style_alike(es, x.after, y.after, true) && style_alike(es, x.marker, y.marker, true) &&
         style_alike(es, x.first_line, y.first_line, true) && style_alike(es, x.backdrop, y.backdrop, true) && style_alike(es, x.glyph, y.glyph, true);
 }
-var alike_old: i64 = -1;    // rows of computed values that were found to be the same
-var alike_now: i64 = -1;
+// Two rows of computed values. Many elements of a list share theirs, before and
+// after, but the kinds of elements in a row of it take turns: the answers for
+// the last pairs are kept until the next pass over the styles.
+const ALIKE_PAIRS: i64 = 32;
+var alike_old: i32[32] = [-1; 32];
+var alike_now: i32[32] = [-1; 32];
+var alike_said: bool[32] = [false; 32];
+fn values_alike(es: const Es&, old: i64, now: i64) -> bool {
+    let at = (old / NX * 7 + now / NX) % ALIKE_PAIRS;
+    if alike_old[at] as i64 == old && alike_now[at] as i64 == now { return alike_said[at]; }
+    var same = true;
+    for p in NX {
+        let x = es.cvals[old + p];
+        let y = es.cvals[now + p];
+        if !cv_same(es, x, y) || !text_same(es, x.source, y.source) { same = false; break; }
+    }
+    alike_old[at] = old as i32;
+    alike_now[at] = now as i32;
+    alike_said[at] = same;
+    return same;
+}
 recursive fn style_branch(es: Es&, c: i64, forced: bool) {
     let orig_dirty = es.nodes[c].sdirty;
     let f = forced || orig_dirty != 0 || es.nodes[c].style < 0;

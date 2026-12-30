@@ -316,36 +316,64 @@ const declare = (map, name, text, imp, append, source) => {
   }
   return true;
 };
-// Sets one property in a block. When each declaration has a line of its own
-// before and after, only that of the property is written again, so that many
+// Where the line of each declaration or shorthand is, if the lines of the block
+// say it as it is. With var() in a shorthand, or `all`, they depend on more.
+const linePlaces = (map, spec, full) => {
+  if (spec.length !== full.length) return null;
+  for (const [k, e] of map) if (e.from || k === 'all') return null;
+  const at = new Map();
+  for (let i = 0; i < spec.length; i++) at.set(spec[i].slice(0, spec[i].indexOf(': ')), i);
+  return { at, spec, full, copied: false };
+};
+// The shorthand that takes in longhand p whatever the values, or takes
+// its own ones in: they are in no other, so that nothing else can.
+const onlyShort = p => {
+  const sh = SHORTS.get(p);
+  if (sh) return p !== 'all' && sh.longs.every(l => { const d = PROPS.get(l); return d && d.inSh && d.inSh.length === 1 && d.inSh[0] === sh; }) ? sh : null;
+  const d = PROPS.get(p);
+  return d && d.inSh && d.inSh.length === 1 ? d.inSh[0] : null;
+};
+// Sets one property in a block and writes only its line again, so that many
 // writes to a large block do not write out all of it each time. A small one
 // is as quick to write out.
 const write = (map, name, text, imp, source) => {
   const size = map.size;
   if (size < 8) return declare(map, name, text, imp, false, source);
   const { _lines: spec, _clines: full } = map;
-  const listed = spec && full && map._size === size && spec.length === size && full.length === size;
-  if (listed && (!map._own || map._own.spec !== spec || map._own.full !== full)) {
-    const at = new Map();
-    for (const [k, e] of map) { if (e.from || k === 'all') break; at.set(k, at.size); }
-    map._own = at.size === size ? { at, spec, full, copied: false } : null;
-  }
+  const listed = spec && full && map._size === size;
+  if (listed && (!map._own || map._own.spec !== spec || map._own.full !== full)) map._own = linePlaces(map, spec, full);
   if (!declare(map, name, text, imp, false, source)) return false;
-  const own = map._own, p = name.startsWith('--') ? name : CSSP.resolveName(name), e = map.get(p);
-  if (!listed || !own || !e || e.from || p === 'all' || SHORTS.has(p)) return true;
-  if (!p.startsWith('--') && (map.size > 300 || oneLong.has(p) || !standsAlone(map, p))) return true;
-  let i = own.at.get(p);
-  if (i === undefined) own.at.set(p, i = size);
+  const own = map._own, custom = name.startsWith('--'), p = custom ? name : CSSP.resolveName(name);
+  if (!listed || !own || p === 'all' || (!custom && map.size > 300)) return true;
+  let line, exact;
+  const e = map.get(p);
+  let i;
+  if (e && !SHORTS.has(p) && !oneLong.has(p) && (custom || standsAlone(map, p))) {
+    if (e.from) return true;
+    const start = declaredName(p) + ': ', end = e.imp ? ' !important;' : ';';
+    line = start + e.v + end;
+    exact = e.exact && start + e.exact + end;
+    i = own.at.get(declaredName(p));
+    if (i === undefined) {
+      if (map.size === size) return true;
+      own.at.set(declaredName(p), i = spec.length);
+    }
+  } else {
+    const sh = map.size === size ? onlyShort(p) : null;
+    i = sh ? own.at.get(sh.name) : undefined;
+    const v = i === undefined ? '' : shortText(map, sh);
+    if (v === '' || map.get(sh.longs[0]).from) return true;
+    line = `${sh.name}: ${v}${map.get(sh.longs[0]).imp ? ' !important' : ''};`;
+  }
   if (!own.copied) {
     // Other blocks may use the same list.
     own.full = full === spec ? null : full.slice();
     own.spec = spec.slice();
     own.copied = true;
   } else if (full === spec) own.full = null;
-  const start = declaredName(p) + ': ', end = e.imp ? ' !important;' : ';';
-  if (e.exact && !own.full) own.full = own.spec.slice();
-  own.spec[i] = start + e.v + end;
-  if (own.full) own.full[i] = start + (e.exact || e.v) + end;
+  if (exact && !own.full) own.full = own.spec.slice();
+  own.spec[i] = line;
+  if (own.full) own.full[i] = exact || line;
   else own.full = own.spec;
   map._size = map.size; map._lines = own.spec; map._clines = own.full;
   return true;
