@@ -318,6 +318,19 @@ fn find_newline(s: const u8[:]) -> i64 {
     return if rest < 0 { -1 } else { at + rest };
 }
 
+fn bytes_contains(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 { return true; }
+    if hay.len < needle.len { return false; }
+    let first = needle[0];
+    let lim = hay.len - needle.len + 1;
+    var i: i64 = 0;
+    while i < lim {
+        if hay[i] == first && hay[i..i + needle.len] == needle { return true; }
+        i += 1;
+    }
+    return false;
+}
+
 var b64_lut_ready: bool = false;
 var b64_lut: u8[256] = [1; 256];
 
@@ -1691,6 +1704,7 @@ struct HostPage {
     client: i64 = 0,     // the last one that it sent to, or that sent to it
     blocked_on: i64 = 0, // the client whose backlog it waits for, or -1 for its turn
     heavy: i64 = 0,      // bytes to and from it since the heap was last small
+    sent_body: i64[512] = [0; 512], // lockstep dedup handles already sent to this engine
 }
 
 var pages: HostPage[>..] = [];
@@ -1803,6 +1817,7 @@ fn drop_page(idx: i64) {
     pbuf_free(pages[idx].in_buf);
     pbuf_free(pages[idx].out_buf);
     pbuf_free(pages[idx].reply);
+    for i in 512 { pages[idx].sent_body[i] = 0; }
     pages_active -= 1;
     if pid > 1 { let _ = ks_linux::kill(pid, ks_linux::SIGKILL); }
     if fd >= 0 {
@@ -2862,7 +2877,36 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             b = body_cache[bs].buf;
             mode = body_cache[bs].mode;
         }
+        let can_ref = mode == 2 && b.len > 128 && b.len <= 262144 && handle > 0 && (handle & 0x80000000) == 0 &&
+            starts_with(hdr, "{\"t\":\"fetched\",") && !bytes_contains(hdr, "\"raw\"") && !bytes_contains(hdr, "\"buffer\"");
+        let rslot = handle & 511;
         wire_tmp.clear();
+        if can_ref && pages[pi].sent_body[rslot] == handle {
+            let sep: const u8[:] = if hdr.len >= 3 && hdr[hdr.len - 3] == '{' { "" } else { "," };
+            wire_tmp.append(hdr[..hdr.len - 2]);
+            wire_tmp.append(sep);
+            wire_tmp.append("\"bodyRef\":");
+            format_int(wire_tmp, handle);
+            wire_tmp.append("}}\n");
+            return if send_wire_tmp(pi) { 0 } else { -1 };
+        }
+        if can_ref {
+            let sep: const u8[:] = if hdr.len >= 3 && hdr[hdr.len - 3] == '{' { "" } else { "," };
+            wire_tmp.append("#B ");
+            format_int(wire_tmp, b.len);
+            wire_tmp.push(' ');
+            wire_tmp.append(hdr[..hdr.len - 2]);
+            wire_tmp.append(sep);
+            wire_tmp.append("\"bodyId\":");
+            format_int(wire_tmp, handle);
+            wire_tmp.append("}}\n");
+            wire_tmp.append(host_pool.items[b.off..b.off + b.len]);
+            if send_wire_tmp(pi) {
+                pages[pi].sent_body[rslot] = handle;
+                return 0;
+            }
+            return -1;
+        }
         if mode != 0 {
             wire_tmp.append("#B ");
             format_int(wire_tmp, b.len);

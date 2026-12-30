@@ -393,11 +393,70 @@ recursive fn adopt_command(es: Es&, o: i64, r: i64) {
     }
 }
 
+fn recv_body_store(es: Es&, bid: i64, body_id: i64) {
+    if bid <= 0 || body_id < 0 { return; }
+    if es.recv_body_id.len < 512 {
+        es.recv_body_id.resize(512, 0);
+        es.recv_body_str.resize(512, -1);
+    }
+    if es.recv_body_pin < 0 {
+        // An OC_NATIVE object with a = -1 and pv = PV_UNDEF is unconditionally
+        // marked by gc_roots and has its es.els traced by gc_drain (gc_pv ->
+        // gc_keep_text), pinning every cached body string across GC and units
+        // compaction while letting evicted entries be collected normally.
+        let pin = obj_new(es, -1, OC_NATIVE);
+        es.objs[pin].owner_realm = -1;
+        el_reserve(es, pin, 512);
+        es.objs[pin].el_len = 512;
+        es.recv_body_pin = pin;
+    }
+    let rslot = bid & 511;
+    es.recv_body_id[rslot] = bid;
+    es.recv_body_str[rslot] = body_id;
+    es.els[es.objs[es.recv_body_pin].el_start + rslot] = pv_tag(VK_STR, body_id as! i32);
+}
+
+// Fast O(1) top-level "place" pre-scan for non-enter host JSON commands so
+// parse_line allocates directly in the target realm without adopt_command.
+fn prescan_place(b: const u8[:]) -> i64 {
+    if !(bytes_start(b, "{\"t\":\"fetched\",") || bytes_start(b, "{\"t\":\"cdp\",") ||
+         bytes_start(b, "{\"t\":\"tick\",") || bytes_start(b, "{\"t\":\"commit\",")) {
+        return -1;
+    }
+    let lim = min(b.len, 128);
+    var i: i64 = 1;
+    var in_str = false;
+    while i < lim {
+        let c = b[i];
+        if in_str {
+            if c == '\\' { i += 2; continue; }
+            if c == '"' { in_str = false; }
+            i += 1;
+            continue;
+        }
+        if c == '"' { in_str = true; i += 1; continue; }
+        if c == '{' || c == '[' || c == '}' { return -1; }
+        if c == ',' && i + 9 < b.len && b[i + 1..i + 9] == "\"place\":" {
+            var j = i + 9;
+            var n: i64 = 0;
+            var digits: i64 = 0;
+            while j < b.len && b[j] >= '0' && b[j] <= '9' {
+                if digits >= 9 { return -1; }
+                n = n * 10 + ((b[j] - '0') as i64);
+                digits += 1;
+                j += 1;
+            }
+            if digits > 0 && j < b.len && (b[j] == ',' || b[j] == '}') { return n; }
+            return -1;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
 recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     // The destination is inside the command. Do not assign new records
     // the prototypes of whichever document happened to run last.
-    es.realm = 0;
-    es.world = 0;
     var j0: i64 = 0;
     let is_raw = bytes_start(line, "#B ");
     let is_raw_expr = !is_raw && bytes_start(line, "#E ");
@@ -406,6 +465,16 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
         while j0 < line.len && line[j0] != ' ' { j0 += 1; }
         if j0 < line.len { j0 += 1; }
     }
+    var pre_realm: i64 = 0;
+    if es.realms.len > 1 {
+        let pre_slot = prescan_place(line[j0..]);
+        if pre_slot > 0 {
+            let pr = slot_realm(es, pre_slot);
+            if pr > 0 && pr < es.realms.len && !es.realms[pr].retired { pre_realm = pr; }
+        }
+    }
+    es.realm = pre_realm;
+    es.world = world_make(pre_realm, 0);
     let msg = parse_line(es, line[j0..]);
     if is_raw {
         let rv = param(es, msg, "r");
@@ -425,8 +494,8 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
                 } else { utf8_to_units(es.units, raw_body); }
                 let out_len = es.units.len - ustart;
                 if out_len > 128 && !es.gc_host {
-                    if es.wire_ids.len == 0 { es.wire_ids.resize(256, -1); }
-                    let slot = (out_len ^ (str_hash_units(es.units[ustart..ustart + 32]) as! i64)) & 255;
+                    if es.wire_ids.len < 512 { es.wire_ids.resize(512, -1); }
+                    let slot = (out_len ^ (str_hash_units(es.units[ustart..ustart + 32]) as! i64)) & 511;
                     let old = es.wire_ids[slot];
                     if old >= 0 && str_units(es, old) == es.units[ustart..ustart + out_len] {
                         es.units.resize(ustart);
@@ -448,6 +517,10 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
                 got = v_obj(o);
             }
             put_prop(es, rv.r, name, got, PF_DEFAULT);
+            if field < 0 && !buffer && raw_body.len > 128 && raw_body.len <= 262144 {
+                let bid = param_num(es, rv, "bodyId", 0.0) as! i64;
+                if bid > 0 { recv_body_store(es, bid, body_id); }
+            }
         }
     }
     let t = param_str(es, msg, "t");
@@ -464,7 +537,7 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     es.realm = realm;
     es.realms[realm].calm = -1;
     es.world = world_make(es.realm, 0);
-    if realm != 0 && !str_eq_ascii(es, t, "enter") { adopt_command(es, msg.r, realm); }
+    if realm != pre_realm && !str_eq_ascii(es, t, "enter") { adopt_command(es, msg.r, realm); }
     let cdp = str_eq_ascii(es, t, "cdp");
     let m = if cdp { param_str(es, msg, "method") } else { -1 };
     if !es.realms[es.realm].gone {
@@ -521,7 +594,17 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
         if str_starts_ascii(es, m, "Input.") { es.input_ticks = page_ticks(es); }
     } else if str_eq_ascii(es, t, "fetched") {
         let burst = param_true(es, msg, "burst");
-        hook2(es, "fetched", param(es, msg, "id"), param(es, msg, "r"));
+        let rv = param(es, msg, "r");
+        if !is_raw && rv.k == VK_OBJ {
+            let bref = param_num(es, rv, "bodyRef", 0.0) as! i64;
+            if bref > 0 {
+                let rslot = bref & 511;
+                if es.recv_body_id.len == 512 && es.recv_body_id[rslot] == bref && es.recv_body_str[rslot] >= 0 {
+                    put_prop(es, rv.r, atom(es, "body"), v_str(es.recv_body_str[rslot]), PF_DEFAULT);
+                }
+            }
+        }
+        hook2(es, "fetched", param(es, msg, "id"), rv);
         return burst;
     } else if str_eq_ascii(es, t, "commit") {
         commit(es, msg, false);
