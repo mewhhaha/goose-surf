@@ -1,0 +1,123 @@
+[
+  {
+    "id": "editors3-text-counted-twice",
+    "title": "Lexical: a full garbage collection after every key",
+    "kind": "time",
+    "repro": "ED=lexical node tools/perf/findings/run3-editors/turns.mjs out OTHER_BUILD/out; Chromium: ED=lexical node tools/perf/findings/forms/run.mjs tools/perf/findings/run3-editors/type.mjs",
+    "case": "30 keys in Lexical, 300 paragraphs",
+    "goose": 301,
+    "chromium": 98,
+    "unit": "ms",
+    "growth": "Linear in the document. 100 / 300 / 900 paragraphs: 225 / 382 / 777 ms now, 191 / 297 / 596 with the fix (x0.84, 0.77, 0.82).",
+    "cause": "manage_result (src/es_core.goose:2799) adds the whole length of every string a script makes to gc_text_size. Strings built with += share their storage, but each intermediate one counts in full. Lexical builds long strings that way, so about 20 million units count as pending where the limit is 4,194,304 (gc_idle_due, src/es_gc.goose:2559), and the idle collection runs after every key: 30 collections, 94 of about 390 ms.",
+    "proof": "experiment",
+    "best": "x0.77 to 0.84 for Lexical (340 to 266 ms, 357 to 284, 382 to 297, measured by turns). CodeMirror, Slate, CKEditor and Quill unchanged.",
+    "common": "some pages: any script that builds long strings piece by piece on each event",
+    "fix": "Count only what the text store grew by: gc_text_size += min(len, max(0, units.len - told)) + 32; told = units.len, with one new field. Three lines. Risk: more memory between collections; the separate limit on units.len still bounds real text. Memory of long sessions was not measured.",
+    "files": [
+      "src/es_core.goose"
+    ],
+    "lead": "new"
+  },
+  {
+    "id": "editors3-paste-split",
+    "title": "Pasting splits the caret's paragraph once for each pasted paragraph",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/run3-editors/paste.mjs; HASH=1 node tools/perf/findings/run3-editors/turns.mjs --rounds 6 --driver tools/perf/findings/run3-editors/paste.mjs out OTHER_BUILD/out",
+    "case": "Ctrl+V of 200 paragraphs of rich text",
+    "goose": 138,
+    "chromium": 27,
+    "unit": "ms",
+    "growth": "Linear. 50 / 200 / 400 paragraphs: 45 / 138 / 272 ms now, 38 / 86 / 159 with the fix, Chromium 12 / 27 / 38.",
+    "cause": "commands.inserthtml (src/editing/commands.js:8509) calls fixDisallowedAncestors for every pasted <p>, because a <p> may not sit in the caret's <p>. Each call splits the parent again (splitParent, :5678) and looks for line breaks around it. 126 of 185 ms under the script profiler.",
+    "proof": "experiment",
+    "best": "x0.88, 0.65 and 0.59 for 50, 200 and 400 paragraphs (a second comparison: 0.83, 0.51, 0.58). Same markup and caret as now, by hash, for all three sizes, at the end and in the middle of a paragraph.",
+    "common": "some pages: pasting several paragraphs into contenteditable or execCommand('insertHTML')",
+    "fix": "When all pasted top nodes are elements that may not be in the surrounding <p> but may be in its parent, split once with the whole list before the loop: splitParent(tops). About eight lines. Risk: only the plain case was compared; mixed content, lists and styled parents must keep taking the old way, and the editing tests were not run.",
+    "files": [
+      "src/editing/commands.js"
+    ],
+    "lead": "OPEN.md row 14"
+  },
+  {
+    "id": "editors3-first-edit",
+    "title": "The first edit of a page waits for the editing commands to load and compile",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs --runs 28 tools/perf/findings/run3-editors/first-edit.mjs",
+    "case": "Backspace on 200 selected paragraphs, first edit of a fresh page",
+    "goose": 38.7,
+    "chromium": 4.5,
+    "unit": "ms",
+    "growth": "Constant, once a page.",
+    "cause": "commands() in src/web/6-input.js:2114 asks the host for the text of editing.js and compiles it with new Function at the first edit. In the profile about 4 ms for the round trip and 6 ms to parse and compile.",
+    "proof": "experiment",
+    "best": "At most 7 to 11 ms once a page: Backspace 38.7 against 31.3 ms and typing over 43.1 against 31.8 ms when the commands were loaded before. No build made without the cost.",
+    "common": "many pages: every page where something is typed into contenteditable",
+    "fix": "Hand the text over as raw bytes, or keep the compiled commands in the prelude snapshot. Not tried. Risk: a snapshot makes every page larger, also pages that never edit.",
+    "files": [
+      "src/web/6-input.js",
+      "src/ks_host_io.goose"
+    ],
+    "lead": "OPEN.md row 14"
+  },
+  {
+    "id": "editors3-codemirror-budget",
+    "title": "CodeMirror cuts its parser off at every key and starts it again at the next",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs --runs 1 tools/perf/findings/run3-editors/reparse.mjs; node tools/perf/findings/forms/run.mjs tools/perf/findings/run3-editors/parse.mjs",
+    "case": "30 keys in CodeMirror, 300 lines",
+    "goose": 1226,
+    "chromium": 150,
+    "unit": "ms",
+    "growth": "Constant per key: the parser always uses up its 20 ms.",
+    "cause": "CodeMirror gives its parser 20 ms per key. It needs about 800 steps (21 to 35 ms here) before it reaches the unchanged tree it can reuse; after 20 ms it has done 400 to 700. So nearly every key is cut, and the next one starts from the beginning. Chromium needs about 450 steps, under 1 ms, and reuses the rest. The parser is 55% of the page's time. Reuse works correctly once it is reached.",
+    "proof": "profile and source",
+    "best": "Not proven. If a step took under about 25 us, most keys would finish and the repeated work would go, up to about half of the time. That is a threshold: a smaller gain in script speed shows nothing.",
+    "common": "rare: scripts with a time budget of their own (CodeMirror, other incremental parsers)",
+    "fix": "No small fix found. It needs faster property lookups and calls in the interpreter; see editors3-property-cache.",
+    "files": [
+      "src/es_jit.goose"
+    ],
+    "lead": "OPEN.md row 2"
+  },
+  {
+    "id": "editors3-property-cache",
+    "title": "The cache for property lookups stays empty after a successful slow lookup",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/run3-editors/parse.mjs; ED=cm,slate node tools/perf/findings/run3-editors/turns.mjs out OTHER_BUILD/out",
+    "case": "30 keys in CodeMirror",
+    "goose": 1226,
+    "chromium": 150,
+    "unit": "ms",
+    "growth": "By number of lookups. 8.5 of 14.5 million lookups in CodeMirror find an empty cache.",
+    "cause": "jit_get_prop_poly (src/es_jit.goose:3675) walks the object and its prototypes, finds the property and does not fill the cache of that place, so the next lookup walks again: 5.5 to 9 steps on average. 13 to 15% of the time in CodeMirror and Slate.",
+    "proof": "guess",
+    "best": "Not settled. A trial that fills the cache gave CodeMirror x1.09 and 1.06, Slate x0.93 and 0.92, CKEditor x1.01, a full parse x0.96. Only the parse after one letter improved clearly by median (31.9 to 19.4 ms), but not by its least time (19.8 to 18.1).",
+    "common": "every page with much script",
+    "fix": "A lead, not a fix: the counts are certain, the gain is not. Risk: a wrong entry after a prototype changes gives wrong values.",
+    "files": [
+      "src/es_jit.goose"
+    ],
+    "lead": "new"
+  },
+  {
+    "id": "editors3-ckeditor-start",
+    "title": "CKEditor's start is its own script",
+    "kind": "time",
+    "repro": "ONLY=load ED=ck node tools/perf/findings/forms/run.mjs tools/perf/findings/run3-editors/type.mjs",
+    "case": "CKEditor until ready, 300 paragraphs",
+    "goose": 1059,
+    "chromium": 230,
+    "unit": "ms",
+    "growth": "One size measured.",
+    "cause": "78% is functions of the page (makeOffsetsArray alone 146 ms, then positions in its model), 11% garbage collection (6 collections, 127 ms), 2% style, 2% compiling, nearly no layout.",
+    "proof": "profile and source",
+    "best": "Nothing single to remove was found. The builds with the property cache and the text count showed no gain that holds (1,363 against 1,164 and 1,546 ms by median, 1,092 against 1,072 and 1,074 by least time).",
+    "common": "rare",
+    "fix": "None proposed.",
+    "files": [
+      "src/es_jit.goose"
+    ],
+    "lead": "OPEN.md row 4"
+  }
+]
