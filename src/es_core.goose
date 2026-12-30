@@ -1327,6 +1327,7 @@ struct JFn {
     osr_len: i32 = 0,
     ic_start: i32 = 0,
     ic_len: i32 = 0,
+    leaf: bool = false, // answered by the host in the page's own world, called like others in an isolated one
     short: bool = false, // interpreted when interpreted code calls it
 }
 struct JOsr {
