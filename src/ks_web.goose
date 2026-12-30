@@ -476,10 +476,13 @@ fn node_interface(es: Es&, n: i64, nr: i64) -> i64 {
 
 fn node_wrap(es: Es&, n: i64) -> i64 {
     if es.nodes[n].wrap >= 0 { return es.nodes[n].wrap; }
+    return new_node_wrapper(es, n, wrapper_realm(es, n));
+}
+fn new_node_wrapper(es: Es&, n: i64, realm: i64) -> i64 {
     let kind = es.nodes[n].kind;
     let ns = es.nodes[n].ns;
     let nm: i64 = es.nodes[n].name;
-    let proto = node_interface(es, n, wrapper_realm(es, n));
+    let proto = node_interface(es, n, realm);
     let o = obj_new(es, proto, OC_NODE);
     es.objs[o].a = n;
     if kind == NK_DOCUMENT { es.objs[o].b = NODE_DOC; }
@@ -2749,7 +2752,10 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             text_escape(es, v);
             name = intern(es, name);
         }
-        result = v_node(es, node_new(es, NK_ELEMENT, name));
+        // A fresh node has no document ancestor. The interpreter frame can
+        // belong to the parent of the JIT caller, so use the verified document.
+        let n = node_new(es, NK_ELEMENT, name);
+        result = v_obj(new_node_wrapper(es, n, w.realm));
     } else {
         // The prelude has records to make for observers that can hear of this.
         if !watched_none(es, w, 0) && children_watched(es, w, parent) { return false; }
