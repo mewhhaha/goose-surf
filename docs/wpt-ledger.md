@@ -64,6 +64,12 @@ without expectation edits (see [text-emphasis.md](text-emphasis.md)). The engine
 `8531f80c5fb72c5bc6edda124e2cbf84d7a1ebd6d0700ce28a790fb618c8abe6` and native host SHA-256 was
 `17e67e35a736508ffc2ce3cd12bd9b736a26f7e0376b8a34e2cb5cd3f4b46960`.
 
+[Review receipts for #493](wpt-ledger-493-review.json) record the same 15 URLs after
+the nested emphasis, empty annotation and sideways fixes in `bce8e011981097e2389d03f11288404f990b9d9c`.
+Both hosts again passed the six ruby references byte for byte and failed the other nine
+on their first attempts, with no retries or lost contexts. The new receipts include
+the build hashes and replay to the same coverage as the original run.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
