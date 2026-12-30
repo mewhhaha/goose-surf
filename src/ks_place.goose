@@ -8523,14 +8523,18 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         if a1.k == VK_NUM {
             if a1.n == 4.0 {
                 // Packed a11y style flags: bit 1 = display:none || visibility:hidden,
-                // bit 2 = ::before has content/overlay, bit 4 = ::after has content/overlay.
+                // bit 2 = ::before has content/overlay, bit 4 = ::after has content/overlay,
+                // bit 8 = display:none, bit 16 = display:inline.
                 // Returns -1 when JS fallback is needed.
                 if n < 0 || !in_flat_tree(es, n) || es.nodes[n].ns == NS_VT { return v_int(-1), true; }
                 if es.css_discrete && es.layout_ver != es.dom_ver { return v_int(-1), true; }
                 let st = style_of(es, n, -1);
                 if st < 0 { return v_int(0), true; }
                 var mask: i64 = 0;
-                if s_kw(es, st, X_DISPLAY) == W_NONE || s_kw(es, st, X_VISIBILITY) == W_HIDDEN { mask = mask | 1; }
+                let disp = s_kw(es, st, X_DISPLAY);
+                if disp == W_NONE { mask = mask | 9; }
+                else if s_kw(es, st, X_VISIBILITY) == W_HIDDEN { mask = mask | 1; }
+                if disp == W_INLINE { mask = mask | 16; }
                 if st_before(es, st) >= 0 || (es.pseudo_motion && es.css_over.contains(motion_key(n, 1))) { mask = mask | 2; }
                 if st_after(es, st) >= 0 || (es.pseudo_motion && es.css_over.contains(motion_key(n, 2))) { mask = mask | 4; }
                 return v_int(mask), true;

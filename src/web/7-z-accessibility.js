@@ -18,48 +18,99 @@ const axChildren = n => {
   }
   return $.kids(n, false);
 };
-const axGenerated = (n, pseudo) => {
+const axNoInlineTags = {
+  br: 1, wbr: 1, hr: 1, img: 1, input: 1, textarea: 1, select: 1, button: 1,
+  iframe: 1, video: 1, audio: 1, canvas: 1, object: 1, embed: 1, meter: 1, progress: 1,
+};
+const axControlRoles = /^(button|checkbox|combobox|img|image|listbox|menuitem|menuitemcheckbox|menuitemradio|option|radio|scrollbar|searchbox|slider|spinbutton|switch|tab|textbox|treeitem)$/;
+const axInDisplayNone = n => {
+  for (let cur = n; cur; ) {
+    if ($.kind(cur) === 1) {
+      const f = $.style(cur, 4);
+      if (f >= 0 ? (f & 8) !== 0 : (!$.style(cur, 'display') || $.style(cur, 'display') === 'none')) return true;
+    }
+    const p = ((K.shadows || treeState.anyShadows) && slotFor(cur, true)) || $.parent(cur);
+    cur = p ? ($.kind(p) === 11 ? $.hostOf(p) : p) : ($.kind(cur) === 11 ? $.hostOf(cur) : null);
+  }
+  return false;
+};
+const axGenerated = (n, pseudo, inNone = false) => {
+  if (inNone) return '';
   const content = $.style(n, 'content', pseudo);
-  if (!content || content === 'none' || content === 'normal' || $.style(n, 'display', pseudo) === 'none') return '';
+  if (!content || content === 'none' || content === 'normal') return '';
+  const disp = $.style(n, 'display', pseudo);
+  if (!disp || disp === 'none') return '';
   const literal = /^(["'])(.*)\1$/.exec(content);
-  return literal ? literal[2].replace(/\\(["'\\])/g, '$1') : '';
+  if (!literal) return '';
+  const text = literal[2].replace(/\\(["'\\])/g, '$1');
+  return disp === 'inline' ? text : text ? ' ' + text + ' ' : ' ';
 };
 const axSvgTitle = n => axChildren(n).find(e => $.kind(e) === 1 && $.name(e) === 'title');
-const axText = (n, referenced = false, knownFlags = -2) => {
+const axIsInline = (n, nm, flags, inNone) => {
+  if (inNone) return false;
+  const dispInline = flags >= 0 ? (flags & 16) !== 0 : $.style(n, 'display') === 'inline';
+  if (!dispInline) return false;
+  if ($.ns(n) === 0 && Object.prototype.hasOwnProperty.call(axNoInlineTags, nm)) return false;
+  const explicit = axClean(axAttr(n, 'role')).split(' ')[0];
+  if (explicit && axControlRoles.test(explicit)) return false;
+  return true;
+};
+const axText = (n, referenced = false, knownFlags = -2, inNone = false) => {
   const k = $.kind(n);
   if (k === 3) return $.data(n);
   if (k !== 1) return '';
+  const nm = $.name(n);
+  const html = $.ns(n) === 0;
   let flags = knownFlags;
-  if (!referenced) {
-    if (axAttr(n, 'aria-hidden') === 'true' || axAttr(n, 'inert') !== null) return '';
+  let dispNone = false;
+  if (!referenced || !inNone) {
     if (flags === -2) flags = $.style(n, 4);
-    if (flags >= 0 ? (flags & 1) !== 0 : ($.style(n, 'display') === 'none' || $.style(n, 'visibility') === 'hidden')) return '';
-  }
-  if ($.ns(n) === 1 && !axAttr(n, 'aria-label')) {
-    const title = axSvgTitle(n);
-    if (title && $.name(n) !== 'title') return $.text(title);
-    if ($.name(n) === 'a' && axAttr(n, 'xlink:title')) return axAttr(n, 'xlink:title');
-  }
-  const direct = axAttr(n, 'aria-label') || axAttr(n, 'alt');
-  if (direct) return direct;
-  if (flags === -2) flags = $.style(n, 4);
-  const before = flags < 0 || (flags & 2) ? axGenerated(n, 'before') : '';
-  const after = flags < 0 || (flags & 4) ? axGenerated(n, 'after') : '';
-  if (!K.shadows && !treeState.anyShadows) {
-    const nm = $.name(n);
-    if (nm !== 'slot' && !(isPermissionTag(nm) && $.ns(n) === 0)) {
-      const first = $.first(n);
-      if (!first) return before + after;
-      if (!$.next(first) && $.kind(first) === 3) return before + $.data(first) + after;
-      let mid = '', i = 0;
-      for (let c = first; c; c = $.next(c)) {
-        if (i++) mid += ' ';
-        mid += axText(c, referenced);
+    dispNone = flags >= 0 ? (flags & 8) !== 0 : (!$.style(n, 'display') || $.style(n, 'display') === 'none');
+    if (!referenced) {
+      if (dispNone) return '';
+      if (axAttr(n, 'aria-hidden') === 'true' || axAttr(n, 'inert') !== null ||
+          (flags >= 0 ? (flags & 1) !== 0 : $.style(n, 'visibility') === 'hidden')) {
+        return axIsInline(n, nm, flags, false) ? '' : ' ';
       }
-      return before + mid + after;
     }
   }
-  return before + axChildren(n).map(c => axText(c, referenced)).join(' ') + after;
+  const childNone = inNone || dispNone;
+  if ($.ns(n) === 1 && !axAttr(n, 'aria-label')) {
+    const title = axSvgTitle(n);
+    if (title && nm !== 'title') return ' ' + $.text(title) + ' ';
+    if (nm === 'a' && axAttr(n, 'xlink:title')) return ' ' + axAttr(n, 'xlink:title') + ' ';
+  }
+  if (html && nm === 'img' && axAttr(n, 'alt') === '' && !axClean(axAttr(n, 'aria-label'))) return '';
+  const direct = axClean(axAttr(n, 'aria-label')) || axAttr(n, 'alt');
+  if (direct) return ' ' + direct + ' ';
+  const inline = axIsInline(n, nm, flags, childNone);
+  const before = childNone ? '' : (flags < 0 || (flags & 2) ? axGenerated(n, 'before', false) : '');
+  const after = childNone ? '' : (flags < 0 || (flags & 4) ? axGenerated(n, 'after', false) : '');
+  let mid = '';
+  if (!K.shadows && !treeState.anyShadows && nm !== 'slot' && !(isPermissionTag(nm) && html)) {
+    const first = $.first(n);
+    if (first) {
+      if (!$.next(first) && $.kind(first) === 3) mid = $.data(first);
+      else if (childNone) {
+        let i = 0;
+        for (let c = first; c; c = $.next(c)) {
+          if (i++) mid += ' ';
+          mid += axText(c, referenced, -2, true);
+        }
+      } else {
+        for (let c = first; c; c = $.next(c)) mid += axText(c, referenced, -2, false);
+      }
+    }
+  } else {
+    const kids = axChildren(n);
+    if (html && nm === 'slot' && !kids.length && !before && !after) return '';
+    if (childNone) mid = kids.map(c => axText(c, referenced, -2, true)).join(' ');
+    else for (const c of kids) mid += axText(c, referenced, -2, false);
+  }
+  const out = before + mid + after;
+  if (inline) return out;
+  if (childNone) return out ? ' ' + out + ' ' : '';
+  return out ? ' ' + out + ' ' : ' ';
 };
 const axRefs = (n, key) => {
   const targets = ariaTargets(n, key) || axInternal(n, key);
@@ -68,7 +119,7 @@ const axRefs = (n, key) => {
   const labels = [];
   for (const target of targets) {
     const resolved = resolveRefFinal(target);
-    if (resolved) labels.push(axText(resolved, true));
+    if (resolved) labels.push(axText(resolved, true, -2, axInDisplayNone(resolved)));
   }
   return axClean(labels.join(' '));
 };
@@ -244,8 +295,8 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
   return {nodes};
 };
 if (K._prejit) K._prejit.push(
-  G.getComputedStyle, axClean, axInternal, axAttr, axHidden, axChildren, axGenerated,
-  axSvgTitle, axText, axRefs, axMaybeFocusable, axOwnRole, axRoleOf, axNameOf, axValue, axDescribe, readAccessibility
+  G.getComputedStyle, axClean, axInternal, axAttr, axHidden, axChildren, axInDisplayNone, axGenerated,
+  axSvgTitle, axIsInline, axText, axRefs, axMaybeFocusable, axOwnRole, axRoleOf, axNameOf, axValue, axDescribe, readAccessibility
 );
 
 // Keep serialized values for inspected nodes only. Snapshot queries do

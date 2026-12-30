@@ -117,12 +117,7 @@ try {
     verified, mismatch,
     'unavailable-platform-api': { type: 'aamtest', urls: 301, executed: 0, passed: 0 },
   }, null, 2));
-  // The text collector inserts a space between adjacent inline children.
-  // Keep the discrepancy in the report and fail on any new or changed difference.
-  if (mismatch.length) assert.deepEqual(mismatch, [{
-    id: 'adjacent-inline', field: 'name', chromium: 'From hostLabel 1',
-    cdp: 'From host Label 1', classic: 'From host Label 1',
-  }]);
+  assert.deepEqual(mismatch, []);
 } finally {
   fixture.closeAllConnections();
   fixture.close();

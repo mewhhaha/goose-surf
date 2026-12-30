@@ -13438,6 +13438,96 @@ T.accessibleRelationships = async ({page, context}) => {
   await client.detach();
 };
 
+T.accessibleNameWhitespace = async ({page, context}) => {
+  await page.setContent(`<!doctype html><meta charset=UTF-8><style>
+    #p-inl::before{content:"pre"}#p-inl::after{content:"post"}
+    #p-blk::before{content:"pre";display:block}#p-blk::after{content:"post";display:block}
+    #p-ib::before{content:"pre";display:inline-block}#p-ib::after{content:"post";display:inline-block}
+    #p-span span::before{content:"["}#p-span span::after{content:"]"}
+    #p-div div::before{content:"["}#p-div div::after{content:"]"}
+  </style>
+    <button id=inl-adj><span>foo</span><span>bar</span></button>
+    <button id=inl-txt>foo<span>bar</span>baz</button>
+    <button id=inl-sp><span>foo</span> <span>bar</span></button>
+    <button id=div-inl><div style="display:inline">foo</div><div style="display:inline">bar</div></button>
+    <button id=inl-cmt><span>foo</span><!--c--><span>bar</span></button>
+    <button id=inl-hid><span>foo</span><span hidden>x</span><span style="visibility:hidden">y</span><span aria-hidden="true">z</span><span>bar</span></button>
+    <button id=blk-adj><div>foo</div><div>bar</div></button>
+    <button id=blk-txt>foo<div>bar</div>baz</button>
+    <button id=sp-blk><span style="display:block">foo</span><span style="display:block">bar</span></button>
+    <button id=sp-ib><span style="display:inline-block">foo</span><span style="display:inline-block">bar</span></button>
+    <button id=flex-sp style="display:flex"><span>foo</span><span>bar</span></button>
+    <button id=br-mid>foo<br>bar</button>
+    <button id=br-none>foo<br style="display:none">bar</button>
+    <button id=nest-blk><span>a<div>b</div></span><span>c</span></button>
+    <button id=emp-blk><span>foo</span><div></div><span>bar</span></button>
+    <button id=hid-blk><span>foo</span><div hidden>x</div><span>bar</span></button>
+    <button id=vis-blk><span>foo</span><div style="visibility:hidden">x</div><span>bar</span></button>
+    <button id=ah-blk><span>foo</span><div aria-hidden="true">x</div><span>bar</span></button>
+    <button id=inl-al>foo<span aria-label="bar">x</span>baz</button>
+    <button id=img-alt>foo<img alt="bar">baz</button>
+    <button id=img-emp>foo<img alt="">bar</button>
+    <button id=role-btn><span role="button">foo</span><span role="button">bar</span></button>
+    <label><span>foo</span><input id=lbl-inl style="display:inline"><span>bar</span></label>
+    <x-label id=sh-open><template shadowrootmode="open"><span>From host</span><label>Label 1</label></template></x-label>
+    <input id=in-open aria-labelledby="sh-open">
+    <x-label id=sh-closed><template shadowrootmode="closed"><span>From host</span><label>Label 1</label></template></x-label>
+    <input id=in-closed aria-labelledby="sh-closed">
+    <x-label id=sh-sp><template shadowrootmode="open"><span>From host</span> <label>Label 1</label></template></x-label>
+    <input id=in-sp aria-labelledby="sh-sp">
+    <button id=sh-host><x-c><template shadowrootmode="open">Quick</template></x-c><span>Save</span></button>
+    <button id=sh-host-blk><x-c style="display:block"><template shadowrootmode="open">Quick</template></x-c><span>Save</span></button>
+    <button id=sh-slot><x-c><template shadowrootmode="open">Quick<slot></slot></template>Save</x-c></button>
+    <button id=sh-slot-sp><x-c><template shadowrootmode="open">x<slot></slot>y</template><span>a</span><span>b</span></x-c></button>
+    <button id=sh-slot-emp><x-c><template shadowrootmode="open">x<slot></slot>y</template></x-c></button>
+    <button id=sh-slot-inl><x-c><template shadowrootmode="open">x<slot style="display:inline"></slot>y</template><span>a</span><span>b</span></x-c></button>
+    <button id=p-inl>mid</button>
+    <button id=p-blk>mid</button>
+    <button id=p-ib>mid</button>
+    <button id=p-span>a<span>b</span>c</button>
+    <button id=p-div>a<div>b</div>c</button>
+    <span id=ref1>foo</span><span id=ref2>bar</span>
+    <button id=lb-pair aria-labelledby="ref1 ref2" aria-describedby="ref1 ref2"></button>
+    <div hidden id=ref-hid><span>foo</span><span>bar</span></div>
+    <button id=lb-hid aria-labelledby="ref-hid"></button>
+    <div hidden><span id=ref-anc><span>foo</span><span>bar</span></span></div>
+    <button id=lb-anc aria-labelledby="ref-anc"></button>
+    <x-label style="visibility:hidden" id=ref-vis><template shadowrootmode="open"><span>From host</span><label>Label 1</label></template></x-label>
+    <input id=in-vis aria-labelledby="ref-vis">
+    <x-label hidden id=ref-none><template shadowrootmode="open"><span>From host</span><label>Label 1</label></template></x-label>
+    <input id=in-none aria-labelledby="ref-none">`);
+  const client = await context.newCDPSession(page);
+  try {
+    const {root} = await client.send('DOM.getDocument');
+    const axNode = async id => {
+      const {nodeId} = await client.send('DOM.querySelector', {nodeId:root.nodeId, selector:'#' + id});
+      const {nodes} = await client.send('Accessibility.getPartialAXTree', {nodeId, fetchRelatives:false});
+      return nodes[0];
+    };
+    const cases = [
+      ['inl-adj', 'foobar'], ['inl-txt', 'foobarbaz'], ['inl-sp', 'foo bar'], ['div-inl', 'foobar'],
+      ['inl-cmt', 'foobar'], ['inl-hid', 'foobar'],
+      ['blk-adj', 'foo bar'], ['blk-txt', 'foo bar baz'], ['sp-blk', 'foo bar'], ['sp-ib', 'foo bar'],
+      ['flex-sp', 'foo bar'], ['br-mid', 'foo bar'], ['br-none', 'foobar'], ['nest-blk', 'a b c'],
+      ['emp-blk', 'foo bar'], ['hid-blk', 'foobar'], ['vis-blk', 'foo bar'], ['ah-blk', 'foo bar'],
+      ['inl-al', 'foo bar baz'], ['img-alt', 'foo bar baz'], ['img-emp', 'foobar'],
+      ['role-btn', 'foo bar'], ['lbl-inl', 'foo bar'],
+      ['in-open', 'From hostLabel 1'], ['in-closed', 'From hostLabel 1'], ['in-sp', 'From host Label 1'],
+      ['sh-host', 'QuickSave'], ['sh-host-blk', 'Quick Save'], ['sh-slot', 'Quick Save'],
+      ['sh-slot-sp', 'x ab y'], ['sh-slot-emp', 'xy'], ['sh-slot-inl', 'xaby'],
+      ['p-inl', 'premidpost'], ['p-blk', 'pre mid post'], ['p-ib', 'pre mid post'],
+      ['p-span', 'a[b]c'], ['p-div', 'a [b] c'],
+      ['lb-pair', 'foo bar', 'foo bar'], ['lb-hid', 'foo bar'], ['lb-anc', 'foo bar'],
+      ['in-vis', 'From hostLabel 1'], ['in-none', 'From host Label 1'],
+    ];
+    for (const [id, name, desc] of cases) {
+      const node = await axNode(id);
+      assert.equal(node.name?.value, name, id + ' name');
+      if (desc !== undefined) assert.equal(node.description?.value, desc, id + ' description');
+    }
+  } finally { await client.detach(); }
+};
+
 T.accessibilityTree = async ({page, context}) => {
   await page.setContent(`<title>Cart</title><main>
     <h1>Checkout</h1><label for="q">Quantity</label><input id="q" value="4">
