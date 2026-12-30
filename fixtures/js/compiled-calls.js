@@ -145,3 +145,96 @@ T(() => {
   for (let i = 0; i < 40; i++) result = run(i);
   return result;
 });
+
+// Derived constructors in compiled code: super(), super(...args), default super,
+// fields, new.target, double super(), and returning without super().
+T(() => {
+  class Base {
+    baseField = 10;
+    constructor(a, b) {
+      this.sum = (a || 0) + (b || 0);
+      this.nt = new.target.name;
+    }
+  }
+  class Mid extends Base {}
+  class Leaf extends Mid {
+    leafField = this.sum + 1;
+    constructor(a, b, mode) {
+      if (mode === 1) return { custom: a + b };
+      if (mode === 2) return 42;
+      if (mode === 3) { super(...[a, b]); }
+      else { super(a, b); }
+      if (mode === 4) super(a, b);
+      this.done = this.baseField + this.leafField;
+    }
+  }
+  let out = [];
+  for (let i = 0; i < 40; i++) {
+    const x = new Leaf(i, 2, 0);
+    const y = new Leaf(i, 3, 3);
+    const z = new Mid(i, 4);
+    if (i === 39) out.push([x.sum, x.nt, x.done, y.sum, y.done, z.sum, z.nt]);
+  }
+  out.push(new Leaf(5, 6, 1));
+  try { new Leaf(1, 2, 2); } catch (e) { out.push(e.name); }
+  try { new Leaf(1, 2, 4); } catch (e) { out.push(e.name); }
+  try { Leaf(1, 2, 0); } catch (e) { out.push(e.name); }
+  return out;
+});
+
+// Fast RegExp literal/anchored/replace paths, Unicode case-folding edge cases,
+// and non-atom Object.hasOwn / hasOwnProperty in compiled loops.
+T(() => {
+  function run(i) {
+    const k1 = 'prop_' + i;
+    const obj = { [k1]: i, a: 1 };
+    delete obj.a;
+    const arr = [10, , 30];
+    const has = [
+      Object.hasOwn(obj, k1),
+      Object.hasOwn(obj, 'a'),
+      Object.hasOwn(arr, '0'),
+      Object.hasOwn(arr, '1'),
+      Object.prototype.hasOwnProperty.call(obj, k1),
+    ];
+    const s = 'foo_' + i + '_BAR_\u017f_\u212a';
+    const re = [
+      /s/iu.test('\u017f'),
+      /k/iu.test('\u212a'),
+      /s/i.test('\u017f'),
+      /^bar/m.test('foo\nbar'),
+      /foo$/m.test('foo\nbar'),
+      s.replace(/foo/g, '[$&]'),
+      s.replaceAll(/bar/gi, 'Z'),
+      'a-b-c'.replace(/(?<w>[a-z])/g, '$<w>$<w>'),
+    ];
+    return [has, re];
+  }
+  let res;
+  for (let i = 0; i < 40; i++) res = run(i);
+  const rx = /abc/;
+  let gets = 0;
+  Object.defineProperty(rx, 'lastIndex', { get() { gets++; return 0; } });
+  rx.test('abc');
+  return [res, gets];
+});
+
+// Fast JSON.stringify prototype cache invalidation, dense numbers, surrogates,
+// and multi-arg space handling in compiled code.
+T(() => {
+  function ser(v, r, sp) { return JSON.stringify(v, r, sp); }
+  let res = [];
+  for (let i = 0; i < 40; i++) {
+    const s1 = ser([0, -0, 1, 99, 100, 999, 1000, -42, NaN, Infinity], null, 0);
+    const s2 = ser({ a: 1, b: 'hi\uD800\uDC00\uD800' }, null, '');
+    const s3 = ser({ a: i }, null, 2);
+    if (i === 39) res.push([s1, s2, s3]);
+  }
+  Object.prototype.toJSON = function () { return 'O'; };
+  try { res.push(ser({ a: 1 })); } finally { delete Object.prototype.toJSON; }
+  Array.prototype.toJSON = function () { return 'A'; };
+  try { res.push(ser([1, 2])); } finally { delete Array.prototype.toJSON; }
+  res.push(ser({ a: 1 }, null, -5));
+  res.push(ser({ a: 1 }, null, '  '));
+  return res;
+});

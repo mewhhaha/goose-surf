@@ -3,6 +3,7 @@ const ALGOS = $.symbol('abort algorithms'), AB = $.symbol('abort');
 const isAbortSignal = signal => !!signal && Object.prototype.hasOwnProperty.call(signal, ALGOS);
 const newSignal = (proto = AbortSignal.prototype) => { const s = Object.create(proto); hide(s, AB, { aborted: false, reason: undefined, sources: [], dependents: [], dependent: false }); hide(s, ALGOS, new Set()); return s; };
 const abortReason = r => (r === undefined ? new DOMException('signal is aborted without reason', 'AbortError') : r);
+const snapshotSet = set => { const l = []; set.forEach(f => l.push(f)); return l; };
 const abortSignal = (s, reason) => {
   if (s[AB].aborted) return;
   s[AB].aborted = true;
@@ -10,8 +11,7 @@ const abortSignal = (s, reason) => {
   const all = [s], deps = s[AB].dependents;
   for (let i = 0; i < deps.length; i++) { const d = deps[i]; if (!d[AB].aborted) { d[AB].aborted = true; d[AB].reason = s[AB].reason; all.push(d); } }
   for (let i = 0; i < all.length; i++) {
-    const x = all[i], l = [];
-    x[ALGOS].forEach(f => l.push(f));
+    const x = all[i], l = snapshotSet(x[ALGOS]);
     x[ALGOS].clear();
     for (let j = 0; j < l.length; j++) l[j]();
     fireSimple(x, 'abort');
@@ -562,13 +562,16 @@ const getCodecRegistry = () => codecRegistry ??= (G.FinalizationRegistry ? new G
 const FORMATS = ['deflate', 'deflate-raw', 'gzip', 'brotli'];
 const formatOf = (f, what) => { f = str(f); if (!FORMATS.includes(f)) throw new TypeError(`Failed to construct '${what}': Unsupported compression format: '${f}'`); return f; };
 const chunkBytes = v => { if (v === null || typeof v !== 'object' || (!ArrayBuffer.isView(v) && !isBuffer(v)) || $.bufferInfo(ArrayBuffer.isView(v) ? v.buffer : v, 1)) throw new TypeError('The provided value is not of type \'(ArrayBuffer or ArrayBufferView)\''); return pack(v); };
+const makeBrotliCompressTransform = format => {
+  let all = '';
+  return makeTransform(chunk => { all += chunkBytes(chunk); }, put => { put(unpack(codec(format, all, false, true).bytes)); });
+};
 class CompressionStream {
   constructor(format) {
     need(1, arguments, "'CompressionStream'");
     format = formatOf(format, 'CompressionStream');
     if (format === 'brotli' && !$.brotliStreams) {
-      let all = '';
-      hide(this, TS, makeTransform(chunk => { all += chunkBytes(chunk); }, put => { put(unpack(codec(format, all, false, true).bytes)); }));
+      hide(this, TS, makeBrotliCompressTransform(format));
       return;
     }
     const box = { h: $.codecOpen(format, false) };
@@ -596,20 +599,23 @@ class CompressionStream {
 }
 transformMembers(CompressionStream);
 tag(CompressionStream, 'CompressionStream');
+const makeBrotliDecompressTransform = format => {
+  let all = '', given = 0, ended = false;
+  const go = (put, last) => {
+    const r = codec(format, all, true, last);
+    if (r.bytes && r.bytes.length > given) { const t = r.bytes.slice(given); given = r.bytes.length; put(unpack(t)); }
+    if (r.error) throw new TypeError(r.error);
+    ended = r.ended;
+    if (r.extra) throw new TypeError('Junk found after end of compressed data.');
+  };
+  return makeTransform((chunk, put) => { const b = chunkBytes(chunk); if (b === '') return; if (ended) throw new TypeError('Junk found after end of compressed data.'); all += b; go(put, false); }, put => { go(put, true); });
+};
 class DecompressionStream {
   constructor(format) {
     need(1, arguments, "'DecompressionStream'");
     format = formatOf(format, 'DecompressionStream');
     if (format === 'brotli' && !$.brotliStreams) {
-      let all = '', given = 0, ended = false;
-      const go = (put, last) => {
-        const r = codec(format, all, true, last);
-        if (r.bytes && r.bytes.length > given) { const t = r.bytes.slice(given); given = r.bytes.length; put(unpack(t)); }
-        if (r.error) throw new TypeError(r.error);
-        ended = r.ended;
-        if (r.extra) throw new TypeError('Junk found after end of compressed data.');
-      };
-      hide(this, TS, makeTransform((chunk, put) => { const b = chunkBytes(chunk); if (b === '') return; if (ended) throw new TypeError('Junk found after end of compressed data.'); all += b; go(put, false); }, put => { go(put, true); }));
+      hide(this, TS, makeBrotliDecompressTransform(format));
       return;
     }
     const box = { h: $.codecOpen(format, true) };
@@ -791,9 +797,16 @@ const bodyMembers = {
   json: (d, h, w) => (w ? w.JSON : JSON).parse(unbom(d)),
   text: d => unbom(d),
 };
+const makeBodyMethod = k => ({
+  [k]() {
+    if (!this || !this[BODY]) return rejectedWith(new TypeError('Illegal invocation'));
+    const h = this[BODY].headers[HL], w = peerRealm(this);
+    return consume(this[BODY].body, d => bodyMembers[k](d, h, w));
+  },
+})[k];
 const bodied = C => {
   getters(C.prototype, { body() { return bodyStream(this[BODY].body); }, bodyUsed() { return bodyUsed(this[BODY].body); } });
-  for (const k of Object.keys(bodyMembers)) Object.defineProperty(C.prototype, k, { value: { [k]() { if (!this || !this[BODY]) return rejectedWith(new TypeError('Illegal invocation')); const h = this[BODY].headers[HL], w = peerRealm(this); return consume(this[BODY].body, d => bodyMembers[k](d, h, w)); } }[k], writable: true, configurable: true, enumerable: true });
+  for (const k of Object.keys(bodyMembers)) Object.defineProperty(C.prototype, k, { value: makeBodyMethod(k), writable: true, configurable: true, enumerable: true });
   Object.defineProperty(C.prototype, 'textStream', {
     value: function textStream() {
       if (!this || !this[BODY]) throw new TypeError('Illegal invocation');
@@ -1000,6 +1013,19 @@ const linkFor = o => {
   }
   return null;
 };
+const queueLoadResult = (cb, r) => {
+  const id = ++fetchSeq;
+  inflight.set(id, cb);
+  queueTask(() => { if (inflight.delete(id)) cb(r); }, 'fetch');
+  return id;
+};
+const refuseLoad = (o, cb) => {
+  const id = ++fetchSeq;
+  inflight.set(id, cb);
+  K.resourceRefused(o.kind, o.url, o);
+  queueTask(() => { if (inflight.delete(id)) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); }, 'fetch');
+  return id;
+};
 const takeAhead = (o, cb) => {
   if (o.method !== 'GET') return 0;
   let way = wayOf(o);
@@ -1010,10 +1036,7 @@ const takeAhead = (o, cb) => {
   if (!entry) { if (K.readyState === 'loading') askedFor.add(way); return 0; }
   ahead.delete(way);
   if (!entry.result) { entry.then = cb; return entry.id; }
-  const id = ++fetchSeq;
-  inflight.set(id, cb);
-  queueTask(() => { if (inflight.delete(id)) cb(entry.result); }, 'fetch');
-  return id;
+  return queueLoadResult(cb, entry.result);
 };
 // Drops what nothing in the source came to ask for.
 const forgetAhead = links => {
@@ -1029,7 +1052,8 @@ const postBytes = (kind, o, name) => {
   if (typeof bytes === 'string' && bytes.length >= 256) $.post(kind, JSON.stringify({ ...o, [name]: undefined }), bytes);
   else $.post(kind, JSON.stringify(o));
 };
-const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); postBytes('fetch', { id, ...o, initiator: undefined, veiled: undefined }, 'body'); return id; };
+const tracedFetchCb = (wrapped, trace) => r => queueTask(() => wrapped(r), trace);
+const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? tracedFetchCb(wrapped, trace) : wrapped); postBytes('fetch', { id, ...o, initiator: undefined, veiled: undefined }, 'body'); return id; };
 // Asks the host something, for a promise.
 K.hostAsk = (what, o) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => res(r.answer)); $.post('ask', JSON.stringify({ id, what, ...o })); });
 const cancelLoad = id => { if (id && inflight.delete(id) | follows.delete(id)) $.post('cancel', JSON.stringify({ id })); };
@@ -1064,11 +1088,20 @@ const blobResponse = (url, method, range, b = blobs.get(url.split('#')[0])) => {
   const body = b[BLOB_BYTES].slice(from, to + 1);
   return { status: 206, statusText: 'Partial Content', headers: [['content-length', String(body.length)], ['content-range', `bytes ${from}-${to}/${n}`], ['content-type', ct]], body, url };
 };
+const rangeHeaderOf = headers => {
+  if (!headers) return undefined;
+  let ranges = null;
+  for (let i = 0; i < headers.length; i++) {
+    const h = headers[i];
+    if (lc(h[0]) === 'range') (ranges ??= []).push(h[1]);
+  }
+  return ranges ? ranges.join(', ') : undefined;
+};
 const loadURL = (o, cb) => {
   let r, follow;
   if (policies.length || o.outside) {
     const then = policed(o, cb);
-    if (!then) { const id = ++fetchSeq; inflight.set(id, cb); K.resourceRefused(o.kind, o.url, o); queueTask(() => { if (inflight.delete(id)) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); }, 'fetch'); return id; }
+    if (!then) return refuseLoad(o, cb);
     cb = then;
     follow = then.follow;
     o = { ...o, policed: true };
@@ -1076,8 +1109,7 @@ const loadURL = (o, cb) => {
   if (o.by) o = { ...o, by: undefined };
   if (/^data:/.test(o.url)) r = dataURL(o.url, o.kind === 'image') || { error: 'bad data URL' };
   else if (/^blob:/.test(o.url) && (o.blob || blobs.has(o.url.split('#')[0]))) {
-    const ranges = (o.headers || []).filter(h => lc(h[0]) === 'range').map(h => h[1]);
-    r = blobResponse(o.url, o.method || 'GET', ranges.length ? ranges.join(', ') : undefined, o.blob) || { error: 'blob not found' };
+    r = blobResponse(o.url, o.method || 'GET', rangeHeaderOf(o.headers), o.blob) || { error: 'blob not found' };
   }
   else {
     let id = AHEAD.has(o.kind) && takeAhead(o, cb);
@@ -1085,10 +1117,7 @@ const loadURL = (o, cb) => {
     return id;
   }
   if (r.body !== undefined && (o.kind === 'script' || o.kind === 'stylesheet' || (o.kind === 'module' && mimeOf({ list: lowerHeaders(r.headers || []) })?.essence !== 'application/wasm'))) r.body = unbom(r.body);
-  const id = ++fetchSeq;
-  inflight.set(id, cb);
-  queueTask(() => { if (inflight.delete(id)) cb(r); }, 'fetch');
-  return id;
+  return queueLoadResult(cb, r);
 };
 // The headers a page may see of a response from elsewhere.
 const exposedHeaders = (list, credentials) => {
@@ -1100,6 +1129,7 @@ const exposedHeaders = (list, credentials) => {
   return list.filter(([k]) => all || names.has(lc(k)));
 };
 const lowerHeaders = l => l.filter(([k]) => !/^set-cookie2?$/i.test(k)).map(([k, v]) => [lc(k), v]);
+if (K._prejit) K._prejit.push(wayOf, linkFor, queueLoadResult, refuseLoad, takeAhead, postBytes, tracedFetchCb, hostFetch, cancelLoad, dataURL, blobResponse, rangeHeaderOf, loadURL, lowerHeaders, splitHeader, mimeOf);
 Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefined) {
   if (this !== undefined && this !== G) return rejectedWith(new TypeError("Illegal invocation"));
   if (arguments.length === 0) return rejectedWith(new TypeError("Failed to execute 'fetch' on 'Window': 1 argument required, but only 0 present."));

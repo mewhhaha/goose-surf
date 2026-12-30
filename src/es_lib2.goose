@@ -1671,73 +1671,171 @@ recursive fn json_revive(es: Es&, p: JsonP&, holder: Val, key: i64, reviver: Val
     return call3(es, reviver, holder, v_str(key), v, v_obj(context));
 }
 
-fn json_quote(es: Es&, s: i64) {
-    let st = es.strs[s];
-    es.jout.push(34);
-    var i: i64 = 0;
-    while i < st.len {
-        // Most text stands for itself.
-        let from_ = i;
-        while i < st.len {
-            let u = es.units[st.start + i];
-            if u < 32 || u == 34 || u == 92 || u >= 0xD800 && u < 0xE000 { break; }
-            i += 1;
+inline fn json_push_null(out: u16[>..]&) {
+    out.push(110); out.push(117); out.push(108); out.push(108);
+}
+inline fn json_push_true(out: u16[>..]&) {
+    out.push(116); out.push(114); out.push(117); out.push(101);
+}
+inline fn json_push_false(out: u16[>..]&) {
+    out.push(102); out.push(97); out.push(108); out.push(115); out.push(101);
+}
+
+fn json_no_tojson_protos(es: Es&, arr_p: i64, obj_p: i64) -> bool {
+    if es.json_proto_ver == es.proto_ver && es.json_proto_gc == es.collections &&
+       es.json_proto_kept == es.kept_any && es.json_proto_arr == arr_p && es.json_proto_obj == obj_p &&
+       es.objs[arr_p].count == es.json_proto_acnt && es.objs[obj_p].count == es.json_proto_ocnt {
+        return true;
+    }
+    if es.objs[obj_p].proto >= 0 || es.objs[arr_p].proto != obj_p ||
+       own_prop(es, obj_p, A_TO_JSON) >= 0 || own_prop(es, arr_p, A_TO_JSON) >= 0 {
+        return false;
+    }
+    mark_proto(es, obj_p);
+    mark_proto(es, arr_p);
+    es.json_proto_ver = es.proto_ver;
+    es.json_proto_gc = es.collections;
+    es.json_proto_kept = es.kept_any;
+    es.json_proto_arr = arr_p;
+    es.json_proto_obj = obj_p;
+    es.json_proto_acnt = es.objs[arr_p].count;
+    es.json_proto_ocnt = es.objs[obj_p].count;
+    return true;
+}
+
+fn json_quote_escaped(es: Es&, base: i64, slen: i64, start_i: i64) {
+    let hex = "0123456789abcdef";
+    var i = start_i;
+    while i < slen {
+        let u = es.units[base + i];
+        let short: u16 = match u {
+            34 => 34, 92 => 92, 8 => 98, 12 => 102, 10 => 110, 13 => 114, 9 => 116, _ => 0
+        };
+        if short != 0 {
+            es.jout.push(92);
+            es.jout.push(short);
+        } else {
+            es.jout.push(92);
+            es.jout.push('u');
+            es.jout.push(hex[u >> 12]);
+            es.jout.push(hex[(u >> 8) & 15]);
+            es.jout.push(hex[(u >> 4) & 15]);
+            es.jout.push(hex[u & 15]);
         }
-        if i > from_ { es.jout.append(es.units[(st.start + from_)..(st.start + i)]); }
-        if i >= st.len { break; }
-        // Room for the next units at their longest. Text with much to escape,
-        // such as bytes, then costs no check for room at every unit.
-        let end = min(st.len, i + 64);
-        let from = es.jout.len;
-        es.jout.resize(from + (end - i) * 6, 0);
-        let out = es.jout[from..];
-        var n: i64 = 0;
-        while i < end {
-            let u = es.units[st.start + i];
-            if u >= 32 && u != 34 && u != 92 && (u < 0xD800 || u >= 0xE000 || paired_surrogate(es, s, i)) {
-                out[n] = u;
-                n += 1;
-            } else {
-                out[n] = 92;
-                let short: u16 = match u {
-                    34 => 34, 92 => 92, 8 => 98, 12 => 102, 10 => 110, 13 => 114, 9 => 116, _ => 0
-                };
-                if short != 0 { out[n + 1] = short; n += 2; }
-                else {
-                    let hex = "0123456789abcdef";
-                    out[n + 1] = 'u';
-                    out[n + 2] = hex[u >> 12];
-                    out[n + 3] = hex[(u >> 8) & 15];
-                    out[n + 4] = hex[(u >> 4) & 15];
-                    out[n + 5] = hex[u & 15];
-                    n += 6;
+        i += 1;
+        let from_ = i;
+        while i < slen {
+            let c = es.units[base + i];
+            if c < 32 || c == 34 || c == 92 { break; }
+            if c >= 0xD800 && c < 0xE000 {
+                if c < 0xDC00 && i + 1 < slen {
+                    let c2 = es.units[base + i + 1];
+                    if c2 >= 0xDC00 && c2 < 0xE000 { i += 2; continue; }
                 }
+                break;
             }
             i += 1;
         }
-        es.jout.resize(from + n);
+        if i > from_ { es.jout.append(es.units[base + from_..base + i]); }
+    }
+}
+
+fn json_quote(es: Es&, s: i64) {
+    let st = es.strs[s];
+    let base = st.start;
+    let slen = st.len;
+    var i: i64 = 0;
+    while i < slen {
+        let u = es.units[base + i];
+        if u < 32 || u == 34 || u == 92 { break; }
+        if u >= 0xD800 && u < 0xE000 {
+            if u < 0xDC00 && i + 1 < slen {
+                let u2 = es.units[base + i + 1];
+                if u2 >= 0xDC00 && u2 < 0xE000 { i += 2; continue; }
+            }
+            break;
+        }
+        i += 1;
+    }
+    if i == slen {
+        es.jout.push(34);
+        if slen == 1 {
+            es.jout.push(es.units[base]);
+        } else if slen > 1 {
+            es.jout.append(es.units[base..base + slen]);
+        }
+        es.jout.push(34);
+        return;
     }
     es.jout.push(34);
+    if i > 0 { es.jout.append(es.units[base..base + i]); }
+    json_quote_escaped(es, base, slen, i);
+    es.jout.push(34);
 }
-fn paired_surrogate(es: const Es&, s: i64, i: i64) -> bool {
-    let c = unit_at(es, s, i);
-    let len = es.strs[s].len;
-    if c < 0xDC00 { return i + 1 < len && unit_at(es, s, i + 1) >= 0xDC00 && unit_at(es, s, i + 1) < 0xE000; }
-    return i > 0 && unit_at(es, s, i - 1) >= 0xD800 && unit_at(es, s, i - 1) < 0xDC00;
+
+fn json_quote_key(es: Es&, s: i64, comma: bool) {
+    let st = es.strs[s];
+    let base = st.start;
+    let slen = st.len;
+    var i: i64 = 0;
+    while i < slen {
+        let u = es.units[base + i];
+        if u < 32 || u == 34 || u == 92 { break; }
+        if u >= 0xD800 && u < 0xE000 {
+            if u < 0xDC00 && i + 1 < slen {
+                let u2 = es.units[base + i + 1];
+                if u2 >= 0xDC00 && u2 < 0xE000 { i += 2; continue; }
+            }
+            break;
+        }
+        i += 1;
+    }
+    if comma { es.jout.push(44); }
+    es.jout.push(34);
+    if i == slen {
+        if slen == 1 {
+            es.jout.push(es.units[base]);
+        } else if slen > 1 {
+            es.jout.append(es.units[base..base + slen]);
+        }
+    } else {
+        if i > 0 { es.jout.append(es.units[base..base + i]); }
+        json_quote_escaped(es, base, slen, i);
+    }
+    es.jout.push(34);
+    es.jout.push(58);
 }
+
 fn json_newline(es: Es&) {
     es.jout.push(10);
     if es.jind.len > 0 { es.jout.append(es.jind[..]); }
 }
 
 fn json_number(es: Es&, n: f64) {
-    if !num_is_finite(n) { push_ascii(es.jout, "null"); }
-    else if n >= 0.0 && n < 9007199254740992.0 && n == floor(n) {
-        push_int(es.jout, n as! i64);
-    } else {
-        var sc: u8[>..] = [];
-        num_to_units(es.jout, n, sc);
+    if !num_is_finite(n) { json_push_null(es.jout); return; }
+    if n > -9007199254740992.0 && n < 9007199254740992.0 && n == floor(n) {
+        var v = n as! i64;
+        if v < 0 { es.jout.push(45); v = -v; }
+        if v < 10 {
+            es.jout.push((48 + v) as! u16);
+        } else if v < 100 {
+            let pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+            let d = v * 2;
+            es.jout.push(pairs[d]);
+            es.jout.push(pairs[d + 1]);
+        } else if v < 1000 {
+            let pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+            let q = (v * 41) >> 12;
+            let d = (v - q * 100) * 2;
+            es.jout.push((48 + q) as! u16);
+            es.jout.push(pairs[d]);
+            es.jout.push(pairs[d + 1]);
+        } else {
+            push_int(es.jout, v);
+        }
+        return;
     }
+    num_to_units(es.jout, n, es.json_num_scratch);
 }
 
 // Serialize one property value into es.jout. Returns (wrote, ok).
@@ -1847,12 +1945,12 @@ recursive fn json_ser(es: Es&, replacer: Val, allow: i64, gap: i64, holder: Val,
 // tagged value or number needing general formatting leaves the array to Get.
 fn json_dense_numbers(es: Es&, obj: i64, protocol: bool) -> i64 {
     let a = es.objs[obj];
-    let arr_p = a.proto as i64;
+    let arr_p: i64 = a.proto;
     if a.cls != OC_ARRAY || a.count != 0 || a.seed_idx >= 0 ||
         a.el_len > a.el_cap || es.jstk.len != 0 || !plain_array_proto_for(es, arr_p) { return -1; }
     // CDP ignores toJSON. JSON.stringify must observe even a getter for it.
-    let obj_p = es.objs[arr_p].proto as i64;
-    if !protocol && (own_prop(es, arr_p, A_TO_JSON) >= 0 || (obj_p >= 0 && own_prop(es, obj_p, A_TO_JSON) >= 0)) { return -1; }
+    let obj_p: i64 = es.objs[arr_p].proto;
+    if !protocol && (obj_p < 0 || !json_no_tojson_protos(es, arr_p, obj_p)) { return -1; }
 
     let start: i64 = a.el_start;
     let len: i64 = a.el_len;
@@ -1879,38 +1977,58 @@ fn json_dense_numbers(es: Es&, obj: i64, protocol: bool) -> i64 {
     let pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
     let st = es.units.len;
     es.units.resize(st + size, 0);
-    var p = st + size - 1;
-    es.units[p] = 93;
+    let dst = es.units[st..st + size];
+    let src = es.els[start..start + len];
+    var p = size - 1;
+    dst[p] = 93;
     var i = len;
     while i > 0 {
         i -= 1;
-        let n = f64_from(es.els[start + i]);
-        if !num_is_finite(n) {
+        let n = f64_from(src[i]);
+        if n >= 0.0 && n < 1000.0 {
+            let x = n as! i64;
+            if x >= 100 {
+                let q = (x * 41) >> 12;
+                let d = (x - q * 100) * 2;
+                p -= 3;
+                dst[p] = (48 + q) as! u16;
+                dst[p + 1] = pairs[d];
+                dst[p + 2] = pairs[d + 1];
+            } else if x >= 10 {
+                let d = x * 2;
+                p -= 2;
+                dst[p] = pairs[d];
+                dst[p + 1] = pairs[d + 1];
+            } else {
+                p -= 1;
+                dst[p] = (48 + x) as! u16;
+            }
+        } else if !num_is_finite(n) {
             p -= 4;
-            es.units[p] = 110; es.units[p + 1] = 117;
-            es.units[p + 2] = 108; es.units[p + 3] = 108;
+            dst[p] = 110; dst[p + 1] = 117;
+            dst[p + 2] = 108; dst[p + 3] = 108;
         } else {
             var x = n as! i64;
             if x < 0 { x = -x; }
             loop {
                 if x < 10 {
                     p -= 1;
-                    es.units[p] = (48 + x) as! u16;
+                    dst[p] = (48 + x) as! u16;
                     break;
                 }
                 let q = x / 100;
                 let d = (x - q * 100) * 2;
                 p -= 2;
-                es.units[p] = pairs[d];
-                es.units[p + 1] = pairs[d + 1];
+                dst[p] = pairs[d];
+                dst[p + 1] = pairs[d + 1];
                 if q == 0 { break; }
                 x = q;
             }
-            if n < 0.0 { p -= 1; es.units[p] = 45; }
+            if n < 0.0 { p -= 1; dst[p] = 45; }
         }
-        if i > 0 { p -= 1; es.units[p] = 44; }
+        if i > 0 { p -= 1; dst[p] = 44; }
     }
-    es.units[st] = 91;
+    dst[0] = 91;
     return js_tail(es, st);
 }
 
@@ -1919,15 +2037,15 @@ fn json_dense_numbers(es: Es&, obj: i64, protocol: bool) -> i64 {
 // Returns 1 if written, 0 if skipped (undefined/symbol/function), -1 to fall back.
 recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, arr_p: i64, obj_p: i64) -> i64 {
     if u < PV_TAG { json_number(es, binary::f64_of_bits(u)); return 1; }
-    if u == PV_NULL { push_ascii(es.jout, "null"); return 1; }
-    if u == PV_TRUE { push_ascii(es.jout, "true"); return 1; }
-    if u == PV_FALSE { push_ascii(es.jout, "false"); return 1; }
+    if u == PV_NULL { json_push_null(es.jout); return 1; }
+    if u == PV_TRUE { json_push_true(es.jout); return 1; }
+    if u == PV_FALSE { json_push_false(es.jout); return 1; }
     if u == PV_UNDEF { return 0; }
     let k = (u >> 32) & 0xFFFF;
-    if k == VK_STR { json_quote(es, ((u as! u32) as! i32) as i64); return 1; }
+    if k == VK_STR { json_quote(es, (u as! u32) as! i32); return 1; }
     if k == VK_SYM { return 0; }
     if k != VK_OBJ { return -1; }
-    let o = ((u as! u32) as! i32) as i64;
+    let o: i64 = (u as! u32) as! i32;
     let obj = es.objs[o];
     if obj.callable { return 0; }
     if obj.seed_idx >= 0 { return -1; }
@@ -1936,7 +2054,7 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
     for x in es.jstk { if x == o { return -1; } }
     if (protocol && es.jstk.len >= 297) || es.jstk.len > 3000 { return -1; }
     if cls == OC_ARRAY {
-        if !plain_arr_ok || (obj.proto as i64) != arr_p || obj.el_len > obj.el_cap { return -1; }
+        if !plain_arr_ok || obj.proto != arr_p || obj.el_len > obj.el_cap { return -1; }
         if obj.count != 0 {
             var ap: i64 = obj.first;
             while ap >= 0 {
@@ -1949,12 +2067,15 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
                         let ks = es.strs[pk];
                         if ks.len > 0 {
                             let c0 = es.units[ks.start];
-                            if c0 >= 48 && c0 <= 57 { return -1; }
+                            if c0 >= 48 && c0 <= 57 && str_index(es, pk) >= 0 { return -1; }
                         }
                     }
                 }
-                ap = pr.next as i64;
+                ap = pr.next;
             }
+        } else if obj.el_len == 0 {
+            es.jout.push(91); es.jout.push(93);
+            return 1;
         }
         es.jstk.push(o);
         es.jout.push(91);
@@ -1964,17 +2085,17 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
             if i > 0 { es.jout.push(44); }
             let eu = es.els[el_start + i];
             if eu < PV_TAG { json_number(es, binary::f64_of_bits(eu)); }
-            else if eu == PV_NULL || eu == PV_UNDEF || eu == PV_HOLE { push_ascii(es.jout, "null"); }
-            else if eu == PV_TRUE { push_ascii(es.jout, "true"); }
-            else if eu == PV_FALSE { push_ascii(es.jout, "false"); }
+            else if eu == PV_NULL || eu == PV_UNDEF || eu == PV_HOLE { json_push_null(es.jout); }
+            else if eu == PV_TRUE { json_push_true(es.jout); }
+            else if eu == PV_FALSE { json_push_false(es.jout); }
             else {
                 let ek = (eu >> 32) & 0xFFFF;
-                if ek == VK_STR { json_quote(es, ((eu as! u32) as! i32) as i64); }
-                else if ek == VK_SYM { push_ascii(es.jout, "null"); }
+                if ek == VK_STR { json_quote(es, (eu as! u32) as! i32); }
+                else if ek == VK_SYM { json_push_null(es.jout); }
                 else {
                     let rc = json_ser_fast(es, eu, protocol, plain_arr_ok, arr_p, obj_p);
                     if rc < 0 { es.jstk.pop(); return -1; }
-                    if rc == 0 { push_ascii(es.jout, "null"); }
+                    if rc == 0 { json_push_null(es.jout); }
                 }
             }
         }
@@ -1982,8 +2103,12 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
         es.jstk.pop();
         return 1;
     }
-    // OC_PLAIN (single-pass: validates & emits simultaneously, rolling back on toJSON/accessor/digit key)
-    if (obj.proto as i64) != obj_p && obj.proto >= 0 { return -1; }
+    // OC_PLAIN (single-pass: validates & emits simultaneously, rolling back on toJSON/accessor/index key)
+    if obj.proto != obj_p && obj.proto >= 0 { return -1; }
+    if obj.first < 0 {
+        es.jout.push(123); es.jout.push(125);
+        return 1;
+    }
     let obj_mark = es.jout.len;
     es.jstk.push(o);
     es.jout.push(123);
@@ -2000,34 +2125,32 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
                     let ks = es.strs[pk];
                     if ks.len > 0 {
                         let c0 = es.units[ks.start];
-                        if c0 >= 48 && c0 <= 57 { es.jout.resize(obj_mark); es.jstk.pop(); return -1; }
+                        if c0 >= 48 && c0 <= 57 && str_index(es, pk) >= 0 { es.jout.resize(obj_mark); es.jstk.pop(); return -1; }
                     }
                     let vu = pr.v;
                     if vu != PV_UNDEF {
                         var skip = false;
                         if vu >= PV_TAG {
                             let vk = (vu >> 32) & 0xFFFF;
-                            if vk == VK_SYM || (vk == VK_OBJ && es.objs[((vu as! u32) as! i32) as i64].callable) { skip = true; }
+                            if vk == VK_SYM || (vk == VK_OBJ && es.objs[(vu as! u32) as! i32].callable) { skip = true; }
                         }
                         if !skip {
                             let mark = es.jout.len;
-                            if any { es.jout.push(44); }
-                            json_quote(es, pk);
-                            es.jout.push(58);
+                            json_quote_key(es, pk, any);
                             if vu < PV_TAG {
                                 json_number(es, binary::f64_of_bits(vu));
                                 any = true;
                             } else if vu == PV_NULL {
-                                push_ascii(es.jout, "null");
+                                json_push_null(es.jout);
                                 any = true;
                             } else if vu == PV_TRUE {
-                                push_ascii(es.jout, "true");
+                                json_push_true(es.jout);
                                 any = true;
                             } else if vu == PV_FALSE {
-                                push_ascii(es.jout, "false");
+                                json_push_false(es.jout);
                                 any = true;
                             } else if ((vu >> 32) & 0xFFFF) == VK_STR {
-                                json_quote(es, ((vu as! u32) as! i32) as i64);
+                                json_quote(es, (vu as! u32) as! i32);
                                 any = true;
                             } else {
                                 let rc = json_ser_fast(es, vu, protocol, plain_arr_ok, arr_p, obj_p);
@@ -2039,7 +2162,7 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
                 }
             }
         }
-        p = pr.next as i64;
+        p = pr.next;
     }
     es.jout.push(125);
     es.jstk.pop();
@@ -2048,15 +2171,69 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
 
 fn json_stringify_fast_view(es: Es&, v_u: u64, protocol: bool, is_pre: bool) -> u64, bool {
     if (es.kept_any && is_pre) || es.jstk.len != 0 { return PV_UNDEF, false; }
+    if v_u < PV_TAG {
+        let jo = es.jout.len;
+        json_number(es, binary::f64_of_bits(v_u));
+        let st = es.units.len;
+        es.units.append(es.jout[jo..]);
+        let sid = js_tail(es, st);
+        es.jout.resize(jo);
+        return pv_tag(VK_STR, sid as i32), true;
+    }
+    if v_u == PV_UNDEF { return PV_UNDEF, true; }
+    if v_u == PV_NULL { return pv_tag(VK_STR, atom(es, "null") as i32), true; }
+    if v_u == PV_TRUE { return pv_tag(VK_STR, atom(es, "true") as i32), true; }
+    if v_u == PV_FALSE { return pv_tag(VK_STR, atom(es, "false") as i32), true; }
+    let vk0 = (v_u >> 32) & 0xFFFF;
+    if vk0 == VK_SYM { return PV_UNDEF, true; }
+    if vk0 == VK_STR {
+        let s: i64 = pv_r(v_u);
+        let st_s = es.strs[s];
+        let base = st_s.start;
+        let slen = st_s.len;
+        var clean = true;
+        var i: i64 = 0;
+        while i < slen {
+            let u = es.units[base + i];
+            if u < 32 || u == 34 || u == 92 { clean = false; break; }
+            if u >= 0xD800 && u < 0xE000 {
+                if u < 0xDC00 && i + 1 < slen {
+                    let u2 = es.units[base + i + 1];
+                    if u2 >= 0xDC00 && u2 < 0xE000 { i += 2; continue; }
+                }
+                clean = false;
+                break;
+            }
+            i += 1;
+        }
+        if clean {
+            let dst = es.units.len;
+            es.units.resize(dst + slen + 2, 0);
+            es.units[dst] = 34;
+            if slen > 0 { es.units[dst + 1..dst + 1 + slen].copy_from(es.units[base..base + slen]); }
+            es.units[dst + 1 + slen] = 34;
+            return pv_tag(VK_STR, js_tail(es, dst) as i32), true;
+        }
+        let jo = es.jout.len;
+        es.jout.push(34);
+        if i > 0 { es.jout.append(es.units[base..base + i]); }
+        json_quote_escaped(es, base, slen, i);
+        es.jout.push(34);
+        let dst = es.units.len;
+        es.units.append(es.jout[jo..]);
+        let sid = js_tail(es, dst);
+        es.jout.resize(jo);
+        return pv_tag(VK_STR, sid as i32), true;
+    }
     var arr_p = P_ARRAY;
     var obj_p = P_OBJECT;
-    if v_u >= PV_TAG && ((v_u >> 32) & 0xFFFF) == VK_OBJ {
+    if vk0 == VK_OBJ {
         let o: i64 = pv_r(v_u);
         let ocls = es.objs[o].cls;
         if ocls == OC_ARRAY {
             let dense = json_dense_numbers(es, o, protocol);
             if dense >= 0 { return pv_tag(VK_STR, dense as i32), true; }
-            let op = es.objs[o].proto as i64;
+            let op: i64 = es.objs[o].proto;
             if op != P_ARRAY && op >= 0 {
                 let r: i64 = es.objs[op].owner_realm;
                 if r > 0 && r < es.realms.len && op == intrinsic_in(es, r, P_ARRAY) {
@@ -2065,7 +2242,7 @@ fn json_stringify_fast_view(es: Es&, v_u: u64, protocol: bool, is_pre: bool) -> 
                 }
             }
         } else if ocls == OC_PLAIN {
-            let op = es.objs[o].proto as i64;
+            let op: i64 = es.objs[o].proto;
             if op != P_OBJECT && op >= 0 {
                 let r: i64 = es.objs[op].owner_realm;
                 if r > 0 && r < es.realms.len && op == intrinsic_in(es, r, P_OBJECT) {
@@ -2075,8 +2252,7 @@ fn json_stringify_fast_view(es: Es&, v_u: u64, protocol: bool, is_pre: bool) -> 
             }
         }
     }
-    if !protocol && (es.objs[obj_p].proto >= 0 || es.objs[arr_p].proto != obj_p ||
-                     own_prop(es, obj_p, A_TO_JSON) >= 0 || own_prop(es, arr_p, A_TO_JSON) >= 0) {
+    if !protocol && !json_no_tojson_protos(es, arr_p, obj_p) {
         return PV_UNDEF, false;
     }
     let plain_arr_ok = plain_array_proto_for(es, arr_p);
