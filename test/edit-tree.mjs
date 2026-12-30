@@ -365,6 +365,76 @@ export async function editingListCommandState({page,reference}) {
       out.precedingUnselected.push({from,to,html:host.innerHTML,sel:sel.toString(),state:state()});
     }
 
+    // Check both the rendered boundary and the live direction after moving items.
+    out.boundaries = [];
+    const load = html => {
+      host.innerHTML = html;
+      host.focus();
+      return host.querySelectorAll('li');
+    };
+    const convert = () => {
+      if (!document.execCommand('insertOrderedList')) throw Error('List conversion refused');
+    };
+    for (const nested of [false,true]) {
+      for (const boundary of ['empty','comment','commentOffset','element','inline']) {
+        let start = '<ul><li>one</li><li>';
+        if (nested) start = '<ul><li>top' + start;
+        const items = load(start + '<b><span>two</span></b></li></ul>');
+        const last = items[items.length-1], text = last.querySelector('span').firstChild;
+        let end = text, offset = 0;
+        if (boundary === 'empty') last.insertBefore(document.createTextNode(''),last.firstChild);
+        if (boundary === 'comment' || boundary === 'commentOffset') {
+          const comment = last.insertBefore(document.createComment('next'),last.firstChild);
+          if (boundary === 'commentOffset') end = comment;
+        }
+        if (boundary === 'element') {
+          last.insertBefore(document.createTextNode(''),last.firstChild);
+          end = last;
+          offset = 1;
+        }
+        sel.setBaseAndExtent(end,offset,items[0].firstChild,0);
+        convert();
+        out.boundaries.push([nested,boundary,host.querySelector('ul').textContent,host.querySelectorAll('ol').length,
+          sel.toString(),sel.direction,document.queryCommandState('insertOrderedList')]);
+      }
+    }
+
+    load('<ul><li>one</li>\n<li>two</li></ul>');
+    sel.collapse(host.firstChild,1);
+    const active = document.queryCommandState('insertUnorderedList');
+    convert();
+    out.between = [active,host.innerHTML,sel.isCollapsed,document.queryCommandState('insertOrderedList')];
+
+    const deep = load('<ul><li><b>top</b><ol><li>one<ul><li>two</li></ul></li><li>three</li></ol><span>end</span></li></ul>');
+    const inline = [];
+    for (const node of [host.querySelector('b'),host.querySelector('span'),deep[2]]) {
+      sel.collapse(node.firstChild,1);
+      inline.push(document.queryCommandState('insertUnorderedList'));
+    }
+    convert();
+    out.deep = [inline,host.innerHTML,sel.anchorOffset];
+
+    out.splits = {};
+    for (const kind of ['partial','padded','styled','styledSplit','protected','locked','listOffset']) {
+      let prefix = '', attrs = '', middle = '', padding = '';
+      if (kind === 'styled') prefix = '<ol><li>zero</li></ol>';
+      if (kind.startsWith('styled')) attrs = ' id="items" class="rows" style="color:red"';
+      if (kind === 'protected') prefix = '<ul contenteditable="false"><li>keep</li></ul>';
+      if (kind === 'locked') middle = '<li contenteditable="false">keep</li>';
+      if (kind === 'padded') padding = '\n';
+      const items = load('<ul><li>top' + prefix + '<ul' + attrs + '><li>one</li>' + middle +
+        '<li>two</li>' + padding + '</ul>' + padding + '</li>' + padding + '</ul>');
+      const last = items[items.length-1], locked = host.querySelector('[contenteditable=false]');
+      let end = last.firstChild, offset = 3;
+      if (kind === 'partial') offset = 1;
+      if (kind === 'styledSplit' || kind === 'locked') offset = 0;
+      if (kind === 'listOffset') { end = last.parentNode; offset = 1; }
+      setRange(items[0].firstChild,0,end,offset);
+      convert();
+      out.splits[kind] = [host.innerHTML.replaceAll('\n',''),sel.toString(),state(),
+        !locked || locked === host.querySelector('[contenteditable=false]')];
+    }
+
     // 5. Adjacent list merge and middle-item split preserve selection and state.
     document.execCommand('defaultParagraphSeparator',false,'div');
     host.innerHTML = '<ol><li>foo</li></ol><p>bar</p><ol><li>baz</li></ol>';
@@ -449,6 +519,32 @@ export async function editingListCommandState({page,reference}) {
       assert.equal(row.sel,'foo\ntwo');
       assert.deepEqual(row.state,toOn);
     }
+  }
+
+  for (const [nested,boundary,untouched,count,selected,direction,on] of rows.boundaries) {
+    let expected = ['two',1,'one'];
+    if (nested) expected = ['two',2,'top\none'];
+    assert.deepEqual([untouched,count,selected],expected,boundary);
+    if (!reference) assert.deepEqual([direction,on],['backward',true],boundary);
+  }
+  assert.deepEqual(rows.between,[true,'<ul><li>one</li>\n</ul><ol><li>two</li></ol>',true,true]);
+  assert.deepEqual(rows.deep,[[true,true,true],
+    '<ul><li><b>top</b><ol><li>one<ol><li>two</li></ol></li><li>three</li></ol><span>end</span></li></ul>',1]);
+  const outer = inner => '<ol><li>top' + inner + '</li></ol>';
+  const one = '<ol><li>one</li></ol>', two = '<ul><li>two</li></ul>';
+  const both = '<ol><li>one</li><li>two</li></ol>';
+  const splits = rows.splits;
+  assert.deepEqual(splits.partial.slice(0,2),[outer(one + '<ol><li>two</li></ol>'),'top\none\nt']);
+  assert.deepEqual(splits.padded.slice(0,2),[outer(both),'top\none\ntwo']);
+  assert.deepEqual(splits.listOffset.slice(0,2),[outer(one + two),'top\none']);
+  assert.equal(splits.locked[0],outer(one + '<ul><li contenteditable="false">keep</li><li>two</li></ul>'));
+  assert.equal(splits.protected[0],outer('<ul contenteditable="false"><li>keep</li></ul>' + both));
+  if (!reference) {
+    // Blink discards list attributes and resets the selection direction.
+    const attrs = ' class="rows" style="color:red"';
+    assert.equal(splits.styled[0],outer('<ol><li>zero</li></ol><ol id="items"' + attrs + '><li>one</li><li>two</li></ol>'));
+    assert.equal(splits.styledSplit[0],outer('<ol' + attrs + '><li>one</li></ol><ul id="items"' + attrs + '><li>two</li></ul>'));
+    for (const [kind,row] of Object.entries(splits)) assert.deepEqual(row.slice(2),[olOn,true],kind);
   }
 
   assert.deepEqual(rows.mergeSplit.mergeBefore,none);
