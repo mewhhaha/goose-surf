@@ -198,8 +198,12 @@ export fn check_geometry(length: i32) -> i32 {
     if a.w != 210.0 || a.h != 150.0 || !pdf_margin_layout(es, margins, a, 0, boxes) { return 22; }
     if !bounds(boxes[0], 50.0, 20.0, 50.0, 20.0) || !bounds(boxes[4], 540.0, 0.0, 60.0, 40.0) ||
         !bounds(boxes[8], 540.0, 360.0, 60.0, 80.0) || !bounds(boxes[12], 0.0, 360.0, 100.0, 80.0) { return 23; }
+    // Liberation Serif A advances 1479/2048 em. The inline formatter
+    // reserves the next 1/64px for alignment, preserving the glyph width.
+    let advance = 16.0 * 1479.0 / 2048.0;
     if !bounds(boxes[1], 100.0, 0.0, 180.0, 40.0) || !bounds(boxes[2], 280.0, 0.0, 80.0, 40.0) ||
-        !bounds(boxes[3], 360.0, 0.0, 180.0, 40.0) || boxes[0].pen != 100.0 - boxes[0].advance { return 24; }
+        !bounds(boxes[3], 360.0, 0.0, 180.0, 40.0) ||
+        boxes[0].advance != advance || boxes[0].pen != 100.0 - ceil(advance * 64.0) / 64.0 { return 24; }
     if !bounds(boxes[5], 540.0, 40.0, 60.0, 80.0) || !bounds(boxes[6], 540.0, 120.0, 60.0, 160.0) ||
         !bounds(boxes[7], 540.0, 280.0, 60.0, 80.0) || boxes[7].baseline - boxes[5].baseline != 320.0 - boxes[7].line { return 25; }
     if !bounds(boxes[9], 320.0, 360.0, 220.0, 80.0) || !bounds(boxes[11], 100.0, 360.0, 220.0, 80.0) ||
@@ -328,6 +332,33 @@ export fn check_geometry(length: i32) -> i32 {
     if !bounds(boxes[13], 0.0, 292.0, 100.0, 8.0) || boxes[13].color[3] != 0x008000ff ||
         boxes[13].color[1] != boxes[1].ink || boxes[13].border[3] != 6.0 { return 47; }
     if !bounds(boxes[10], 200.0, 300.0, 100.0, 100.0) { return 48; }
+    // The same arena slots will be reused on the next sheet, including
+    // after a selector that generates nothing. Exercise both exit paths.
+    es.named_use.clear();
+    es.named_roots.clear();
+    activate(es, ["@page {size:400px 300px; margin:0}",
+        "@page :left { @left-middle {writing-mode:vertical-lr; content:open-quote 'Z' close-quote; quotes:'[' ']'}",
+        "@top-right-corner {width:calc(0px / 0); height:0; content:''} }"][..], doc);
+    pdf_margin_rules(es, margins);
+    for i in 4 {
+        let next = pdf_sheet(es, -1, i, 0.0);
+        let mark = pdf_margin_save(es);
+        pdf_margin_advance(es, margins, next, 4);
+        let visible = pdf_margin_layout(es, margins, next, i, boxes);
+        if visible != (i % 2 == 1) { return 49; }
+        if visible {
+            if !bounds(boxes[4], 400.0, 0.0, 0.0, 0.0) || boxes[14].w != 0.0 { return 50; }
+            stream.clear();
+            pdf_margin_paint(es, stream, images, next, boxes, true);
+        }
+        pdf_margin_restore(es, mark);
+        if es.styles.len != mark.styles || es.cvals.len != mark.cvals || es.cvars.len != mark.cvars ||
+            es.style_ext.len != mark.style_ext || es.boxes.len != mark.boxes || es.b_lay.len != mark.b_lay ||
+            es.b_edges.len != mark.b_edges || es.b_ext.len != mark.b_ext || es.frags.len != mark.frags ||
+            es.ltext.len != mark.ltext || es.slices.len != mark.slices || es.axis_styles.len != 0 ||
+            es.cx_st != mark.cx_st || es.cx_lh != mark.cx_lh || es.cx_flow != mark.cx_flow ||
+            es.keep_taint != mark.keep_taint || es.quote_at != mark.quote_at || es.root_st != st { return 51; }
+    }
     return 0;
 }
 
