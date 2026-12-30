@@ -1671,15 +1671,6 @@ recursive fn json_revive(es: Es&, p: JsonP&, holder: Val, key: i64, reviver: Val
     return call3(es, reviver, holder, v_str(key), v, v_obj(context));
 }
 
-var json_num_scratch: u8[>..] = [];
-var json_proto_ver: i64 = -1;
-var json_proto_gc: i64 = -1;
-var json_proto_kept: bool = false;
-var json_proto_arr: i64 = -1;
-var json_proto_obj: i64 = -1;
-var json_proto_acnt: i32 = -1;
-var json_proto_ocnt: i32 = -1;
-
 inline fn json_push_null(out: u16[>..]&) {
     out.push(110); out.push(117); out.push(108); out.push(108);
 }
@@ -1691,9 +1682,9 @@ inline fn json_push_false(out: u16[>..]&) {
 }
 
 fn json_no_tojson_protos(es: Es&, arr_p: i64, obj_p: i64) -> bool {
-    if json_proto_ver == es.proto_ver && json_proto_gc == es.collections &&
-       json_proto_kept == es.kept_any && json_proto_arr == arr_p && json_proto_obj == obj_p &&
-       es.objs[arr_p].count == json_proto_acnt && es.objs[obj_p].count == json_proto_ocnt {
+    if es.json_proto_ver == es.proto_ver && es.json_proto_gc == es.collections &&
+       es.json_proto_kept == es.kept_any && es.json_proto_arr == arr_p && es.json_proto_obj == obj_p &&
+       es.objs[arr_p].count == es.json_proto_acnt && es.objs[obj_p].count == es.json_proto_ocnt {
         return true;
     }
     if es.objs[obj_p].proto >= 0 || es.objs[arr_p].proto != obj_p ||
@@ -1702,13 +1693,13 @@ fn json_no_tojson_protos(es: Es&, arr_p: i64, obj_p: i64) -> bool {
     }
     mark_proto(es, obj_p);
     mark_proto(es, arr_p);
-    json_proto_ver = es.proto_ver;
-    json_proto_gc = es.collections;
-    json_proto_kept = es.kept_any;
-    json_proto_arr = arr_p;
-    json_proto_obj = obj_p;
-    json_proto_acnt = es.objs[arr_p].count;
-    json_proto_ocnt = es.objs[obj_p].count;
+    es.json_proto_ver = es.proto_ver;
+    es.json_proto_gc = es.collections;
+    es.json_proto_kept = es.kept_any;
+    es.json_proto_arr = arr_p;
+    es.json_proto_obj = obj_p;
+    es.json_proto_acnt = es.objs[arr_p].count;
+    es.json_proto_ocnt = es.objs[obj_p].count;
     return true;
 }
 
@@ -1844,7 +1835,7 @@ fn json_number(es: Es&, n: f64) {
         }
         return;
     }
-    num_to_units(es.jout, n, json_num_scratch);
+    num_to_units(es.jout, n, es.json_num_scratch);
 }
 
 // Serialize one property value into es.jout. Returns (wrote, ok).

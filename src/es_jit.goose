@@ -8953,7 +8953,9 @@ recursive fn jit_try_native_fast(
                 }
             } else {
                 let rv, ok = string_replace(es, val_unpack(recv_u), val_unpack(a0_u), val_unpack(a1_u), nid == 428);
-                return val_pack(rv), true, ok;
+                if ok { return val_pack(rv), true, true; }
+                es.exc = v_undef();
+                return PV_UNDEF, false, true;
             }
         } else if a0_u >= PV_TAG && ((a0_u >> 32) & 0xFFFF) == VK_OBJ &&
                   !es.kept_any && world_off(cur_world) == 0 && world_realm(cur_world) == 0 &&
@@ -8962,7 +8964,7 @@ recursive fn jit_try_native_fast(
             if es.objs[ro].cls == OC_REGEXP {
                 let li: i64 = es.objs[ro].first;
                 if li >= 0 && es.props[li].key == A_LAST_INDEX &&
-                   (es.props[li].flags & (PF_ACCESSOR | PF_WRITE)) == PF_WRITE &&
+                   (es.props[li].flags & (PF_ACCESSOR | PF_DELETED | PF_WRITE)) == PF_WRITE &&
                    es.props[li].v < PV_TAG && regexp_replace_fast_ok(es, ro, nid == 428) {
                     let prog0 = re_prog(es, ro);
                     var can_fast = prog0 >= 0 && (es.re_progs[prog0 * RP_STRIDE + 5] & RP_HAS_NAMES) == 0;
@@ -8973,7 +8975,9 @@ recursive fn jit_try_native_fast(
                     }
                     if can_fast {
                         let rv, ok = regexp_replace(es, ro, s, val_unpack(a1_u));
-                        return val_pack(rv), true, ok;
+                        if ok { return val_pack(rv), true, true; }
+                        es.exc = v_undef();
+                        return PV_UNDEF, false, true;
                     }
                 }
             }
@@ -15534,10 +15538,9 @@ recursive fn jit_exec(
                     let sp0 = es.sp;
                     push(es, v_obj(parent));
                     push(es, v_undef());
-                    if init_arg_ptr >= 0 {
-                        for k in cur_argc { push(es, val_unpack(es.jit_regs[init_arg_ptr + k])); }
-                    }
-                    let ok = invoke(es, sp0 + 2, cur_argc, true, val_unpack(nt_u));
+                    let eff_argc = if init_arg_ptr >= 0 { cur_argc } else { 0 };
+                    for k in eff_argc { push(es, val_unpack(es.jit_regs[init_arg_ptr + k])); }
+                    let ok = invoke(es, sp0 + 2, eff_argc, true, val_unpack(nt_u));
                     jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                     cached_fn_id = -1;
                     if !ok {

@@ -1027,7 +1027,6 @@ const computeFor = (el, pe, p, text) => {
 };
 // Which styles are asked: 0 as they show, 1 without what moves, 2 those before.
 let castOf = 0;
-const withCast = (c, f) => { castOf = c; try { return f(); } finally { castOf = 0; } };
 const getWithCast = (c, el, p, pe) => { castOf = c; try { return get(el, p, pe); } finally { castOf = 0; } };
 // [before, after] of the kept longhands of a property that has changed since motion was last looked at.
 // [longhand, computed value, ...] of a declaration of something kept, for an animation.

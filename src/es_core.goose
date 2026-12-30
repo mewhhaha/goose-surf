@@ -2573,6 +2573,14 @@ root struct Es {
     jit_pre_consts: i64 = 0,
     jit_pre_ic: i64 = 0,
     jit_pre_osr: i64 = 0,
+    json_num_scratch: u8[>..] = [],
+    json_proto_ver: i64 = -1,
+    json_proto_gc: i64 = -1,
+    json_proto_kept: bool = false,
+    json_proto_arr: i64 = -1,
+    json_proto_obj: i64 = -1,
+    json_proto_acnt: i32 = -1,
+    json_proto_ocnt: i32 = -1,
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
