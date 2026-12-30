@@ -1189,6 +1189,10 @@ recursive fn proxy_can_hide(es: Es&, target: i64, current: Val) -> bool {
 }
 
 recursive fn proxy_get(es: Es&, p: i64, key: i64, receiver: Val) -> Val, bool {
+    // The trap of a token list only knows more about its items (liveHandler in web/1-core.js).
+    if es.objs[p].c == LIST_TOKENS && receiver.k == VK_OBJ && receiver.r == p && (key_is_sym(key) || str_index(es, key) < 0) {
+        return get_from(es, es.objs[p].a, key, receiver);
+    }
     if es.dom_watch >= 0 && receiver.k == VK_OBJ && receiver.r == p {
         let v, known = host_style_get(es, p, key);
         if known { return v, true; }

@@ -1106,7 +1106,8 @@ const queueObservers = () => {
       if (q.length) state.deliver(state.cb, o, q);
     }
     if (hadRemoved) syncMoSummary();
-    for (const s of slots) fire(s, new Event('slotchange', { bubbles: true }));
+    const heard = slots.length ? hearing('slotchange') : null;
+    for (const s of slots) if (heard(s)) fire(s, new Event('slotchange', { bubbles: true }));
   });
 };
 const stopObserving = o => {

@@ -115,6 +115,7 @@ const OC_HOST: i64 = 18;     // a typed array, see es_typed
 const OC_WEAKMAP: i64 = 19;
 const OC_WEAKSET: i64 = 20;
 const OC_PROXY: i64 = 21;
+const LIST_TOKENS: i64 = -4; // in c of a proxy: it is a DOMTokenList
 const OC_WEAKREF: i64 = 23; // pv holds a weak target, cleared before slot reuse
 const OC_FINALIZATION: i64 = 24; // pv = callback, elements = triples of target, holdings and token
 const OC_WASM_OBJ: i64 = 25;     // exported WebAssembly GC struct/array object
