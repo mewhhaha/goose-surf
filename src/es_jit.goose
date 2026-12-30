@@ -257,6 +257,8 @@ var jit_tag_pclean: bool = false;
 var jit_rpa_ver: i64[64] = [-1; 64];
 var jit_rpa_ok: bool[64] = [false; 64];
 var jit_rpa_ap: i32[64] = [-1; 64];
+var jit_rps_ver: i64[64] = [-1; 64];
+var jit_rps_ok: bool[64] = [false; 64];
 var jit_ascii_gen: i64 = -1;
 var jit_ascii_str: i32[128] = [-1; 128];
 var jit_re_pver: i64[64] = [-1; 64];
@@ -293,6 +295,7 @@ fn jit_reset_all(es: Es&) {
         jit_rpa_ver[k] = -1;
         jit_rpa_ok[k] = false;
         jit_rpa_ap[k] = -1;
+        jit_rps_ver[k] = -1;
         jit_re_pver[k] = -1;
         jit_re_proto[k] = -1;
         jit_re_exec[k] = -1;
@@ -334,6 +337,27 @@ fn jit_realm_arr_plain(es: Es&, r: i64) -> bool {
         jit_rpa_ok[r] = ok;
         jit_rpa_ap[r] = ap as i32;
     }
+    return ok;
+}
+
+// Whether reading behind the end of a string gives undefined: String.prototype
+// has no properties named as an index, nor has what it inherits from.
+fn jit_realm_str_plain(es: Es&, r: i64, sp: i64, arr_plain: bool) -> bool {
+    if r < 0 || r >= 64 { return false; }
+    if jit_rps_ver[r] == es.proto_ver { return jit_rps_ok[r]; }
+    var ok = arr_plain && sp >= 0 && (es.objs[sp].proto as i64) == intrinsic_in(es, r, P_OBJECT);
+    if ok {
+        // What is not taken from the stock yet has no such name.
+        var p: i64 = es.objs[sp].first;
+        while ok && p >= 0 {
+            let key = es.props[p].key;
+            if !key_is_sym(key) && str_index(es, key) >= 0 { ok = false; }
+            p = es.props[p].next;
+        }
+        mark_proto(es, sp);
+    }
+    jit_rps_ver[r] = es.proto_ver;
+    jit_rps_ok[r] = ok;
     return ok;
 }
 
@@ -3933,6 +3957,22 @@ fn jit_set_elem_new(objs: Obj[:], els: u64[:], o: i64, idx: i64, vu: u64, plain_
     return true;
 }
 
+// A character of a string by its index, or undefined behind the end if
+// str_plain says so. Only characters that have their string already.
+fn jit_get_char(strs: const Str[:], units: const u16[:], sid: i64, ku: u64, str_plain: bool) -> u64, bool {
+    let idx = f64_to_index(binary::f64_of_bits(ku));
+    if idx < 0 { return PV_UNDEF, false; }
+    if idx >= (strs[sid].len as i64) { return PV_UNDEF, str_plain; }
+    let ch = units[(strs[sid].start as i64) + idx] as i64;
+    if ch < 128 {
+        let ca = jit_ascii_str[ch] as i64;
+        if ca >= 0 && ca < strs.len && (strs[ca].atom as i64) == ca && strs[ca].len == 1 && (units[strs[ca].start] as i64) == ch {
+            return pv_tag(VK_STR, ca as i32), true;
+        }
+    }
+    return PV_UNDEF, false;
+}
+
 // Where the number at the index ku starts in a typed array, or -1.
 fn jit_typed_at(objs: const Obj[:], o: i64, ku: u64) -> i64 {
     let kind = objs[o].a;
@@ -4008,7 +4048,9 @@ fn jit_run_mem(
     plain_a: i32,
     plain_b: i32,
     mapents: const MapEnt[:],
-    maptabs: const MapTab[:]
+    maptabs: const MapTab[:],
+    units: const u16[:],
+    str_plain: bool
 ) -> i64, i64 {
     let lver_main = ((-2 as i64) << 32) | ((lver as! u32) as i64);
     let kept_pre = (lver & 1) != 0;
@@ -4572,6 +4614,12 @@ fn jit_run_mem(
                         let nu, hit = jit_get_elem_typed(objs, bytes, o, ku);
                         if hit { regs[a] = nu; jpc += 1; continue; }
                     }
+                } else if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_OBJ && objs[((au as! u32) as! i32) as i64].cls == OC_PLAIN {
+                    let pv, hit = jit_get_elem_plain_str(objs, props, strs, units, ((au as! u32) as! i32) as i64, ku, kept_pre, -2);
+                    if hit { regs[a] = pv; jpc += 1; continue; }
+                } else if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_STR && ku < PV_TAG {
+                    let cu, hit = jit_get_char(strs, units, ((au as! u32) as! i32) as i64, ku, str_plain);
+                    if hit { regs[a] = cu; jpc += 1; continue; }
                 }
                 return jpc, turns;
             },
@@ -4594,6 +4642,12 @@ fn jit_run_mem(
                         }
                         if jit_elem_none(objs, els, o, ku, plain_a, plain_b) { jpc = aux; continue; }
                     }
+                } else if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_OBJ && objs[((au as! u32) as! i32) as i64].cls == OC_PLAIN {
+                    let pv, hit = jit_get_elem_plain_str(objs, props, strs, units, ((au as! u32) as! i32) as i64, ku, kept_pre, -2);
+                    if hit {
+                        let tr = jit_truthy_fast(strs, pv);
+                        if tr >= 0 { jpc = if tr != 0 { jpc + 1 } else { aux }; continue; }
+                    }
                 }
                 return jpc, turns;
             },
@@ -4614,6 +4668,8 @@ fn jit_run_mem(
                     } else if objs[o].cls == OC_HOST {
                         if jit_set_elem_typed(objs, bytes, o, ku, regs[c]) { jpc += 1; continue; }
                     }
+                } else if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_OBJ && objs[((au as! u32) as! i32) as i64].cls == OC_PLAIN {
+                    if jit_set_elem_plain(objs, props, strs, ((au as! u32) as! i32) as i64, ku, regs[c]) { jpc += 1; continue; }
                 }
                 return jpc, turns;
             },
@@ -4817,6 +4873,7 @@ struct JCallCtx {
     cur_arr_proto: i32 = P_ARRAY as i32,
     cur_str_proto: i32 = P_STRING as i32,
     cur_arr_plain: bool = false,
+    str_plain: bool = false,
     trap_cfp: i64 = -1,
     iter_plain_proto: i32 = -1,
     iter_plain_ver: i32 = -1,
@@ -4917,6 +4974,9 @@ fn jit_get_elem_plain_str(objs: const Obj[:], props: const Prop[:], strs: const 
         ksid = ((ku as! u32) as! i32) as i64;
         kat = strs[ksid].atom;
         if kat < 0 { return PV_UNDEF, false; }
+    } else if ku == PV_UNDEF {
+        ksid = A_UNDEFINED;
+        kat = A_UNDEFINED as i32;
     } else if kk == VK_SYM {
         kat = (-1 - (((ku as! u32) as! i32) as i64)) as! i32;
     } else {
@@ -5359,28 +5419,33 @@ fn jit_run_call_native(
         }
         return PV_TRUE, true;
     }
-    if (nid == 413 || nid == 415) && argc == 1 &&
+    if (nid == 413 || nid == 415) && (argc == 1 || (argc == 2 && (a1_u < PV_TAG || a1_u == PV_UNDEF))) &&
        this_u >= PV_TAG && ((this_u >> 32) & 0xFFFF) == VK_STR &&
-       a0_u >= PV_TAG && ((a0_u >> 32) & 0xFFFF) == VK_STR { // indexOf / includes (1-arg)
+       a0_u >= PV_TAG && ((a0_u >> 32) & 0xFFFF) == VK_STR { // indexOf / includes (with a start)
         let sid = ((this_u as! u32) as! i32) as i64;
         let nid_s = ((a0_u as! u32) as! i32) as i64;
         let slen: i64 = strs[sid].len;
         let nlen: i64 = strs[nid_s].len;
-        if nlen == 0 { return (if nid == 415 { PV_TRUE } else { binary::bits_of_f64(0.0) }), true; }
+        var from: i64 = 0;
+        if argc == 2 && a1_u < PV_TAG {
+            let at = binary::f64_of_bits(a1_u);
+            if at >= (slen as f64) { from = slen; } else if at > 0.0 { from = at as! i64; }
+        }
+        if nlen == 0 { return (if nid == 415 { PV_TRUE } else { binary::bits_of_f64(from as f64) }), true; }
         if nlen > slen { return (if nid == 415 { PV_FALSE } else { binary::bits_of_f64(-1.0) }), true; }
         let s0: i64 = strs[sid].start;
         let n0: i64 = strs[nid_s].start;
         let first = units[n0];
         let lim = slen - nlen + 1;
         if nlen == 1 {
-            for i in slen {
+            for i in from..slen {
                 if units[s0 + i] == first {
                     return (if nid == 415 { PV_TRUE } else { binary::bits_of_f64(i as f64) }), true;
                 }
             }
             return (if nid == 415 { PV_FALSE } else { binary::bits_of_f64(-1.0) }), true;
         }
-        for i in lim {
+        for i in from..lim {
             if units[s0 + i] == first {
                 var j: i64 = 1;
                 while j < nlen && units[s0 + i + j] == units[n0 + j] { j += 1; }
@@ -5741,6 +5806,7 @@ fn jit_run_call(
     let cur_arr_plain = ctx.cur_arr_plain;
     let plain_a = if cur_arr_plain { cur_arr_proto } else { -2 as i32 };
     let plain_b = if plain_arr_ok { P_ARRAY as i32 } else { -2 as i32 };
+    let str_plain = ctx.str_plain;
 
     var cfp: i64 = ctx.init_cfp;
     var ret_u: u64 = PV_UNDEF;
@@ -6424,18 +6490,8 @@ fn jit_run_call(
                             if hit { regs[rbase + a] = nu; jpc += 1; continue; }
                         }
                     } else if ak == VK_STR && ku < PV_TAG {
-                        let sid = ((au as! u32) as! i32) as i64;
-                        let fn_idx = binary::f64_of_bits(ku);
-                        let idx = fn_idx as! i64;
-                        if idx >= 0 && (idx as f64) == fn_idx && idx < (strs[sid].len as i64) {
-                            let ch = units[(strs[sid].start as i64) + idx] as i64;
-                            if ch < 128 {
-                                let ca = jit_ascii_str[ch] as i64;
-                                if ca >= 0 && ca < strs.len && (strs[ca].atom as i64) == ca && strs[ca].len == 1 && (units[strs[ca].start] as i64) == ch {
-                                    regs[rbase + a] = pv_tag(VK_STR, ca as i32); jpc += 1; continue;
-                                }
-                            }
-                        }
+                        let cu, hit = jit_get_char(strs, units, ((au as! u32) as! i32) as i64, ku, str_plain);
+                        if hit { regs[rbase + a] = cu; jpc += 1; continue; }
                     }
                 }
                 break;
@@ -10435,6 +10491,7 @@ fn jit_init_cb_ctx(es: Es&, fw: i64, cb_base_jfp: i64, cb_base_jhp: i64) -> JCal
         iso_node_ok: !es.node_proto_mutated,
         cur_obj_proto: obj_p, cur_arr_proto: arr_p, cur_str_proto: str_p,
         cur_arr_plain: cur_arr_plain,
+        str_plain: jit_realm_str_plain(es, cr, str_p, cur_arr_plain),
         trap_cfp: -1,
         iter_plain_proto: es.iter_plain_proto, iter_plain_ver: es.iter_plain_ver,
     }, true;
@@ -11450,7 +11507,8 @@ recursive fn jit_exec(
                     es.objs[..], es.props[..], es.els[..], es.strs[..], es.bytes[..], es.jit_ic[..],
                     jpc, turns, f64_base, const_base, ic_base, es.jit_gc_gen as i32, jit_lver(es, cur_is_pre), cur_global, cur_str_proto,
                     if cur_arr_plain { cur_arr_proto } else { -2 as i32 }, if cur_pa_ok { P_ARRAY as i32 } else { -2 as i32 },
-                    es.mapents[..], es.maptabs[..]
+                    es.mapents[..], es.maptabs[..], es.units[..],
+                    jit_realm_str_plain(es, cr, cur_str_proto, cur_arr_plain)
                 );
                 jpc = njpc; turns = nturns;
             }
@@ -11543,6 +11601,7 @@ recursive fn jit_exec(
                 cur_arr_proto: cur_arr_proto,
                 cur_str_proto: cur_str_proto,
                 cur_arr_plain: cur_arr_plain,
+                str_plain: jit_realm_str_plain(es, cr, cur_str_proto, cur_arr_plain),
                 trap_cfp: if es.page_trap >= 0 { es.page_trap - es.fp - 1 } else { -1 },
                 iter_plain_proto: es.iter_plain_proto, iter_plain_ver: es.iter_plain_ver,
             };

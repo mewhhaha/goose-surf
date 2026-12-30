@@ -1,5 +1,5 @@
-// Reading and writing holes and places behind the end of an array in compiled
-// code: the results are compared with Node's, for arrays that can't take a new
+// Reading and writing holes and places behind the end of an array, and characters
+// of strings and what is named after them, in compiled code: the results are compared with Node's, for arrays that can't take a new
 // element and for prototypes that have elements of their own. KS_HOST names a
 // native host; without it the Node host runs.
 import assert from 'node:assert/strict';
@@ -57,6 +57,26 @@ for (const strict of ['', '"use strict";']) for (const call of ['', 'none();']) 
     Object.defineProperty(proto, '1', {value: 'on the prototype', writable: true, configurable: true}); some(title + 'value '); delete proto[1]; if (proto === Array.prototype) proto.length = 0; some(title + 'after ');
     let sets = 0; Object.defineProperty(proto, '1', {get: () => 'getter', set() { sets++; }, configurable: true}); some(title + 'accessor '); delete proto[1]; if (proto === Array.prototype) proto.length = 0; lines.push(sets); some(title + 'after ');
     Object.defineProperty(proto, '1', {value: 'fixed', configurable: true}); some(title + 'fixed '); delete proto[1]; if (proto === Array.prototype) proto.length = 0; some(title + 'after ');
+  }
+}
+
+// Characters by index, objects read by a character or undefined, indexOf with a start.
+const texts = ['', 'abcab', 'a b,c', 'undefined', '\u00e9a\u20ac', 'zzzzzzzzzzzzzzzz'];
+const tables = [() => ({a: 1, b: 2, c: 0, ' ': 3}), () => ({undefined: 'own'}), () => Object.create({undefined: 'inherited', a: 5}), () => Object.create(null), () => Object.assign([1], {undefined: 'array'}),
+  () => Object.defineProperty({a: 1}, 'undefined', {get: () => 'getter'}), () => new Proxy({a: 1}, {get: (o, k) => 'proxy ' + String(k)}), () => Object.freeze({a: 1, undefined: 2})];
+for (const call of ['', 'none();']) {
+  const f = (args, body) => new Function('none', 'return (' + args + ') => {' + body + '}')(none);
+  const chars = f('t', 'const s = []; for (let i = -1; i < 9; i++) { ' + call + ' s.push(t[i]); } return s');
+  const named = f('t, o', 'const s = []; for (let i = 0; i < 9; i++) { ' + call + ' s.push(o[t[i]]); if (o[t[i]]) s.push("yes"); } return s');
+  const set = f('t, o', 'for (let i = 0; i < 9; i++) { ' + call + ' o[t[i]] = i; } return [o.a, o.b, o.undefined, Object.keys(o).length]');
+  const find = f('t, n, d', 'const s = []; for (let i = 0; i < 9; i++) { ' + call + ' s.push(t.indexOf(n, i + d)); if (t.includes(n, i - d)) s.push("yes"); } return s');
+  both('characters ' + call, chars, ...texts.map(t => () => [t]), () => [new String('ab')], () => [7]);
+  both('named ' + call, named, ...texts.flatMap(t => tables.map(o => () => [t, o()])));
+  both('set ' + call, set, ...texts.flatMap(t => tables.map(o => () => [t, o()])));
+  both('indexOf ' + call, find, ...texts.flatMap(t => ['a', 'b', 'ab', '', 'undefined', undefined, 'zz'].flatMap(n => [0, 0.5, -2, 1e10, NaN, undefined, '1'].map(d => () => [t, n, d]))));
+  for (const proto of [Object.prototype, String.prototype]) {
+    proto.undefined = 'on the prototype'; proto.a = 'letter'; for (const t of texts) lines.push(attempt(named, t, {b: 1})); delete proto.undefined; delete proto.a;
+    for (const t of texts) lines.push(attempt(named, t, {b: 1}));
   }
 }
 return JSON.stringify(lines);
