@@ -6493,7 +6493,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
             ok = true;
             turns = LOOP_TURNS;
             if !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
-                if limit == 0 { limit = task_limit(es); }
+                if limit == 0 && !limbs_due(es) { limit = task_limit(es); }
                 else if gc_weight(es) >= limit || limbs_due(es) {
                     es.frames[fi].pc = pc;
                     es.frames[fi].env = env;

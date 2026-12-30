@@ -21,6 +21,10 @@ const tooLong = {
   'replaceAll with what is around': a => a.replaceAll('a', "$`$'"),
   'replace once': a => a.replace('a', "$'".repeat(2000)),
   'replace by pattern': a => a.replace(/a/g, a),
+  'replace by pattern of two letters': a => 'ab'.repeat(2 ** 19).replace(/ab/g, a),
+  'replace by pattern in any case': a => 'ab'.repeat(2 ** 19).replace(/AB/gi, a),
+  'replace by a class': a => 'ab '.repeat(2 ** 19).replace(/[a-z]+/g, a),
+  'replace nothing with itself': () => { let s = 'a1b,2'; for (let i = 0; i < 5; i++) s = s.replaceAll('', s); return s; },
   'replace by pattern with a function': a => a.replace(/a/g, () => a),
   'replace by pattern with the match': a => a.replace(/a+/, '$&'.repeat(2000)),
   'replace by pattern with a group': a => a.replace(/(?<x>a+)/, '$<x>'.repeat(2000)),
@@ -69,6 +73,13 @@ const fits = {
   'replaceAll': [a => ('b'.repeat(200) + 'c').replaceAll('b', a), 200 * 2 ** 20 + 1],
   'stringify': [a => JSON.stringify(Array(400).fill(a)), 400 * (2 ** 20 + 3) + 1],
 };
+// Of what a script has let go only the memory counts that is still in use.
+const letGo = {
+  'replaceAll': [a => { let s; for (let i = 0; i < 40; i++) s = ('b'.repeat(40) + i).replaceAll('b', a); return s; }, 40 * 2 ** 20 + 2],
+  'add': [a => { const s = a.repeat(40); let n = 0; for (let i = 0; i < 40; i++) n += (i + s).length; return {length: n}; }, 40 * 40 * 2 ** 20 + 70],
+  'double': [a => { let n = 0; for (let i = 0; i < 20; i++) { let s = a; while (s.length < 2 ** 26) s += s; n += s.length; } return {length: n}; }, 20 * 2 ** 26],
+  'map': [a => { const s = a.repeat(40); return {length: Array.from({length: 40}, (_, i) => (i + s).length).length}; }, 40],
+};
 // A page that has caught the error is as good as before.
 function after() {
   document.body.textContent = '';
@@ -100,6 +111,7 @@ try {
   };
   for (const [name, call] of Object.entries(tooLong)) await check(name, call, 'RangeError: Invalid string length');
   for (const [name, [call, length]] of Object.entries(fits)) await check(`${name} of what fits`, call, length);
+  for (const [name, [call, length]] of Object.entries(letGo)) await check(`${name} of what was let go`, call, length);
   // Again and again in one function, with what is caught still in use.
   await check('caught in a loop', () => {
     let s = 'ab', n = 0;

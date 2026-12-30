@@ -2622,8 +2622,11 @@ fn gc_collect(es: Es&, force: bool = false) -> bool {
         es.gc_finish = false;
         gc_scratch(es);
     }
-    // A page near its limit needs the memory for something else.
-    if es.text_memory > 0 && before > es.text_memory / 4 * 3 && gc_weight(es) < before / 2 { host_discard_text(es, true); }
+    // What a lot of text has left behind is for something else now.
+    if es.text_top - es.units.len > TEXT_FREELY {
+        host_discard_text(es, true);
+        es.text_top = 0;
+    }
     es.gc_started = true;
     gc_budget(es);
     es.collections += 1;
@@ -2674,10 +2677,13 @@ fn task_limit(es: const Es&) -> i64 {
     let used = gc_weight(es);
     return used + task_slack(used);
 }
-// One operation can add megabytes of limbs, so a script can't wait for its turns
-// or calls to run out before it looks at them.
-fn limbs_due(es: const Es&) -> bool { return es.big_limbs.len >= es.gc_limb_due; }
-fn limbs_seen(es: Es&) { es.gc_limb_due = es.big_limbs.len + task_slack(es.big_limbs.len * 4) / 4; }
+// One operation can add megabytes of limbs or text, so a script can't wait for its
+// turns or calls to run out before it looks at them.
+fn limbs_due(es: const Es&) -> bool { return es.big_limbs.len >= es.gc_limb_due || es.units.len >= es.gc_text_due; }
+fn limbs_seen(es: Es&) {
+    es.gc_limb_due = es.big_limbs.len + task_slack(es.big_limbs.len * 4) / 4;
+    es.gc_text_due = es.units.len + max(min(TEXT_FREELY, (TEXT_FREELY * 6 - es.units.len) / 3), TASK_SLACK / 8);
+}
 fn gc_unpin(es: Es&, base: HeapMark) {
     limbs_seen(es);
     es.gc_pinned = false;
@@ -2769,10 +2775,10 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     let used = gc_weight(es);
     return gc_after_sweep(weight, used, es.gc_spare);
 }
-fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es), limbs: es.big_limbs.len }; }
+fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es), limbs: es.big_limbs.len, units: es.units.len }; }
 fn between_calls(es: Es&, pace: CallPace&) {
     pace.left -= 1;
-    if pace.left > 0 && objs_len(es) - pace.objs < 16384 && els_len(es) - pace.els < 131072 && es.big_limbs.len - pace.limbs < 1048576 { return; }
+    if pace.left > 0 && objs_len(es) - pace.objs < 16384 && els_len(es) - pace.els < 131072 && es.big_limbs.len - pace.limbs < 1048576 && es.units.len - pace.units < 8388608 { return; }
     pace_check(es, pace);
 }
 // New values take the places of dead ones. Before a mark that would make them
@@ -2810,6 +2816,7 @@ fn pace_check(es: Es&, pace: CallPace&) {
     pace.objs = objs_len(es);
     pace.els = els_len(es);
     pace.limbs = es.big_limbs.len;
+    pace.units = es.units.len;
 }
 const RE_ROOM: i64 = 65536;
 // A page can make a new pattern for every search. Drop all compiled patterns
