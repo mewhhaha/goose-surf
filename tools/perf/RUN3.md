@@ -4,6 +4,39 @@ How the first two runs worked, for whoever leads the third. Roles: one session l
 session gets one area or one fix. The briefs are [BRIEF.md](findings/BRIEF.md) and [FIX.md](findings/FIX.md), the open
 problems [OPEN.md](findings/OPEN.md), the shared checks [check/](check).
 
+## Plan
+
+A proposal: nothing starts before the go. Numbers are rows of [OPEN.md](findings/OPEN.md). All six tools work, so
+there is no round for tools. Every session gets its own branch `bfw/p3-…` from `bfw/p3-base` and its own native numbers;
+the highest in use is 1852.
+
+**Round 1, 13 sessions.** Nine fix at once, four profile.
+
+| Session | Work | Main files | Native numbers |
+|---|---|---|---|
+| fix-messages | 3: messages between frames, workers and sockets | `4-net.js`, `7-frames.js`, `ks_host.goose` | 2100-2119 |
+| fix-layout | 7, 10, 17: the kept layout. The only session in it | `ks_layout.goose`, `ks_keep.goose`, `ks_table.goose` | 2120-2139 |
+| fix-style | 8, 21: transitions, style writes | `ks_css.goose`, `ks_transition.goose`, `2-c-css-style.js` | 2140-2159 |
+| fix-dom | 6, 15, 16, 22: forms, shadow roots, Tab, small calls | `ks_dom.goose`, `1-core.js`, `2-dom.js`, `3-i-forms.js`, `6-tab-order.js` | 2160-2179 |
+| fix-canvas | 9, 18, 24: lines, turned pictures, PNG, opacity | `ks_canvas.goose`, `ks_stroke.goose`, `ks_png.goose`, `ks_damage.goose` | 2180-2199 |
+| fix-bytes | 11, 12: large fetches, uploads, crypto | `ks_host_io.goose`, `4-net.js`, `5-crypto.js` | 2200-2219 |
+| fix-crashes | the four cases that end a page | `ks_filter.goose`, `ks_paint.goose`, `ks_canvas.goose` | 2220-2239 |
+| fix-language | `yield`, `ς`, `parseInt`; 20: JSON and sorting | `es_parse.goose`, `es_regex.goose`, `es_lib.goose` | 2240-2259 |
+| fix-wrong | the other wrong results | `ks_web.goose`, `5-window.js`, `3-j-svg.js`, `ks_sel.goose` | 2260-2279 |
+| look-playwright | 1 and the trace of 4 | profile only | 2280-2299 |
+| look-editors | 2, 14 and the start of 4: typing, pasting, CKEditor | profile only | 2300-2319 |
+| look-calls | 5: what libraries spend, within today's interpreter | profile only | 2320-2339 |
+| look-new | what the author changed last: placed grids, video, host input and output; 13, 19, 23 | profile only | 2340-2359 |
+
+Same files: fix-messages and fix-bytes (`4-net.js`, host), fix-canvas and fix-crashes (`ks_canvas.goose`), fix-dom, fix-style
+and fix-wrong (`ks_dom.goose`, `ks_web.goose`). They are told of each other.
+
+**Merge, test, rank again.** The leading session does this.
+
+**Round 2, up to 8 sessions, 2400-2559.** What the profiles found, what is still worst, and what round 1 broke.
+
+**Final check, 2 sessions.** One repeats the numbers, one the tests, both on the merged build and both hosts.
+
 ## Rounds
 
 1. **Prepare.** `bfw/p3-base` is `main`, unchanged. `bfw/p3-kit` is that plus `tools/perf/`. The tools were repaired
