@@ -214,7 +214,7 @@ export async function editingSelectionChange({page}) {
 
 // Joining blocks that treat white space differently keeps each line's own
 // style, and deleting a whole line leaves a nested block after it alone.
-export async function editingBlockJoins({page}) {
+export async function editingBlockJoins({page,reference}) {
   await editor(page);
   const rows = await page.evaluate(() => {
     const host = document.getElementById('editor'), sel = getSelection(), rows = [];
@@ -243,4 +243,420 @@ export async function editingBlockJoins({page}) {
     'abc<br><div>ghi<br>jkl</div>',
     '<div>abc<b style="color: red;">x</b></div>',
   ].map(html => [true,html]));
+  if (!reference) await beforeinputTargetRanges({page});
+}
+
+// Regression checks for beforeinput getTargetRanges() across Backspace,
+// Delete, list boundaries, <dl>/<dt>/<dd> joins, non-collapsed selections,
+// and preventDefault() cancellation (issue #505).
+export async function beforeinputTargetRanges({page}) {
+  await editor(page);
+  const cases = [
+    // Horizontal rule deletion + adjacent collapsed whitespace + extraneous <br>
+    {
+      name: 'backspace <hr>',
+      html: '<div>abc<hr>def</div>',
+      key: 'Backspace',
+      sel: ['0.2', 0, '0.2', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0', 1, '0', 2],
+      after: '<div>abcdef</div>',
+    },
+    {
+      name: 'backspace <hr> with preceding space',
+      html: '<div>abc <hr>def</div>',
+      key: 'Backspace',
+      sel: ['0.2', 0, '0.2', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0.0', 3, '0', 2],
+      after: '<div>abcdef</div>',
+    },
+    {
+      name: 'backspace <hr> with following space',
+      html: '<div>abc<hr> def</div>',
+      key: 'Backspace',
+      sel: ['0.2', 1, '0.2', 1],
+      inputType: 'deleteContentBackward',
+      range: ['0', 1, '0.2', 1],
+      after: '<div>abcdef</div>',
+    },
+    {
+      name: 'backspace <br><hr>',
+      html: '<div>abc<br><hr>def</div>',
+      key: 'Backspace',
+      sel: ['0.3', 0, '0.3', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0', 1, '0', 3],
+      after: '<div>abcdef</div>',
+    },
+    {
+      name: 'delete <hr>',
+      html: '<div>abc<hr>def</div>',
+      key: 'Delete',
+      sel: ['0.0', 3, '0.0', 3],
+      inputType: 'deleteContentForward',
+      range: ['0', 1, '0', 2],
+      after: '<div>abcdef</div>',
+    },
+    {
+      name: 'delete <hr> with following space',
+      html: '<div>abc<hr> def</div>',
+      key: 'Delete',
+      sel: ['0.0', 3, '0.0', 3],
+      inputType: 'deleteContentForward',
+      range: ['0', 1, '0.2', 1],
+      after: '<div>abcdef</div>',
+    },
+    {
+      name: 'delete <br><hr>',
+      html: '<div>abc<br><hr>def</div>',
+      key: 'Delete',
+      sel: ['0.0', 3, '0.0', 3],
+      inputType: 'deleteContentForward',
+      range: ['0', 1, '0', 3],
+      after: '<div>abcdef</div>',
+    },
+    // Empty paragraphs & table boundaries
+    {
+      name: 'backspace empty paragraph after text',
+      html: '<p>abc</p><p><br></p>',
+      key: 'Backspace',
+      sel: ['1', 0, '1', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0.0', 3, '1', 1],
+      after: '<p>abc</p>',
+    },
+    {
+      name: 'backspace empty paragraph trimming trailing spaces',
+      html: '<p>abc  </p><p><br></p>',
+      key: 'Backspace',
+      sel: ['1', 0, '1', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0.0', 3, '1', 1],
+      after: '<p>abc</p>',
+    },
+    {
+      name: 'backspace empty paragraph after non-editable inline',
+      html: '<p>abc<span contenteditable="false">def</span></p><p><br></p>',
+      key: 'Backspace',
+      sel: ['1', 0, '1', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0', 2, '1', 1],
+      after: '<p>abc<span contenteditable="false">def</span></p>',
+    },
+    {
+      name: 'backspace empty paragraph skipping non-editable paragraph',
+      html: '<p>abc</p><p contenteditable="false">def</p><p><br></p>',
+      key: 'Backspace',
+      sel: ['2', 0, '2', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0.0', 3, '2', 1],
+      after: '<p>abc</p>',
+    },
+    {
+      name: 'delete empty paragraph trimming leading spaces',
+      html: '<p><br></p><p>  abc</p>',
+      key: 'Delete',
+      sel: ['0', 0, '0', 0],
+      inputType: 'deleteContentForward',
+      range: ['0', 0, '1.0', 2],
+      after: '<p>abc</p>',
+    },
+    {
+      name: 'backspace empty paragraph after table is NOOP',
+      html: '<table><tbody><tr><td>cell</td></tr></tbody></table><p><br></p>',
+      key: 'Backspace',
+      sel: ['1', 0, '1', 0],
+      inputType: 'deleteContentBackward',
+      range: ['1', 0, '1', 0],
+      after: '<table><tbody><tr><td>cell</td></tr></tbody></table><p><br></p>',
+      input: false,
+    },
+    {
+      name: 'backspace empty table cell is NOOP',
+      html: '<table><tbody><tr><td>cell1</td><td><br></td></tr></tbody></table>',
+      key: 'Backspace',
+      sel: ['0.0.0.1', 0, '0.0.0.1', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0.0.0.1', 0, '0.0.0.1', 0],
+      after: '<table><tbody><tr><td>cell1</td><td><br></td></tr></tbody></table>',
+      input: false,
+    },
+    {
+      name: 'backspace empty caption is NOOP',
+      html: '<p>abc</p><table><caption><br></caption><tbody><tr><td>cell</td></tr></tbody></table>',
+      key: 'Backspace',
+      sel: ['1.0', 0, '1.0', 0],
+      inputType: 'deleteContentBackward',
+      range: ['1.0', 0, '1.0', 0],
+      after: '<p>abc</p><table><caption><br></caption><tbody><tr><td>cell</td></tr></tbody></table>',
+      input: false,
+    },
+    {
+      name: 'delete empty paragraph before table is NOOP',
+      html: '<p><br></p><table><tbody><tr><td>cell</td></tr></tbody></table>',
+      key: 'Delete',
+      sel: ['0', 0, '0', 0],
+      inputType: 'deleteContentForward',
+      range: ['0', 0, '0', 0],
+      after: '<p><br></p><table><tbody><tr><td>cell</td></tr></tbody></table>',
+      input: false,
+    },
+    // <br> before block / collapsed space + edge invisible whitespace
+    {
+      name: 'backspace across trailing <br> in previous paragraph',
+      html: '<p>abc<br></p><p>def</p>',
+      key: 'Backspace',
+      sel: ['1.0', 0, '1.0', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0', 1, '1.0', 0],
+      after: '<p>abcdef</p>',
+    },
+    {
+      name: 'backspace across trailing <br> in previous list item',
+      html: '<ul><li>list-item1<br></li><li>list-item2</li></ul>',
+      key: 'Backspace',
+      sel: ['0.1.0', 0, '0.1.0', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0.0', 1, '0.1.0', 0],
+      after: '<ul><li>list-item1list-item2</li></ul>',
+    },
+    {
+      name: 'delete across <br> before block',
+      html: '<div>abc<br><p>def<br>ghi</p></div>',
+      key: 'Delete',
+      sel: ['0.0', 3, '0.0', 3],
+      inputType: 'deleteContentForward',
+      range: ['0', 1, '0.2.0', 0],
+      after: '<div>abcdef<p>ghi</p></div>',
+    },
+    {
+      name: 'backspace after <br> + collapsed space',
+      html: '<p>abc<br> def</p>',
+      key: 'Backspace',
+      sel: ['0.2', 1, '0.2', 1],
+      inputType: 'deleteContentBackward',
+      range: ['0', 1, '0.2', 1],
+      after: '<p>abcdef</p>',
+    },
+    {
+      name: 'backspace first visible char includes leading invisible space',
+      html: '<p> abc</p>',
+      key: 'Backspace',
+      sel: ['0.0', 2, '0.0', 2],
+      inputType: 'deleteContentBackward',
+      range: ['0.0', 0, '0.0', 2],
+      after: '<p>bc</p>',
+    },
+    {
+      name: 'delete last visible char includes trailing invisible space',
+      html: '<p>abc </p>',
+      key: 'Delete',
+      sel: ['0.0', 2, '0.0', 2],
+      inputType: 'deleteContentForward',
+      range: ['0.0', 2, '0.0', 4],
+      after: '<p>ab</p>',
+    },
+    {
+      name: 'backspace at outer collapsed leading spaces is NOOP',
+      html: '<p>   abc</p>',
+      key: 'Backspace',
+      sel: ['0.0', 3, '0.0', 3],
+      inputType: 'deleteContentBackward',
+      range: ['0.0', 3, '0.0', 3],
+      after: '<p>   abc</p>',
+      input: false,
+    },
+    {
+      name: 'delete from element offset before text targets first char',
+      html: '<p>def</p>',
+      key: 'Delete',
+      sel: ['0', 0, '0', 0],
+      inputType: 'deleteContentForward',
+      range: ['0.0', 0, '0.0', 1],
+      after: '<p>ef</p>',
+    },
+    {
+      name: 'Control+Delete word includes trailing invisible spaces',
+      html: '<p>abc def   </p>',
+      key: 'Control+Delete',
+      sel: ['0.0', 4, '0.0', 4],
+      inputType: 'deleteWordForward',
+      range: ['0.0', 4, '0.0', 10],
+      after: '<p>abc&nbsp;</p>',
+    },
+    // Inline text + list joins
+    {
+      name: 'backspace joins list item into preceding inline text',
+      html: '<div>abc  <ul><li> def </li></ul>  ghi</div>',
+      key: 'Backspace',
+      sel: ['0.1.0.0', 1, '0.1.0.0', 1],
+      inputType: 'deleteContentBackward',
+      range: ['0.0', 3, '0.1.0.0', 1],
+      after: '<div>abcdefghi</div>',
+    },
+    {
+      name: 'delete joins list item into preceding inline text',
+      html: '<div>abc  <ul><li> def </li></ul>  ghi</div>',
+      key: 'Delete',
+      sel: ['0.0', 3, '0.0', 3],
+      inputType: 'deleteContentForward',
+      range: ['0.0', 3, '0.1.0.0', 1],
+      after: '<div>abcdefghi</div>',
+    },
+    {
+      name: 'delete joins following text into list item',
+      html: '<div>abc <ul><li>  def  </li></ul> ghi</div>',
+      key: 'Delete',
+      sel: ['0.1.0.0', 5, '0.1.0.0', 5],
+      inputType: 'deleteContentForward',
+      range: ['0.1.0.0', 5, '0.2', 1],
+      after: '<div>abc <ul><li>  defghi</li></ul></div>',
+    },
+    // Non-collapsed list joins & boundaries
+    {
+      name: 'non-collapsed join across adjacent same-type lists',
+      html: '<ol><li>list-item1</li></ol><ol><li>list-item2</li><li>list-item3</li></ol>',
+      key: 'Backspace',
+      sel: ['0.0.0', 10, '1.0', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0.0.0', 10, '1.0', 0],
+      after: '<ol><li>list-item1list-item2</li></ol><ol><li>list-item3</li></ol>',
+    },
+    {
+      name: 'non-collapsed join into nested same-type list prunes wrappers',
+      html: '<ol><li>list-item1</li></ol><ul><li><ol><li>list-item2</li></ol></li></ul>',
+      key: 'Delete',
+      sel: ['0.0.0', 10, '1.0.0.0', 0],
+      inputType: 'deleteContentForward',
+      range: ['0.0.0', 10, '1.0.0.0', 0],
+      after: '<ol><li>list-item1list-item2</li></ol>',
+    },
+    {
+      name: 'non-collapsed delete into nested sublist keeps sublist container',
+      html: '<ol><li>list-item1</li><li><ul><li>list-item2</li></ul></li></ol>',
+      key: 'Backspace',
+      sel: ['0.0.0', 0, '0.1.0.0.0', 10],
+      inputType: 'deleteContentBackward',
+      range: ['0.0.0', 0, '0.1.0.0.0', 10],
+      after: '<ol><li><ul><li><br></li></ul></li></ol>',
+    },
+    {
+      name: 'selected list with middle non-editable empty item',
+      html: '<div><ol><li><br></li><li contenteditable="false">list-item2</li><li><br></li></ol></div>',
+      key: 'Delete',
+      sel: ['0', 0, '0', 1],
+      inputType: 'deleteContentForward',
+      range: ['0.0.0.0', 0, '0.0.2', 1],
+      after: '<div><ol><li><br></li></ol></div>',
+    },
+    {
+      name: 'selected list with middle non-editable text items keeps wrapper div',
+      html: '<div><ol><li>list-item1</li><li contenteditable="false">list-item2</li><li>list-item3</li></ol></div>',
+      key: 'Backspace',
+      sel: ['0', 0, '0', 1],
+      inputType: 'deleteContentBackward',
+      range: ['0.0.0.0', 0, '0.0.2.0', 10],
+      after: '<div><ol><li><br></li></ol></div>',
+    },
+    {
+      name: 'backspace selected empty list with surrounding spaces keeps wrapper div',
+      html: '<div>  <ul><li><br></li></ul>  </div>',
+      key: 'Backspace',
+      sel: ['0', 0, '0', 3],
+      inputType: 'deleteContentBackward',
+      range: ['0', 0, '0', 3],
+      after: '<div><br></div>',
+    },
+    // <dl>/<dt>/<dd> + <ul>/<ol> joins (corrected markup for malformed WPT IDs 159-160)
+    {
+      name: 'backspace joins ul item into preceding dl dd (corrected <dd}> case)',
+      html: '<dl><dt>list-item1</dt><dd>list-item2</dd></dl><ul><li>list-item3</li></ul>',
+      key: 'Backspace',
+      sel: ['1.0.0', 0, '1.0.0', 0],
+      inputType: 'deleteContentBackward',
+      range: ['0.1.0', 10, '1.0.0', 0],
+      after: '<dl><dt>list-item1</dt><dd>list-item2list-item3</dd></dl>',
+    },
+    {
+      name: 'delete joins ol item into preceding dl dt',
+      html: '<dl><dd>list-item1</dd><dt>list-item2</dt></dl><ol><li>list-item3</li></ol>',
+      key: 'Delete',
+      sel: ['0.1.0', 10, '0.1.0', 10],
+      inputType: 'deleteContentForward',
+      range: ['0.1.0', 10, '1.0.0', 0],
+      after: '<dl><dd>list-item1</dd><dt>list-item2list-item3</dt></dl>',
+    },
+    {
+      name: 'non-collapsed backspace across same-tag dl dt+dt and ul targets second dt',
+      html: '<dl><dt>list-item1</dt><dt>list-item2</dt></dl><ul><li>list-item3</li></ul>',
+      key: 'Backspace',
+      sel: ['0.1.0', 0, '1.0.0', 10],
+      inputType: 'deleteContentBackward',
+      range: ['0.1.0', 0, '1.0.0', 10],
+      after: '<dl><dt>list-item1</dt><dt><br></dt></dl>',
+    },
+    {
+      name: 'non-collapsed delete across same-tag dl dd+dd and ol targets second dd',
+      html: '<dl><dd>list-item1</dd><dd>list-item2</dd></dl><ol><li>list-item3</li></ol>',
+      key: 'Delete',
+      sel: ['0.1.0', 0, '1.0.0', 10],
+      inputType: 'deleteContentForward',
+      range: ['0.1.0', 0, '1.0.0', 10],
+      after: '<dl><dd>list-item1</dd><dd><br></dd></dl>',
+    },
+  ];
+
+  const cancelIndices = new Set([0, 7, 25, 28, 34, 36]);
+  for (const [idx, c] of cases.entries()) {
+    for (const cancel of cancelIndices.has(idx) ? [true, false] : [false]) {
+      await page.evaluate(({html, sel, cancel}) => {
+        const host = document.getElementById('editor');
+        host.innerHTML = html;
+        host.focus();
+        const at = path => {
+          let n = host;
+          if (path) for (const step of path.split('.')) n = n.childNodes[Number(step)];
+          return n;
+        };
+        const pathOf = node => {
+          const steps = [];
+          while (node !== host) {
+            steps.unshift(Array.from(node.parentNode.childNodes).indexOf(node));
+            node = node.parentNode;
+          }
+          return steps.join('.');
+        };
+        getSelection().setBaseAndExtent(at(sel[0]), sel[1], at(sel[2]), sel[3]);
+        window.before = [];
+        window.inputs = [];
+        host.onbeforeinput = e => {
+          window.before.push([
+            e.inputType,
+            e.cancelable,
+            e.getTargetRanges().map(r => [pathOf(r.startContainer), r.startOffset, pathOf(r.endContainer), r.endOffset]),
+          ]);
+          if (cancel) e.preventDefault();
+        };
+        host.oninput = e => {
+          window.inputs.push([e.inputType, e.getTargetRanges().length]);
+        };
+      }, {html: c.html, sel: c.sel, cancel});
+      await page.keyboard.press(c.key);
+      const got = await page.evaluate(() => {
+        const host = document.getElementById('editor');
+        host.onbeforeinput = host.oninput = null;
+        return { before: window.before, inputs: window.inputs, html: host.innerHTML };
+      });
+      const label = `${c.name}${cancel ? ' (preventDefault)' : ''}`;
+      assert.deepEqual(got.before, [[c.inputType, true, [c.range]]], label + ' beforeinput');
+      if (cancel || c.input === false) {
+        assert.deepEqual(got.inputs, [], label + ' input');
+        assert.equal(got.html, c.html, label + ' innerHTML');
+      } else {
+        assert.deepEqual(got.inputs, [[c.inputType, 0]], label + ' input');
+        assert.equal(got.html, c.after, label + ' innerHTML');
+      }
+    }
+  }
 }
