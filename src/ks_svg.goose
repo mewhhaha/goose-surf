@@ -1463,7 +1463,7 @@ recursive fn svg_layer_area(es: Es&, n: i64, st: i64, depth: i64, area: i64[4], 
                 let f = filter_ref(es, t, v.source);
                 if f >= 0 && svg_is(es, f, "filter") && !filter_private(es, f) { url = f; urls += 1; }
             }
-            else if str_eq_ascii(es, t.s, "blur") { reach += blur_reach(filter_px(es, st, t) * es.p_s); }
+            else if str_eq_ascii(es, t.s, "blur") { reach += blur_reach(blur_px(es, filter_px(es, st, t)) * es.p_s); }
             else if str_eq_ascii(es, t.s, "drop-shadow") { let x, y, d, _c = shadow_of(es, st, t); reach += max(abs_f(x), abs_f(y)) * es.p_s + 1.0 + blur_reach(d * es.p_s); }
         }
         es.vt.resize(mark);

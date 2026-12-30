@@ -4885,6 +4885,11 @@ fn css_finite(x: f64) -> f64 {
     // to the precision of a float
     return ((max(-33554400.0, min(33554400.0, x))) as f32) as f64;
 }
+// The same without a change to lengths that can be used as they are.
+fn css_in_range(x: f64) -> f64 {
+    if x != x { return 0.0; }
+    return max(-33554400.0, min(33554400.0, x));
+}
 fn css_finite_num(x: f64) -> f64 {
     if x != x { return 0.0; }
     return max(-3.4028234663852886e38, min(3.4028234663852886e38, x));

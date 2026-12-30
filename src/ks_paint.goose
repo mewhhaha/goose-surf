@@ -1788,7 +1788,7 @@ fn draw_shadow(es: Es&, st: i64, s: const Shape&, within: bool, bare: bool = fal
                 let t = es.vt[i];
                 if t.t == VT_DIM || t.t == VT_NUM || (t.t == VT_FUNC && css_is_math(es, t.s)) {
                     if t.t == VT_FUNC || (t.t == VT_DIM && t.s != U_PX) { cacheable = false; }
-                    let d = css_calc_tok(es, t, fs_for(es, st), 0.0);
+                    let d = css_in_range(css_calc_tok(es, t, fs_for(es, st), 0.0));
                     if k == 0 { l0 = d; } else if k == 1 { l1 = d; } else if k == 2 { l2 = d; } else { l3 = d; }
                     k += 1;
                 }
@@ -1834,7 +1834,7 @@ fn draw_shadow(es: Es&, st: i64, s: const Shape&, within: bool, bare: bool = fal
         if inset { spread = 0.0 - spread; }
         var o = shape_outset(s, spread);
         o.x0 += l0 * z; o.x1 += l0 * z; o.y0 += l1 * z; o.y1 += l1 * z;
-        let blur = l2 * z;
+        let blur = min(l2 * z, CV_SHAPE_BLUR * 2.0);
         let r = max(max(max(o.tl, o.tr), max(o.br, o.bl)), max(max(down_of(o.tl, o.tlv), down_of(o.tr, o.trv)), max(down_of(o.br, o.brv), down_of(o.bl, o.blv))));
         let cx = (o.x0 + o.x1) / 2.0;
         let cy = (o.y0 + o.y1) / 2.0;
@@ -4687,7 +4687,7 @@ fn text_shadow_layer(es: Es&, st: i64, mark: i64, end: i64) -> i64, f64, f64, f6
     while i < end {
         let t = es.vt[i];
         if t.t == VT_DIM || t.t == VT_NUM || (t.t == VT_FUNC && css_is_math(es, t.s)) {
-            let d = css_calc_tok(es, t, fs_for(es, st), 0.0);
+            let d = css_in_range(css_calc_tok(es, t, fs_for(es, st), 0.0));
             if k == 0 { l0 = d; } else if k == 1 { l1 = d; } else { l2 = max(0.0, d); }
             k += 1;
         }
@@ -4748,7 +4748,7 @@ fn draw_shadows_at(es: Es&, st: i64, f: Frag, x: f64, y: f64, fi: i64 = -1, from
         let py = es.p_y;
         es.p_x -= l0;
         es.p_y -= l1;
-        blur_text(es, st, f, x, y, l2 * es.p_s / 2.0, color, fi, from, to);
+        blur_text(es, st, f, x, y, min(l2 * es.p_s / 2.0, CV_SHAPE_BLUR), color, fi, from, to);
         es.p_x = px;
         es.p_y = py;
     }
@@ -4788,8 +4788,21 @@ fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, 
             if p < a || p >= b { es.sh_buf[yy * w + xx] = 0.0; }
         } }
     }
+    let a = ((color & 255) as f64) / 255.0;
+    if r > 255 {
+        // Averages are as fast for any size.
+        let at = es.cv_cov.len;
+        for i in w * h { es.cv_cov.push(es.sh_buf[i]); }
+        cv_blur(es, w, h, sigma);
+        for py in max(y0, es.cy0)..min(y1, es.cy1) { for px in max(x0, es.cx0)..min(x1, es.cx1) {
+            let t = es.cv_cov[at + (py - y0) * w + px - x0];
+            if t > 0.002 { blend(es, px, py, color, a * t); }
+        } }
+        es.cv_cov.resize(at);
+        return;
+    }
     var ks: f64[512] = [0.0; 512];
-    let rr = min(r, 255);
+    let rr = r;
     var sum = 0.0;
     for i in 0..(rr * 2 + 1) { let d = (i - rr) as f64; let g = m_exp(0.0 - d * d / (2.0 * sigma * sigma)); ks[i] = g; sum += g; }
     for yy in h { for xx in w {
@@ -4797,7 +4810,6 @@ fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, 
         for i in max(0 - rr, 0 - xx)..(min(rr, w - 1 - xx) + 1) { t += es.sh_buf[yy * w + xx + i] * ks[i + rr]; }
         es.sh_tmp[yy * w + xx] = t / sum;
     } }
-    let a = ((color & 255) as f64) / 255.0;
     for yy in h { for xx in w {
         let px = x0 + xx;
         let py = y0 + yy;
@@ -8835,7 +8847,7 @@ fn band_shadow_bounds(es: Es&, st: i64, ay0: f64, ay1: f64) -> f64, f64, bool {
         while i < end && !(es.vt[i].t == VT_CHAR && es.vt[i].s == ',') {
             let t = es.vt[i];
             if t.t == VT_DIM || t.t == VT_NUM || (t.t == VT_FUNC && css_is_math(es, t.s)) {
-                let d = css_calc_tok(es, t, fs_for(es, st), 0.0);
+                let d = css_in_range(css_calc_tok(es, t, fs_for(es, st), 0.0));
                 if k == 1 { l1 = d; } else if k == 2 { l2 = d; } else if k == 3 { l3 = d; }
                 k += 1;
             } else if t.t == VT_IDENT && str_eq_ascii(es, t.s, "inset") {

@@ -2484,11 +2484,11 @@ fn basic_contour(es: Es&, t: VTok, r: Rect, fs: f64, mark: i64, end: i64) -> Sha
         var rx = min(abs_f(x), abs_f(r.w - x)); var ry = min(abs_f(y), abs_f(r.h - y));
         if str_eq_ascii(es, t.s, "circle") {
             var d = min(min(abs_f(x), abs_f(r.w - x)), min(abs_f(y), abs_f(r.h - y)));
-            if at > mark { let q = es.vt[mark]; if q.t == VT_IDENT { d = reach_of(es, q, r, x, y, 0); } else { d = css_calc_tok(es, q, fs, sqrt((r.w * r.w + r.h * r.h) / 2.0)); } }
+            if at > mark { let q = es.vt[mark]; if q.t == VT_IDENT { d = reach_of(es, q, r, x, y, 0); } else { d = css_in_range(css_calc_tok(es, q, fs, sqrt((r.w * r.w + r.h * r.h) / 2.0))); } }
             rx = d; ry = d;
         } else {
-            if at > mark { let q = es.vt[mark]; if q.t == VT_IDENT { rx = reach_of(es, q, r, x, y, 1); } else { rx = css_calc_tok(es, q, fs, r.w); } ry = rx; }
-            if at > mark + 1 { let q = es.vt[mark + 1]; if q.t == VT_IDENT { ry = reach_of(es, q, r, x, y, 2); } else { ry = css_calc_tok(es, q, fs, r.h); } }
+            if at > mark { let q = es.vt[mark]; if q.t == VT_IDENT { rx = reach_of(es, q, r, x, y, 1); } else { rx = css_in_range(css_calc_tok(es, q, fs, r.w)); } ry = rx; }
+            if at > mark + 1 { let q = es.vt[mark + 1]; if q.t == VT_IDENT { ry = reach_of(es, q, r, x, y, 2); } else { ry = css_in_range(css_calc_tok(es, q, fs, r.h)); } }
             else if at > mark { let q = es.vt[mark]; if q.t == VT_IDENT { ry = reach_of(es, q, r, x, y, 2); } }
         }
         rx = max(0.0, rx); ry = max(0.0, ry);
@@ -2509,7 +2509,7 @@ fn basic_contour(es: Es&, t: VTok, r: Rect, fs: f64, mark: i64, end: i64) -> Sha
                 let q = es.vt[mark + css_side(i, n)];
                 var base = r.h;
                 if (!xywh && i % 2 == 1) || (xywh && i % 2 == 0) { base = r.w; }
-                e[i] = css_calc_tok(es, q, fs, base);
+                e[i] = css_in_range(css_calc_tok(es, q, fs, base));
                 if q.t == VT_IDENT { if i == 1 { e[i] = r.w; } else if i == 2 { e[i] = r.h; } else { e[i] = 0.0; } }
             }
         }
@@ -2531,7 +2531,7 @@ fn basic_contour(es: Es&, t: VTok, r: Rect, fs: f64, mark: i64, end: i64) -> Sha
             var h: f64[4] = [0.0; 4];
             var v: f64[4] = [0.0; 4];
             let w = s.x1 - s.x0; let hh = s.y1 - s.y0;
-            if hn > 0 { for i in 4 { let q = es.vt[at + 1 + css_side(i, hn)]; let o = es.vt[vm + css_side(i, vn)]; h[i] = css_calc_tok(es, q, fs, r.w); v[i] = css_calc_tok(es, o, fs, r.h); } }
+            if hn > 0 { for i in 4 { let q = es.vt[at + 1 + css_side(i, hn)]; let o = es.vt[vm + css_side(i, vn)]; h[i] = css_in_range(css_calc_tok(es, q, fs, r.w)); v[i] = css_in_range(css_calc_tok(es, o, fs, r.h)); } }
             var f = 1.0;
             if h[0] + h[1] > w { f = min(f, w / (h[0] + h[1])); }
             if h[2] + h[3] > w { f = min(f, w / (h[2] + h[3])); }
@@ -2726,7 +2726,7 @@ fn path_basic(es: Es&, t: VTok, r: Rect, st: i64) -> bool {
             let at = tok_find(es, i, c, "round");
             if at + 1 < c {
                 let t0 = es.vt[at + 1];
-                radius = css_calc_tok(es, t0, fs, r.w);
+                radius = css_in_range(css_calc_tok(es, t0, fs, r.w));
             }
             i = c + 1;
         }
@@ -2734,8 +2734,8 @@ fn path_basic(es: Es&, t: VTok, r: Rect, st: i64) -> bool {
             let c = tok_char(es, i, end, ',');
             if c - i >= 2 {
                 let a = es.vt[i]; let b = es.vt[i + 1];
-                let x = r.x + css_calc_tok(es, a, fs, r.w);
-                let y = r.y + css_calc_tok(es, b, fs, r.h);
+                let x = r.x + css_in_range(css_calc_tok(es, a, fs, r.w));
+                let y = r.y + css_in_range(css_calc_tok(es, b, fs, r.h));
                 if radius > 0.0 { points.push(ClipVertex { x: x, y: y }); }
                 else if first { path_move(es, x, y); }
                 else { path_line(es, x, y); }
@@ -2774,7 +2774,7 @@ fn shape_xy(es: Es&, i: i64, base: f64, fs: f64) -> f64 {
         if t.s == W_RIGHT || t.s == W_BOTTOM || str_eq_ascii(es, t.s, "x-end") || str_eq_ascii(es, t.s, "y-end") { return base; }
         return 0.0;
     }
-    return css_calc_tok(es, t, fs, base);
+    return css_in_range(css_calc_tok(es, t, fs, base));
 }
 // A point of shape(): its words may come in either order.
 fn shape_pt(es: Es&, i: i64, r: Rect, fs: f64) -> f64, f64 {
@@ -3088,6 +3088,8 @@ fn cover_layer(es: Es&, base: i64, n: i64) {
 }
 
 // ----------------------------------------------------------------- filters
+const LAYER_AREA: i64 = 1 << 25; // the most pixels that a shadow makes a layer have
+const FAR_REACH: i64 = 600; // from so many pixels on the sides are told apart
 fn filter_amount(es: Es&, t: VTok, other: f64) -> f64 {
     let mark = es.vt.len;
     css_tokens(es, t.lo, t.hi);
@@ -3099,36 +3101,55 @@ fn filter_amount(es: Es&, t: VTok, other: f64) -> f64 {
         else { r = css_calc_tok(es, q, 16.0, 1.0); }
     }
     es.vt.resize(mark);
-    return r;
+    return css_finite_num(r);
 }
 // How far what a filter paints may be from what it is of, in CSS pixels.
 fn filter_reach(es: Es&, st: i64, prop: i64) -> f64 {
+    return filter_moves(es, st, prop).reach;
+}
+// The same by sides: `soft` to each of them, and what shadows move on top of that.
+struct FilterMoves { reach: f64 = 0.0, soft: f64 = 0.0, left: f64 = 0.0, right: f64 = 0.0, up: f64 = 0.0, down: f64 = 0.0 }
+fn filter_moves(es: Es&, st: i64, prop: i64) -> FilterMoves {
+    var m = FilterMoves {};
     let v = sv(es, st, prop);
-    if v.k != CV_STR { return 0.0; }
+    if v.k != CV_STR { return m; }
     let mark = es.vt.len;
     let q = es.strs[v.s];
     css_tokens(es, q.start, q.start + q.len);
     var r = 0.0;
+    var blurs = 0.0; var squares = 0.0;
     for i in mark..es.vt.len {
         let t = es.vt[i];
         if t.t != VT_FUNC { continue; }
-        if str_eq_ascii(es, t.s, "blur") { r += filter_px(es, st, t) * 3.0; }
+        if str_eq_ascii(es, t.s, "blur") { let d = blur_px(es, filter_px(es, st, t)); r += d * 3.0; blurs += d * 3.0; squares += d * d; }
         else if str_eq_ascii(es, t.s, "url") && es.flt.n >= 0 {
             let f = filter_ref(es, t, v.source);
-            if f >= 0 && svg_is(es, f, "filter") { let o = fx_region(es, f); let m = es.flt; r += min(500.0, max(0.0, max(max(m.bx - o.x, m.by - o.y), max(o.x + o.w - m.bx - m.bw, o.y + o.h - m.by - m.bh)))); }
+            if f >= 0 && svg_is(es, f, "filter") { let o = fx_region(es, f); let q = es.flt; let d = min(500.0, max(0.0, max(max(q.bx - o.x, q.by - o.y), max(o.x + o.w - q.bx - q.bw, o.y + o.h - q.by - q.bh)))); r += d; m.soft += d; }
         }
-        else if str_eq_ascii(es, t.s, "drop-shadow") { let x, y, b, c = shadow_of(es, st, t); r += max(abs_f(x), abs_f(y)) + b * 3.0; let _c = c; }
+        else if str_eq_ascii(es, t.s, "drop-shadow") {
+            let x, y, d, _c = shadow_of(es, st, t);
+            r += max(abs_f(x), abs_f(y)) + d * 3.0;
+            blurs += d * 3.0; squares += d * d;
+            m.left += max(0.0, 0.0 - x); m.right += max(0.0, x);
+            m.up += max(0.0, 0.0 - y); m.down += max(0.0, y);
+        }
     }
     es.vt.resize(mark);
-    return r;
+    // One blur after the other spreads like a single one of the root of the sum of
+    // their squares, of which nothing can be seen at five times that.
+    m.soft += min(blurs, 5.0 * sqrt(squares));
+    m.reach = r;
+    return m;
 }
+// The strongest blur, as in Chromium, is one of so many pixels of the screen.
+fn blur_px(es: const Es&, x: f64) -> f64 { return max(0.0, min(x, CV_BLUR / es.p_s)); }
 fn filter_px(es: Es&, st: i64, t: VTok) -> f64 {
     let mark = es.vt.len;
     css_tokens(es, t.lo, t.hi);
     var r = 0.0;
     if es.vt.len > mark { let q = es.vt[mark]; r = css_calc_tok(es, q, if st < 0 { 16.0 } else { fs_for(es, st) }, 0.0); }
     es.vt.resize(mark);
-    return r;
+    return css_in_range(r);
 }
 fn shadow_of(es: Es&, st: i64, t: VTok) -> f64, f64, f64, i64 {
     let mark = es.vt.len;
@@ -3143,7 +3164,7 @@ fn shadow_of(es: Es&, st: i64, t: VTok) -> f64, f64, f64, i64 {
         if n < 3 { l[n] = css_calc_tok(es, q, if st < 0 { 16.0 } else { fs_for(es, st) }, 0.0); n += 1; }
     }
     es.vt.resize(mark);
-    return l[0], l[1], l[2], c;
+    return css_in_range(l[0]), css_in_range(l[1]), blur_px(es, css_in_range(l[2])), c;
 }
 // Does filter element f have a picture of another site, for a canvas? The
 // filter is left out then, but a <g> shows nothing, as in Chromium's tests.
@@ -3168,7 +3189,7 @@ recursive fn filter_run(es: Es&, st: i64, list: i64, source: i64, w: i64, h: i64
         let t = es.vt[i];
         if t.t != VT_FUNC { continue; }
         if str_eq_ascii(es, t.s, "url") { if es.flt.n >= 0 { let f = filter_ref(es, t, source); if f >= 0 && svg_is(es, f, "filter") && !filter_private(es, f) { svg_filter(es, f, w, h); } } }
-        else if str_eq_ascii(es, t.s, "blur") { let d = filter_px(es, st, t) * es.p_s; if d > 0.0 { blur_layer(es, w, h, d); } }
+        else if str_eq_ascii(es, t.s, "blur") { let d = blur_px(es, filter_px(es, st, t)) * es.p_s; if d > 0.0 { blur_layer(es, w, h, d); } }
         else if str_eq_ascii(es, t.s, "drop-shadow") { let x, y, d, c = shadow_of(es, st, t); if s_says_current(es, list) { es.flt.hot = true; } drop_layer(es, w, h, x * es.p_s, y * es.p_s, d * es.p_s, c); }
         else if str_eq_ascii(es, t.s, "opacity") { let a = max(0.0, min(1.0, filter_amount(es, t, 1.0))); for k in w * h { let o = es.la[es.la_at + k] as f64; es.la[es.la_at + k] = (o * a + 0.5) as! u8; } }
         else if str_eq_ascii(es, t.s, "brightness") { let a = filter_amount(es, t, 1.0); tone_layer(es, w * h, a, 0.0); }
@@ -3186,6 +3207,7 @@ recursive fn filter_run(es: Es&, st: i64, list: i64, source: i64, w: i64, h: i64
             var a = 0.0;
             if es.vt.len > m2 { a = tm_angle(es, es.vt[m2]); }
             es.vt.resize(m2);
+            if abs_f(a) > 1000.0 { a = css_finite_num(a); a -= floor(a / (2.0 * D_PI)) * 2.0 * D_PI; a = max(0.0, min(2.0 * D_PI, a)); }
             let c = m_cos(a); let s = m_sin(a);
             matrix_layer(es, w * h, [0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283, 0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072]);
         }
@@ -3671,7 +3693,8 @@ recursive fn paint_effects_opacity(es: Es&, b: i64, lo: i64, hi: i64, opacity: f
     }
     if x1 <= x0 || y1 <= y0 { return; }
     flt_of(es, b, lo, hi);
-    let reach = filter_reach(es, st, X_FILTER);
+    let moves = filter_moves(es, st, X_FILTER);
+    let reach = moves.reach;
     let more = ceil_f(reach * es.p_s) as! i64;
     var vx0: i64 = 0; var vy0: i64 = 0; var vx1 = es.pw; var vy1 = es.ph;
     if more > 0 || (!canvas && q.clip > max(es.clip_base, 0) && items_all_in_clip(es, lo, hi, q.clip)) {
@@ -3681,10 +3704,23 @@ recursive fn paint_effects_opacity(es: Es&, b: i64, lo: i64, hi: i64, opacity: f
     }
     // A group that goes on in other strips.
     if es.frame_item_clip && !es.in_layer { vy0 = max(vy0, es.frame_clip.y); vy1 = min(vy1, es.frame_clip.bottom); }
-    let dx = max(vx0 - more, floor(dev_x(es, x0 - reach)) as! i64);
-    let dy = max(vy0 - more, floor(dev_y(es, y0 - reach)) as! i64);
-    let w = min(vx1 + more, ceil_f(dev_x(es, x1 + reach)) as! i64) - dx;
-    let h = min(vy1 + more, ceil_f(dev_y(es, y1 + reach)) as! i64) - dy;
+    var dx = max(vx0 - more, floor(dev_x(es, x0 - reach)) as! i64);
+    var dy = max(vy0 - more, floor(dev_y(es, y0 - reach)) as! i64);
+    var w = min(vx1 + more, ceil_f(dev_x(es, x1 + reach)) as! i64) - dx;
+    var h = min(vy1 + more, ceil_f(dev_y(es, y1 + reach)) as! i64) - dy;
+    // So much on all sides would be too large. What is seen comes from where the
+    // shadows start, and is where they go.
+    if more > FAR_REACH { for turn in 2 {
+        // (A shadow from too far away for the memory isn't seen.)
+        if turn == 1 && (w <= 0 || h <= 0 || w <= LAYER_AREA / h) { break; }
+        let k = if turn == 0 { 1.0 } else { 0.0 };
+        let left = moves.soft + moves.left * k; let right = moves.soft + moves.right * k;
+        let up = moves.soft + moves.up * k; let down = moves.soft + moves.down * k;
+        dx = max(vx0 - (ceil_f(right * es.p_s) as! i64), floor(dev_x(es, x0 - left)) as! i64);
+        dy = max(vy0 - (ceil_f(down * es.p_s) as! i64), floor(dev_y(es, y0 - up)) as! i64);
+        w = min(vx1 + (ceil_f(left * es.p_s) as! i64), ceil_f(dev_x(es, x1 + right)) as! i64) - dx;
+        h = min(vy1 + (ceil_f(up * es.p_s) as! i64), ceil_f(dev_y(es, y1 + down)) as! i64) - dy;
+    } }
     if w <= 0 || h <= 0 { return; }
     let node = q.node;
     let pixels = w * h;
