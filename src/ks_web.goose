@@ -866,6 +866,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "hostOf", 1428);
     web_fn(es, o, "markWatched", 1743);
     web_fn(es, o, "watched", 1744);
+    web_fn(es, o, "sameTransitions", 2140);
     web_fn(es, o, "followed", 1750);
     web_fn(es, o, "eventPath", 1741);
     web_fn(es, o, "nextHearer", 1742);
@@ -2984,7 +2985,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1450, 1451, 1454, 1455, 1458, 1529, 1850 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1740, 1810 => { return; }, // offsetSkip, holdDrawing
-        1741, 1742, 1743, 1744 => { return; }, // paths of events, watched nodes
+        1741, 1742, 1743, 1744, 2140 => { return; }, // paths of events, watched nodes, compared styles
         1750 => { return; }, // looks a name up
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
@@ -3843,6 +3844,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_undef(), true;
     }
     if id == 1744 { return v_bool(node_watched(es, node_of(es, a0))), true; }
+    if id == 2140 { return v_bool(same_transitions(es, node_of(es, a0), node_of(es, arg(es, ab, argc, 1)))), true; } // sameTransitions(element, element)
     if id == 1750 { // followed(element, name): see attr_follow
         let n = node_of(es, a0);
         if n < 0 { return v_bool(true), true; }

@@ -1392,7 +1392,7 @@ root struct AwayView {
     shared_at: dictionary<i64, i64> = dictionary<i64, i64> {}, shared_styles: SharedStyle[>..] = [], shared_rules: i64[>..] = [],
     shared_hints: CssHint[>..] = [], caps_st: dictionary<i64, i64> = dictionary<i64, i64> {},
     group_caption_styles: dictionary<i64, i64> = dictionary<i64, i64> {}, feat_of: dictionary<i64, i64> = dictionary<i64, i64> {},
-    feats_used: bool = false, font_axes: dictionary<i64, FontAxes> = dictionary<i64, FontAxes> {}, css_moving: i64[>..] = [],
+    feats_used: bool = false, feats_seen: i64 = 0, feats_at: i64 = -1, font_axes: dictionary<i64, FontAxes> = dictionary<i64, FontAxes> {}, css_moving: i64[>..] = [],
     css_easing: i64[>..] = [], css_discrete: bool = false, root_fs: f64 = 0.0, root_st: i64 = -1, font_unit_used: bool = false, inh_used0: u64 = 0,
     inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, has_zoom: bool = false, kept_fast_mask: i64 = -1, has_vt_rule: bool = false, letter_boxes: bool = false,
     has_told: dictionary<i64, i64> = dictionary<i64, i64> {}, has_keys: i64[>..] = [], has_lists: i64[>..] = [], has_list_seen: dictionary<i64, bool> = dictionary<i64, bool> {},
@@ -2392,6 +2392,8 @@ root struct Es {
     parse_id_atom: i32[1024] = [-1; 1024],
     parse_id_kw: u8[1024] = [0; 1024],
     falls: dictionary<i64, i64> = dictionary<i64, i64> {}, falls_asked: dictionary<i64, i64> = dictionary<i64, i64> {}, fall_list: FileFace[>..] = [], file_faces: FileFace[>..] = [], emojis: Emoji[>..] = [], emoji_at: dictionary<i64, i64> = dictionary<i64, i64> {}, feats_used: bool = false,
+    feats_seen: i64 = 0,        // so many of cvars were looked at for features of fonts
+    feats_at: i64 = -1,         // the one that asks for some
     feats_lang: bool = false,
     font_values: dictionary<i64, i64> = dictionary<i64, i64> {}, // @font-feature-values numbers and @font-palette-values palettes
     cg: f64[>..] = [], cg_x: f64 = 0.0, cg_y: f64 = 0.0, cg_w: i64 = 0, cg_h: i64 = 0, cg_ink: i64 = 0, cg_left: i64 = 0, parts_left: i64 = 0, // the glyph draw_graph paints
