@@ -1,0 +1,59 @@
+<!doctype html>
+<title>WebAssembly of known cost</title>
+<body>
+<script>
+// A module written by hand. `work` spins on the clock in JavaScript, `sum`
+// loops without calls, `fib` calls itself, `each` calls JavaScript.
+const leb = n => { const out = []; do { let b = n & 127; n >>>= 7; out.push(n ? b | 128 : b); } while (n); return out; };
+const text = s => [...leb(s.length), ...new TextEncoder().encode(s)];
+const list = l => [...leb(l.length), ...l.flat()];
+const section = (id, bytes) => [id, ...leb(bytes.length), ...bytes];
+const body = (locals, code) => { const b = [...list(locals), ...code, 0x0B]; return [...leb(b.length), ...b]; };
+const I32 = 0x7F, F64 = 0x7C, get = i => [0x20, i], set = i => [0x21, i], num = n => [0x41, n], call = i => [0x10, i], VOID = 0x40;
+const type = (params, results) => [0x60, ...list(params.map(p => [p])), ...list(results.map(r => [r]))];
+// Functions 0 and 1 are the imports.
+const NOW = 0, NOTE = 1, SUM = 2, ADD = 3, FIB = 4, EACH = 5, WORK = 6, ADDS = 7, ANY = 8;
+const module = new Uint8Array([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0,
+  ...section(1, list([type([I32], [I32]), type([], [F64]), type([I32], []), type([F64], [I32]), type([I32, I32], [I32])])),
+  ...section(2, list([[...text('env'), ...text('now'), 0, 1], [...text('env'), ...text('note'), 0, 2]])),
+  ...section(3, list([[0], [4], [0], [2], [3], [0], [0]])),
+  ...section(4, list([[0x70, 0, 1]])),
+  ...section(7, list([['sum', SUM], ['fib', FIB], ['each', EACH], ['work', WORK], ['adds', ADDS], ['any', ANY]].map(([n, i]) => [...text(n), 0, i]))),
+  ...section(9, list([[0, 0x41, 0, 0x0B, ...list([[FIB]])]])),
+  ...section(10, list([
+    // sum(n): s ^= n * n, n times
+    body([[1, I32]], [0x03, VOID, ...get(1), ...get(0), ...get(0), 0x6C, 0x73, ...set(1), ...get(0), ...num(1), 0x6B, 0x22, 0, 0x0D, 0, 0x0B, ...get(1)]),
+    body([], [...get(0), ...get(1), 0x6A]),                                            // add(a, b), not exported
+    body([], [...get(0), ...num(2), 0x48, 0x04, I32, ...get(0), 0x05,                  // fib(n)
+      ...get(0), ...num(1), 0x6B, ...call(FIB), ...get(0), ...num(2), 0x6B, ...call(FIB), 0x6A, 0x0B]),
+    body([], [0x03, VOID, ...get(0), ...call(NOTE), ...get(0), ...num(1), 0x6B, 0x22, 0, 0x0D, 0, 0x0B]), // each(n): note(n) ... note(1)
+    // work(ms): until now() is past the end
+    body([[1, F64], [1, I32]], [...call(NOW), ...get(0), 0xA0, ...set(1), 0x03, VOID, ...get(2), ...num(1), 0x6A, ...set(2), ...call(NOW), ...get(1), 0x63, 0x0D, 0, 0x0B, ...get(2)]),
+    body([[1, I32]], [0x03, VOID, ...get(1), ...get(0), ...call(ADD), ...set(1), ...get(0), ...num(1), 0x6B, 0x22, 0, 0x0D, 0, 0x0B, ...get(1)]), // adds(n): n calls of add
+    body([], [...get(0), ...num(0), 0x11, 0, 0]),                                      // any(n): fib, through the table
+  ])),
+  ...section(0, [...text('name'), ...section(1, list([[SUM, ...text('sum_of_squares')], [ADD, ...text('add')]]))]),
+]);
+let noted = 0;
+const now = () => performance.now(), note = n => { noted += n; };
+const timed = (name, f) => { const t = performance.now(), result = f(); known[name] = {ms: performance.now() - t, result}; };
+const known = {};
+const {instance} = {instance: new WebAssembly.Instance(new WebAssembly.Module(module), {env: {now, note}})}, w = instance.exports;
+if (location.search === '?calls') {   // for overhead.mjs: nothing but tiny calls, wasm to wasm and wasm to JavaScript
+  timed('add', () => { for (let i = 0; i < 100; i++) w.adds(100000); });
+  timed('note', () => w.each(300000));
+} else {
+timed('sum', () => w.sum(3e6));       // 1 call
+timed('fib', () => w.fib(20));        // 21891 calls of fib
+timed('any', () => w.any(15));        // 1973 more
+timed('each', () => w.each(1000));    // 1000 calls into JavaScript
+timed('adds', () => w.adds(100000));  // 100000 calls of add
+timed('work', () => w.work(30));      // 30 ms
+for (let i = 0; i < 500; i++) w.sum(1); // 500 more calls from JavaScript
+// Another module, to be read only: 4000 functions of 60 additions each
+const many = Array.from({length: 4000}, (_, i) => body([], [...get(0), ...Array.from({length: 60}, (_, k) => [...num((i + k) % 64), 0x6A]).flat()]));
+const large = new Uint8Array([...module.slice(0, 8), ...section(1, list([type([I32], [I32])])), ...section(3, list(many.map(() => [0]))), ...section(10, list(many))]);
+timed('read', () => (new WebAssembly.Module(large), 0));
+}
+window.ready = JSON.stringify(known);
+</script>

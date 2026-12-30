@@ -1,0 +1,7 @@
+import React,{useState,useMemo,useRef} from 'react';import{createRoot}from'react-dom/client';
+import{AgGridReact}from'ag-grid-react';import{AllCommunityModule,ModuleRegistry,themeQuartz}from'ag-grid-community';import{make}from'./data.js';
+ModuleRegistry.registerModules([AllCommunityModule]);
+function App(){const[rows,setRows]=useState(()=>make(5000)),[q,setQ]=useState(''),[wide,setWide]=useState(false);
+const cols=useMemo(()=>[{field:'id',width:90},{field:'name',filter:true},{field:'email',filter:true},{field:'role',editable:true},{field:'amount',filter:'agNumberColumnFilter',valueFormatter:p=>p.value?.toFixed(2)},{field:'date'},{field:'active'},...(wide?Array.from({length:6},(_,i)=>({colId:'c'+i,headerName:'C'+i,valueGetter:p=>p.data.amount*i})):[])],[wide]);
+return <div style={{height:'100vh',display:'flex',flexDirection:'column'}}><div style={{padding:8}}><input id="filter" value={q} onChange={e=>setQ(e.target.value)}/><button id="add" onClick={()=>setRows(r=>[...r,...make(100,r.length)])}>Add 100</button><button id="view" onClick={()=>setWide(w=>!w)}>Columns</button><span id="n">{rows.length}</span></div><div style={{flex:1}}><AgGridReact theme={themeQuartz} rowData={rows} columnDefs={cols} quickFilterText={q} getRowId={p=>String(p.data.id)} rowSelection={{mode:'multiRow'}} onGridReady={p=>window.api=p.api}/></div></div>}
+createRoot(document.getElementById('root')).render(<App/>);

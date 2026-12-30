@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Never idle</title>
+<style>
+body{margin:0;font:14px Arial}.dot{position:absolute;width:40px;height:40px;border-radius:50%;background:#37a;animation:go 2s linear infinite}
+@keyframes go{50%{transform:translateX(500px);background:#a53}}ul{margin:320px 20px;columns:4}
+</style><div id="d"></div><p id="n"></p><ul id="u"></ul><script>
+u.innerHTML = Array.from({length: 200}, (_, i) => `<li>Item ${i}</li>`).join('');
+d.innerHTML = Array.from({length: 12}, (_, i) => `<div class="dot" style="top:${20 + i * 22}px;animation-delay:-${i / 7}s"></div>`).join('');
+let k = 0;
+requestAnimationFrame(function step() { n.textContent = 'Frame ' + k++; u.children[k % 200].style.color = k & 1 ? '#c00' : ''; requestAnimationFrame(step); });
+</script>

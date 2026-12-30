@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>Text that needs shaping</title>
+<style>body{margin:12px;font:16px Arial}p{margin:4px 0}</style><main></main><script>
+const lines = ['نص عربي يحتاج إلى وصل الحروف السلام عليكم', 'Cafe\u0301 re\u0301sume\u0301 nai\u0308ve A\u030angstro\u0308m', 'Быстрая лиса прыгает через ленивую собаку', 'Office affluent waffle, plain words only', 'שלום עולם, טקסט בעברית'];
+document.querySelector('main').innerHTML = Array.from({length: 200}, (_, i) => `<p id=p${i}>${i} ${lines[i % 5]} ${lines[(i * 3 + 1) % 5]}</p>`).join('');
+</script>

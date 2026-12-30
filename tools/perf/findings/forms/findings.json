@@ -1,0 +1,240 @@
+[
+  {
+    "id": "labels-scan",
+    "title": "Finding a form field by its label or accessible name takes over a second on a long form",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/labels.mjs",
+    "case": "Three times page.getByLabel(name, {exact: true}).fill(), 400 labelled inputs. getByRole(\"textbox\", {name}) costs the same: 1143 ms.",
+    "goose": 1089,
+    "goose_now": 2908,
+    "now": "worse",
+    "chromium": 65,
+    "unit": "ms",
+    "growth": "quadratic: 130, 320, 1017, 4830 ms with 100, 200, 400, 800 fields",
+    "cause": "src/web/3-i-forms.js:42 labelsOf: input.labels queries every label of the document and resolves the control of each one, for every field it is asked of. The list is cached per element and only until the DOM version changes. Playwright reads labels of every candidate, so a lookup is fields x labels.",
+    "proof": "experiment",
+    "best": "With one map from control to labels per DOM version: 138 ms with 400 fields and 182 ms with 800 (from 4830). getByRole: 264 and 466 ms.",
+    "common": "many pages: getByLabel and getByRole are what Playwright recommends; serious from about 100 fields",
+    "fix": "Keep one map from control to its labels per root, made once per DOM version. About 15 lines. Reference targets across shadow roots keep the present path. Must stay in tree order and follow changes of for, id and type.",
+    "files": [
+      "src/web/3-i-forms.js"
+    ]
+  },
+  {
+    "id": "insert-text-by-character",
+    "title": "Inserting or pasting a longer text into an editor takes seconds",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/insert-text.mjs",
+    "case": "document.execCommand(\"insertText\") with 1000 characters of words and spaces into a contenteditable paragraph. page.keyboard.insertText: 430 ms.",
+    "goose": 391,
+    "goose_now": 2440,
+    "now": "worse",
+    "chromium": 2.7,
+    "unit": "ms",
+    "growth": "quadratic: 156, 455, 1758, 7899 ms with 500, 1000, 2000, 4000 characters. 5000 characters in a document of 300 paragraphs took 17 s.",
+    "cause": "src/editing/commands.js:9392 inserts a text of more than one character one character at a time as soon as it has white space (or does not qualify for the short path at 9358). Each turn makes new Range objects and rewrites the white space around it. Every text change then visits all ranges not yet collected (src/web/3-html.js:872 rangesReplace): 79% of the profile.",
+    "proof": "experiment",
+    "best": "6.8 ms with 4000 characters when a run without newlines, tabs or double spaces is inserted at once (from 7899).",
+    "common": "some pages: rich text editors use insertText for paste, and automation uses keyboard.insertText and fill on editors",
+    "fix": "Insert runs of text at once, and go by character or by line only around newlines and spaces that must become non-breaking. About 20 lines. Risk: which spaces become U+00A0 at the ends and in double spaces, and undo steps.",
+    "files": [
+      "src/editing/commands.js"
+    ]
+  },
+  {
+    "id": "value-and-state-touch-document",
+    "title": "Changing one field, checkbox or radio button restyles and lays out the whole page",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/one-control.mjs",
+    "case": "20 writes to input.value with a layout read after each, beside 4000 unrelated rows. checkbox.checked: 266 ms, checkbox.click(): 272 ms, select.value: 257 ms.",
+    "goose": 272,
+    "goose_now": 381,
+    "now": "worse",
+    "chromium": 27,
+    "unit": "ms",
+    "growth": "linear in the size of the page: 80 ms with 1000 rows, 283 with 4000. Chromium stays at 2 ms for the checkbox.",
+    "cause": "src/ks_web.goose:3854 (setValue, 1432) and :3886 (setState, 1434) end in touch_document (src/ks_dom.goose:397), which sets sd_full: all rules are matched again for all elements and all boxes are laid out. The state is written also when it did not change.",
+    "proof": "experiment",
+    "best": "Marking only the control and its siblings: input.value 272 to 23 ms, checked 266 to 5 ms, click() 272 to 11 ms. Selects were not covered by the experiment. The painted result was not compared.",
+    "common": "many pages: every keystroke, fill, check and framework-controlled field; visible from about 1000 elements",
+    "fix": "Use touch_node and style_mark for the control, its siblings and, where :has or a form-wide pseudo class such as :invalid on the form is in use, its ancestors; keep the full path for style and link elements (setValue also holds sheet text), field-sizing and options. 50 to 100 lines. Risk: selectors that depend on state elsewhere (radio groups, :default, :has, form:invalid). Could be two pull requests: value, state.",
+    "files": [
+      "src/ks_web.goose",
+      "src/ks_dom.goose"
+    ],
+    "lead": "scaling 6"
+  },
+  {
+    "id": "caret-touches-document",
+    "title": "Moving the cursor in a text field restyles and lays out the whole page",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs --only setSelection tools/perf/findings/forms/one-control.mjs",
+    "case": "20 setSelectionRange calls with a layout read after each, beside 4000 rows. With real keys (keys.mjs, 3000 rows) 20 presses of ArrowLeft take 260 ms, Chromium 36.",
+    "goose": 259,
+    "goose_now": 380,
+    "now": "worse",
+    "chromium": 1.9,
+    "unit": "ms",
+    "growth": "linear in the size of the page: 73 ms with 1000 rows, 264 with 4000",
+    "cause": "src/web/6-input.js:958 caret, :2250 (arrow keys) and src/web/3-i-forms.js:422 setSelRange call $.touch(), which is dom_touch (src/ks_dom.goose:170): everything is dirty. Only the drawn cursor changed. An arrow key calls it twice.",
+    "proof": "experiment",
+    "best": "3.4 ms with a touch that keeps styles and layout and only asks for new paint. ArrowLeft x20 in the browser: 41 ms, with the fix for value-and-state-touch-document in as well.",
+    "common": "many pages: every key typed in an input or textarea; also libraries with input masks",
+    "fix": "Add a paint-only variant next to the existing argument of native 1460 (src/ks_web.goose:2647), use it in these three places. About 20 lines. Risk: anything that reads the version to learn of a selection change, and highlights inside fields.",
+    "files": [
+      "src/web/6-input.js",
+      "src/web/3-i-forms.js",
+      "src/ks_web.goose"
+    ],
+    "lead": "scaling 6"
+  },
+  {
+    "id": "focus-text-field-touches-document",
+    "title": "Giving a text field the focus restyles and lays out the whole page",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs --only focus tools/perf/findings/forms/one-control.mjs",
+    "case": "20 focus() calls between a text input and a checkbox, beside 4000 rows. Between a button and a checkbox: 26 ms.",
+    "goose": 272,
+    "goose_now": 375,
+    "now": "worse",
+    "chromium": 4.2,
+    "unit": "ms",
+    "growth": "linear in the size of the page: 83 ms with 1000 rows, 271 with 4000",
+    "cause": "src/ks_dom.goose:250 mark_focus_change gives up and calls touch_shown when either element is writable. The comment names cut-off text (text-overflow) in editors as the reason. The incremental path below it handles all other elements.",
+    "proof": "experiment",
+    "best": "12 ms without the sel_writable condition",
+    "common": "many pages: every fill, click into a field and Tab in a form",
+    "fix": "Take the full path only when a text-overflow box is in or around the editable element, or mark just that box for layout. 10 to 30 lines. Risk: ellipsis that should go while editing.",
+    "files": [
+      "src/ks_dom.goose"
+    ]
+  },
+  {
+    "id": "range-text-quadratic",
+    "title": "Reading or copying the text of a large selection is slow",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/range-text.mjs",
+    "case": "Select everything and call getSelection().toString(), 2000 paragraphs. range.toString() alone: 179 ms. Ctrl+C: 348 ms. cloneContents: 124 ms.",
+    "goose": 390,
+    "goose_now": 3320,
+    "now": "worse",
+    "chromium": 4.6,
+    "unit": "ms",
+    "growth": "quadratic: 48, 143, 394, 1409 ms with 500, 1000, 2000, 4000 paragraphs",
+    "cause": "src/web/3-html.js:1088 rangeTexts compares every node with the end of the range by cmpPoint (:799), and when the end is in an ancestor that counts the siblings before the node (indexOf). Range.toString, Selection.toString and the drawing of the selection (showSelection, :1223) use it. cloneContents is quadratic too; its cause was not traced.",
+    "proof": "experiment",
+    "best": "150 ms with 4000 paragraphs (from 1409), range.toString 36 ms (from 714), Ctrl+C 620 ms (from 1217), same text length, when the node to stop at is found once before the loop.",
+    "common": "some pages: select all and copy, reader and scraping scripts, editors with a long document",
+    "fix": "Find the first node after the end of the range and stop there. About 10 lines. Risk: ranges that end in the middle of a text node or in an empty element.",
+    "files": [
+      "src/web/3-html.js"
+    ]
+  },
+  {
+    "id": "form-lookups-scan",
+    "title": "form.elements[name] and form[name] look through the whole form each time",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/lookups.mjs",
+    "case": "Reading form.elements[name].value once for each of 400 inputs. form[name]: 247 ms. Writing the values: 243 ms.",
+    "goose": 264,
+    "goose_now": 970,
+    "now": "worse",
+    "chromium": 7.6,
+    "unit": "ms",
+    "growth": "quadratic: 41, 79, 293, 988 ms with 100, 200, 400, 800 fields",
+    "cause": "src/web/3-i-forms.js:853 formControls queries the document and finds the form of every control on each call; :964 and K.named (:998) call it and filter for each name. The collection itself is cached but its names are not. The list behind elements[i] is cached until any DOM version change, and writing a value is one.",
+    "proof": "experiment",
+    "best": "20 ms with 800 fields (from 988), form[name] 7.6 ms (from 1021), with the controls and a map of names kept until the tree changes. The experiment did not follow changes of name, id or form.",
+    "common": "many pages: form libraries and plain form scripts; matters from about 100 controls",
+    "fix": "Keep the list and a map of names per form, checked against a version that changes with the tree and with the attributes form, id, name and type, but not with values. 30 to 50 lines. Risk: a stale list after an attribute change.",
+    "files": [
+      "src/web/3-i-forms.js"
+    ],
+    "lead": "scaling 7"
+  },
+  {
+    "id": "radio-required-css",
+    "title": "A rule with :invalid makes pages with many radio buttons slow at every step",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/radio-css.mjs",
+    "case": "5 changes of a radio button with a layout read after each, 400 questions of 4 required radio buttons and the rule input:invalid. Without the rule: 55 ms. Loading: 238 ms, or 32 without.",
+    "goose": 447,
+    "goose_now": 757,
+    "now": "worse",
+    "chromium": 2.4,
+    "unit": "ms",
+    "growth": "quadratic: 16, 42, 129, 436 ms with 50, 100, 200, 400 questions",
+    "cause": "src/ks_sel.goose:1868 sel_radio_missing walks the whole document for each radio button that is matched against :valid, :invalid or their :user- forms, to look for others of its group.",
+    "proof": "experiment",
+    "best": "54 ms, and 82 ms for the load, with the answer of all groups collected in one walk per DOM version",
+    "common": "some pages: surveys, quizzes and settings with form styles, as :invalid is in many style kits",
+    "fix": "Keep a table of groups (root, form owner, name) per DOM version while styles are matched. 40 to 60 lines. Risk: the key must tell equal names in different forms and shadow roots apart.",
+    "files": [
+      "src/ks_sel.goose"
+    ]
+  },
+  {
+    "id": "radio-group-query",
+    "title": "Checking or validating radio buttons by script searches the document for each one",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs --only radios tools/perf/findings/forms/lookups.mjs",
+    "case": "form.checkValidity() with 400 groups of 4 required radio buttons. click() on one of each group: 183 ms.",
+    "goose": 242,
+    "goose_now": 372,
+    "now": "worse",
+    "chromium": 6.4,
+    "unit": "ms",
+    "growth": "quadratic: 27, 72, 272, 991 ms with 100, 200, 400, 800 groups",
+    "cause": "src/web/3-i-forms.js:218 radioGroup runs querySelectorAll with the name over the whole root. flawsOf (:254) calls it for every radio button, so each group is searched once per member. 82% of the profile is sel_query.",
+    "proof": "experiment",
+    "best": "291 ms with 800 groups (from 991) and click() 117 ms (from 655) when the members of a group share one search. It is still quadratic; one map of all groups would remove the rest.",
+    "common": "some pages: surveys and long forms; every submit validates",
+    "fix": "One map from form and name to members per tree version, shared with form-lookups-scan if that is done first. About 30 lines. Risk: changes of name, type or form must drop it.",
+    "files": [
+      "src/web/3-i-forms.js"
+    ],
+    "lead": "scaling 7"
+  },
+  {
+    "id": "tab-full-order",
+    "title": "One positive tabindex, open popover or focusgroup makes each Tab visit the whole page",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/tab.mjs",
+    "case": "20 presses of Tab with 1000 rows of a link and a button and one element with tabindex=1. Without it: 75 ms.",
+    "goose": 634,
+    "goose_now": 1271,
+    "now": "worse",
+    "chromium": 62,
+    "unit": "ms",
+    "growth": "linear: 354, 818, 1390 ms with 500, 1000, 2000 rows",
+    "cause": "src/web/6-tab-order.js:473 nextInDocument leaves such pages to tabOrder (:211), which on each press asks every link and field if it can have the focus (isTabStop, :106) and sorts them, all in JavaScript.",
+    "proof": "profile and source",
+    "best": "About 75 to 100 ms, what the same page costs on the short path (measured without the tabindex)",
+    "common": "some pages: positive tabindex is common in older forms; an open popover in newer applications",
+    "fix": "Handle positive tabindex in the short path: go through the elements with one first, then in document order. For popovers and focusgroups keep the full order until the DOM version changes. 40 to 80 lines. Risk: the order itself, which has many special cases.",
+    "files": [
+      "src/web/6-tab-order.js"
+    ]
+  },
+  {
+    "id": "lang-walk",
+    "title": "Curly quotes on a page without a lang attribute make layout quadratic",
+    "kind": "time",
+    "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/lang.mjs",
+    "case": "5 full layouts of 2000 paragraphs with curly quotes, no lang attribute. With lang=en: 82 ms.",
+    "goose": 317,
+    "goose_now": 418,
+    "now": "worse",
+    "chromium": 40,
+    "unit": "ms",
+    "growth": "quadratic: 40, 102, 318, 1115 ms with 500, 1000, 2000, 4000 paragraphs",
+    "cause": "src/ks_breaks.goose:41 asks if text with such quotes is Chinese. element_lang (src/ks_sel.goose:2159) finds no lang attribute and then walks the whole document for a meta content-language. Its cache holds one node. Text in inline elements where white-space is pre-wrap gets there without quotes, as own_marks says yes for a box without text, so rich text editors pay on each key.",
+    "proof": "experiment",
+    "best": "159 ms with 4000 paragraphs (from 1115) with the answer for the document kept per DOM version. 30 keys in a ProseMirror document of 300 paragraphs: 332 ms, from about 475.",
+    "common": "some pages: prose with typographic quotes and no lang, and editors embedded in such pages",
+    "fix": "Keep what the document says, with the DOM version. About 5 lines, little risk.",
+    "files": [
+      "src/ks_sel.goose"
+    ]
+  }
+]

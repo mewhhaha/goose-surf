@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>Frames</title>
+<style>body{margin:8px;font:14px Arial}iframe{width:600px;height:330px;border:1px solid #888}</style>
+<h1>One frame shares this process, one is of another site</h1><p id="t">Text of the outer page</p>
+<iframe src="frame-inner.html?same"></iframe><iframe id="cross"></iframe><script>
+// render.mjs serves the folder on 127.0.0.1. By its other name it is another site.
+document.getElementById('cross').src = `http://localhost:${location.port}/frame-inner.html?cross`;
+</script>

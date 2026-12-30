@@ -1,0 +1,151 @@
+[
+ {
+  "id": "screenshot-host-bytes",
+  "title": "ks-serve looks at every letter of a screenshot twice, so half the time of a large capture is spent passing it on",
+  "kind": "time",
+  "repro": "node tools/perf/findings/bench/capture.mjs",
+  "case": "page.screenshot() of 1280x800 with a noisy picture, PNG of 3.07 MB; ks-serve uses 44.8 ms of CPU for it. With PNGs of 0.40, 0.79 and 1.55 MB the capture takes 10.3, 25.9 and 44.6 ms, ks-serve 6.6, 12.8 and 22.1 ms of it",
+  "goose": 85.7,
+  "chromium": 130.6,
+  "unit": "ms",
+  "growth": "linear in the size of the PNG",
+  "cause": "src/ks_host_io.goose:317 (b64_valid_fast) checks each base64 letter with up to nine comparisons, called at :1615. page_read (:1633) looks for the end of the line one byte at a time, each through the global host_pool. Then the line is copied out of a buffer that grew step by step (pbuf_reserve :88), which is most of what remains.",
+  "proof": "experiment",
+  "best": "55.2 ms, measured in a build that also had the experiment for DOM calls; 7.5, 16.6 and 26.0 ms for the smaller ones. ks-serve 15.2 ms instead of 44.8. The build of December 26 needed 3.4 ms in ks-serve and 34.6 in all. README tasks: cards 16.9 to 14.7 ms, layers 10.7 to 8.5, sparse 8.3 to 6.4, canvas 4.3 to 4.0",
+  "common": "every page: each screenshot, and most for photos and full pages",
+  "fix": "Check eight letters at once with ordinary 64-bit arithmetic (a letter is allowed if it lies in one of the ranges 0-9 with /, A-Z, a-z, + and =; any byte above 127 fails) and search the newline with position() on the slice. About 25 lines in one file. A next step: keep the line in the buffer instead of copying it. Could break: the check must still refuse every other byte, so compare it with the old one on all 256 values in each of the eight places.",
+  "files": [
+   "src/ks_host_io.goose"
+  ],
+  "lead": null
+ },
+ {
+  "id": "dom-calls-from-compiled-loops",
+  "title": "Loops that build DOM take the long way for each DOM call as soon as the loop is compiled",
+  "kind": "time",
+  "repro": "node tools/perf/findings/bench/sizes.mjs dom",
+  "case": "the README task `dom` 16 times over (80 rounds of 500 rows, inside the page); 1 and 4 times: 5.1 and 21.3 ms, Chromium 4.4 and 14.9",
+  "goose": 86.3,
+  "chromium": 55.1,
+  "unit": "ms",
+  "growth": "linear",
+  "cause": "The interpreter calls createElement, appendChild, append, textContent and className directly (host_leaf, src/es_vm.goose:4932, 5028, 5300). The register code that replaces it after a few turns does not: JOP_CALL (src/es_jit.goose:4095), JOP_SET_PROP_IC (:3735) and JOP_GET_PROP_IC (:3694) write shadow frames (jit_sync_frames :2849, 10% of the time alone), then go through set or invoke, the prototype chain and try_leaf to the same host_leaf. JOP_GET_GLOBAL_IC (:3876) writes the frames even when its cache answers, so each `document` pays. jit_get_prop_fill refuses `document` when it has a property of its own. The C version of December 26 had these short ways and took 21.6 ms.",
+  "proof": "experiment",
+  "best": "57.9 ms, measured; 3.7 and 14.5 for the smaller sizes. The calls and setters alone bring 70.2",
+  "common": "many pages: every script that builds lists or tables without innerHTML, so all frameworks. Same cause in the tasks `script` (rows) and `app`, where other work hides it",
+  "fix": "Four short additions to src/es_jit.goose, about 70 lines, the first two worth a pull request each: (1) in JOP_CALL, when tmpl_tier of the function is below -1, push receiver and arguments and call host_leaf, and take the old way if it says no; (2) the same for setters and getters found by cached_proto_prop on a node without own properties, as es_vm does; (3) ask the cache of a global before writing frames; (4) let document use the prototype cache if own_prop finds nothing. Could break: createElement reads the calling frame for DevTools' creation traces, so write the frames when those are on (the experiment did not); isolated worlds, shadowed properties and kept_any must take the old way.",
+  "files": [
+   "src/es_jit.goose"
+  ],
+  "lead": null
+ },
+ {
+  "id": "startup-glyphs",
+  "title": "The browser draws 2,256 letter pictures before it can open its first page",
+  "kind": "time",
+  "repro": "KITESURF_TEST_DEPS=$PWD/examples KS_HOST=out/ks-serve RUNS=15 node tools/bench-browser.mjs goose startup",
+  "case": "start of the process to the first PNG of the 500-row page",
+  "goose": 71.3,
+  "chromium": 162.9,
+  "unit": "ms",
+  "growth": "constant: two faces, three sizes, 94 characters, four positions",
+  "cause": "src/ks_engine.goose:660 calls glyph_image for all of them in the engine factory. The first page is forked only after that and its first command waits for it: 9 of the 42 ms of CPU time of the factory.",
+  "proof": "experiment",
+  "best": "60.5 ms, measured without the loop. The 500-row page in an open browser stays the same (26.3 against 26.4 ms), as a page draws only the letters it shows",
+  "common": "every start of the browser, so every run of a test file that starts its own",
+  "fix": "Either store the finished coverage in web.snapshot at build time, or fork the first page before the loop and draw between forks when nothing waits. Leaving the loop out is one line, but each page then draws and holds its own letters: memory at the first PNG was 53.2 MiB instead of 48.2 in this experiment. Could break: pages share this memory now, and tools that check the memory of many tabs will show it.",
+  "files": [
+   "src/ks_engine.goose",
+   "src/ks_prelude.goose",
+   "tools/pack-assets.py"
+  ],
+  "lead": null
+ },
+ {
+  "id": "startup-unpack",
+  "title": "Each start unpacks and decodes the saved JavaScript world again",
+  "kind": "time",
+  "repro": "KITESURF_TEST_DEPS=$PWD/examples KS_HOST=out/ks-serve RUNS=15 node tools/bench-browser.mjs goose startup",
+  "case": "start of the process to the first PNG; 71.3 ms in all, of which prelude_load is 22 ms of CPU time in the factory and 5 in ks-serve",
+  "goose": 71.3,
+  "chromium": 162.9,
+  "unit": "ms",
+  "growth": "linear in the size of web.js",
+  "cause": "src/ks_assets.goose:21 (asset_block) unpacks LZ4, copying short matches byte by byte: 9 ms in the factory. Then src/ks_snapshot.goose:316 and src/ks_prelude.goose:421 decode variable-length numbers one record at a time and hash all strings again: 13 ms, a third of it first touches of memory. A development build also reads and hashes the 3.5 MB of web.js (3 ms); a package without that file does not.",
+  "proof": "experiment",
+  "best": "53.0 ms with the snapshots stored without compression, measured on top of startup-glyphs, which alone gives 60.5; so 7.5 ms from this step. Writing the arrays as they are in memory would take most of the other 13 ms, estimated",
+  "common": "every start of the browser",
+  "fix": "First step: store the sections uncompressed in the installed files, and leave compression to the download. web.snapshot grows from 1.9 to 3.7 MB and memory at the first PNG from 53.2 to 58.8 MiB, so the author has to want that trade. Copying eight bytes at a time in asset_block was tried and gained about 1 ms only. Second step, large: save the final arrays (strings with their hashes, objects, properties) and copy them, 300 lines or more. Could break: any change of a struct must change the snapshot's version.",
+  "files": [
+   "tools/pack-assets.py",
+   "src/ks_assets.goose",
+   "src/ks_snapshot.goose",
+   "src/ks_prelude.goose"
+  ],
+  "lead": null
+ },
+ {
+  "id": "sort-callback",
+  "title": "Sorting with a compare function takes three times as long as in Chromium",
+  "kind": "time",
+  "repro": "node tools/perf/findings/bench/sizes.mjs appSort",
+  "case": "80 times: filter 500 records and sort 450 with (a, b) => b.score - a.score || a.id - b.id; for 5 and 20 times 1.1 and 4.0 ms, Chromium 0.9 and 1.7. This is over half of the README task `app` at that size (27.6 against 15.3 ms)",
+  "goose": 15.8,
+  "chromium": 5.0,
+  "unit": "ms",
+  "growth": "linear in the number of sorts",
+  "cause": "src/es_lib.goose:1839 (sort_compare) puts function, this and two values on the stack for each comparison and looks the function up again; run_leaf (src/es_tier.goose:1350) then decodes the two operands and leaf_field (:1231) checks class, seed, cache and flags for each field. No single step stands out: leaf_field 20%, run_leaf 23%, sort_compare 17%.",
+  "proof": "profile and source",
+  "best": "5 to 6 ms, estimated: read each key once. An experiment that only skipped the pushes and the lookup brought 13.7",
+  "common": "many pages: every sorted table or list",
+  "fix": "When all values are plain objects and the function is a chain of `a.x - b.x` leaves (already recognised by es_tier), read the numbers once into a list and sort by them without calling anything; fall back when a field is missing, an accessor or not a number. About 80 lines. Could break: a function that changes the records while it runs is no such leaf, so it keeps the old way; NaN must count as equal, and the sort must stay stable.",
+  "files": [
+   "src/es_lib.goose",
+   "src/es_tier.goose"
+  ],
+  "lead": null
+ },
+ {
+  "id": "no-machine-code",
+  "title": "Loops over numbers, records and WebAssembly are interpreted, so they fall behind with size",
+  "kind": "time",
+  "repro": "node tools/perf/findings/bench/sizes.mjs computeScore wasmDecode",
+  "case": "summing 1,000 records 800 times (README task `compute`, 16 times over); 1 and 4 times: 1.1 and 2.9 ms, Chromium 1.3 and 1.9. The Wasm loop of `wasmDecode` run 16 times: 13.0 against 6.6 ms",
+  "goose": 10.6,
+  "chromium": 3.7,
+  "unit": "ms",
+  "growth": "linear",
+  "cause": "src/es_tier.goose:780 (run_cond_reduce), src/es_jit.goose:1816 and 3255, and src/es_wasm_run.goose:1567 (w_exec, 97% of the Wasm case) all run operations one by one. The C version of December 26 made machine code and took 4.1 and 6.8 ms. Short pieces are fine: at the size of the README Goose Surf wins both tasks.",
+  "proof": "profile and source",
+  "best": "4.1 and 6.8 ms, measured with the build of December 26",
+  "common": "some pages: games, codecs, parsers and charts; most pages run short scripts",
+  "fix": "Large. The engine is itself a compiled Wasm module, so it can't run code it makes; the first step is a call in the wtime runtime that takes a Wasm module, compiles it and returns something callable. With that, start with WebAssembly functions, which need no new code generator at all, and only then turn the register code of es_jit into Wasm. Weeks, not days. Smaller and separate: the leads on dispatch and calls in ../engine. Could break: the sandbox now forbids new executable memory, and time limits need a check in each loop.",
+  "files": [
+   "src/es_wasm_run.goose",
+   "src/es_jit.goose",
+   "src/ks_linux_host.goose"
+  ],
+  "lead": null
+ },
+ {
+  "id": "new-page-warmup",
+  "title": "Each new page prepares the same things again: Playwright's script and the index of the built-in style sheet",
+  "kind": "time",
+  "repro": "node tools/perf/native/profile.mjs tools/perf/findings/bench/newpage.mjs --runs 3 --stack 16384 --phase evaluate",
+  "case": "first evaluate(() => 1) in a new page, 75 pages: 4.9 ms of wall time, 2.2 ms of CPU time in the page",
+  "goose": 4.9,
+  "chromium": null,
+  "unit": "ms",
+  "growth": "constant per page",
+  "cause": "src/es_run.goose:47 (compile_repeated) keeps compiled scripts only within one process, so each page parses Playwright's utility script anew: 0.8 ms. src/ks_css.goose:8321 (css_index) and :6175 (css_activate) index the built-in rules at the first style pass: 0.5 ms, though all pages are forked from one process that could have done it.",
+  "proof": "profile and source",
+  "best": "about 3.5 ms, estimated",
+  "common": "every page, but small: about a tenth of opening, filling and closing one",
+  "fix": "Index the built-in sheet in main() of src/ks_engine.goose beside css_init, before the fork; about 10 lines, 0.5 ms. Sharing compiled client scripts needs a place that outlives a page, such as the factory, and is not worth it alone. Could break: quirks mode and print need another index.",
+  "files": [
+   "src/ks_engine.goose",
+   "src/ks_css.goose"
+  ],
+  "lead": null
+ }
+]

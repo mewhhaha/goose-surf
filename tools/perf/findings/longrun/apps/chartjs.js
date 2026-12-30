@@ -1,0 +1,4 @@
+// Chart.js: four live charts of 200 points.
+import Chart from 'chart.js/auto';
+const app = document.getElementById('app'), charts = ['line', 'bar', 'line', 'doughnut'].map((type, c) => { const box = document.createElement('div'); box.style.cssText = 'width:400px;height:200px;display:inline-block'; const cv = document.createElement('canvas'); box.append(cv); app.append(box); const n = type == 'doughnut' ? 6 : 200; return new Chart(cv, { type, data: { labels: Array.from({ length: n }, (_, i) => 't' + i), datasets: [{ label: 'series ' + c, data: Array.from({ length: n }, (_, i) => i % 17) }] }, options: { animation: false, maintainAspectRatio: false } }); });
+window.act = async i => { for (const c of charts) { const d = c.data.datasets[0].data; d.push(i * 13 % 29); d.shift(); if (d.length > 6) { c.data.labels.push('t' + i); c.data.labels.shift(); } c.update('none'); } await new Promise(r => setTimeout(r)); };

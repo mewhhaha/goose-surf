@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>Things to capture</title>
+<style>
+body{margin:0;font:15px Arial;color:#223}header{height:220px;background:linear-gradient(90deg,#247,#a68);color:#fff;font-size:40px;padding:30px}
+#card{width:420px;margin:24px;padding:18px;border-radius:12px;background:#fff;box-shadow:0 6px 18px #0005}canvas{display:block}
+p{margin:8px 24px;max-width:900px}
+</style><header>Capture</header><div id="card"><canvas id="c" width="384" height="216"></canvas><b id="n">Card</b></div><main></main><script>
+const x = c.getContext('2d'), d = x.createImageData(384, 216);
+for (let p = 0, s = 7; p < 384 * 216; p++) { s = Math.imul(s, 1103515245) + 12345 & 0x7fffffff; d.data.set([p % 384 * .6, p / 384, s >> 16 & 63, 255], p * 4); }
+x.putImageData(d, 0, 0);
+document.querySelector('main').innerHTML = Array.from({length: 80}, (_, i) => `<p>Paragraph ${i}: the quick brown fox jumps over the lazy dog while seven wizards quietly mix bright boxes.</p>`).join('');
+</script>

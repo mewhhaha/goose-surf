@@ -1,0 +1,191 @@
+[
+  {
+    "id": "modules-static-block",
+    "title": "Static blocks and static fields run before the static methods below them exist, so the Monaco editor does not start",
+    "kind": "time",
+    "repro": "node tools/perf/findings/modules/run.mjs static-block",
+    "case": "Wrong result, not slow. `class A { static { this.x = A.m() } static m() { return 1 } }` throws \"undefined is not a function\". monaco-editor, bundled with esbuild, throws the same on load, minified and not.",
+    "goose": null,
+    "chromium": null,
+    "unit": "ms",
+    "growth": "Not a matter of size.",
+    "cause": "src/es_compile.goose, compile of a class, the loop `for pass in 2 { for i in n.d {`: the first pass installs private methods, the second runs everything else in the order it is written. The language first defines all methods and evaluates all computed names, then runs static fields and static blocks. Computed names further down are late for the same reason.",
+    "proof": "experiment",
+    "best": "With three passes (private methods; methods and instance fields; static fields and blocks) the snippet gives 1 and Monaco loads, in 399 ms minified and 546 ms not.",
+    "common": "some pages: Monaco, and any class that calls its own static method from a static field or block further up",
+    "fix": "A third pass, about 10 lines. That alone still evaluates the computed name of a static field too late: those names must be evaluated in the second pass and kept in a slot until the third, about 30 lines in all. Could break: order of side effects in computed names, the class name being unreadable until the methods are done.",
+    "files": [
+      "src/es_compile.goose"
+    ],
+    "lead": "real apps from npm"
+  },
+  {
+    "id": "modules-small-files",
+    "title": "Every small module costs about 1.2 ms to load, twice what it does in Chromium, mostly in the host",
+    "kind": "time",
+    "repro": "node tools/perf/findings/modules/run.mjs files",
+    "case": "A page that loads 1000 modules of about 1 KB, imported as a tree, as a dev server without bundling sends them. Through Playwright, which turns the Network domain on.",
+    "goose": 1286,
+    "chromium": 605,
+    "unit": "ms",
+    "growth": "250, 500, 1000 files: 341, 656, 1286 ms; Chromium 192, 347, 605. Linear. A Vite app of 300 components with MUI: 1165 against 496, reload 973 against 368.",
+    "cause": "The host. With 500 files its CPU time is 558 ms a load, the page's 182 (32 of them parsing and compiling). In the host the time is spread out: about 11 to 18% in load (host/network.mjs:1084) itself, 10 to 17% in JSON, then the Network events and storing the response in the cache. Over plain CDP with 500 files: 680 ms with Network on, 527 off; with `cache-control: no-store` 580 and 462. So events cost about 0.3 ms a file and the cache 0.15 to 0.2.",
+    "proof": "profile and source",
+    "best": "Not tried. Without events and cache 462 of 680 ms would remain, which is the limit for work on those two.",
+    "common": "many pages: Vite and other dev servers, Vitest browser mode, Storybook, unbundled packages",
+    "fix": "No single fix found. Candidates, each for itself: write the four Network events of a small finished response as one piece of text from a template (perhaps 80 lines); store small responses in the cache after the page has them, not before (perhaps 30). Could break: order of events, a request for the same address right after the first.",
+    "files": [
+      "host/network.mjs"
+    ],
+    "lead": "pages with hundreds of small modules"
+  },
+  {
+    "id": "modules-string-loops",
+    "title": "Code that walks a string character by character is 23 to 66 times slower, which is a large part of starting MUI and Ant Design",
+    "kind": "time",
+    "repro": "node tools/perf/findings/modules/run.mjs charCodeAt index murmur   (real libraries, installs from npm once: mui antd)",
+    "case": "A loop over 400,000 characters with charCodeAt.",
+    "goose": 112,
+    "chromium": 1.7,
+    "unit": "ms",
+    "growth": "100, 200, 400 thousand characters: charCodeAt 29, 56, 112 (Chromium 0.6, 1.0, 1.7); s[i] 17, 35, 69 (0.9, 1.5, 3.0); the murmur hash of Emotion and Ant Design 31, 64, 128 (1.2, 1.6, 2.3). Linear. First view of a page with 20 table rows: MUI 233 against 93, Ant Design 621 against 262.",
+    "cause": "String methods never get a cached lookup: cached_proto_walk (src/es_core.goose:4394) refuses objects of class OC_STRING, which String.prototype is, and jit_get_prop_fill (src/es_jit.goose:2951) gives up on anything that is not an object. So each s.length, s[i] and s.charCodeAt leaves the fast loops of es_jit.goose, and jit_try_native_fast (:3186) does not know charCodeAt. The value of ++i (JOP_TO_NUM) and >>> of a negative number leave them too. Hashing and parsing CSS (stylis) are about 35% of the samples of loading MUI and 55% of Ant Design.",
+    "proof": "experiment",
+    "best": "With all of it handled in the fast loops: charCodeAt 112 → 11, murmur 128 → 67, s[i] 69 → 50; MUI 228-233 → 210, Ant Design 618-621 → 600. (Earlier runs of another Ant Design page: 598-666 → 574-586.) So 3 to 11% of starting these libraries; the rest of the hash and of stylis is ordinary interpreting.",
+    "common": "many pages: Emotion, styled-components, Ant Design; every tokenizer, parser and hash in JavaScript",
+    "fix": "Smallest step: let cached_proto_walk accept String.prototype and jit_get_prop_fill accept a string (perhaps 30 lines). Then length, s[i] and charCodeAt in the fast loop, and JOP_TO_NUM as a plain move for numbers (perhaps 80 more). Could break: pages that replace String.prototype methods, names like \"0\" and length on strings.",
+    "files": [
+      "src/es_core.goose",
+      "src/es_jit.goose"
+    ],
+    "lead": "React with a component library"
+  },
+  {
+    "id": "modules-text-copied",
+    "title": "The text of a module is converted twice and compared on every load, also when its compiled code is already there",
+    "kind": "time",
+    "repro": "node tools/perf/findings/modules/run.mjs frames-module",
+    "case": "Twelve more frames that load one module of 4 MB (nearly all comment) whose code is already kept from the first frame.",
+    "goose": 1035,
+    "chromium": 426,
+    "unit": "ms",
+    "growth": "1, 2, 4 MB: 354, 548, 1035 ms; Chromium 204, 296, 426. Linear, about 19 ms per MB and frame, Chromium 6.",
+    "cause": "Code is kept per source text now (src/es_run.goose:89), but to find it the whole text is needed: src/ks_engine.goose:408 makes a UTF-16 string from the body, src/ks_web.goose:2951 turns that back into UTF-8, then mod_cache_hash (es_run.goose:81) reads it and it is compared in full. In a profile of the Vitest React suite, of 7342 ms of page CPU: body to UTF-16 286, back to UTF-8 347, compile_module_source 312 (parsing 141, compiling 65, about 100 hashing, comparing and copying). Classic scripts go the same way (ks_web.goose:3770).",
+    "proof": "profile and source",
+    "best": "Not tried. The two conversions are about 630 of 7342 ms, 9%, in the Vitest suite, now more than parsing and compiling together.",
+    "common": "some pages: Vitest browser mode, Storybook, reloads and several frames of one app; large bundles save it once a load (TypeScript 28 ms, Monaco 44)",
+    "fix": "Hand the body to the compiler as the bytes that arrived, and make the string only when the page or a debugger asks for it. The host already knows bodies it sent before (wire_ids, ks_engine.goose), so on a repeat its number can be the key and the text need not be read at all. Perhaps 150 lines. Could break: texts that are not valid UTF-8, a byte order mark, rewriting by routes, Debugger.getScriptSource.",
+    "files": [
+      "src/ks_engine.goose",
+      "src/ks_web.goose",
+      "src/es_run.goose",
+      "src/web/4-modules.js"
+    ],
+    "lead": "modules-compiled-per-file"
+  },
+  {
+    "id": "modules-barrel",
+    "title": "Importing one name from a file that re-exports many takes time with the square of their number",
+    "kind": "time",
+    "repro": "node tools/perf/findings/modules/run.mjs barrel",
+    "case": "import {x1} from a file with 2000 lines `export {x} from \"/all.js\"`.",
+    "goose": 685,
+    "chromium": 32,
+    "unit": "ms",
+    "growth": "500, 1000, 2000 names: 60, 179, 685 ms; Chromium 26, 29, 32. Quadratic.",
+    "cause": "src/web/4-modules.js:297 (resolveExport) goes through the list m.exports for each name asked, and linking a file asks for every name it re-exports.",
+    "proof": "experiment",
+    "best": "With a Map from name to export for each module: 25, 33, 52 ms.",
+    "common": "some pages: icon sets, component libraries and utility packages that are not bundled. No gain on lucide-react (about 1800 files, 3144 against 1126 ms): there the files themselves dominate, see modules-small-files.",
+    "fix": "Build a Map beside m.exports the first time it is asked, about 6 lines. Could break: the order for names that are given twice.",
+    "files": [
+      "src/web/4-modules.js"
+    ],
+    "lead": "pages with hundreds of small modules"
+  },
+  {
+    "id": "modules-export-star",
+    "title": "Files that pass on everything with `export *` take time with the square of the depth or worse",
+    "kind": "time",
+    "repro": "node tools/perf/findings/modules/run.mjs star",
+    "case": "80 files in a row, each with 10 names of its own and `export *` from the next.",
+    "goose": 1240,
+    "chromium": 194,
+    "unit": "ms",
+    "growth": "20, 40, 80 files: 105, 279, 1240 ms; Chromium 57, 107, 194.",
+    "cause": "src/web/4-modules.js:320 (starNames) collects all names below a file again for every file above it, and :272 then resolves each of them from the top (resolveExport, :311) through every level.",
+    "proof": "experiment",
+    "best": "With the names kept per module and the Map of modules-barrel: 73, 163, 585 ms. The walk of resolveExport through the levels remains.",
+    "common": "rare at this depth; packages with index files usually have 3 to 5 levels",
+    "fix": "Keep the result of starNames for each module, about 5 lines, and keep where a name was found as well, about 5 more. Could break: files that import each other in a circle, where an unfinished result must not be kept.",
+    "files": [
+      "src/web/4-modules.js"
+    ],
+    "lead": "pages with hundreds of small modules"
+  },
+  {
+    "id": "modules-tagged-template",
+    "title": "One tagged template in a classic script makes every frame compile the whole script again",
+    "kind": "time",
+    "repro": "node tools/perf/findings/modules/run.mjs frames-plain frames-tagged",
+    "case": "Twelve more frames that load the same 1.9 MB script with one String.raw`a` in it. Without it: 524 ms, Chromium 773.",
+    "goose": 1776,
+    "chromium": 755,
+    "unit": "ms",
+    "growth": "Linear with the size of the script and the number of frames: about 100 ms for each frame. TypeScript's compiler, which has some: 290 ms a frame, 77 when loaded as a module (Chromium 124).",
+    "cause": "src/es_run.goose:39 marks code for reuse only `if !c.has_template_site`; src/es_compile.goose:1521 sets that for any tagged template. Modules are reused all the same. The objects of a template are already kept per realm (`(realm << 36) + pc`, src/es_gc.goose, gc_scripts).",
+    "proof": "experiment",
+    "best": "Without the condition: 543 ms. TypeScript 241-345 → 98-156 ms a frame, Monaco 325-432 → 232-290.",
+    "common": "some pages: several frames of one app, Storybook and test runners with classic bundles; lit, styled-components and GraphQL use tagged templates",
+    "fix": "Drop the condition when the kept code has not yet run in this realm; that needs a note of which realms ran it, about 15 lines. Only dropping it is wrong: the same realm that runs the same text twice must get new template objects.",
+    "files": [
+      "src/es_run.goose",
+      "src/es_compile.goose"
+    ],
+    "lead": "several frames of one app"
+  },
+  {
+    "id": "modules-frames-gone",
+    "title": "When frames are removed the kept code of a classic script goes with them, so about every third frame compiles again",
+    "kind": "time",
+    "repro": "node tools/perf/findings/modules/run.mjs frames-plain frames-gone",
+    "case": "Twelve more frames that load the same 1.9 MB script, each removed before the next. With the frames kept: 524 ms.",
+    "goose": 899,
+    "chromium": 756,
+    "unit": "ms",
+    "growth": "Linear with the size of the script. Single frames: 157, 40, 38, 137, 39, 41, 201, 43, 39, 130 ms.",
+    "cause": "gc_scripts (src/es_gc.goose:2106) cuts all scripts at the end of the list that no living function uses, at each collection, and compile_repeated (src/es_run.goose:47) can only find what is still in the list.",
+    "proof": "profile and source",
+    "best": "Not tried. Frames that stay show what is possible: 524 of 899 ms.",
+    "common": "some pages: test runners and Storybook that put each story or test in a new frame, with classic bundles. Modules are never dropped, see modules-hot-memory.",
+    "fix": "Keep a script for a few collections after its last use, up to a fixed amount of text, about 30 lines. Shares its solution with modules-hot-memory: one budget for both. Could break: memory limits, tagged templates of dropped code.",
+    "files": [
+      "src/es_gc.goose",
+      "src/es_run.goose"
+    ],
+    "lead": "test runners that load the same code again"
+  },
+  {
+    "id": "modules-hot-memory",
+    "title": "Every version of a module that was ever loaded stays in memory, until the page crashes",
+    "kind": "memory",
+    "repro": "node tools/perf/findings/modules/run.mjs hot-memory   (the crash: hot-crash, 30 s)",
+    "case": "400 new versions of an 18 KB module with 200 exported functions, as hot replacement loads them.",
+    "goose": 128,
+    "chromium": 57,
+    "unit": "MB",
+    "growth": "100, 200, 400 versions: 43, 75, 128 MB; Chromium 25, 36, 57. Linear. Between 3000 and 4000 versions the page dies (\"Target crashed\"); it held 931 MB at 3000. Chromium does all 4000.",
+    "cause": "Module code is pinned (pin_scripts, src/es_core.goose:4993, called from compile_module_source, src/es_run.goose:89), so neither text nor code is ever freed, and the cache of 4096 modules does not drop any either. KB kept for each version, Chromium second: a file of only comments 15 and 44, 200 plain functions 146 and 41, 200 exported functions 323 and 100. So it is the code and the export getters, not the text.",
+    "proof": "profile and source",
+    "best": "Not tried. Chromium also keeps all versions, so its 57 of 128 MB is a fair aim.",
+    "common": "some pages: long sessions with a dev server, Vitest in watch mode. The crash needs thousands of large updates.",
+    "fix": "Two parts. Exports as slots in the namespace in place of one getter function for each, perhaps 60 lines, saves about half. Then unpin modules whose frame is gone, with the budget of modules-frames-gone, perhaps 100 lines. In one living page a module has to stay, as import() of the same address must give the same object. Could break: function source text, live bindings, stack traces.",
+    "files": [
+      "src/es_run.goose",
+      "src/es_core.goose",
+      "src/es_gc.goose",
+      "src/web/4-modules.js"
+    ],
+    "lead": "hot module replacement"
+  }
+]

@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Table and grid</title>
+<style>
+body{margin:8px;font:13px Arial}table{border-collapse:collapse;width:100%}
+td,th{border:1px solid #bbb;padding:3px 6px}th{background:#345;color:#fff}
+tr:nth-child(even) td{background:#eef}.grid{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:8px 0}
+.grid div{background:#dfe8d8;padding:6px;border-radius:4px}
+</style>
+<div class="grid" id="g"></div><table id="t"></table><script>
+g.innerHTML = Array.from({length: 120}, (_, i) => `<div>Cell ${i} <b>${i * 37 % 101}</b></div>`).join('');
+t.innerHTML = '<tr>' + Array.from({length: 8}, (_, c) => `<th>Column ${c}</th>`).join('') + '</tr>' + Array.from({length: 250}, (_, r) =>
+  '<tr>' + Array.from({length: 8}, (_, c) => `<td>${(r * 31 + c * 17) % 997}</td>`).join('') + '</tr>').join('');
+</script>

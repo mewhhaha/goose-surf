@@ -1,0 +1,32 @@
+<!doctype html>
+<title>Lines of known cost</title>
+<body>
+<script>
+function spin(ms) { const end = performance.now() + ms; let n = 0; while (performance.now() < end) n++; return n; }
+function threeCalls() {
+  spin(10);
+  spin(30);
+  spin(20);
+}
+function twoLoops(n) {
+  let a = 0, b = 0;
+  for (let i = 0; i < n; i++) {
+    a += i % 7;
+  }
+  for (let i = 0; i < 3 * n; i++) {
+    b += i % 7;
+  }
+  return a + b;
+}
+function insideOneLoop(list) {
+  let words = 0, sum = 0;
+  for (const x of list) {
+    sum += x;
+    words += String(x).split('').join('-').length;
+  }
+  return words + sum;
+}
+threeCalls();
+twoLoops(3e6);
+insideOneLoop(Array.from({length: 20000}, (_, i) => i));
+</script>

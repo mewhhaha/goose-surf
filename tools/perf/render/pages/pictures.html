@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>Pictures and effects</title>
+<style>
+html{height:100%}body{margin:0;background:linear-gradient(135deg,#204060,#a06080);font:16px Arial;color:#fff}
+.card{position:absolute;width:220px;height:170px;border-radius:14px;background:#fff;color:#222;box-shadow:0 8px 24px rgba(0,0,0,.4);overflow:hidden}
+.card img{width:220px;height:120px;object-fit:cover;display:block}.card p{margin:8px}
+#move{transform:translate(0,0);opacity:.92}
+</style><script>
+// A gradient with noise, so that the PNG is not trivial to decode.
+const c = document.createElement('canvas'); c.width = 320; c.height = 240;
+const x = c.getContext('2d'), d = x.createImageData(320, 240);
+const a = d.data;
+let s = 7;
+for (let p = 0; p < 320 * 240; p++) {
+  s = Math.imul(s, 1103515245) + 12345 & 0x7fffffff;
+  a[p * 4] = p % 320 * 255 / 320; a[p * 4 + 1] = (p / 320 | 0) * 255 / 240; a[p * 4 + 2] = s >> 16 & 63; a[p * 4 + 3] = 255;
+}
+x.putImageData(d, 0, 0);
+const url = c.toDataURL('image/png');
+addEventListener('DOMContentLoaded', () => { for (let i = 0; i < 20; i++) {
+  const e = document.createElement('div'); e.className = 'card'; if (i === 7) e.id = 'move';
+  e.style.left = 20 + i % 5 * 245 + 'px'; e.style.top = 15 + (i / 5 | 0) * 195 + 'px';
+  e.innerHTML = `<img src="${url}" alt=""><p>Picture ${i}</p>`; document.body.append(e);
+} });
+</script><body></body>

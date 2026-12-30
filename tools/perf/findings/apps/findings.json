@@ -1,0 +1,251 @@
+[
+  {
+    "id": "apps-adopted-sheets",
+    "title": "Each custom element that adopts a shared style sheet makes the browser write out the sheets of all the others again; a shop page with 100 Shoelace items is killed at the memory limit",
+    "kind": "memory",
+    "repro": "node tools/perf/findings/apps/repro.mjs adopted",
+    "case": "400 custom elements that each adopt one shared sheet of 40 rules",
+    "goose": 534,
+    "goose_now": 1834,
+    "now": "worse",
+    "chromium": 8,
+    "unit": "ms",
+    "growth": "quadratic: 43 / 126 / 534 ms and 37 / 51 / 74 MiB at 100 / 200 / 400 elements. In a real Shoelace page memory goes 264 / 708 / 2407 MiB at 20 / 40 / 80 items (limits raised, one run each); with the normal 1024 MiB limit the page of 100 items dies while loading, and Chromium loads it in 186 ms. New version: 110 / 480 / 1834 ms and 69 / 169 / 570 MiB, and the page of 100 items still dies",
+    "cause": "src/web/5-cssom.js:1508 syncAdopted: every set of adoptedStyleSheets (src/web/2-dom.js:830) goes over K.adopters, which is every shadow root that ever adopted a sheet and never shrinks, and joins the text of all their sheets again. The strings pile up while one script creates the elements.",
+    "proof": "experiment",
+    "best": "Let the setter sync only the root it was called on. Tried: 13 / 20 / 33 ms, 37 MiB at 400, and the Shoelace page loads in 1250 ms instead of dying. Tried on the new version too: 14.5 / 26 / 58 ms, 40 MiB, and the page loads in 2190 ms (one run).",
+    "common": "many pages: everything built with Lit (Shoelace, Material Web, large sites with web components)",
+    "fix": "small: pass the changed root to syncAdopted; drop roots from K.adopters when they adopt nothing",
+    "files": [
+      "src/web/5-cssom.js",
+      "src/web/2-dom.js"
+    ],
+    "lead": null
+  },
+  {
+    "id": "apps-transition-list-layout",
+    "title": "One element with two transitions (\"color .2s, opacity .2s\") makes every getComputedStyle read lay out the whole page",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs computedTwoTransitions computedOneTransition",
+    "case": "50 times append a child and read transitionDuration, beside 1000 rows; one button elsewhere has two transitions",
+    "goose": 137,
+    "goose_now": 185,
+    "now": "worse",
+    "chromium": 1.1,
+    "unit": "ms",
+    "growth": "linear in the size of the page: 38 / 73 / 137 ms at 250 / 500 / 1000 rows. With one transition instead of two it stays at 7 to 8 ms",
+    "cause": "src/ks_css.goose:9532 style_motion: transition-behavior is compared with the text \"normal\", but a list of two transitions gives \"normal, normal\". That counts as allow-discrete and sets es.css_discrete for the document, which turns off the read without layout in computed(), src/ks_place.goose:6959. src/ks_place.goose:7354 (7370 in the new version) kept_moved has the same comparison, and then compares every custom property too.",
+    "proof": "experiment",
+    "best": "Same as with one transition. Tried in style_motion alone: 7.2 / 6.4 / 7.2 ms, and the Element Plus admin page loads in 1586 ms instead of 2854, with two screenshots after a change down from 1344 to 310 ms and from 1477 to 427 ms (medians of 3). With both places and the patches of the other small findings it loads in 1270 ms (median of 5); Chromium needs 368. Tried on the new version, with the fixes of findings 1 and 3 and a higher limit for literals: 3.2 ms at every size; the admin page loads in 2610 ms instead of 4499, and the two screenshots fall from 1904 to 415 and from 2339 to 522 ms.",
+    "common": "many pages: Bootstrap, MUI, Element Plus and most hand-written buttons list several transitions; Vue's <Transition> reads getComputedStyle for each element it moves",
+    "fix": "small: ask if the text holds allow-discrete, in both places",
+    "files": [
+      "src/ks_css.goose",
+      "src/ks_place.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "apps-first-transform-layout",
+    "title": "The first transform on an element lays out the whole page, so a list that animates its moves costs one layout per row",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs flip startAnimations transformRead",
+    "case": "400 rows, each: read its rect, start a transform animation (FLIP)",
+    "goose": 630,
+    "goose_now": 922,
+    "now": "worse",
+    "chromium": 61,
+    "unit": "ms",
+    "growth": "quadratic: 72 / 153 / 630 ms at 100 / 200 / 400 rows. Without the reads (startAnimations) 14 / 25 / 42 ms; many writes to one element that already has a transform (transformRead) do not depend on the page",
+    "cause": "src/ks_css.goose:6410-6411 styles_paint_only_check: the path for none <-> transform compares x.a with W_NONE, but a keyword is kept in .s (cv_kw, line 446; s_kw, line 5191), so it is never taken and layout_update does a full pass.",
+    "proof": "experiment",
+    "best": "Compare .s, so that the placement-only path is taken. Tried: 25 / 35 / 50 ms. In the Svelte board, with the patches of the other small findings in the same build, the time to filter falls from 622 to 255 ms, to clear the filter from 248 to 64 and to move a card from 112 to 61. On the new version, same build as in finding 2: 27 / 50 / 85 ms, and in the Svelte board sorting falls from 2088 to 412 ms, moving a card from 910 to 134 and filtering from 1234 to 485 (after: medians of 3).",
+    "common": "many pages: Svelte animate:flip, Vue TransitionGroup, Framer Motion, SortableJS, dnd-kit; also menus and dialogs that open with a transform",
+    "fix": "small: two comparisons. The path has never run, so check rendering of elements that become a containing block",
+    "files": [
+      "src/ks_css.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "apps-shadow-rule-index",
+    "title": "Adding one custom element matches every element against the rules of all shadow roots",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs shadowAdd",
+    "case": "add one element with a shadow root to a page of 400 with the same 40 rules, and read its height",
+    "goose": 133,
+    "goose_now": 195,
+    "now": "worse",
+    "chromium": 0.7,
+    "unit": "ms",
+    "growth": "quadratic or a little worse: 6.3 / 39 / 133 ms at 100 / 200 / 400 elements",
+    "cause": "A new sheet restyles the whole document, and the rule index (css_index, src/ks_css.goose:8232; chains by class, tag and universal) holds the rules of all shadow roots together. css_match_collect (src/ks_css.goose:8731) puts them all on the candidate list and drops those of other roots one by one. In the Shoelace page with the first finding patched, css_match_collect is 50% of the page's CPU time including css_push_chain (11%), (one profiled run), and each step still costs 170 to 300 ms of layout and 410 to 920 ms per screenshot.",
+    "proof": "profile and source",
+    "best": "Index rules by tree as well, so that an element sees only the rules of its own root, its host and ::part/::slotted. The matching would then be linear.",
+    "common": "many pages: anything with many instances of web components (Lit, Shoelace, large video and code sites)",
+    "fix": "medium: a rule chain per root, or one shared chain for roots with the same sheets; restyling only the new root is a second step",
+    "files": [
+      "src/ks_css.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "apps-whole-page-layout",
+    "title": "Each change that needs layout lays out the whole page again once flex, grid or tables are involved",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs textInFlex widthRead tableRow",
+    "case": "20 times change the text of one cell and read its height, beside 1000 flex rows that do not change",
+    "goose": 86.6,
+    "goose_now": 134.5,
+    "now": "worse",
+    "chromium": 5.2,
+    "unit": "ms",
+    "growth": "linear in the size of the page: 21.5 / 43 / 87 ms at 250 / 500 / 1000 rows. widthRead, which resizes a side bar beside a list of fixed width: 21 / 45 / 86 ms against 1.1 in Chromium at every size",
+    "cause": "src/ks_layout.goose:420 layout_pass clears all boxes and builds them again. The only reuse is flow_plain (line 327), for blocks and inline text; app shells are flex and grid.",
+    "proof": "profile and source",
+    "best": "Keep the boxes of a subtree whose styles, content and given size are unchanged. Unmeasured; Chromium's times show what that gives.",
+    "common": "many pages: every app with a flex or grid shell. Ten resize steps in the Solid mail app 98 against 1.1 ms, one read after selecting a row in the React list 29 against 0.2 ms",
+    "fix": "large: reuse for flex items with a definite size first, then grid and table cells",
+    "files": [
+      "src/ks_layout.goose"
+    ],
+    "lead": "scaling 5"
+  },
+  {
+    "id": "apps-insert-rule",
+    "title": "insertRule writes out and parses the whole sheet again for each rule",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs insertRule",
+    "case": "400 rules put into a style element one by one",
+    "goose": 339,
+    "goose_now": 668,
+    "now": "worse",
+    "chromium": 2.5,
+    "unit": "ms",
+    "growth": "quadratic from a few hundred rules: 56 / 131 / 339 ms at 100 / 200 / 400 rules",
+    "cause": "src/web/5-cssom.js:1369 sheetChanged joins the cssText of all rules, and writeSheet gives that text to the native parser, for each insertRule (line 1385).",
+    "proof": "experiment",
+    "best": "Parse only the new rule and add it to the sheet. Tried half of that, adding the text of the new rule to the old text but still parsing it all: 36 / 57 / 86 ms.",
+    "common": "many pages: emotion (MUI) and styled-components do this in production. About 20% of opening a MUI dialog (126 of 645 ms), where a dialog takes 286 against 51 ms",
+    "fix": "medium: append the text now (small), a native call that adds one parsed rule after that",
+    "files": [
+      "src/web/5-cssom.js"
+    ],
+    "lead": null
+  },
+  {
+    "id": "apps-inline-style",
+    "title": "Writing one inline style property parses and writes out the whole style attribute",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs styleWrites",
+    "case": "write width and background-color once on each of 1000 elements with four inline declarations, then one layout",
+    "goose": 63.4,
+    "goose_now": 197,
+    "now": "worse",
+    "chromium": 3.1,
+    "unit": "ms",
+    "growth": "linear: 23.5 / 43 / 63 ms at 250 / 500 / 1000 elements",
+    "cause": "src/web/2-c-css-style.js: the first write parses the attribute in JavaScript (split, line 21, 34 of 96 ms in a profile), and every write joins all declarations again (blockText, line 590, through lines, line 411: 17 ms) and sets the attribute, which the engine then parses again.",
+    "proof": "profile and source",
+    "best": "Write the attribute text once, when something reads it or before the next style pass, instead of on every write. Untested.",
+    "common": "many pages: charts, progress bars, virtual lists, drag and drop. Up to 30 microseconds per write here, so it matters from some hundred writes in a step",
+    "fix": "medium: a lazy attribute text needs care with observers and attribute selectors",
+    "files": [
+      "src/web/2-c-css-style.js"
+    ],
+    "lead": "js 1"
+  },
+  {
+    "id": "apps-animation-compose",
+    "title": "Each animation that is cancelled sorts and composes all the others again",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs cancelAnimations",
+    "case": "400 running opacity animations cancelled one after another",
+    "goose": 147,
+    "goose_now": 715,
+    "now": "worse",
+    "chromium": 0.2,
+    "unit": "ms",
+    "growth": "quadratic: 13.5 / 43 / 147 ms at 100 / 200 / 400 animations. New version: 33 / 170 / 715 ms",
+    "cause": "src/web/8-motion.js:3411 cancel() calls K.motionNow() (line 4270), which samples every running animation and calls compose() (line 237); that sorts all effects again whenever leaveComposition (line 253) has thrown the composition away. In a profile of this case that is 401 calls, 162 of 176 ms.",
+    "proof": "profile and source",
+    "best": "Mark motion as stale in cancel() and bring it up to date once, at the next read or frame. In the Svelte board motionNow is 770 of 4069 ms of JavaScript, with 1367 calls of compose and 964,000 comparisons.",
+    "common": "some pages: lists with fades and moves (Svelte, Vue, Framer Motion) when filtered or sorted",
+    "fix": "medium: the same for finish(); the order of events and promises must stay",
+    "files": [
+      "src/web/8-motion.js"
+    ],
+    "lead": null
+  },
+  {
+    "id": "apps-mutation-observer",
+    "title": "A MutationObserver on the document makes adding a node about nine times slower",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs observed notObserved",
+    "case": "4000 rows appended one by one under an observer of the whole document",
+    "goose": 44.3,
+    "goose_now": 116.5,
+    "now": "worse",
+    "chromium": 5.9,
+    "unit": "ms",
+    "growth": "linear: 10.8 / 23 / 44 ms at 1000 / 2000 / 4000 rows; without the observer 1.5 / 2.7 / 5.0 ms",
+    "cause": "src/web/2-dom.js:125 simpleTree() is false as soon as anything is observed, so append (line 680) and textContent (line 381) leave their native path and go through toFragment, insertNode, insertInto and inserted in JavaScript, for every node. Recording the change itself (notify, src/web/1-core.js:1076) is about 8 of 65 ms, building the records for the callback another 9.",
+    "proof": "profile and source",
+    "best": "Keep the native insert when only observers stand in the way, and add the record after it. Untested.",
+    "common": "many pages: dialogs, analytics and browser automation observe the document; but about 10 microseconds per change, so 1 to 5 ms in the apps measured here",
+    "fix": "medium: the native path has to report what it inserted",
+    "files": [
+      "src/web/2-dom.js",
+      "src/web/1-core.js"
+    ],
+    "lead": "scaling 11"
+  },
+  {
+    "id": "apps-offset-top",
+    "title": "offsetTop costs over 0.1 ms per read in a nested page, because it asks for several styles of every ancestor",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs offsetTopDeep",
+    "case": "offsetTop of 1000 rows inside 25 nested elements",
+    "goose": 128,
+    "goose_now": 339,
+    "now": "worse",
+    "chromium": 1.8,
+    "unit": "ms",
+    "growth": "linear in the reads: 31 / 67 / 128 ms at 250 / 500 / 1000",
+    "cause": "src/web/2-dom.js:2108 offsetParent, which offsetTop (line 2153) calls on every read, walks up and asks isFixedCB for transform, filter, backdrop-filter, perspective, contain, will-change and display as text, and getComputedStyle for transformStyle. In a JavaScript profile offsetParent is 218 of 225 ms and isFixedCB 157.",
+    "proof": "profile and source",
+    "best": "Find the offset parent natively in one walk, or stop at flags kept with the box. Untested.",
+    "common": "some pages: scroll spies, sticky table headers, virtual lists that measure by offsetTop",
+    "fix": "small to medium: one native function for the walk",
+    "files": [
+      "src/web/2-dom.js"
+    ],
+    "lead": "scaling 10"
+  },
+  {
+    "id": "apps-big-literals",
+    "title": "Object literals with more than 24 properties are slow to make; Vue makes one for every node",
+    "kind": "time",
+    "repro": "node tools/perf/findings/apps/repro.mjs bigLiteral smallLiteral",
+    "case": "20,000 object literals of 32 properties",
+    "goose": 104,
+    "goose_now": 98.4,
+    "now": "same",
+    "chromium": 4,
+    "unit": "ms",
+    "growth": "linear: 26 / 54 / 104 ms at 5000 / 10,000 / 20,000. The same number of properties in literals of 16: 4.7 / 6.1 / 14 ms",
+    "cause": "SMALL_PROPS is 24 in src/native/es_jit.c:404 and src/es_core.goose:4181. From the 25th on, jit_h_define_field (es_jit.c:1609) asks the interpreter, about 1 microsecond each. Vue's vnode has more than 24 properties: 36,000 to 44,000 such exits in one step of the admin page. That part is gone with the JIT. The interpreter has its own version: SMALL_PROPS is still 24 (src/es_core.goose:4206 in the new version), and an object with more gets an entry in a hash index for each property.",
+    "proof": "experiment",
+    "best": "Tried 48 in both places: 4.1 / 7.8 / 18 ms. On the new version, 48 gives 12 / 23 / 42.5 ms instead of 22 / 47 / 98.",
+    "common": "many pages: every Vue 3 app. On the old version about 40 ms of a 300 to 500 ms step of the admin page by the number of exits; the share on the new version is not measured",
+    "fix": "small: raise the limit, after checking the cost of the linear search on objects of 25 to 48 properties",
+    "files": [
+      "src/es_core.goose"
+    ],
+    "lead": null,
+    "files_before": [
+      "src/native/es_jit.c",
+      "src/es_core.goose"
+    ]
+  }
+]

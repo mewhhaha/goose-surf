@@ -1,0 +1,12 @@
+<!doctype html>
+<title>A page with little script of its own</title>
+<style>body{margin:0;font:16px/1.5 Arial;color:#223}main{display:grid;grid-template-columns:3fr 1fr;gap:24px;max-width:1100px;margin:24px auto}
+article p{margin:0 0 12px}.card{padding:12px;margin-bottom:12px;background:#eef;border-radius:6px;box-shadow:0 1px 3px #0003}tr:nth-child(odd){background:#eee}</style>
+<main><article></article><aside></aside></main>
+<script>
+// The markup goes through the parser as in a page that a server sent.
+const words = 'The browser parses markup resolves styles builds boxes shapes text and paints pixels'.split(' ');
+const prose = (seed, n) => Array.from({length: n}, (_, i) => words[(seed * 7 + i * 5) % words.length]).join(' ');
+document.querySelector('article').innerHTML = Array.from({length: 120}, (_, i) => `<h2 id="s${i}">Section ${i}</h2><p>${prose(i, 60)} <a href="#s${i}">more</a></p>`).join('');
+document.querySelector('aside').innerHTML = Array.from({length: 40}, (_, i) => `<div class="card"><b>Card ${i}</b><br>${prose(i, 12)}</div>`).join('');
+</script>

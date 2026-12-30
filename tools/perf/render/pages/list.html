@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>Text and flex list</title>
+<style>
+body{margin:0;font:14px Arial}main{width:900px;margin:0 auto}
+.row{display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #ddd}
+.row:nth-child(odd){background:#f4f6f8}.row .name{width:160px;color:#145;font-weight:bold}
+.row p{margin:0;flex:1}.row.hot{background:#fe9}.row.hot .name{color:#a00}
+</style><main></main><script>
+const words = 'the quick brown fox jumps over a lazy dog while seven wizards quietly mix bright boxes'.split(' ');
+document.querySelector('main').innerHTML = Array.from({length: 600}, (_, i) =>
+  `<div class="row" id="r${i}"><span class="name">Item ${i}</span><p>${Array.from({length: 22}, (_, k) => words[(i * 7 + k * 5) % words.length]).join(' ')}</p><a href="#r${i}">open</a></div>`).join('');
+</script>

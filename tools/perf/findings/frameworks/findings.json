@@ -1,0 +1,187 @@
+[
+  {
+    "id": "frameworks-has-focus-restyle",
+    "title": "While a field or button has the focus, every inserted or removed element restyles the whole page if any rule contains :has(input:focus-visible), as in Ant Design",
+    "kind": "time",
+    "repro": "node tools/perf/findings/frameworks/repro.mjs focus-has focus-has-off",
+    "case": "2000 rows, a focused field, one <i> appended, then a style is read. In the Ant Design app a click on a checkbox, \"new\" and \"close\" do 4 to 9 whole restyles of about 120 ms each",
+    "goose": 0.31,
+    "chromium": 0.01,
+    "unit": "ms per insertion",
+    "growth": "0.15, 0.20 and 0.31 ms for 500, 1000 and 2000 rows, 0.03 ms at every size without the rule",
+    "cause": "src/ks_dom.goose:898 touch_tree: has_gate_active(es) (:580) only asks whether anything at all has the focus, the pointer or a press, and then sets sd_full. It does not ask whether the element that comes or goes contains the focused one. In an app something nearly always has the focus after a click, so a tooltip, a ripple or a portal restyles everything. src/ks_dom.goose:711 does much the same for attributes.",
+    "proof": "experiment: go on to the usual has_sees checks unless the moved element contains the focused, hovered or pressed one. Small case 0.03 ms at 2000 rows. Ant Design check + dialog + close with their screenshots 9218 to 7230 ms (-22%), median of 5",
+    "best": "1267 ms for a click on a checkbox in Ant Design becomes about 990 alone, about 690 with the next two findings; Chromium 59",
+    "common": "many pages: every Ant Design app, and other sheets with :has(:focus-visible) or :has(:hover)",
+    "fix": "Small: about 10 lines in touch_tree. The experiment kept the whole restyle for a gate on any element, on state, on structure, on :modal or :target, and for forced states. Could break: a :has() with a sibling part, so keep has_rel_sib and has_wide on the old path, and test an insertion that itself takes the focus and the removal of the focused element.",
+    "files": [
+      "src/ks_dom.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "frameworks-own-variables-quadratic",
+    "title": "An element that declares many CSS variables is resolved in time that grows with the square of their number",
+    "kind": "time",
+    "repro": "node tools/perf/findings/frameworks/repro.mjs own-variables",
+    "case": "100 elements that each declare 900 variables, frames of one running colour transition. Ant Design declares its variables again on every component",
+    "goose": 281,
+    "chromium": 16.7,
+    "unit": "ms per frame",
+    "growth": "70, 114 and 281 ms for 225, 450 and 900 variables: a part that grows with the square on a fixed part of about 55 ms",
+    "cause": "src/ks_css.goose css_vars_resolve (:12461) calls css_var_at(es, head, name) for each own variable to see whether it is the winning declaration, and css_var_at (:11195) walks the linked list from its head. Only the variables of the root are indexed (es.root_var_at). Lookups by var() on such an element and in what is in it walk the same list.",
+    "proof": "profile and experiment: css_var_at is 79% of the CPU of the small case and 22% of the dialog step in Ant Design. With an index of the own variables (24 or more) during css_vars_resolve the case takes 76 ms (median of 3), and Ant Design check + dialog + close 9218 to 7309 ms (-21%, median of 5)",
+    "best": "281 to 76 ms per frame in the small case, a fifth of the time in Ant Design",
+    "common": "many pages: component libraries whose theme is a list of variables on each component (Ant Design 6 for sure). No gain in the Vue, AG Grid and Shoelace apps",
+    "fix": "Small: one dictionary filled in css_vars_resolve when there are 24 or more own variables, used by css_var_at when head is that element, then on from the parent. About 25 lines. Keep today's path when variables are registered with @property. A later step could share the resolved list between elements that match the same rules. Could break: cycles, which rely on seeing the same live slots; the comment at :12466 explains how the root does it.",
+    "files": [
+      "src/ks_css.goose",
+      "src/es_core.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "frameworks-kept-names-walk",
+    "title": "After every style pass each element with a transition walks all its CSS variables to look for ones that could move",
+    "kind": "time",
+    "repro": "node tools/perf/findings/frameworks/apps/bench.mjs antd   (install and build first, see the head of the file)",
+    "case": "Ant Design, the dialog step; about 900 variables per component",
+    "goose": 2683,
+    "chromium": 108,
+    "unit": "ms for the step",
+    "growth": "one walk of all variables for each element with a transition and each style pass, not timed apart",
+    "cause": "src/ks_place.goose:7345 kept_names and :7382 kept_moved, called by the native \"motion\" (:8048) for every element in es.css_easing. Each walks the whole linked list of variables, though a variable that is not registered cannot move unless transition-behavior is allow-discrete.",
+    "proof": "profile and experiment: kept_names is 16% of the CPU of the dialog step and the native \"motion\" a third of the time with JavaScript on the stack. With a pointer from each variable to the next entry that is not a plain variable, check + dialog + close go from 9218 to 7800 ms (-15%, median of 5)",
+    "best": "about a seventh of the time in Ant Design. All three findings above together: 9218 to 5241 ms (-43%)",
+    "common": "many pages: the same as frameworks-own-variables-quadratic, when elements have transitions",
+    "fix": "Small: a skip pointer in CssVar, or a flag per style \"nothing here but plain variables\". About 20 lines. Could break: transitions of registered variables and allow-discrete, which must keep the full walk.",
+    "files": [
+      "src/ks_place.goose",
+      "src/es_core.goose"
+    ],
+    "lead": "css transition-list-variables (fixed there for the list of transitions, this walk remains)"
+  },
+  {
+    "id": "frameworks-shadow-full-restyle",
+    "title": "Any change inside a shadow root restyles the whole page and all other components",
+    "kind": "time",
+    "repro": "node tools/perf/findings/frameworks/repro.mjs shadow-change light-change",
+    "case": "2000 rows outside, one class changes inside a shadow root. In the Shoelace app a dialog does 17 whole restyles, which are 296 of its 371 ms",
+    "goose": 0.315,
+    "chromium": 0.005,
+    "unit": "ms per change",
+    "growth": "0.13, 0.21 and 0.32 ms for 500, 1000 and 2000 rows, 0.02 ms at every size outside a shadow root",
+    "cause": "src/ks_dom.goose:398 touch_node: if root != doc { es.sd_full = true; }. The partial pass (style_partial, src/ks_css.goose:6802) starts from the document and gives up on what is under a shadow host, so it cannot take such a node.",
+    "proof": "profile (time of each style pass, with its cause, in an instrumented build): whole restyles are 80% of the Shoelace dialog step, 72% of the menu and 77% of the sort. Without the line the small case takes 0.02 ms, but the new style is then missing, so that is a limit and not a fix",
+    "best": "Shoelace dialog 382, menu 329, sort 208 ms; at most three quarters of that can go. Chromium 13, 12 and 16",
+    "common": "some pages: everything made with web components (Shoelace, Lit, and design systems built on them)",
+    "fix": "Large. Order: 1. let style_partial take a marked node under a shadow root: set cur_style_root to its own root and style only that branch, for class and style changes when the root has no :host(), ::slotted() or ::part() rule that names the class. 2. text, insertion and removal inside a shadow root. 3. changes on the host, which must mark its shadow tree and the slotted nodes. The first step alone covers what Lit does most. Risks: rules of the root around it that reach in through ::part, exported parts, slotted nodes that inherit from the slot, and counters. Compare each step with a whole restyle in a debug build.",
+    "files": [
+      "src/ks_dom.goose",
+      "src/ks_css.goose"
+    ],
+    "lead": "apps-shadow-rule-index (that part is fixed)"
+  },
+  {
+    "id": "frameworks-animation-cancel",
+    "title": "Each animation.cancel(), and each animation.effect = null after it as Svelte does, sorts all animations of the page again",
+    "kind": "time",
+    "repro": "node tools/perf/findings/frameworks/repro.mjs animation-effect-null",
+    "case": "400 running animations, each cancelled and its effect set to null",
+    "goose": 512.9,
+    "chromium": 0.2,
+    "unit": "ms for all",
+    "growth": "29, 116 and 513 ms for 100, 200 and 400 animations: the square. cancel() alone (cancelAnimations in ../apps/repro.mjs): 33, 148 and 697 ms for 100, 200 and 400 short-lived opacity animations",
+    "cause": "src/web/8-motion.js:258 leaveComposition gives up and drops the whole composition when it is called while K.motionNow samples (sampling is true), which is where a cancelled animation is let go. The effect setter (:3187) drops it once more, also for an animation that is no longer in it. The next compose() (:240) sorts everything. In the Svelte app adding 100 rows makes the composition 594 times, with 132462 entries in all.",
+    "proof": "experiment: collect the animations that leave during sampling and take them out afterwards, and leave the composition alone when effect becomes null on an animation that is not in it. Small case at 400: 96 ms (median of 3); cancel() alone 697 to 132 ms. Svelte app, median of 5: add 100 rows 1065 to 539 ms, sort 606 to 394, clear 521 to 308, screenshot after adding 541 to 325",
+    "best": "add 100 rows 1065 to 539 ms, Chromium 51",
+    "common": "some pages: every Svelte app with a transition or animate: directive on a list",
+    "fix": "Small: about 6 lines. At most eight are taken out one by one, else the composition is dropped once, as the code after sampling already does for settled ones. Could break: an animation that leaves and joins again within one sample, so check pendingEffects before taking it out. What is left (96 ms) still grows faster than the list and is worth a second look.",
+    "files": [
+      "src/web/8-motion.js"
+    ],
+    "lead": "apps-animation-compose: still open. New here are the line that drops the composition, the second cause in the effect setter, and what it costs a Svelte app"
+  },
+  {
+    "id": "frameworks-event-unheard",
+    "title": "An event that nobody listens to walks the whole path twice in script and looks for an on... attribute on each element",
+    "kind": "time",
+    "repro": "node tools/perf/findings/frameworks/repro.mjs event-unheard",
+    "case": "1000 bubbling custom events, 20 levels deep. htmx sends several for every element it handles, thousands per request",
+    "goose": 202.9,
+    "chromium": 1.1,
+    "unit": "ms for 1000 events",
+    "growth": "77, 114 and 203 ms at a depth of 5, 10 and 20: with the depth",
+    "cause": "src/web/1-core.js:740 dispatch builds an object for each step of the path, then dispatchStep (:713), runListeners (:629), handlerOf (:576) and inlineHandler (:551) run for each step and phase. inlineHandler reads the attribute \"on\" + type for any type at all.",
+    "proof": "profile and experiment: dispatch is 66% of the script time of the htmx app. With an early return when no listener was ever added for the type and it is no event handler attribute, 1000 events take 9 ms at every depth (median of 3), and in the htmx app adding 100 rows goes from 299 to 196 ms and the load from 591 to 486 (median of 5). The filter step varies from 570 to 2250 ms from page to page, probably with how many of the typed letters get their answer; medians of two times 9 pages: 1663 and 1744 before, 1214 and 1060 after",
+    "best": "htmx filter about 1700 to 1140 ms, Chromium 77; add 100 rows 299 to 196, Chromium 20",
+    "common": "many pages: htmx for sure; any library that announces itself with custom events",
+    "fix": "Small: about 12 lines, a set of the types ever listened to, filled in listOf. The experiment left out pages with frames, shadow roots or SVG timing, and trusted events; those can follow. Could break: the target and phase that remain on the event afterwards, listeners added from other realms, and event path reads. Asking for a handler only for the known names is a smaller first step and fixes frameworks-custom-event-attribute as well.",
+    "files": [
+      "src/web/1-core.js"
+    ],
+    "lead": null
+  },
+  {
+    "id": "frameworks-first-letter-layout",
+    "title": "One ::first-letter rule anywhere, used or not, makes every change of colour or opacity lay out the whole page",
+    "kind": "time",
+    "repro": "node tools/perf/findings/frameworks/repro.mjs letter-paint letter-paint-off",
+    "case": "2000 flex rows, a new opacity on one element, then its height is read",
+    "goose": 10.465,
+    "chromium": 0.005,
+    "unit": "ms per change",
+    "growth": "2.5, 5.1 and 10.5 ms for 500, 1000 and 2000 rows, 0.05 ms at every size without the rule",
+    "cause": "src/ks_css.goose:6853 style_partial: po_track, the way that only paints, is off when es.any_letter is set, and src/ks_sel.goose:1047 sets that as soon as a selector with ::first-letter is parsed. src/ks_layout.goose:376 has the same test.",
+    "proof": "experiment: without that condition 0.05 ms at every size. In Ant Design, which has such a rule, whole-page layouts of the dialog step fall from 38 to 9 and those of the close step from 59 to 8, once font-family: var() is also compared by its text (src/ks_css.goose:6464 compares the ids of strings). Steps there hardly get shorter, since frames are waited for anyway; the processor is less busy and the screenshot after the dialog takes 70 instead of 129 ms",
+    "best": "10.5 to 0.05 ms per change",
+    "common": "some pages: Ant Design, and article pages with a drop cap",
+    "fix": "Small to medium: set the flag on a style that really has a first-letter part, and test it for the changed elements only. Dropping the test altogether, as the experiment did, would leave an old colour on a first letter.",
+    "files": [
+      "src/ks_css.goose",
+      "src/ks_layout.goose",
+      "src/ks_sel.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "frameworks-char-code-at",
+    "title": "str.charCodeAt(i) costs about 0.2 µs, which is most of the hash that MUI takes of every style",
+    "kind": "time",
+    "repro": "node tools/perf/findings/frameworks/repro.mjs char-hash",
+    "case": "the hash of 400000 characters",
+    "goose": 125.6,
+    "chromium": 1.8,
+    "unit": "ms",
+    "growth": "27, 53 and 126 ms for 100000, 200000 and 400000 characters: with the length",
+    "cause": "src/es_jit.goose:3187 jit_try_native_fast has short ways for push, Object.is, Map and Set, but none for strings, so each call goes through the general native call (src/es_lib2.goose:415).",
+    "proof": "experiment: a case for charCodeAt there makes the hash 1.45 times faster (72 ms, median of 3). The MUI app gains 3% over all steps (5294 to 5124 ms, median of 5), far less than the fifth of the script time that the hash takes in the profile; the profiled build was unminified and its styles may be longer (not checked)",
+    "best": "3% in MUI",
+    "common": "many pages: MUI and other users of emotion; parsers and hashes in general",
+    "fix": "Small: 5 lines. The same place suits charAt, codePointAt and at. Hard to break if anything but a string and a number in range takes the old way.",
+    "files": [
+      "src/es_jit.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "frameworks-custom-event-attribute",
+    "title": "Wrong result: the attribute onfoo runs when a script sends an event called \"foo\"",
+    "kind": "wrong result",
+    "repro": "node tools/perf/findings/frameworks/repro.mjs event-wrong-handler",
+    "case": "<div onfoo=\"...\"> and dispatchEvent(new Event(\"foo\"))",
+    "goose": 1,
+    "chromium": 0,
+    "unit": "runs of the attribute",
+    "growth": "none",
+    "cause": "src/web/1-core.js:551 inlineHandler takes any attribute \"on\" + type for an event handler; only the names that the HTML standard lists are.",
+    "proof": "experiment: with the early return of frameworks-event-unheard it no longer runs",
+    "best": "none, it is about being right",
+    "common": "rare: a component with an attribute such as onselected or onloaded for its own use, which then runs as script",
+    "fix": "Small: ask only for known names, for example whether \"on\" + type is a property of the element or the window.",
+    "files": [
+      "src/web/1-core.js"
+    ],
+    "lead": null
+  }
+]

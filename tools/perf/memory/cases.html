@@ -1,0 +1,71 @@
+<!doctype html><title>memory cases</title>
+<style>.r{padding:2px;border:1px solid #ccc}.r b{color:#145}</style>
+<main id=m></main><script>
+// ?case=name picks what perfAction repeats. Text differs each time, so that no cache can hide a leak.
+const m = document.getElementById('m'), kept = [];
+const text = (i, n = 1000) => ('v' + i + ' ').padEnd(n, 'abcdefghij' + i);
+const cache = {users: new Map}, app = {times: [], newest: null}, workers = [], frames = [], windows = [];
+class User { constructor(i) { this.name = 'user ' + i; this.at = i; } }
+async function waiting(i) { const mine = {i}; await new Promise(r => app.times.push(r)); return mine; }
+const addFrame = src => new Promise(r => { const f = document.createElement('iframe'); if (src) f.src = src; else f.srcdoc = '<p>frame<script>var data = Array.from({length: 100}, (_, i) => ({i}))<\/script>'; f.onload = () => r(f); frames.push(f); m.append(f); });
+const cases = {
+  // For checking the tool: deliberate leaks and two that must level off.
+  leakObjects: i => { for (let k = 0; k < 20; k++) kept.push({i, k, f: () => i}); },
+  leakNodes: i => { const d = document.createElement('div'); d.append(document.createElement('b')); d.a = d; kept.push(d); },
+  leakText: i => { kept.push(text(i) + '!'); },
+  churnObjects: i => { let a = []; for (let k = 0; k < 2000; k++) a.push({i, k}); return a.length; },
+  churnNodes: i => { const d = document.createElement('div'); d.className = 'r'; m.append(d); d.remove(); },
+  // Leaks with an owner and a line that --why must name.
+  leakClosure: i => { const big = text(i); m.addEventListener('x' + i % 5, () => big); },
+  leakCache: i => {
+    cache.users.set('user' + i, new User(i));
+  },
+  leakNumbers: i => { app.times.push(i); },
+  leakList: i => { app.newest = {i, before: app.newest}; },
+  leakTimer: i => { setTimeout(() => i, 1e8); },
+  leakPromise: i => { waiting(i); },
+  leakHost: i => { localStorage.setItem('key' + i, text(i)); },
+  // Workers and frames that perfClose ends. keptFrame removes the frame but keeps its window.
+  worker: i => { workers[0] ??= new Worker(URL.createObjectURL(new Blob(['const a = []; onmessage = e => { a.push({n: e.data}); postMessage(a.length) }'])), {name: 'counter'}); return new Promise(r => { workers[0].onmessage = r; workers[0].postMessage(i); }); },
+  frame: i => i < 3 || !frames.length ? addFrame() : 0,
+  otherSite: i => i < 3 || !frames.length ? addFrame(location.href.replace('127.0.0.1', 'localhost').replace(/case=\w+/, 'case=leakObjects')) : 0,
+  keptFrame: async i => { const f = await addFrame(); windows.push(f.contentWindow); f.remove(); },
+  // Replaced values.
+  title: i => { document.title = text(i); },
+  innerHTML: i => { m.innerHTML = '<div class=r><b>' + text(i) + '</b></div>'; },
+  innerHTMLrows: i => { let s = ''; for (let k = 0; k < 30; k++) s += `<div class=r id=x${k}><b>row ${i} ${k}</b></div>`; m.innerHTML = s; },
+  textContent: i => { m.textContent = text(i); },
+  shortText: i => { m.textContent = 'count ' + i; },
+  data: i => { (m.firstChild || m.appendChild(new Text)).data = text(i); },
+  attribute: i => { m.setAttribute('data-x', text(i)); },
+  shortAttribute: i => { m.setAttribute('data-x', 'value ' + i); },
+  className: i => { m.className = 'c' + i; },
+  inlineStyle: i => { m.style.width = 100 + i / 7 + 'px'; m.offsetWidth; },
+  styleSheet: i => { let s = document.getElementById('s'); if (!s) { s = document.createElement('style'); s.id = 's'; document.head.append(s); } s.textContent = `.r{width:${i}px} .q${i}{color:red}`; m.offsetWidth; },
+  inputValue: i => { let e = document.querySelector('input') || m.appendChild(document.createElement('input')); e.value = text(i); },
+  // Script features.
+  eval: i => (0, eval)(`(function(){ return ${i} + 1 })()`),
+  regexp: i => new RegExp('a' + i + '(b|c)+').test('a' + i + 'bc'),
+  propertyNames: i => { const o = {}; o['key' + i] = 1; return o; },
+  map: i => { const q = new Map; for (let k = 0; k < 100; k++) q.set('k' + i + k, k); return q.size; },
+  json: i => JSON.parse(JSON.stringify({a: text(i, 200), b: [i, i + 1]})),
+  symbol: i => { const o = {}; o[Symbol('s' + i)] = i; return o; },
+  buffer: i => new Uint8Array(100000).fill(i).length,
+  promise: async i => { for (let k = 0; k < 50; k++) await k; },
+  listener: i => { const f = () => i; m.addEventListener('x', f); m.dispatchEvent(new Event('x')); m.removeEventListener('x', f); },
+  timer: i => { clearTimeout(setTimeout(() => i, 100000)); },
+  observer: i => { const o = new MutationObserver(() => {}); o.observe(m, {childList: true}); o.disconnect(); },
+  fetch: async i => { await (await fetch('/echo?' + i)).text(); },
+  history: i => { history.replaceState({i}, '', '?case=history&i=' + i); },
+  storage: i => { localStorage.setItem('k', text(i)); },
+  canvas: i => { const c = document.createElement('canvas'); c.width = c.height = 100; const g = c.getContext('2d'); g.fillStyle = `rgb(${i % 255},0,0)`; g.fillRect(0, 0, 100, 100); return g.getImageData(0, 0, 1, 1).data[0]; },
+  image: async i => { const e = new Image; e.src = `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><rect width="${i % 50}" height="9"/><!--${i}--></svg>`; await e.decode().catch(() => {}); },
+  iframe: i => new Promise(r => { const f = document.createElement('iframe'); f.srcdoc = '<p>' + i; f.onload = () => { f.remove(); r(); }; m.append(f); }),
+  customElement: i => { if (!customElements.get('x-a')) customElements.define('x-a', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'open'}).innerHTML = '<i>' + this.id + '</i>'; } }); const e = document.createElement('x-a'); e.id = 'e' + i; m.append(e); e.remove(); },
+  animation: i => { m.animate([{opacity: 0}, {opacity: 1}], 1000).cancel(); },
+};
+const name = new URLSearchParams(location.search).get('case');
+window.perfCases = Object.keys(cases);
+window.perfAction = cases[name];
+if (/^(worker|frame|otherSite)$/.test(name)) window.perfClose = () => { for (const w of workers.splice(0)) w.terminate(); for (const f of frames.splice(0)) f.remove(); };
+</script>

@@ -1,0 +1,194 @@
+[
+  {
+    "id": "keep-unchanged-layout",
+    "title": "Any change that needs layout lays out the whole page again as soon as there is a flexbox, grid, table, list or positioned box on it",
+    "kind": "time",
+    "repro": "node tools/perf/findings/layout/run.mjs chat-type chat-append accordion card-text",
+    "case": "Chat with 1,000 messages in flexboxes: the text of one line outside the list changes and layout is read. 250: 5.4, 500: 12, 1,000: 21 ms. A message added: 5.7, 11, 21 (Chromium 0.7). One item of 1,000 opened: 6.9, 11, 21 (0.9). One text in a grid of 1,000 cards: 8.7, 18, 39 (1.4)",
+    "goose": 21,
+    "chromium": 0.04,
+    "unit": "ms per change",
+    "growth": "linear in the size of the page, whatever changes",
+    "cause": "src/ks_layout.goose:420 layout_pass clears all boxes, builds the box tree of the whole document, lays all of it out and places it. The only way around that is flow_prepare (:374), which flow_plain (:327) refuses unless every box of the page is a plain block or inline with a node of its own, not positioned, without a marker or generated box. It also takes only one change of one text or of block sizes. Of a pass over 1,000 flex rows 7% is building, 83% laying out and 6% placing.",
+    "proof": "experiment",
+    "best": "9.2 (text), 9.3 (message), 7.4 (accordion), 17 ms (cards) with the first step alone, at the largest size; the later steps in design.md take away most of the rest",
+    "common": "every page: apps, chats, logs, editors; nearly all pages now have a flexbox or a positioned box",
+    "fix": "First step of design.md: go on building all boxes, but keep the arrays of the last pass, pair each new box with its old one from the bottom up, and let lay() copy the result of a pair whose whole subtree, given size and surroundings are the same. Also keep the least and greatest widths. About 250 lines in a new file and hooks in lay, intrinsic and layout_pass. Can break: whatever layout depends on without saying so; design.md lists what was found, and random.mjs finds it (125 of 160 random pages failed at first; in the end 1 of 160 that the ordinary build gets right, in the scroll height of a box of 0 x 0). Costs 10 to 40% where nothing can be kept (chat side bar, tables, window resize 45 to 51 ms) until step 4.",
+    "files": [
+      "src/ks_layout.goose",
+      "src/es_core.goose",
+      "src/es_gc.goose",
+      "src/ks_css.goose"
+    ],
+    "lead": "apps-whole-page-layout, append-lays-out-all, small-change-full-layout, typing-relayout"
+  },
+  {
+    "id": "skipped-contents-laid-out",
+    "title": "content-visibility: auto saves no layout: what is skipped is laid out all the same, and again in every frame while scrolling",
+    "kind": "time",
+    "repro": "node tools/perf/findings/layout/run.mjs skip-scroll",
+    "case": "Page of n sections with content-visibility: auto and contain-intrinsic-size, scrolled by 300 px a frame; the work of the frame after it. 500: 20, 1,000: 45, 2,000: 77 (mean of 10 frames; single frames of 2,000 sections take about 143)",
+    "goose": 77,
+    "chromium": 7.2,
+    "unit": "ms per frame",
+    "growth": "linear in the whole page, not in what comes into view",
+    "cause": "skips_size_contents (src/ks_container.goose:62) only bears on the size of the box (intrinsic_override and contained_length, src/ks_layout.goose:2644 and 2695) and on painting (:99). build_inside (src/ks_layout.goose:868) still makes the boxes of everything in it and lay() still breaks its lines. When a section comes near the view, commit_intrinsic_sizes (src/ks_place.goose:7516) calls touch_shown, so the whole page goes through that again; 69% of the time is lay_inline.",
+    "proof": "experiment",
+    "best": "14 ms (500: 4.3, 1,000: 8.2)",
+    "common": "some pages: long articles, documentation, feeds and logs that use it to be fast; they get slower with it than without",
+    "fix": "In build_inside, return at once when skipped_inside(es, pb) (the experiment was this one line; page heights stayed the same). What it needs besides: reading a rectangle, a selection, find or focus inside skipped contents has to lay them out first, as the specification asks. Keep a flag \"build skipped contents too\", set by those reads for the locked element and layout_ver, and lay out again. ::before and ::after are skipped too. About 40 lines.",
+    "files": [
+      "src/ks_layout.goose",
+      "src/ks_container.goose",
+      "src/ks_place.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "restyle-forgets-layout",
+    "title": "Adding any style sheet, or anything else that computes all styles again, throws away the layout even if no style changed",
+    "kind": "time",
+    "repro": "node tools/perf/findings/layout/run.mjs sheet-add",
+    "case": "Article of n paragraphs; a style element with one rule that matches nothing is added and layout is read. 500: 10, 1,000: 22, 2,000: 38",
+    "goose": 38,
+    "chromium": 0.96,
+    "unit": "ms per sheet",
+    "growth": "linear in the size of the page",
+    "cause": "style_all (src/ks_css.goose:5338) starts the styles from nothing in a full pass (about :5485) and gives them new numbers, so nothing after it can tell that they are the same; es.flow_ver = -1 also rules out the short way. Then layout_pass runs whole. In a profile styles are 18 ms of 209, layout 190.",
+    "proof": "experiment",
+    "best": "13 ms with step 2 of design.md",
+    "common": "many pages: CSS-in-JS and components that add a style element when first shown, media queries, container queries, :has() that falls back to a full pass, theme changes",
+    "fix": "Step 2 of design.md; needs keep-unchanged-layout. Save styles, cvals and cvars before a full pass clears them and compare the old and the new style of a pair of boxes by content, once per pair of numbers. About 60 lines. The garbage collector has to mark strings that only the old values hold. Changes of fonts must still forget everything (font_cache_gen now also counts plain restyles, so it needs a counter of its own).",
+    "files": [
+      "src/ks_css.goose",
+      "src/ks_layout.goose",
+      "src/es_gc.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "scroll-places-all",
+    "title": "With one sticky header on the page, or inside any scrolling box, each scroll step places every box of the page again",
+    "kind": "time",
+    "repro": "node tools/perf/findings/layout/run.mjs sticky-page plain-page sticky-list sticky-table",
+    "case": "Table with a sticky header row, page scrolled by 50 px and a rectangle read. 500: 2.0, 1,000: 5.1, 2,000 rows: 6.1. List of 4,000 rows with sticky group titles: 1.8 when the page scrolls (0.13 without sticky), 3.8 when a box scrolls (1.5 without sticky)",
+    "goose": 6.1,
+    "chromium": 0.03,
+    "unit": "ms per scroll step",
+    "growth": "linear in the size of the page",
+    "cause": "reposition_scroll (src/ks_layout.goose:588) returns early only for a scroll of the document without sticky boxes (saw_sticky). All else goes to layout_place (:645), which places the whole tree, and twice when anything is sticky: es.saw_sticky sets `again` at :729. The contents of a scrolling box are placed twice as well (src/ks_place.goose:1500 and 1645).",
+    "proof": "experiment",
+    "best": "0.20 ms for the table, 0.18 for the page of 4,000 rows",
+    "common": "many pages: sticky headers in tables, lists, chats, documentation and most site headers; every wheel step pays it",
+    "fix": "For a scroll of the document: list the sticky boxes while placing (where src/ks_place.goose:1333 sets saw_sticky), and in reposition_scroll work out sticky_shift for each and move its boxes by the difference with move_boxes, as move_fixed does. The experiment did that in 15 lines, only without transforms, absolute boxes, anchors and other scrollers on the page; rectangles, hit tests and pictures were the same as before at 9 scroll positions in 3 pages. Move clips and transforms too, as move_fixed does. A second, separate step: for a scrolling box, move its subtree and then its sticky boxes. Can break: sticky in sticky, scroll extents.",
+    "files": [
+      "src/ks_layout.goose",
+      "src/ks_place.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "sibling-rules-tried-everywhere",
+    "title": "Tailwind's space-x-*, space-y-* and divide-* rules are tried on every element of the page",
+    "kind": "time",
+    "repro": "node tools/perf/findings/layout/run.mjs space-rules space-rules-class",
+    "case": "First layout of n cards of 7 elements with 1,548 rules like `.space-2 > :not([hidden]) ~ :not([hidden])`, as many as the full Tailwind 2 sheet has. 250: 57, 500: 104, 1,000: 209. The same rules with a class at the end, `> .item ~ .item`: 18, 32, 57",
+    "goose": 209,
+    "chromium": 70,
+    "unit": "ms",
+    "growth": "elements times rules",
+    "cause": "css_index (src/ks_css.goose:8482) files a rule whose last part has no tag, class or id under \"universal\". It uses the parent only if the parent comes directly before the last part and has a tag. Here `~` is in between and the parent has a class, so all 1,548 rules are candidates for every element in css_match_collect (:8873).",
+    "proof": "experiment",
+    "best": "57 ms. With the real tailwind.min.css of version 2 and 1,000 cards: 314 to 57, and 117 to 60 for one class changed",
+    "common": "many pages: sites with Tailwind 2 or 3 (a page has as many of these rules as it uses, so a trimmed sheet has tens rather than 1,548), and `.x > * + *` in many other sheets",
+    "fix": "In css_index walk over `~` and `+` to the `>` and file the rule under a class of the parent (a new kind next to kind 6, which is for tags); in css_match_collect add the rules of each class of the parent. Set es.sh_impure_hit when such a rule is a candidate, else siblings share a style they should not. About 25 lines. Collect in css_match_collect itself, not only in the function for shadow trees above it: a first try did that and was wrong on all pages. With it right, 180 random pages with such rules came out the same in both builds (random.mjs --grids --against).",
+    "files": [
+      "src/ks_css.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "grid-auto-placement",
+    "title": "Placing items in a grid takes time with the square of their number",
+    "kind": "time",
+    "repro": "node tools/perf/findings/layout/run.mjs grid-place --last --runs 3",
+    "case": "First layout of a grid with six columns and n items. 3,000: 75, 6,000: 253, 12,000: 1,167",
+    "goose": 1167,
+    "chromium": 107,
+    "unit": "ms",
+    "growth": "quadratic",
+    "cause": "src/ks_grid.goose:832 to 870: for each item without a place, grid_free (:561) goes through all items, and copies each, to see whether the cell is taken. Items that have no place yet are looked at too.",
+    "proof": "experiment",
+    "best": "108 ms (3,000: 26, 6,000: 44)",
+    "common": "some pages: tables, calendars, galleries and spreadsheets built as one grid; every layout of the page pays again, not only the first. 1,000 cards in a grid lose about 5 ms in each change",
+    "fix": "In a sparse grid where no item has a line or spans several rows (columns, with grid-auto-flow: column), the cursor never meets an item: just move it on. 10 lines. All other grids: keep a set of taken cells. Items that span rows must not take the short way (tried: wrong). 180 random pages with grids came out the same in both builds.",
+    "files": [
+      "src/ks_grid.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "skipped-first-layout",
+    "title": "A page with content-visibility: auto is first laid out in full, and only then is it decided what to skip",
+    "kind": "time",
+    "repro": "node tools/perf/findings/layout/run.mjs skip-first",
+    "case": "First layout of n sections with content-visibility: auto, reading the HTML included. 500: 67, 1,000: 132, 2,000: 248",
+    "goose": 248,
+    "chromium": 35,
+    "unit": "ms",
+    "growth": "linear in the whole page",
+    "cause": "New boxes start as not skipped (RememberedSize.offscreen, src/es_core.goose:407). layout_ensure (src/ks_layout.goose:249) lays everything out, initial_offscreen_sizes (src/ks_place.goose:7494) marks what is far from the view, and layout_once runs again.",
+    "proof": "experiment",
+    "best": "155 ms (500: 61, 1,000: 86), together with skipped-contents-laid-out",
+    "common": "some pages, as skipped-contents-laid-out",
+    "fix": "After skipped-contents-laid-out: start with offscreen = true for `auto`, and let initial_offscreen_sizes show what is near instead, up to about five rounds, as shown contents smaller than their placeholder bring in more. 5 lines changed. Can break: pages that read a size in the first script now see placeholders, as in Chromium.",
+    "files": [
+      "src/ks_layout.goose",
+      "src/ks_place.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "has-restyles-subject",
+    "title": "A change below an element with a :has() rule restyles everything in it, also when the answer of :has() stays the same",
+    "kind": "time",
+    "repro": "node tools/perf/findings/layout/run.mjs has-toggle has-not",
+    "case": "Form of n rows with `form:has(.err) .msg { color: red }`; the class err is set on one row after another, so only the first changes anything, and one colour is read. 500: 1.6, 1,000: 2.8, 2,000: 5.3. The same with `.err .msg`: 0.28, 0.36, 0.42",
+    "goose": 5.3,
+    "chromium": 0.81,
+    "unit": "ms per change",
+    "growth": "linear in what is under the element",
+    "cause": "has_invalidate (src/ks_dom.goose:606) marks every ancestor that a :has() could be about. When some rule has :has() before its last part (sx_has_in_anc) it uses style_mark, which computes the styles of everything below. It never asks whether :has() now gives another answer. 88% of the time is style_tree_sig. has_rel_sib, has_wide and has_subj_any even lead to a full pass.",
+    "proof": "profile and source",
+    "best": "about 0.5 ms (the case without :has())",
+    "common": "many pages: form:has(:invalid), body:has(dialog[open]), .card:has(img) and Tailwind's group-has-*; typing, ticking boxes and adding nodes all go through it",
+    "fix": "Keep the last answer for each :has() and subject (a dictionary, emptied by a full pass), work it out again in the style pass and mark the subject only if it differs. About 60 lines. Without an answer, mark as now. Can break: answers left over after nodes move; compare with a full pass on random pages.",
+    "files": [
+      "src/ks_dom.goose",
+      "src/ks_sel.goose",
+      "src/ks_css.goose"
+    ],
+    "lead": "css/dropped.md, the page with a dozen :has() rules that was not traced"
+  },
+  {
+    "id": "table-cells-measured-again",
+    "title": "A change in one cell measures and lays out all cells of the table again",
+    "kind": "time",
+    "repro": "node tools/perf/findings/layout/run.mjs table-cell table-first",
+    "case": "Table of 6 columns; the text of one cell changes and layout is read. 500: 11, 1,000: 22, 2,000 rows: 45. The first layout, 97, is as fast as in Chromium (103)",
+    "goose": 45,
+    "chromium": 7.9,
+    "unit": "ms per change",
+    "growth": "linear in the size of the table",
+    "cause": "The same whole pass as keep-unchanged-layout. Its first step does not help tables: table_columns (src/ks_table.goose:282, 33%) asks each cell for its widths, table_least (:502, 17%) goes through them all a second time in the same pass, and cell_measure (:729, 33%) lays each cell out with MEASURE_CONTENT and then forgets the size it was given (bx_set_lw(-1)), so the last result can not be recognised.",
+    "proof": "profile and source",
+    "best": "Not reached: keeping cells by the size they were first given took a table of 2,000 rows and 8 columns only from 64 to 53 ms, and gave a wrong result on 1 of 200 random pages. Without measuring and with one walk for the widths an estimated 10 to 15",
+    "common": "many pages: data tables, admin pages, logs",
+    "fix": "After keep-unchanged-layout. First, as a small change of its own: let table_least and table_columns share one walk through the cells within a pass (saves an estimated 15%). Then step 3 of design.md: keep the greatest and least width of each column with the cell they come from, and the measured height of each cell with the width, zero_cell and the shared borders it was measured with.",
+    "files": [
+      "src/ks_table.goose",
+      "src/ks_layout.goose"
+    ],
+    "lead": "apps-whole-page-layout"
+  }
+]

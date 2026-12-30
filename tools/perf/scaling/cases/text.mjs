@@ -1,0 +1,42 @@
+// Text shaping, line breaking, ranges, selection and editing.
+const para = (n, root, h) => { const p = document.createElement('p'); p.style.width = '300px'; p.textContent = h.words(n); root.append(p); return p; };
+const edit = (n, root, h) => { const d = document.createElement('div'); d.contentEditable = 'true'; root.append(d); h.fill(d, n, 'p'); d.focus(); getSelection().collapse(d.children[n >> 1].firstChild, 2); return d; };
+const texts = {
+  'plain words': 'some words here ', 'one long word': 'abcdefgh', 'CJK': '漢字かな交じり文', 'arabic': 'مرحبا بالعالم ', 'mixed bidi': 'abc שלום def ', 'emoji': '👩‍👩‍👧 😀 ', 'combining marks': 'e\u0301a\u0308 ', 'soft hyphens': 'hy\u00adphen\u00adation ', 'newlines': 'line\n', 'tabs': 'a\tb ', 'devanagari': 'नमस्ते दुनिया ',
+};
+const lay = {};
+for (const [name, unit] of Object.entries(texts))
+  for (const [how, css] of [['', ''], [' pre-wrap', 'white-space:pre-wrap'], [' break-word', 'overflow-wrap:anywhere'], [' justify', 'text-align:justify'], [' balance', 'text-wrap:balance'], [' ellipsis', 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis'], [' hyphens', 'hyphens:auto'], [' letter-spacing', 'letter-spacing:1px'], [' clamp', 'display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden']]) {
+    if (how && name !== 'plain words' && !(how === ' break-word' && name === 'one long word') && !(how === ' pre-wrap' && /newlines|tabs/.test(name))) continue;
+    lay[name + how] = {n: 50, args: [unit, css], setup: (n, root, h, [unit, css]) => { const p = document.createElement('p'); p.lang = 'en'; p.style.cssText = 'width:300px;' + css; p.textContent = unit.repeat(n); return p; }, run: (p, n, root) => { root.append(p); return p.offsetHeight > 0 && p.offsetWidth === 300; }, expect: true};
+  }
+export default {
+  text: {around: ['quirks'], cases: lay},
+  ranges: {around: ['elements', 'quirks'], cases: {
+    'change text node': {setup: para, run: p => { let k = 0; for (let i = 0; i < 10; i++) { p.firstChild.data += ' xy'; if (p.offsetHeight > 0) k++; } return k; }, expect: 10},
+    'textContent of a long paragraph': {setup: para, run: (p, n, root, h) => { const t = h.words(n) + ' z'; p.textContent = t; return p.offsetHeight > 0 && p.textContent.length === t.length; }, expect: true},
+    'range rect per character': {setup: (n, root, h) => { const p = para(1, root, h); p.textContent = 'ab cd '.repeat(n); return p; }, run: (p, n) => { const r = document.createRange(), t = p.firstChild; let k = 0; for (let i = 0; i < n; i++) { r.setStart(t, i); r.setEnd(t, i + 1); if (r.getBoundingClientRect().height > 0) k++; } return k; }, check: (v, n) => v > n / 2},
+    'range getClientRects': {setup: para, run: (p, n) => { const r = document.createRange(); r.selectNodeContents(p); return r.getClientRects().length; }, check: v => v > 0},
+    'range toString': {setup: (n, root, h) => h.fill(root, n), run: (s, n, root) => { const r = document.createRange(); r.selectNodeContents(root); return r.toString().length === root.textContent.length; }, expect: true},
+    'range cloneContents': {setup: (n, root, h) => h.fill(root, n), run: (s, n, root) => { const r = document.createRange(); r.selectNodeContents(root); return r.cloneContents().childNodes.length; }, expect: n => n},
+    'range deleteContents': {setup: (n, root, h) => h.fill(root, n), run: (s, n, root) => { const r = document.createRange(); r.selectNodeContents(root); r.deleteContents(); return root.childNodes.length; }, expect: 0},
+    'surroundContents': {setup: (n, root, h) => h.fill(root, n), run: (s, n, root) => { for (const e of s) { const r = document.createRange(); r.setStart(e.firstChild, 1); r.setEnd(e.firstChild, 3); r.surroundContents(document.createElement('b')); } return root.querySelectorAll('b').length; }, expect: n => n},
+    'edits with 100 live ranges': {setup: (n, root, h) => { const p = para(1, root, h); p.textContent = 'x'.repeat(200); globalThis.__r = Array.from({length: 100}, (_, i) => { const r = document.createRange(); r.setStart(p.firstChild, i); return r; }); return p.firstChild; }, run: (t, n) => { for (let i = 0; i < n; i++) t.insertData(0, 'a'); return globalThis.__r[5].startOffset; }, expect: n => n + 5, end: () => { delete globalThis.__r; }},
+    'caretRangeFromPoint': {setup: para, run: p => { const b = p.getBoundingClientRect(); let k = 0; for (let i = 0; i < 20; i++) if (document.caretRangeFromPoint(b.x + 5 + i, b.y + 5)?.startContainer === p.firstChild) k++; return k; }, expect: 20},
+    'selection extend': {setup: para, run: (p, n) => { const s = getSelection(); s.collapse(p.firstChild, 0); for (let i = 0; i < n; i++) s.extend(p.firstChild, i + 1); return s.toString().length; }, check: (v, n) => v >= n - 1},
+    'selection modify by word': {setup: para, run: (p, n) => { const s = getSelection(); s.collapse(p.firstChild, 0); for (let i = 0; i < 20; i++) s.modify('move', 'forward', 'word'); return s.focusOffset; }, check: v => v > 80},
+    'selection modify by line': {setup: para, run: (p, n) => { const s = getSelection(); s.collapse(p.firstChild, 0); for (let i = 0; i < 5; i++) s.modify('move', 'forward', 'line'); return s.focusOffset; }, check: v => v > 50},
+    'highlights': {setup: para, run: (p, n) => { const hl = new Highlight(); for (let i = 0; i < n; i++) { const r = new Range(); r.setStart(p.firstChild, i); r.setEnd(p.firstChild, i + 1); hl.add(r); } CSS.highlights.set('q', hl); return hl.size; }, expect: n => n, end: () => CSS.highlights.clear()},
+    'canvas measureText': {setup: (n, root, h) => [document.createElement('canvas').getContext('2d'), h.words(n)], run: ([c, t], n) => c.measureText(t).width > n, expect: true},
+  }},
+  editing: {around: ['elements', 'quirks'], cases: {
+    'insertText in a big editor': {n: 25, setup: (n, root, h) => { const d = document.createElement('div'); d.contentEditable = 'true'; root.append(d); h.fill(d, n, 'p'); d.focus(); getSelection().collapse(d.children[n >> 1].firstChild, 2); return d; }, run: (d, n) => { for (let i = 0; i < 10; i++) document.execCommand('insertText', false, 'z'); return d.children[n >> 1].textContent.includes('zzzzzzzzzz'); }, expect: true},
+    'type n characters': {n: 10, max: 200, setup: (n, root) => { const d = document.createElement('div'); d.contentEditable = 'true'; d.textContent = 'x'; root.append(d); d.focus(); getSelection().collapse(d.firstChild, 1); return d; }, run: (d, n) => { for (let i = 0; i < n; i++) document.execCommand('insertText', false, 'z'); return d.textContent.length; }, expect: n => n + 1},
+    'insertParagraph': {n: 10, max: 100, setup: (n, root) => { const d = document.createElement('div'); d.contentEditable = 'true'; d.innerHTML = '<p>x</p>'; root.append(d); d.focus(); getSelection().collapse(d.firstChild.firstChild, 1); return d; }, run: (d, n) => { for (let i = 0; i < n; i++) document.execCommand('insertParagraph'); return d.querySelectorAll('p,div').length; }, expect: n => n + 1},
+    'delete backwards': {n: 10, max: 200, setup: (n, root) => { const d = document.createElement('div'); d.contentEditable = 'true'; d.textContent = 'x'.repeat(n + 1); root.append(d); d.focus(); getSelection().collapse(d.firstChild, n + 1); return d; }, run: (d, n) => { for (let i = 0; i < n; i++) document.execCommand('delete'); return d.textContent.length; }, expect: 1},
+    'bold a big selection': {n: 25, max: 400, setup: (n, root, h) => { const d = document.createElement('div'); d.contentEditable = 'true'; root.append(d); h.fill(d, n, 'p'); d.focus(); getSelection().selectAllChildren(d); return d; }, run: (d, n) => { document.execCommand('bold'); return d.querySelectorAll('b,strong,[style]').length; }, expect: n => n},
+    'insertHTML': {n: 25, max: 400, setup: (n, root) => { const d = document.createElement('div'); d.contentEditable = 'true'; d.innerHTML = '<p>xy</p>'; root.append(d); d.focus(); getSelection().collapse(d.firstChild.firstChild, 1); return d; }, run: (d, n) => { document.execCommand('insertHTML', false, '<p>q</p>'.repeat(n)); return (d.textContent.match(/q/g) || []).length; }, expect: n => n},
+    'textarea insertText': {setup: (n, root, h) => { const t = document.createElement('textarea'); t.value = h.words(n); root.append(t); t.focus(); t.setSelectionRange(5, 5); return t; }, run: t => { for (let i = 0; i < 10; i++) document.execCommand('insertText', false, 'z'); return t.value.slice(5, 15); }, expect: 'zzzzzzzzzz'},
+  }},
+};
+export const inPage = {para};

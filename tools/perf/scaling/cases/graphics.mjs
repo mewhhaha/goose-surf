@@ -1,0 +1,68 @@
+// SVG, canvas and painting. Cases with paint: true time a CDP screenshot that
+// follows `run`, minus the time of an empty page's screenshot.
+const NS = 'http://www.w3.org/2000/svg';
+const svg = part => ({args: part, setup: (n, root, h, part) => { root.innerHTML = '<svg width=300 height=300 viewBox="0 0 300 300">' + part.repeat(n) + '</svg>'; return root.firstChild; }});
+const ctx = (n, root) => { const c = document.createElement('canvas'); c.width = c.height = 200; root.append(c); return c.getContext('2d', {willReadFrequently: true}); };
+const draw = body => ({setup: ctx, run: new Function('c', 'n', body + '; return c.getImageData(0, 0, 200, 200).data.some(x => x);'), expect: true});
+const paint = (part, css = '') => ({n: 25, max: 400, paint: true, args: [part, css], setup: (n, root, h, [part, css]) => { h.style(root, css); return part; }, run: (part, n, root) => { root.insertAdjacentHTML('beforeend', part.repeat(n)); return root.children.length; }, check: (v, n) => v >= n});
+export default {
+  svg: {around: ['elements'], cases: {
+    'parse shapes': {setup: n => '<svg>' + '<rect x=1 y=2 width=3 height=4 fill=red /><path d="M0 0L5 5Z"/>'.repeat(n) + '</svg>', run: (t, n, root) => { root.innerHTML = t; return root.firstChild.childNodes.length; }, expect: n => 2 * n},
+    'build with createElementNS': {setup: (n, root) => { root.innerHTML = '<svg></svg>'; return root.firstChild; }, run: (s, n) => { for (let i = 0; i < n; i++) { const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); c.setAttribute('r', i); s.append(c); } return s.lastChild.r.baseVal.value; }, expect: n => n - 1},
+    'getBBox each': {...svg('<rect x="1" y="2" width="3" height="4"/>'), run: s => { let k = 0; for (const e of s.children) k += e.getBBox().width; return k; }, expect: n => 3 * n},
+    'getBBox of group': {...svg('<rect x="1" y="2" width="3" height="4"/>'), run: s => s.getBBox().width, expect: 3},
+    'getBBox nested groups': {n: 4, max: 32, setup: (n, root) => { root.innerHTML = '<svg>' + '<g transform="translate(1)">'.repeat(n) + '<rect width=3 height=4 />' + '</g>'.repeat(n) + '</svg>'; return root.firstChild; }, run: (s, n) => s.getBBox().x, expect: n => n},
+    'getScreenCTM each': {...svg('<g transform="translate(1 2)"><rect width="3" height="4"/></g>'), run: s => { let k = 0; for (const e of s.children) if (e.firstChild.getScreenCTM().a === 1) k++; return k; }, expect: n => n},
+    'long path length': {setup: (n, root) => { root.innerHTML = '<svg><path d="M0 0' + 'l3 4'.repeat(n) + '"/></svg>'; return root.firstChild.firstChild; }, run: p => Math.round(p.getTotalLength()), expect: n => 5 * n},
+    'getPointAtLength': {setup: (n, root) => { root.innerHTML = '<svg><path d="M0 0' + 'l3 4'.repeat(n) + '"/></svg>'; return root.firstChild.firstChild; }, run: (p, n) => { let k = 0; for (let i = 0; i < 20; i++) k += p.getPointAtLength(5 * n).x; return Math.round(k); }, expect: n => 60 * n},
+    'path d writes': {setup: (n, root) => { root.innerHTML = '<svg><path/></svg>'; return root.firstChild.firstChild; }, run: (p, n) => { p.setAttribute('d', 'M0 0' + 'L3 4 5 6'.repeat(n)); return p.getBBox().width; }, expect: 5},
+    'use elements': {setup: n => '<svg><defs><g id="u"><rect width=5 height=5 /></g></defs>' + '<use href="#u" x=1 />'.repeat(n) + '</svg>', run: (t, n, root) => { root.innerHTML = t; return root.firstChild.lastChild.getBBox().width; }, expect: 5},
+    'svg text': {setup: n => '<svg><text x=0 y=20>' + 'ab '.repeat(n) + '</text></svg>', run: (t, n, root) => { root.innerHTML = t; const e = root.firstChild.firstChild; return e.getComputedTextLength() > n && e.getNumberOfChars() >= 3 * n - 1; }, expect: true},
+    'svg char positions': {setup: (n, root) => { root.innerHTML = '<svg><text x=0 y=20>' + 'ab'.repeat(n) + '</text></svg>'; return root.firstChild.firstChild; }, run: (t, n) => { let k = 0; for (let i = 1; i < n; i++) if (t.getStartPositionOfChar(i).x > 0) k++; return k; }, expect: n => n - 1},
+    'attribute writes with layout': {...svg('<rect x="1" y="2" width="3" height="4"/>'), run: s => { let k = 0; for (let i = 0; i < 20; i++) { s.firstChild.setAttribute('x', i); k += s.firstChild.getBoundingClientRect().width > 0; } return k; }, expect: 20},
+  }},
+  canvas: {cases: {
+    'fillRect': draw('for (let i = 0; i < n; i++) { c.fillStyle = i & 1 ? "red" : "#0f0"; c.fillRect(i % 190, i % 170, 5, 5); }'),
+    'fillStyle parse': draw('for (let i = 0; i < n; i++) c.fillStyle = `rgb(${i & 255} 2 3)`; c.fillRect(0, 0, 5, 5)'),
+    'save restore': draw('for (let i = 0; i < n; i++) { c.save(); c.translate(1, 1); c.restore(); } c.fillRect(0, 0, 5, 5)'),
+    'save deep': draw('for (let i = 0; i < n; i++) c.save(); for (let i = 0; i < n; i++) c.restore(); c.fillRect(0, 0, 5, 5)'),
+    'one path many segments': draw('c.beginPath(); for (let i = 0; i < n; i++) c.lineTo(i * 7 % 200, i * 13 % 200); c.stroke()'),
+    'many small strokes': draw('for (let i = 0; i < n; i++) { c.beginPath(); c.moveTo(i % 190, 5); c.lineTo(i % 190 + 9, 25); c.stroke(); }'),
+    'fill one complex path': draw('c.beginPath(); for (let i = 0; i < n; i++) c.lineTo(i * 7 % 200, i * 13 % 200); c.fill()'),
+    'arcs': draw('for (let i = 0; i < n; i++) { c.beginPath(); c.arc(50, 50, 20, 0, 6); c.fill(); }'),
+    'dashed line': draw('c.setLineDash([1, 1]); c.beginPath(); c.moveTo(0, 5); for (let i = 0; i < n; i++) c.lineTo(i & 1 ? 200 : 0, 5 + i % 150); c.stroke()'),
+    'fillText': draw('for (let i = 0; i < n; i++) c.fillText("text " + i % 10, 5, 20)'),
+    'fillText long': draw('c.fillText("ab ".repeat(n), 5, 20)'),
+    'font writes': draw('for (let i = 0; i < n; i++) c.font = 10 + i % 9 + "px serif"; c.fillRect(0, 0, 5, 5)'),
+    'gradients': draw('for (let i = 0; i < n; i++) { const g = c.createLinearGradient(0, 0, 50, 50); g.addColorStop(0, "red"); g.addColorStop(1, "blue"); c.fillStyle = g; c.fillRect(0, 0, 20, 20); }'),
+    'gradient many stops': draw('const g = c.createLinearGradient(0, 0, 200, 0); for (let i = 0; i < n; i++) g.addColorStop(i / n, i & 1 ? "red" : "blue"); c.fillStyle = g; c.fillRect(0, 0, 200, 200)'),
+    'shadows': draw('c.shadowBlur = 4; c.shadowColor = "red"; for (let i = 0; i < n; i++) c.fillRect(50, 50, 20, 20)'),
+    'filter blur': draw('c.filter = "blur(2px)"; for (let i = 0; i < n; i++) c.fillRect(50, 50, 20, 20)'),
+    'drawImage self': draw('c.fillRect(0, 0, 50, 50); for (let i = 0; i < n; i++) c.drawImage(c.canvas, 1, 1)'),
+    'clip': draw('for (let i = 0; i < n; i++) { c.save(); c.beginPath(); c.arc(50, 50, 40, 0, 7); c.clip(); c.fillRect(0, 0, 99, 99); c.restore(); }'),
+    'nested clips': {n: 10, max: 200, ...draw('for (let i = 0; i < n; i++) { c.beginPath(); c.arc(50, 50, 40, 0, 7); c.clip(); } c.fillRect(0, 0, 99, 99)')},
+    'getImageData small': draw('c.fillRect(0, 0, 9, 9); for (let i = 0; i < n; i++) c.getImageData(1, 1, 1, 1)'),
+    'putImageData': draw('const d = c.createImageData(20, 20); d.data.fill(255); for (let i = 0; i < n; i++) c.putImageData(d, 1, 1)'),
+    'isPointInPath': draw('c.beginPath(); for (let i = 0; i < 50; i++) c.lineTo(i * 7 % 200, i * 13 % 200); let k = 0; for (let i = 0; i < n; i++) k += c.isPointInPath(50, 50); c.fillRect(0, 0, 5, 5)'),
+    'toDataURL by size': {n: 50, max: 400, setup: (n, root) => { const c = document.createElement('canvas'); c.width = n; c.height = 100; const x = c.getContext('2d'); x.fillRect(0, 0, 5, 5); return c; }, run: c => c.toDataURL().slice(0, 14), expect: 'data:image/png'},
+    'Path2D': draw('const p = new Path2D(); for (let i = 0; i < n; i++) p.lineTo(i * 7 % 200, i * 13 % 200); c.stroke(p)'),
+  }},
+  paint: {cases: {
+    'boxes': paint('<div style="background:red;height:5px"></div>'),
+    'text rows': paint('<div>some text to paint</div>'),
+    'overlapping layers': paint('<div class=p></div>', '.p{position:absolute;top:9px;left:9px;width:200px;height:200px;background:#f002;will-change:transform}'),
+    'opacity groups': paint('<div class=p>x</div>', '.p{position:absolute;top:9px;left:9px;width:200px;height:200px;background:red;opacity:.1}'),
+    'box shadows': paint('<div class=p></div>', '.p{display:inline-block;width:20px;height:20px;box-shadow:0 0 9px red}'),
+    'border radius': paint('<div class=p></div>', '.p{display:inline-block;width:20px;height:20px;border-radius:50%;border:2px solid red}'),
+    'blur filters': paint('<div class=p></div>', '.p{display:inline-block;width:20px;height:20px;background:red;filter:blur(3px)}'),
+    'gradients': paint('<div class=p></div>', '.p{display:inline-block;width:20px;height:20px;background:radial-gradient(red,blue)}'),
+    'clip paths': paint('<div class=p></div>', '.p{display:inline-block;width:20px;height:20px;background:red;clip-path:polygon(0 0,100% 0,50% 100%)}'),
+    'transforms': paint('<div class=p>x</div>', '.p{display:inline-block;width:20px;height:20px;background:red;transform:rotate(9deg)}'),
+    'blend modes': paint('<div class=p></div>', '.p{display:inline-block;width:20px;height:20px;background:red;mix-blend-mode:multiply}'),
+    'backdrop filters': paint('<div class=p></div>', '.p{display:inline-block;width:20px;height:20px;background:#f008;backdrop-filter:blur(3px)}'),
+    'svg shapes': paint('<svg width=20 height=20><circle cx=10 cy=10 r=9 fill=red /></svg>'),
+    'far below the fold': {...paint('<div style="height:900px">x</div>'), max: 2000},
+    'masks': paint('<div class=p></div>', '.p{display:inline-block;width:20px;height:20px;background:red;mask:linear-gradient(black,transparent)}'),
+    'text shadows': paint('<div class=p>shadowed text</div>', '.p{text-shadow:1px 1px 4px red}'),
+  }},
+};

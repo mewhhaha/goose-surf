@@ -1,0 +1,274 @@
+[
+ {
+  "id": "static-order",
+  "title": "Static fields and `static {}` blocks run before the static methods written after them exist, so correct classes throw or get undefined",
+  "kind": "wrong",
+  "repro": "node tools/perf/findings/media/repro.mjs static-order",
+  "case": "class A { static x = typeof this.f; static f() {} }: A.x is 'undefined', and must be 'function'. `static { this.f() }` before `static f() {}` throws \"undefined is not a function\". The worker of PDF.js 4.10 is written this way: it dies at its start and PDF.js falls back to working in the page.",
+  "goose": null,
+  "chromium": null,
+  "unit": "wrong result, not a time",
+  "growth": "none",
+  "cause": "src/es_compile.goose:4035: the loop over class members has two passes, private methods first and then all the rest in source order. OP_CLASS_FIELD (src/es_vm.goose:3587) and OP_CLASS_STATIC_BLOCK (:3612) run static fields and blocks at once, so methods further down are still missing. The language asks for all methods first, then static fields and blocks in order.",
+  "proof": "experiment",
+  "best": "With a third pass for static fields and blocks all seven small tests agree with Chromium, and the PDF.js worker starts without its error. It does not make PDF.js faster: the load is not shorter (one set of 3 runs each, 2692 and 3034 ms).",
+  "common": "many pages: `static instance = X.create()` or a static block above the methods is usual in modern and bundled class code",
+  "fix": "Small, about 10 to 30 lines in one place. The third pass that was tried is not yet correct for computed names: `static [name()] = 1` must work out its name in source order with the other members, and only its value later. So work out the key in the second pass, keep it in a hidden slot, and run the value in the third.",
+  "files": [
+   "src/es_compile.goose",
+   "src/es_vm.goose"
+  ]
+ },
+ {
+  "id": "canvas-paths",
+  "title": "Each canvas fill and stroke works on every pixel of the box around the path, not on the pixels it covers",
+  "kind": "time",
+  "repro": "node tools/perf/findings/media/repro.mjs canvas-lines canvas-line-chart canvas-shapes --sizes",
+  "case": "100 long thin lines, each its own stroke, on a canvas of 1200x700",
+  "goose": 317.7,
+  "chromium": 4.2,
+  "unit": "ms",
+  "growth": "Linear in the number of paths, times the size of their boxes. Lines 50/100/200: 236.9/317.7/491.7 ms (Chromium 4.0/4.2/6.1). Chart lines of 200 points 5/10/20: 40.4/63.8/123.3 (2.7/3.4/4.4). Small filled shapes 500/1000/2000: 132.9/201.1/388.0 (8.2/12.9/14.5).",
+  "cause": "src/ks_canvas.goose:103 cv_cover_part clears and then walks a table of f64 coverage for the whole box, and src/ks_canvas.goose:647 cv_draw goes over the same box again. Each covered pixel takes the general way through cv_paint (:149) and cv_mix (:383) in f64, also for one opaque colour. In a redraw of a Lottie animation on a canvas cv_mix, cv_cover_part and cv_draw are 59.6% of the time.",
+  "proof": "experiment",
+  "best": "16.8 ms for the 100 lines, 42 for 10 chart lines (from 67 to 88), 93 for 1000 shapes (from 181 to 193): one row at a time, only the span that is touched, and whole-number writes for an opaque colour. Skipping empty pixels alone hardly helped. Pixels were the same except 98 in canvas-lines that differ by 1.",
+  "common": "many pages: Chart.js, ECharts, Lottie, drawing and map libraries, sparklines",
+  "fix": "Medium, about 100 lines. First step: keep the lowest and highest x touched for each row, and clear and walk only those. Second: the short way for source-over with one opaque colour and no clip. Could break even-odd, clips, shadows and blend modes that change pixels outside the path (copy, source-in and others), which must keep the whole box.",
+  "files": [
+   "src/ks_canvas.goose"
+  ],
+  "lead": "bfw/p2-fix-canvas-drawing works on arcs, text and shadow blur in the same functions. Look at its result first."
+ },
+ {
+  "id": "svg-repaint",
+  "title": "A picture from an SVG file is drawn again in full for each strip of each screenshot, and nothing is kept",
+  "kind": "time",
+  "repro": "node tools/perf/findings/media/repro.mjs svg-files-shot svg-inline-shot --sizes",
+  "case": "Screenshot of 12 SVG files of 400 shapes after a box of 20x20 in the corner changed",
+  "goose": 234.2,
+  "chromium": 123.3,
+  "unit": "ms",
+  "growth": "Linear in the shapes: 100/200/400 give 64.8/120.5/234.2 ms (Chromium 93.1/104.8/123.3). The same drawings written into the page: 42.6/80.5/132.8.",
+  "cause": "src/ks_paint.goose:5291 draw_drawing calls svg_tile for the whole picture and throws the result away. The page is painted in strips of at most 192 rows (SMALL_STRIP_ROWS, src/ks_paint.goose:9238), and a picture is drawn in full once for each strip it touches. A page with such a picture also never uses the kept bands of the last screenshot: band_prepare gives up on `es.node_svg.contains` (src/ks_paint.goose:8656). So a screenshot without any change costs as much as the first.",
+  "proof": "experiment",
+  "best": "40.3 ms at 400 shapes and 24.3 at 100, so nearly no growth, with the finished tile kept for each picture. With 12 files of 40 KB an unchanged screenshot went from about 540 to 24 ms, and the first from about 580 to 330-380, because each file is then drawn once and not once for each strip.",
+  "common": "many pages: logos, icons and illustrations are SVG files on most sites; it hurts with detailed ones, and in screencasts and repeated screenshots",
+  "fix": "Medium, about 60 lines. Keep tiles by picture, size, scale, part shown and colour scheme, with a limit in bytes. First step: keep them only during one screenshot, which already removes the repeats by strips and needs no rule for when a tile is old. Later: drop a tile when its picture is loaded again or its fonts arrive. Animated SVG must not be kept. The throwaway version had no limit and no such rules.",
+  "files": [
+   "src/ks_paint.goose",
+   "src/ks_svg.goose"
+  ],
+  "lead": "Then let band_prepare take SVG files too, with the tile's number in the signature."
+ },
+ {
+  "id": "svg-load",
+  "title": "Loading an SVG file calls a JavaScript function for each byte, then reads the XML in JavaScript",
+  "kind": "time",
+  "repro": "node tools/perf/findings/media/repro.mjs svg-files svg-inline-load --sizes",
+  "case": "12 SVG files of 200 shapes, about 20 KB each, up to the load event",
+  "goose": 297.2,
+  "chromium": 53.0,
+  "unit": "ms",
+  "growth": "Linear in the bytes: 50/100/200/400 shapes give 98.9/163.1/297.2/586.7 ms (Chromium 43.1/48.5/53.0/61.6). The same drawings inside the HTML take 22.0/31.3/57.6 for 100/200/400.",
+  "cause": "src/web/5-window.js:1896 drawingOf (and :1932 fileOf) turns the text into bytes with Uint8Array.from(text, c => c.charCodeAt(0) & 255). Then src/web/3-xml.js reads it with a regular expression for each name and space, and a Set and a Map for each element. SVG inside HTML uses the native parser.",
+  "proof": "experiment",
+  "best": "131 ms for 200 shapes (from 293) with unpack() of src/web/1-typed.js:442, which does the bytes natively. About 40 ms with a native XML parser (estimate, from the same drawings inside HTML).",
+  "common": "many pages: all with SVG files as <img> or in <use>",
+  "fix": "First step: use unpack() in the two places, 2 lines and little risk. Then a native XML reader for the plain cases (large), or the way of 3-xml.js without regular expressions and with the Set and Map made only when an element needs them (medium). Namespaces, entities and the error document must stay the same.",
+  "files": [
+   "src/web/5-window.js",
+   "src/web/3-xml.js",
+   "src/web/1-typed.js"
+  ]
+ },
+ {
+  "id": "dataview",
+  "title": "Each DataView read or write runs a chain of JavaScript functions, which makes WAV decoding take as long as a fifth of the sound",
+  "kind": "time",
+  "repro": "node tools/perf/findings/media/repro.mjs dataview typed-array wav-decode --sizes",
+  "case": "decodeAudioData() of a WAV file of 10 s, mono, 44.1 kHz",
+  "goose": 2031.5,
+  "chromium": 16.8,
+  "unit": "ms",
+  "growth": "Linear. WAV 5/10/20 s: 1077.3/2031.5/3982.7 ms (Chromium 12.0/16.8/27.7). setInt16 and getInt16 25000/50000/100000 times: 167.1/342.4/656.8 (1.0/1.2/1.5), about 3.3 microseconds a call. The same through an Int16Array: 5.0/10.0/19.8.",
+  "cause": "src/web/1-typed.js:398-428: each getter and setter calls viewOf, isDataView, toIndex and viewLength (which takes an array apart and makes 2 native calls) and only then the native read. src/web/4-webaudio.js:1240 decodeWav reads each sample through it, and through closures of its own.",
+  "proof": "experiment",
+  "best": "WAV of 10 s: 221 ms (from 2447) with an Int16Array in decodeWav. DataView 50000: 99.5 (from 333) with a short way in JavaScript; a native getter should come near the 10 ms of a typed array (estimate).",
+  "common": "some pages: decodeAudioData is rare, but DataView is how font, zip, protobuf, model (glTF) and image readers in JavaScript work",
+  "fix": "First step: a typed array in decodeWav for 16-bit and float samples, about 15 lines, little endian only and with care for odd offsets. Then native getters and setters, about 100 lines: errors must keep their order (receiver, index, value, detached buffer, range), and views that follow a growing buffer must work.",
+  "files": [
+   "src/web/1-typed.js",
+   "src/web/4-webaudio.js",
+   "src/es_typed.goose"
+  ]
+ },
+ {
+  "id": "font-subsets",
+  "title": "A family split into about 100 @font-face files costs about a second before any text shows, however little text there is",
+  "kind": "time",
+  "repro": "PACKAGES=<node_modules with the fonts named in the file> node tools/perf/findings/media/repro.mjs font-subsets --sizes",
+  "case": "The usual index.css of a Chinese variable font (about 100 @font-face rules with unicode-range) and 1500 different characters, up to document.fonts.ready",
+  "goose": 1227.3,
+  "chromium": 321.6,
+  "unit": "ms",
+  "growth": "None with the text: 375/750/1500 characters give 1174.9/1216.0/1227.3 ms (Chromium 284.0/293.5/321.6). These characters are spread over nearly all files.",
+  "cause": "Several parts, none above half: the descriptors of each rule are read in JavaScript (charRanges, fontDescriptor and fontFace in src/web/5-fonts.js), src/ks_woff2.goose:33 writes each font byte by byte and brotli unpacks it, the files travel as text (see bytes-as-text), and src/ks_shape.goose:48 face_for walks the chain of ranges.",
+  "proof": "profile and source",
+  "best": "not measured",
+  "common": "many pages in Chinese, Japanese and Korean: this is how Google Fonts and fontsource deliver these fonts",
+  "fix": "Medium. First step: read unicode-range natively, or only when a character is looked for. Then bytes-as-text helps all the rest. Which part gives how much is not proven, so measure one change at a time.",
+  "files": [
+   "src/web/5-fonts.js",
+   "src/ks_woff2.goose",
+   "src/ks_shape.goose"
+  ]
+ },
+ {
+  "id": "pdf-curves",
+  "title": "Letters in a PDF are written as short lines instead of curves, so files with many different characters are ten times as large",
+  "kind": "time",
+  "repro": "PACKAGES=<node_modules with the fonts named in the file> node tools/perf/findings/media/repro.mjs pdf-cjk --sizes",
+  "case": "page.pdf() of 1600 different Japanese and Chinese characters: 3734 KB against 360 KB",
+  "goose": 332.6,
+  "chromium": 128.0,
+  "unit": "ms",
+  "growth": "Linear in different characters: 100/400/1600 give 25.3/71.3/332.6 ms and 216/920/3734 KB (Chromium 78.3/85.6/128.0 ms and 30/99/360 KB).",
+  "cause": "src/ks_paint.goose:158 seg_quad makes 6 lines of each curve, whatever its size, and src/ks_pdf.goose:152 pdf_contours writes them all. Each letter is also an object of its own that is compressed alone.",
+  "proof": "experiment",
+  "best": "189 ms and 2248 KB for 1600 characters (from 306 and 3734), 48 ms and 555 KB for 400 (from 71 and 920), with curves written as curves. A printed text in Chinese went from 3445 to 2078 KB. The pages were not compared by eye or pixel. Chromium's size needs the font itself in the file.",
+  "common": "some pages: printed pages in Chinese, Japanese or Korean, and with several web fonts",
+  "fix": "First step, about 40 lines: have the outline give curves when it is made for a PDF. Next, a fixed number of letters in one compressed stream. Best: put the used part of the font into the file, which is large and needs a writer for font subsets. Variable fonts must then be fixed at their chosen weight.",
+  "files": [
+   "src/ks_pdf.goose",
+   "src/ks_paint.goose"
+  ],
+  "lead": "follows `pdf-letters` in content, whose first part (each letter once) is done"
+ },
+ {
+  "id": "bytes-as-text",
+  "title": "Open lead: bytes of pictures, fonts and downloads still travel to the page as escaped text in JSON",
+  "kind": "time",
+  "repro": "node tools/perf/findings/graphics/run.mjs image-bytes",
+  "case": "fetch() and arrayBuffer() of a file of 4000 KB",
+  "goose": 259.2,
+  "chromium": 25.2,
+  "unit": "ms",
+  "growth": "1000/2000/4000 KB: 106.9/213.5/259.2 ms (Chromium 8.3/15.8/25.2). The step from 2000 to 4000 is small; why was not looked into.",
+  "cause": "Each byte is escaped (append_json_escaped, src/ks_host_io.goose:232), the line is turned into 16-bit units (jit_utf8_to_u16, src/es_jit.goose:4906), measured and decoded as a JSON string (:4840 and :4873), and unpacked to bytes in the page. The buffers grow by copying (pbuf_reserve, src/ks_host_io.goose:88).",
+  "proof": "profile and source",
+  "best": "About 25 ms (estimate, from Chromium).",
+  "common": "many pages: all with large pictures, web fonts, sound or WebAssembly",
+  "fix": "Large, about 150 to 250 lines on both sides. What changes: a message may carry `\"raw\":N`, and N raw bytes follow its line; the engine keeps them in a byte buffer and the page gets a handle, not a string. Order: 1. The host writes and the engine reads the raw part, used by nothing yet. 2. Use it for picture bodies only, where $.decodeImage takes the handle; this is the smallest step that gains time. 3. Fonts. 4. fetch, XHR and the body cache. What can go wrong: a line reader that stops inside raw bytes that look like a line end; code that reads `body` as a string (drawingOf, fileOf, replay, interception with Fetch.fulfillRequest); handles that are never freed; the limits of the two caches (see `downloads-end-server` in graphics). Keep the text way for bodies under some KB.",
+  "files": [
+   "src/ks_host_io.goose",
+   "src/ks_host.goose",
+   "src/ks_page.goose",
+   "src/es_jit.goose",
+   "src/web/4-net.js",
+   "src/web/5-window.js",
+   "host/network.mjs"
+  ],
+  "lead": "known as `bytes-as-text` in graphics; this adds the design. It also costs in font-subsets, png-load and icon fonts of 4 MB (444.6 against 161.5 ms)."
+ },
+ {
+  "id": "canvas-turned-image",
+  "title": "A turned picture on a canvas is sampled four times for each pixel because of rounding, and works out its settings again each time",
+  "kind": "time",
+  "repro": "node tools/perf/findings/media/repro.mjs canvas-turned-image --sizes",
+  "case": "drawImage() 200 times of a canvas of 100x60, turned by 0.17 radians and not scaled",
+  "goose": 182.2,
+  "chromium": 28.6,
+  "unit": "ms",
+  "growth": "Linear: 100/200/400 give 90.2/182.2/392.9 ms (Chromium 11.8/28.6/36.3).",
+  "cause": "src/ks_canvas.goose:168: `max(kx, ky) > 1.0` is meant for shrunk pictures, but sine and cosine squared can add up to slightly more than 1, so grid becomes 2 and each pixel takes 4 samples. cv_paint (:149) also reads all settings and takes two square roots again for each pixel. In a redraw with Fabric, which turns kept pictures, cv_paint was 1605 of 2480 ms.",
+  "proof": "experiment",
+  "best": "118.5 ms (from 180.8) with the limit at 1.001 and the sampling moved out of the general function, same pixels",
+  "common": "some pages: editors and games on a canvas (Fabric, Konva), turned stickers and markers",
+  "fix": "First step: compare with 1.001, one line. Then work out the settings once for each call and not for each pixel, about 50 lines. A picture shrunk by less than 0.1% then takes one sample in place of four, which cannot be seen.",
+  "files": [
+   "src/ks_canvas.goose"
+  ],
+  "lead": "bfw/p2-fix-scaled-pictures changes the same code; look at its result first"
+ },
+ {
+  "id": "audio-render",
+  "title": "Web Audio is computed in JavaScript with new arrays for every 128 samples, close to the speed of the sound itself",
+  "kind": "time",
+  "repro": "node tools/perf/findings/media/repro.mjs audio-render --sizes",
+  "case": "OfflineAudioContext of 2 s with 8 oscillators, each with a gain",
+  "goose": 1528.0,
+  "chromium": 14.8,
+  "unit": "ms",
+  "growth": "Linear: 1/2/4 s give 800.8/1528.0/3369.1 ms (Chromium 7.6/14.8/19.5). So about 10 oscillators are the most that can keep up with real time.",
+  "cause": "src/web/4-webaudio.js:243-375 and :1188-1204: new Float32Arrays for each block and node, a closure for the wave called for each sample, and adding up in JavaScript.",
+  "proof": "experiment",
+  "best": "1171 ms (from 1682) with the sine worked out in place for a steady frequency. Native mixing and oscillators should give far more (not measured).",
+  "common": "rare: games, music pages, and fingerprint scripts, which render short sounds with one oscillator",
+  "fix": "Medium: native functions for mix, gain and the four basic waves on a Float32Array, about 120 lines, called from the same places. First step: mix and gain, as every graph uses them. The samples must stay bit for bit as they are where tests or fingerprints compare them.",
+  "files": [
+   "src/web/4-webaudio.js",
+   "src/es_typed.goose"
+  ]
+ },
+ {
+  "id": "png-load",
+  "title": "PNG files are unpacked bit by bit",
+  "kind": "time",
+  "repro": "node tools/perf/findings/media/repro.mjs png-load --sizes",
+  "case": "A photo-like PNG of 2000x2000 up to the load event",
+  "goose": 653.6,
+  "chromium": 46.2,
+  "unit": "ms",
+  "growth": "Linear in pixels: 500/1000/2000 wide give 49.7/156.8/653.6 ms (Chromium 22.9/28.0/46.2).",
+  "cause": "src/ks_inflate.goose:35 bi_code reads each Huffman code one bit at a time, and src/ks_image.goose:314 png_decode copies the packed data byte by byte, twice. The way of the bytes to the page is a further part, see bytes-as-text.",
+  "proof": "experiment",
+  "best": "165 ms (from 213) for 1000 wide with a table for codes of up to 10 bits",
+  "common": "many pages; it is felt only with large screenshots and photos kept as PNG",
+  "fix": "Small to medium, about 60 lines: a table for the first 9 or 10 bits with the old way for longer codes. The throwaway version could read past the end before a stored block, so the bits left over must be given back there. The same reader is used wherever deflate is unpacked.",
+  "files": [
+   "src/ks_inflate.goose",
+   "src/ks_image.goose"
+  ]
+ },
+ {
+  "id": "svg-noise",
+  "title": "Noise from feTurbulence works out the same place in the pattern four times for each pixel",
+  "kind": "time",
+  "repro": "node tools/perf/findings/media/repro.mjs svg-noise --sizes",
+  "case": "Screenshot of a noise field of 600x600 with 4 octaves after a small box elsewhere changed",
+  "goose": 204.3,
+  "chromium": 100.4,
+  "unit": "ms",
+  "growth": "Linear in pixels: 150/300/600 wide give 16.2/55.5/204.3 ms (Chromium 43.2/64.8/100.4).",
+  "cause": "src/ks_filter.goose:852 noise_at is called for each of the 4 channels and each octave, and finds the cell and the smoothing again each time (fx_noise, :870). It is all done again when the filter is painted again.",
+  "proof": "experiment",
+  "best": "34.9 ms (from 63.5) for 300 wide with one search for all channels, same pixels",
+  "common": "some pages: grain over the whole page is a fashion in landing pages",
+  "fix": "Small, about 30 lines in one function. Low risk: the pixels were the same.",
+  "files": [
+   "src/ks_filter.goose"
+  ]
+ },
+ {
+  "id": "pdf-photos",
+  "title": "Open lead: photos in a PDF are drawn to pixels and compressed again",
+  "kind": "time",
+  "repro": "node tools/perf/findings/content/repro.mjs pdf-photos --sizes; for PNG files node tools/perf/findings/media/repro.mjs pdf-photos --sizes",
+  "case": "page.pdf() with 8 JPEG photos of 1200x800: 5.96 MB against 1.25 MB",
+  "goose": 521.3,
+  "chromium": 37.9,
+  "unit": "ms",
+  "growth": "Linear. JPEG 4/8/16: 246.9/521.3/1066.0 ms and 2.98/5.96/12.00 MB (Chromium 25.0/37.9/63.2 ms and 0.63/1.25/2.50 MB). PNG 2/4/8: 151.2/312.8/682.5 ms and 2113/4226/8451 KB (Chromium 109.6/214.0/435.1 ms and 1810/3631/7310 KB). Chromium compresses these again too, so there is little to win with PNG.",
+  "cause": "pdf_art and pdf_image_tile in src/ks_pdf.goose paint each picture in tiles and deflate them. The JPEG file is gone after it was decoded, and nothing is kept for a second PDF.",
+  "proof": "profile and source",
+  "best": "about Chromium's numbers for JPEG (estimate)",
+  "common": "some pages: articles and reports with photos that are printed",
+  "fix": "Medium, about 150 lines. What changes: the picture keeps its JPEG bytes, and the PDF holds them as they are with DCTDecode. Order: 1. Keep the packed tiles for a second PDF or a repeated picture, by picture and size; the smallest step, with no change in the output. 2. Keep the bytes of baseline and progressive JPEG with 1 or 3 channels, with a limit in bytes. 3. Write one image object for each picture and place it with a matrix and a clip. What can go wrong: orientation from Exif must go into the matrix; CMYK and colour profiles must take the old way, as must filters, blending, pictures changed by the page, and round corners that the clip cannot say; memory for the kept bytes; and readers smooth pictures in their own way, so pages do not stay the same pixel for pixel.",
+  "files": [
+   "src/ks_pdf.goose",
+   "src/ks_image.goose",
+   "src/web/5-window.js"
+  ],
+  "lead": "known as `pdf-photos` in content; this adds the design"
+ }
+]

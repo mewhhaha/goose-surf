@@ -1,0 +1,242 @@
+[
+  {
+    "id": "capture-load-transitions",
+    "title": "Every page with a style sheet in a file starts its CSS transitions while it loads, so the first pictures show buttons and links half faded",
+    "kind": "time",
+    "repro": "node tools/perf/findings/capture/repro.mjs transitions:20 transitions transitions:200",
+    "case": "CSS transitions that run right after load although nothing changed: 60 links with `transition: color .15s, background-color .15s`, sheet in a file. A Bootstrap page with 61 buttons starts 66; its first two pictures (68 and 126 ms after load) are wrong and the first right one comes at 142 ms.",
+    "goose": 120,
+    "chromium": 0,
+    "unit": "transitions",
+    "growth": "linear: 20, 60, 200 links start 40, 120, 400",
+    "cause": "K.motion (src/web/8-motion.js:4538) and what runs before it compute styles while a style sheet that the parser waits for is still on its way (K.sheets > 0, src/web/5-window.js:1467). The unstyled values become the before-change values. When the sheet arrives, every property that has a transition differs from them, and $.motion (line 4549) reports a change. Chromium computes no style before that. An inline <style> does not show it.",
+    "proof": "experiment",
+    "best": 0,
+    "common": "many pages: Bootstrap and most sites with transitions on links or buttons and a sheet in a file. Pictures right after load are wrong, not only late. toHaveScreenshot needs more rounds: a check of a Bootstrap page took 412 ms before and 344 after, writing its first picture 569 and 459.",
+    "fix": "Small. The experiment returned from K.motion while K.sheets > 0 and dropped the changes (found[1] and found[2]) of the first pass after the last such sheet. With it the first picture was right after 21 ms, and the final picture was the same as before. Better: drop them until the first frame is shown (K.revealed marks that, but is set only when a frame runs). Risks: sheets added later by script must still start transitions; pages with an async script that reads a style early; @starting-style.",
+    "files": [
+      "src/web/8-motion.js",
+      "src/web/5-window.js"
+    ]
+  },
+  {
+    "id": "capture-mask",
+    "title": "A mask on one element makes a Playwright picture 3 to 13 times slower, because its overlay restyles and lays out the whole page several times",
+    "kind": "time",
+    "repro": "node tools/perf/findings/capture/repro.mjs nomask mask:500 mask mask:2000",
+    "case": "page.screenshot with a mask on one element, app with 1000 elements and 4000 selectors. Without a mask: 7.8 ms. Real pages, without and with: Ant Design table 18 and 238 (Chromium 50 and 34), AG Grid 9 and 115, long documentation page 14 and 97, Bootstrap 15 and 49.",
+    "goose": 53.1,
+    "chromium": 63.6,
+    "unit": "ms",
+    "growth": "500, 1000, 2000 elements: 38, 53, 68 ms. On the documentation page 0, 1, 10, 100, 461 masks take 13, 84, 92, 123, 253 ms: the first one costs most.",
+    "cause": "Playwright adds one element to <html>, with a shadow root and a style sheet of its own, and shows it as a popover. Each step sets sd_full: touch_tree (src/ks_dom.goose:909) for a child of <html> and for an element with a shadow root (styles_doc, line 365), adoptedStyleSheets (src/ks_page.goose:400), the top layer (src/ks_web.goose:3457) and taking it all away again. The reads between them (rect, metrics, motion, commitFrameLayout) each pay for a full cascade and layout: 916 of 1138 ms in a JS profile of 15 pictures.",
+    "proof": "profile and source",
+    "best": 12,
+    "common": "many test suites: masks over dates, adverts and pictures are routine in visual tests. The same steps are what dialogs, toasts and developer toolbars do.",
+    "fix": "Large, in steps. 1: capture-html-child. 2: the top layer marks only its element (touch_shown_inc, style_mark). Tried together with 1: no gain yet, as the popover state and the shadow root still force the full pass. 3: an element with its own shadow root that comes in marks itself, and the sheets of a new root are activated without a new cascade for the rest: css_collect for that root only, since its rules reach only its tree and host. 4: layout of a fixed box in the top layer without the rest of the page. Nothing gets faster for masks before 1 to 3 are all there. Risks: :has(), :host, slots, sibling rules under <html>, order of layers. `best` is an estimate: the picture without a mask plus the script.",
+    "files": [
+      "src/ks_dom.goose",
+      "src/ks_web.goose",
+      "src/ks_page.goose",
+      "src/ks_css.goose"
+    ]
+  },
+  {
+    "id": "capture-long-raw",
+    "title": "One list bullet on a long page makes a full-page PNG keep the whole page as raw pixels",
+    "kind": "memory",
+    "repro": "node tools/perf/findings/capture/repro.mjs long:11000 long:22000 long nolist",
+    "case": "Peak memory of the page's process for a PNG of 1280x44000 with lists. The same text without list items: 105 MB. Time 568 ms, and 520 with the change (Chromium 2430).",
+    "goose": 235,
+    "chromium": null,
+    "unit": "MB",
+    "growth": "linear: 11000, 22000, 44000 px need 83, 134, 235 MB",
+    "cause": "Long PNGs are painted and packed in strips (paint_and_encode_strips, src/ks_paint.goose:9240). strip_mark_range does not know the item DL_MARKER (8, a bullet or number) and returns false for the whole page (line 9210). Then paint fills one buffer of 3 bytes a pixel. An SVG that reaches over the edge of a strip does the same (line 9219), whether it has a filter or not.",
+    "proof": "experiment",
+    "best": 105,
+    "common": "many pages: every long page with a list, and any page with an inline chart or icon on the edge of a strip",
+    "fix": "About 5 lines: a case for DL_MARKER with the box and 64 px above and below it, as line 9123 does for the other kind of marker. All 56.7 million pixels of a documentation page were the same. For SVG: give up only when the drawing has a filter; the experiment simply left the test out and two chart and icon pages stayed the same, which does not cover filters.",
+    "files": [
+      "src/ks_paint.goose"
+    ]
+  },
+  {
+    "id": "capture-long-2x",
+    "title": "Full-page pictures at scale factor 2 or 3 hold the whole page in memory, and above 200 million pixels they fail",
+    "kind": "memory",
+    "repro": "node tools/perf/findings/capture/repro.mjs long2:15000 long2 long2:44000",
+    "case": "Peak memory of the page's process for a PNG of 1280x30000 at scale factor 2. At 44,000 px: 'Unable to capture screenshot'; Chromium answers. Time 865 ms, and 579 with this and the changes of capture-long-raw and capture-host-base64 (Chromium 1448).",
+    "goose": 524,
+    "chromium": null,
+    "unit": "MB",
+    "growth": "linear: 15000 and 30000 px need 279 and 524 MB; from 39,063 px at a width of 1280 it fails",
+    "cause": "cdp_screenshot (src/ks_paint.goose:11486) allows strips only for s == 1.0. Line 11468 refuses more than 200,000,000 pixels, which is about what the raw buffer can take. JPEG, WebP and transparent pictures also hold everything (160, 360 and 257 MB for 20,000 px at scale 1).",
+    "proof": "experiment",
+    "best": 111,
+    "common": "some pages: documentation and landing pages captured at 2x, the usual setting for design reviews and visual tests of long pages",
+    "fix": "About 15 lines after capture-long-raw: a scale for paint_and_encode_strips. p_s = scale, p_y moves by rows / scale, strip_mark_range gets height and strip rows divided by the scale, strips only where that divides without a rest, and a higher limit for pictures in strips. 44,000 px then took 189 MB. Pixels were the same for documentation, Bootstrap and Ant Design pages; a Material UI page at 2x differed in 21,576 of 59 million colour values, not looked into: compare shadows and rounded corners at strip edges first.",
+    "files": [
+      "src/ks_paint.goose"
+    ]
+  },
+  {
+    "id": "capture-host-base64",
+    "title": "The browser process checks each letter of a picture with up to eight comparisons, which is a quarter of the time of a long picture",
+    "kind": "time",
+    "repro": "node tools/perf/findings/capture/repro.mjs long:11000 long:22000 long",
+    "case": "PNG of 1280x44000, 19 MB as base64. On a real documentation page (11.8 MB) 338 ms and 257 with the change; the host used 138 ms of CPU, 81 of them here.",
+    "goose": 568,
+    "chromium": 2430,
+    "unit": "ms",
+    "growth": "linear in the size of the picture: 135, 282, 568 ms for 11000, 22000, 44000 px. About 7 ns a byte.",
+    "cause": "src/ks_host_io.goose:317 b64_valid_fast, called by page_message (line 1615) for each reply with a picture.",
+    "proof": "experiment",
+    "best": 400,
+    "common": "every page: each PNG, JPEG or WebP and each screencast picture passes here. 0.6 to 1 ms for a viewport of 90 to 130 KB, 80 ms and more for a long page. It is also what keeps 8 pages with long pictures at 1.7 of 4 CPUs, as there is one host.",
+    "fix": "About 15 lines: a table of 256 entries and eight letters a turn, joined with `or`. The check must stay, since the page's process is not trusted. `best` is with the change of capture-long-raw as well (520 without this one). After it, page_read (line 1633) looks for the line end byte by byte and the reply is copied about four times; not tried.",
+    "files": [
+      "src/ks_host_io.goose"
+    ]
+  },
+  {
+    "id": "capture-html-child",
+    "title": "Adding an element to <html> computes the styles of the whole page again",
+    "kind": "time",
+    "repro": "node tools/perf/findings/capture/repro.mjs html:500 html html:2000 body",
+    "case": "Add an empty fixed overlay to <html>, lay out, remove it; app with 1000 elements and 4000 selectors. Added to <body>: 1.3 ms. On an Ant Design page 54.2 ms and 2.4 with the change.",
+    "goose": 5.6,
+    "chromium": 0.0,
+    "unit": "ms",
+    "growth": "linear: 500, 1000, 2000 elements take 3.4, 5.6, 9.3 ms (0.7, 1.1, 2.1 with the change)",
+    "cause": "src/ks_dom.goose:909 touch_tree sets sd_full whenever the parent is <html>.",
+    "proof": "experiment",
+    "best": 1.1,
+    "common": "some pages: overlays of test tools, browser extensions, toolbars and some dialog libraries",
+    "fix": "One line: only when the child is <head>, <body> or not an element. The rules for siblings, :has() and :empty come after it and then apply as for any other parent. First step of capture-mask.",
+    "files": [
+      "src/ks_dom.goose"
+    ]
+  },
+  {
+    "id": "capture-new-sheet",
+    "title": "Any new style sheet, even one rule that fits nothing, computes the styles of the whole page again; Playwright adds one for each picture",
+    "kind": "time",
+    "repro": "node tools/perf/findings/capture/repro.mjs nomask style",
+    "case": "page.screenshot with the option `style`, app with 1000 elements and 4000 selectors; without it 7.8 ms. On an Ant Design page 18 and 123 ms (Chromium 50 and 50), documentation page 14 and 44.",
+    "goose": 22.1,
+    "chromium": 63.3,
+    "unit": "ms",
+    "growth": "One size here; the full pass itself is linear in elements (see capture-html-child).",
+    "cause": "styles_doc (src/ks_dom.goose:365) counts <style> as a change of the document, and style_all (src/ks_css.goose:5338) then activates all sheets and matches all elements. The sheet is put in and taken out, so it is paid twice. Without the option Playwright still adds one that hides the caret: 17 against 9 ms on the Ant Design page.",
+    "proof": "profile and source",
+    "best": 9,
+    "common": "many pages: every picture of a visual suite, addStyleTag, CSS-in-JS that adds a sheet for each component",
+    "fix": "Large. When a sheet is added at the end or removed and has only plain rules (no @layer, @property, @container, @font-face, :has()), index its rules, match them against the tree and mark only what they fit. First step: a sheet whose selectors fit no element (check the keys: class, id, tag) needs no restyle, only its place in the list. Risks: order of rules and layers, custom properties, shadow roots. `best` is an estimate.",
+    "files": [
+      "src/ks_dom.goose",
+      "src/ks_css.goose"
+    ],
+    "lead": "Related to apps-insert-rule and apps-adopted-sheets"
+  },
+  {
+    "id": "capture-unchanged",
+    "title": "A second picture of a page that did not change is painted, packed and sent from scratch",
+    "kind": "time",
+    "repro": "node tools/perf/findings/capture/repro.mjs same:960 same same:1920",
+    "case": "Page.captureScreenshot twice, 1280x800 PNG, nothing changed. Real pages: Bootstrap 12.2 and 3.0 with the change, Material UI 9 and 2, charts 15 and 2.2, a documentation page 1280x44328 339 and 90.",
+    "goose": 4.5,
+    "chromium": 54.1,
+    "unit": "ms",
+    "growth": "linear in pixels: 960, 1280, 1920 wide take 3.5, 4.5, 10.2 ms",
+    "cause": "cdp_screenshot (src/ks_paint.goose:11408) has no way out for an unchanged page. PNG strips are used again only if capture_regions, capture_spans or band_prepare accept the page, and none of eight realistic pages passed one of them (see capture-partial).",
+    "proof": "experiment",
+    "best": 2.3,
+    "common": "many pages: toHaveScreenshot waits until two pictures are the same, so each of its pictures is taken twice or more; polling tools and agents that look again",
+    "fix": "About 30 lines: keep the last reply with a key of render_all and render_tree, dom_ver, scroll_seq, the newest written and serial of the images, the area, scale, format, quality and background, taken after layout_update; send it again when all are the same. Put a limit on its size. The caret style that Playwright adds counts as a change on pages where it forces a full pass (Ant Design, Material UI), so those gain only with capture-new-sheet. Risks: anything drawn that is not in the key: video, iframes, highlights, carets, web fonts that arrive, animations.",
+    "files": [
+      "src/ks_paint.goose",
+      "src/es_core.goose"
+    ]
+  },
+  {
+    "id": "capture-partial",
+    "title": "No realistic page is ever repainted in part, although three ways to do it exist",
+    "kind": "time",
+    "repro": "node tools/perf/findings/motion/repro.mjs opacity still colour",
+    "case": "PNG of 600 rows of text after the opacity of one row changed. When only a colour changes: 6.3 ms (an earlier round gave 9.4 and 5.1). On Material UI, Ant Design, Bootstrap, AG Grid, chart, documentation and spinner pages each picture repaints 1,024,000 of 1,024,000 pixels, 4 to 7 ms of engine time.",
+    "goose": 11.1,
+    "chromium": 49.2,
+    "unit": "ms",
+    "growth": "linear in pixels, not in what changed",
+    "cause": "src/ks_paint.goose. capture_regions gives up when text lies directly on the page (line 7813), at a replaced element or a pseudo-element, and above 4096 items (a documentation page has 17,280, most of them off the screen). capture_spans takes only items 1, 2 and 5, so no opacity or transform, and few drawings. band_prepare stops at the same groups, at native controls, background images, outlines and rounded clips, and at inline SVG. Each test is for the whole page, so one icon or button is enough.",
+    "proof": "profile and source",
+    "best": 6.3,
+    "common": "every page, but 3 to 5 ms a picture; at 60 pictures a second that is a third of a CPU",
+    "fix": "Large, in steps; band_prepare is the best base, as it hashes each strip of 24 rows. 1: an item it can't hash marks only its strips as changed, instead of ending the attempt; same for an opacity or transform group, with items_bounds. This is the smallest step that helps and is safe, as those strips are painted as now. 2: skip items off the screen before the limit of 4096 counts. 3: hash groups by opacity and matrix, then backgrounds and controls. Risks: bounds that are too small leave old pixels (shadows, outlines, filters), so every step needs pixel comparisons with skipPartial.",
+    "files": [
+      "src/ks_paint.goose"
+    ],
+    "lead": "motion-opacity-repaint: the same cause, wider than described there"
+  },
+  {
+    "id": "capture-smooth-scroll",
+    "title": "A page with scroll-behavior: smooth barely moves, or not at all, when a script scrolls it a little at a time",
+    "kind": "time",
+    "repro": "node tools/perf/findings/capture/repro.mjs smooth:0 smooth smooth:50",
+    "case": "How far a page is after scrollBy(0, 20) every 16 ms for 1.5 s. With scrollTo in each animation frame Goose stays at 0 (Chromium 205 px), and a screencast of it sends no picture at all, Chromium 59 a second.",
+    "goose": 309,
+    "chromium": 638,
+    "unit": "px",
+    "growth": "every frame, 16 and 50 ms: 264, 309, 489 px; with a pause of 100 ms it keeps up",
+    "cause": "src/web/6-input.js:130 to 146 K.scroll replaces the running movement with a new one without a start time. K.advanceScrolls (line 103) sets the start at the next frame, where the progress is then 0. A new target in every frame starts over each time.",
+    "proof": "experiment",
+    "best": 546,
+    "common": "some pages: Bootstrap sets smooth scrolling for the whole page. Scripts that scroll down step by step to load lazy pictures before a full-page picture, and recordings of a page that scrolls.",
+    "fix": "Two lines: note the time of the last frame in the movement and give it to the one that replaces it as its start. scrollTo in each frame then gave 58 pictures a second and 190 px. A bigger jump on the first frame after a new target is possible; Chromium keeps the speed instead.",
+    "files": [
+      "src/web/6-input.js"
+    ]
+  },
+  {
+    "id": "capture-transparent",
+    "title": "A transparent picture paints the page twice",
+    "kind": "time",
+    "repro": "node tools/perf/findings/capture/repro.mjs same transparent:960 transparent transparent:1920",
+    "case": "PNG 1280x800 with a transparent background; opaque 4.5 ms. Real pages: Ant Design 8.5 and 15.9, Bootstrap 13 and 21, a single Material UI component 2.8 and 7.5. Documentation page 20,000 px high: 147 ms and 161 MB, transparent 290 ms and 257 MB.",
+    "goose": 10.9,
+    "chromium": 57.8,
+    "unit": "ms",
+    "growth": "linear in pixels: 960, 1280, 1920 wide take 6.4, 10.9, 24.1 ms",
+    "cause": "src/ks_paint.goose:11490 to 11520 paints on black and on white and works out the opacity of each pixel from the difference; png_deflate then packs four channels in one stream.",
+    "proof": "profile and source",
+    "best": 6,
+    "common": "some pages: component libraries and icon or logo exports with omitBackground",
+    "fix": "Small first step: when the page's own background covers all, take the ordinary way and skip the second painting and fill the opacity with 255, so that the file stays RGBA. Second step, medium: compare the two paintings strip by strip so that long pages need no whole copies. `best` is an estimate.",
+    "files": [
+      "src/ks_paint.goose"
+    ]
+  },
+  {
+    "id": "motion-late-timers",
+    "title": "Each page timer fires about 2.4 ms late",
+    "kind": "time",
+    "repro": "node tools/perf/findings/capture/repro.mjs timers:5 timers timers:50",
+    "case": "30 nested setTimeout(16), from first to last. setInterval(10), 30 times: 343 (Chromium 303).",
+    "goose": 563,
+    "chromium": 488.7,
+    "unit": "ms",
+    "growth": "the same for each timer: 30 x 5, 16, 50 ms take 225, 563, 1583",
+    "cause": "src/ks_engine.goose:46 host_timer_base adds 1 to a clock already cut to whole milliseconds. report_idle (line 173) then tells the host whole milliseconds, and clock_tick cuts them again, which is most of the rest.",
+    "proof": "experiment",
+    "best": 531,
+    "common": "many pages: polling, debounce, animation by timers. Waiting, not work.",
+    "fix": "Leaving out the + 1 (line 46 alone) gave 193, 531, 1553 ms, but a timer can then fire up to 1 ms early by performance.now(). The proper way, about 20 lines: page_ticks already counts tenths, so keep `due` of a timer in tenths, compare it with page_ticks in run_event_loop, and round up only what report_idle tells the host. Timers with the same due time must keep their order, also between setTimeout and setInterval (src/es_lib2.goose:2019). src/ks_host.goose:32 needs the same.",
+    "files": [
+      "src/ks_engine.goose",
+      "src/es_lib2.goose",
+      "src/es_run.goose",
+      "src/ks_host.goose"
+    ],
+    "lead": "motion-late-timers, still open, with a design"
+  }
+]
