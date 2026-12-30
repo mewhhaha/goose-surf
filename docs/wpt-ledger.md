@@ -24,6 +24,26 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Issue #515 · Test262 first attempts
+
+[Local receipts for PR #522](wpt-ledger-522.json) cover Surf `c80dd91021bfd4cccd7f974768c3f3b56a400d61`
+at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Keep this run separate from the historical sample.
+The [Test262 adapter](wpt-test262.md) ran the original pilot and controls plus the six other
+`getYear` wrappers. The pinned WPT manifest code supplied the selected URLs from a sparse checkout.
+Each host used a fresh page per supported URL, a 31-second deadline and no retries.
+
+| Host | Selected | Attempted | Pass | Fail | Unsupported | Timeout or setup error |
+|---|---:|---:|---:|---:|---:|---:|
+| Node | 32 | 30 | 25 | 5 | 2 | 0 |
+| Native | 32 | 30 | 25 | 5 | 2 | 0 |
+
+Both hosts reported a parse-time `SyntaxError` for `negative-early` and passed all seven
+`getYear` tests. The basic, strict and module failure controls failed their assertions,
+`negative-error` threw the wrong type and `negative-failure` did not throw.
+Of 53,858 Test262 URLs, 53,828 were unattempted on each host, including the blocking-mode
+and harness-source exclusions. The engine SHA-256 was
+`841d29fa096d9a3ce647c8b1aed5e38394ac147d51684fade90d13d0e7eac2b0`.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
