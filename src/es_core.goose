@@ -2295,6 +2295,7 @@ root struct Es {
     // WebGL ownership is weak. Only the page engine drains the release queue.
     gl_owners: i64[>..] = [], gl_release: i64[>..] = [],
     cv_num: f64[>..] = [], cv_cov: f64[>..] = [], cv_run: f64[>..] = [], cv_pts: f64[>..] = [], // canvas
+    cv_rows: f64[>..] = [], cv_spans: i64[>..] = [], // all zero between uses, and what of it is in use
     gcache: dictionary<i64, i64> = dictionary<i64, i64> {},
     gimgs: GImg[>..] = [],
     gcov: u8[>..] = [],
@@ -2334,7 +2335,7 @@ root struct Es {
     png_bands: PngBand[>..] = [], png_saved: u8[>..] = [],
     png_b64: u8[>..] = [], png_b64_ok: bool = false,
     band_ready: bool = false, band_allow: bool = false, band_has_prev: bool = false, band_prev_ok: bool = false,
-    band_reach: f64 = 0.0, band_line_serial: i64 = 0,
+    band_reach: f64 = 0.0, band_line_serial: i64 = 0, band_now: i64 = -1, // the band whose groups are painted
     band_w: i64 = 0, band_h: i64 = 0, band_bg: i64 = 0, band_count: i64 = 0,
     band_px: f64 = 0.0, band_py: f64 = 0.0,
     band_sig: u64[128] = [0; 128], band_prev_sig: u64[128] = [0; 128], band_dirty: bool[128] = [false; 128],

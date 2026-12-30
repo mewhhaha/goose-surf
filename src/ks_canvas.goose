@@ -120,26 +120,65 @@ fn cv_cover_part(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i
 // Some of its rows. What they are multiplied with starts at Es.cv_cov[at].
 fn cv_cover_rows(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i64, evenodd: bool, also: bool, at: i64) {
     let row = w + 2;
-    es.acc.clear();
-    es.acc.resize(row * (b - t), 0.0);
-    var i: i64 = 0;
-    while i < es.segs.len {
-        acc_rows(es, row, t, b, es.segs[i] - x0, es.segs[i + 1] - y0, es.segs[i + 2] - x0, es.segs[i + 3] - y0);
-        i += 4;
-    }
+    let n = r - l;
+    let start = if also { at } else { es.cv_cov.len };
+    if !also { es.cv_cov.resize(start + n * (b - t), 0.0); }
+    let cov = es.cv_cov[start..start + n * (b - t)];
+    cv_edges(es, x0, y0, row, t, b);
     for y in b - t {
-        var sum = 0.0;
-        for x in l { sum += es.acc[y * row + x]; }
-        for x in r - l {
-            sum += es.acc[y * row + l + x];
-            var c = abs_f(sum);
-            if evenodd { c = c - 2.0 * floor(c / 2.0); if c > 1.0 { c = 2.0 - c; } }
-            else { c = min(c, 1.0); }
-            if c < 0.0005 { c = 0.0; }
-            if also { es.cv_cov[at + y * (r - l) + x] = es.cv_cov[at + y * (r - l) + x] * c; } else { es.cv_cov.push(c); }
+        let line = es.cv_rows[y * row..(y + 1) * row];
+        let out_ = cov[y * n..(y + 1) * n];
+        var run = cv_first_run(es, line, y, l);
+        if also { out_[0..min(n, run.end - l)].fill(0.0); }
+        while run.end < r {
+            cv_next_run(line, run, r, evenodd);
+            let part = out_[run.from - l..run.end - l];
+            if !also { if run.cover > 0.0 { part.fill(run.cover); } }
+            else if run.cover <= 0.0 { part.fill(0.0); }
+            else if run.cover != 1.0 { for x in part.len { part[x] = part[x] * run.cover; } }
         }
+        cv_row_done(line, run);
     }
 }
+// Adds up the edges in Es.segs for the rows t..b, `row` numbers each, into
+// Es.cv_rows. Only what an edge touches is looked at and cleared again: the
+// box around a thin line is mostly empty.
+fn cv_edges(es: Es&, x0: f64, y0: f64, row: i64, t: i64, b: i64) {
+    let size = row * (b - t);
+    if es.cv_rows.len < size { es.cv_rows.resize(size, 0.0); }
+    es.cv_spans.clear();
+    for y in b - t { es.cv_spans.push(row); es.cv_spans.push(-1); }
+    let acc = es.cv_rows[0..size]; let spans = es.cv_spans[..];
+    var i: i64 = 0;
+    while i < es.segs.len {
+        acc_edge(acc, spans, row, t, b, es.segs[i] - x0, es.segs[i + 1] - y0, es.segs[i + 2] - x0, es.segs[i + 3] - y0);
+        i += 4;
+    }
+}
+// Neighbours in a row of Es.cv_rows that are covered alike: from..end. lo and hi
+// are the first and last number that isn't zero there.
+struct CvRun { from: i64 = 0, end: i64 = 0, cover: f64 = 0.0, sum: f64 = 0.0, lo: i64 = 0, hi: i64 = -1 }
+// What comes before the first edge from l on, where nothing is covered.
+fn cv_first_run(es: const Es&, line: const f64[:], y: i64, l: i64) -> CvRun {
+    var run = CvRun { lo: es.cv_spans[y * 2], hi: es.cv_spans[y * 2 + 1] };
+    for x in run.lo..min(l, run.hi + 1) { run.sum += line[x]; }
+    run.end = max(l, run.lo);
+    return run;
+}
+fn cv_next_run(line: const f64[:], run: CvRun&, r: i64, evenodd: bool) {
+    run.from = run.end;
+    if run.from <= run.hi { run.sum += line[run.from]; }
+    let stop = min(r, run.hi + 1);
+    var x = run.from + 1;
+    while x < stop && line[x] == 0.0 { x += 1; }
+    run.end = if x > run.hi { r } else { x };
+    var c = abs_f(run.sum);
+    if evenodd { c = c - 2.0 * floor(c / 2.0); if c > 1.0 { c = 2.0 - c; } }
+    else { c = min(c, 1.0); }
+    if c < 0.0005 { c = 0.0; }
+    run.cover = c;
+}
+fn cv_row_done(line: f64[:], run: const CvRun&) { if run.lo <= run.hi { line[run.lo..run.hi + 1].fill(0.0); } }
 // The pictures of the letters in the path at Es.cv_num[from..from + n], moved by
 // (dx, dy), as three numbers each at the end of Es.cv_num: which, and where its
 // corner goes. They are at quarters of a pixel across and at whole ones down, as
@@ -759,6 +798,168 @@ fn cv_draw_pixels(es: Es&, img: i64, q: i64, op: i64, alpha: f64) -> bool {
     }
     return true;
 }
+// Fills the path in es.segs with the colour or image at Es.cv_num[q], in the
+// columns l..r and rows t..b of the region w wide at (x0, y0): what the end of
+// cv_draw does, without a table of the whole region. For operations that change
+// nothing outside the path, and no shadow or clip.
+fn cv_fill_runs(es: Es&, m: Img, q: i64, op: i64, alpha: f64, x0: i64, y0: i64, w: i64, l: i64, t: i64, r: i64, b: i64, evenodd: bool) {
+    let row = w + 2;
+    let solid = es.cv_num[q] == 0.0;
+    var pr = 0.0; var pg = 0.0; var pb = 0.0; var pa = 0.0;
+    var picture = CvPicture {};
+    // An opaque colour, whose bytes don't depend on the last bits.
+    var plain = false;
+    var c8: u8[3] = [0; 3];
+    if solid {
+        let sr, sg, sb, sa = cv_paint(es, q, 0, 0, 0.0, 0.0, -1);
+        pr = sr; pg = sg; pb = sb; pa = sa;
+        plain = op == 0 && pa * alpha >= 0.9999999999;
+        const for <C> in [0, 1, 2] {
+            let v = [pr, pg, pb][C] * alpha * 255.0;
+            if clamp8(v - 0.000001) != clamp8(v + 0.000001) { plain = false; }
+            c8[C] = clamp8(v) as! u8;
+        }
+    } else { picture = cv_picture(es, q); }
+    let many = max(1, CV_AREA / 4 / row);
+    var top = t;
+    while top < b {
+        let end = min(b, top + many);
+        cv_edges(es, x0 as f64, y0 as f64, row, top, end);
+        for y in end - top {
+            let line = es.cv_rows[y * row..(y + 1) * row];
+            let to = m.at + ((y0 + top + y) * m.w + x0) * 4;
+            var run = cv_first_run(es, line, y, l);
+            while run.end < r {
+                cv_next_run(line, run, r, evenodd);
+                let k = run.cover * alpha;
+                if k <= 0.0 { continue; }
+                if !solid { cv_picture_run(es, picture, q, op, k, x0 + run.from, x0 + run.end, y0 + top + y, to + run.from * 4); continue; }
+                let a = pa * k;
+                let dst = es.ipix[to + run.from * 4..to + run.end * 4];
+                var i: i64 = 0;
+                if plain && a >= 0.9999999999 {
+                    while i < dst.len { dst[i] = c8[0]; dst[i + 1] = c8[1]; dst[i + 2] = c8[2]; dst[i + 3] = 255; i += 4; }
+                    continue;
+                }
+                while i < dst.len {
+                    if op == 0 { cv_over(dst, i, pr * k, pg * k, pb * k, a); }
+                    else { cv_mix(es, to + run.from * 4 + i, -1, op, pr * k, pg * k, pb * k, a, 1.0); }
+                    i += 4;
+                }
+            }
+            cv_row_done(line, run);
+        }
+        top = end;
+    }
+}
+// cv_mix with operation 0 and no clip, to the last bit.
+inline fn cv_over(dst: u8[:], at: i64, r: f64, g: f64, b: f64, a: f64) {
+    let da = if dst[at + 3] == 255 { 1.0 } else { (dst[at + 3] as f64) / 255.0 };
+    let fb = 1.0 - a;
+    let na = min(1.0, a + da * fb);
+    if na < 0.001 { dst[at] = 0; dst[at + 1] = 0; dst[at + 2] = 0; dst[at + 3] = 0; return; }
+    const for <C> in [0, 1, 2] {
+        var v = [r, g, b][C];
+        if dst[at + C] != 0 { v += (dst[at + C] as f64) / 255.0 * da * fb; }
+        v = min(na, v);
+        if na != 1.0 { v = v / na; }
+        dst[at + C] = cv_byte(v * 255.0);
+    }
+    dst[at + 3] = cv_byte(na * 255.0);
+}
+// A whole number that isn't negative, without a checked conversion: it is in the
+// low bits of 2^52 + v.
+inline fn cv_index(v: f64) -> i64 { return (f64_bits(v + 4503599627370496.0) & 0xffffffff) as i64; }
+inline fn cv_byte(v: f64) -> u8 {
+    return (cv_index(floor(max(0.0, min(255.0, v + 0.5)))) & 255) as! u8;
+}
+// What cv_paint works out from an image paint, once for all pixels. l, t, r and
+// b are the sides of the image, or of the part of it that is drawn.
+struct CvPicture { l: i64 = 0, t: i64 = 0, r: i64 = 0, b: i64 = 0, at: i64 = 0, w: i64 = 0, h: i64 = 0, m: f64[6] = [0.0; 6], smooth: bool = false, grid: i64 = 0 }
+fn cv_picture(es: const Es&, q: i64) -> CvPicture {
+    let o = q + 10;
+    let m = es.imgs[es.cv_num[o] as! i64];
+    var p = CvPicture { r: m.w, b: m.h, at: m.at, w: m.w, h: m.h, smooth: es.cv_num[o + 3] != 0.0, grid: 1 };
+    if es.cv_num[o + 8] != 0.0 {
+        p.l = max(0, es.cv_num[o + 4] as! i64); p.t = max(0, es.cv_num[o + 5] as! i64);
+        p.r = min(m.w, (es.cv_num[o + 4] + es.cv_num[o + 6]) as! i64); p.b = min(m.h, (es.cv_num[o + 5] + es.cv_num[o + 7]) as! i64);
+    }
+    for i in 6 { p.m[i] = es.cv_num[q + 4 + i]; }
+    let kx = sqrt(p.m[0] * p.m[0] + p.m[1] * p.m[1]);
+    let ky = sqrt(p.m[2] * p.m[2] + p.m[3] * p.m[3]);
+    if p.smooth && max(kx, ky) > 1.0 { p.grid = min(8, ceil_f(max(kx, ky)) as! i64); }
+    return p;
+}
+// The pixels x0..x1 of row y, from es.ipix[to] on, get the image with the
+// strength k. One after the other: the image can be the canvas itself.
+fn cv_picture_run(es: Es&, p: const CvPicture&, q: i64, op: i64, k: f64, x0: i64, x1: i64, y: i64, to: i64) {
+    let dy = (y as f64) + 0.5;
+    let ux = p.m[2] * dy; let vx = p.m[3] * dy;
+    let dst = es.ipix[to..to + (x1 - x0) * 4];
+    let src = es.ipix[p.at..p.at + p.w * p.h * 4];
+    // One sample between four pixels, or four samples of one pixel each. Near
+    // the sides of the image cv_paint does it.
+    let soft = p.smooth && p.grid == 1;
+    let quick = soft || p.grid == 2;
+    let ax = 0.25 * p.m[0]; let ay = 0.25 * p.m[2]; let bx = 0.25 * p.m[1]; let by = 0.25 * p.m[3];
+    let ex = if soft { 0.51 } else { abs_f(ax) + abs_f(ay) + 0.01 }; let ey = if soft { 0.51 } else { abs_f(bx) + abs_f(by) + 0.01 };
+    let left = (p.l as f64) + ex; let top = (p.t as f64) + ey;
+    let right = (p.r as f64) - ex; let bottom = (p.b as f64) - ey;
+    let whole = op == 0 && k >= 0.9999999999;
+    var i: i64 = 0;
+    for x in x0..x1 {
+        let dx = (x as f64) + 0.5;
+        let u = p.m[0] * dx + ux + p.m[4]; let v = p.m[1] * dx + vx + p.m[5];
+        var r = 0.0; var g = 0.0; var b = 0.0; var a = 0.0;
+        if !quick || !(u > left && u < right && v > top && v < bottom) {
+            let sr, sg, sb, sa = cv_paint(es, q, 0, 0, dx, dy, -1);
+            r = sr; g = sg; b = sb; a = sa;
+        } else {
+            var fu = 0.0; var fv = 0.0;
+            var p0: i64 = 0; var p1: i64 = 0; var p2: i64 = 0; var p3: i64 = 0;
+            if soft {
+                fu = floor(u - 0.5); fv = floor(v - 0.5);
+                p0 = (cv_index(fv) * p.w + cv_index(fu)) * 4;
+                p1 = p0 + 4; p2 = p0 + p.w * 4; p3 = p2 + 4;
+            } else {
+                p0 = (cv_index(floor(v - bx - by - 0.00001)) * p.w + cv_index(floor(u - ax - ay - 0.00001))) * 4;
+                p1 = (cv_index(floor(v + bx - by - 0.00001)) * p.w + cv_index(floor(u + ax - ay - 0.00001))) * 4;
+                p2 = (cv_index(floor(v - bx + by - 0.00001)) * p.w + cv_index(floor(u - ax + ay - 0.00001))) * 4;
+                p3 = (cv_index(floor(v + bx + by - 0.00001)) * p.w + cv_index(floor(u + ax + ay - 0.00001))) * 4;
+            }
+            let c0 = binary::u32le(src, p0); let c1 = binary::u32le(src, p1); let c2 = binary::u32le(src, p2); let c3 = binary::u32le(src, p3);
+            // The same pixel four times gives that pixel, whatever the shares.
+            if whole && c0 == c1 && c0 == c2 && c0 == c3 {
+                if c0 >= 0xff000000 {
+                    dst[i] = (c0 & 255) as! u8; dst[i + 1] = ((c0 >> 8) & 255) as! u8; dst[i + 2] = ((c0 >> 16) & 255) as! u8; dst[i + 3] = 255;
+                    i += 4;
+                    continue;
+                }
+                if c0 < 0x1000000 {
+                    if dst[i + 3] == 0 { dst[i] = 0; dst[i + 1] = 0; dst[i + 2] = 0; }
+                    i += 4;
+                    continue;
+                }
+            }
+            var share: f64[4] = [1.0; 4];
+            if soft {
+                let wx = u - 0.5 - fu; let wy = v - 0.5 - fv;
+                share = [(1.0 - wx) * (1.0 - wy), wx * (1.0 - wy), (1.0 - wx) * wy, wx * wy];
+            }
+            const for <S> in [0, 1, 2, 3] {
+                if share[S] >= 0.0001 {
+                    let c = [c0, c1, c2, c3][S];
+                    let pa = share[S] * ((c >> 24) as f64) / 255.0;
+                    r += pa * ((c & 255) as f64) / 255.0; g += pa * (((c >> 8) & 255) as f64) / 255.0; b += pa * (((c >> 16) & 255) as f64) / 255.0; a += pa;
+                }
+            }
+            if !soft { r *= 0.25; g *= 0.25; b *= 0.25; a *= 0.25; }
+        }
+        if op == 0 { cv_over(dst, i, r * k, g * k, b * k, a * k); }
+        else { cv_mix(es, to + i, -1, op, r * k, g * k, b * k, a * k, 1.0); }
+        i += 4;
+    }
+}
 // draw(image, path, paint, stops, clips, shadow): fills a path. clips: one
 // list for each, [rule, path...]. shadow: [x, y, blur, r, g, b, a] or none.
 fn bitmap_written(es: Es&, img: i64, first: i64, end: i64) {
@@ -820,7 +1021,7 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
     let cast_n = if hn > 0 && letters_n > 0 { cv_letters(es, pf, pn, es.cv_num[hf], es.cv_num[hf + 1]) } else { 0 };
     cv_flatten(es, pf, pn, true);
     // Fast path for integer axis-aligned solid fillRect / clearRect without shadow or active clip.
-    let no_clip = clips.k != VK_OBJ || es.objs[clips.r].el_len == 0;
+    var no_clip = clips.k != VK_OBJ || es.objs[clips.r].el_len == 0;
     if letters_n == 0 && hdr < 0 && hn == 0 && no_clip && qn >= 14 && (es.cv_num[q] as! i64) == CV_SOLID &&
        (op == 0 || (op == 6 && alpha == 1.0 && es.cv_num[q + 13] == 1.0)) {
         let whole, rx0, ry0, rx1, ry1 = cv_whole_rect(es);
@@ -946,15 +1147,28 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
     let fx = x0 as f64; let fy = y0 as f64;
     var l: i64 = 0; var t: i64 = 0; var r_ = w0; var b_ = y1 - y0;
     let clip_from = es.cv_num.len;
+    var flat = true;
     if !no_clip {
+        var whole = true;
         for i in es.objs[clips.r].el_len {
             let one = el_get(es, clips.r, i);
             let cf, cn = cv_read(es, one);
             if cn < 1 { continue; }
             let cl, ct, cr, cb = cv_clip_box(es, cf + 1, cn - 1, l + x0, t + y0, r_ + x0, b_ + y0);
             l = cl - x0; t = ct - y0; r_ = cr - x0; b_ = cb - y0;
+            // Rectangles of whole pixels leave nothing more to do than that.
+            if whole && cn <= 20 {
+                cv_flatten(es, cf + 1, cn - 1, true);
+                flat = false;
+                let is, wl, wt, wr, wb = cv_whole_rect(es);
+                whole = is;
+                if is {
+                    l = max(l, wl - x0); t = max(t, wt - y0); r_ = min(r_, wr - x0); b_ = min(b_, wb - y0);
+                }
+            } else { whole = false; }
             if r_ <= l || b_ <= t { return; }
         }
+        no_clip = whole;
     }
     if to >= 0 {
         t = max(t, from); b_ = min(b_, to);
@@ -972,6 +1186,12 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
             }
             return;
         }
+    }
+    if !flat { cv_flatten(es, pf, pn, true); }
+    if no_clip && !wide && hn == 0 && hdr < 0 && letters_n == 0 && (qn >= 14 && es.cv_num[q] == 0.0 || qn >= 19 && es.cv_num[q] == 4.0) {
+        bitmap_written(es, img, y0 + t, y0 + b_);
+        cv_fill_runs(es, m, q, op, alpha, x0, y0, w0, l, t, r_, b_, evenodd);
+        return;
     }
     x0 += l; y0 += t;
     let w = r_ - l; let h = b_ - t;
@@ -1057,7 +1277,7 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
             cv_mix(es, 0, hdr + pixel * 16, op, r * k, g * k, b * k, a * k, c);
         }
     } }
-    let cv_bytes = es.cv_cov.len * 8 + es.acc.len * 8;
+    let cv_bytes = es.cv_cov.len * 8 + es.acc.len * 8 + es.cv_rows.len * 8;
     if cv_bytes > es.capture_peak { es.capture_peak = cv_bytes; }
     es.cv_cov.clear();
     es.acc.clear();
