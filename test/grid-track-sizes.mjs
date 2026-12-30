@@ -21,6 +21,17 @@ const cases = [
     '300 40, 0 0 90 20, 0 20 80 20'],
   ['grid-template-rows:minmax(10px,auto) min-content', ['grid-row:1/span 2;height:60px', 'grid-area:1/2', 'grid-area:2/2'],
     '300 70, 0 0 150 60, 150 0 150 20, 150 20 150 50'],
+  // fit-content() tracks grow past what their own items need, up to their argument.
+  ['grid-template-columns:fit-content(80px) 20px', ['width:10px', 'grid-column:span 2'],
+    '300 60, 0 0 10 40, 0 40 72.3 20'],
+  ['grid-template-columns:fit-content(40px) 20px', ['width:10px', 'grid-column:span 2'],
+    '300 80, 0 0 10 40, 0 40 60 40'],
+  ['grid-template-columns:fit-content(50px) fit-content(40px) 5px', ['width:10px', 'grid-column:span 3'],
+    '300 60, 0 0 10 40, 0 40 72.3 20'],
+  ['grid-template-columns:fit-content(80px) min-content 20px', ['width:10px', 'width:10px', 'grid-column:span 3'],
+    '300 60, 0 0 10 40, 42.3 0 10 40, 0 40 72.3 20'],
+  ['grid-template-columns:fit-content(80px) max-content 20px', ['width:10px', 'width:10px', 'grid-column:span 3'],
+    '300 60, 0 0 10 40, 10 0 10 40, 0 40 72.3 20'],
 ];
 try {
   const [line] = await once(host.stdout, 'data');

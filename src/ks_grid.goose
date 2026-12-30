@@ -1593,6 +1593,22 @@ fn track_spread_at(es: Es&, g: GItem, at: i64, sp: i64, gap: f64, span: i64, ste
             var over: i64 = 0;
             for k in at..at + sp { let t = es.gt[k]; if t.on && t.fit < 0.0 { over += 1; } }
             if over > 0 { for k in at..at + sp { let t = es.gt[k]; if t.on && t.fit < 0.0 { es.gt[k].inc += space / (over as f64); } } }
+            else {
+                // fit-content() tracks alone take the rest, up to their argument
+                for round in sp + 1 {
+                    var open: i64 = 0;
+                    for k in at..at + sp { let t = es.gt[k]; if t.on && fit_room(t) > t.inc + 0.0001 { open += 1; } }
+                    if open == 0 || space <= 0.0001 { break; }
+                    let each = space / (open as f64);
+                    for k in at..at + sp {
+                        let t = es.gt[k];
+                        if !t.on || fit_room(t) <= t.inc + 0.0001 { continue; }
+                        let d = min(each, fit_room(t) - t.inc);
+                        es.gt[k].inc += d;
+                        space -= d;
+                    }
+                }
+            }
         }
     }
     for k in at..at + sp { let t = es.gt[k]; if t.on || t.inc > 0.0 { es.gt[k].plan = max(t.plan, t.inc); } }
@@ -1601,13 +1617,13 @@ fn track_beyond(t: GTrack, step: i64) -> bool {
     if step == 3 { return t.maxk == GK_MAX || t.maxk == GK_AUTO; }
     return t.maxk != GK_PX && t.maxk != GK_FR;
 }
+// How much a fit-content() track may grow until it is as wide as its argument.
+fn fit_room(t: GTrack) -> f64 { return max(0.0, t.fit - (if t.limit >= GT_INF { t.base } else { t.limit })); }
 // How much the limit of a track may be raised when there are others.
 fn track_room(t: GTrack) -> f64 {
     if t.limit >= GT_INF || t.grow {
         if t.fit < 0.0 { return GT_INF; }
-        var at = t.limit;
-        if at >= GT_INF { at = t.base; }
-        return max(0.0, t.fit - at);
+        return fit_room(t);
     }
     return 0.0;
 }
