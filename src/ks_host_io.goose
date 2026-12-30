@@ -633,17 +633,11 @@ fn push_utf8_scalar(out: u8[>..]&, cp: i64) {
     if cp < 0x80 {
         out.push(cp as! u8);
     } else if cp < 0x800 {
-        out.push((0xC0 | (cp >> 6)) as! u8);
-        out.push((0x80 | (cp & 0x3F)) as! u8);
+        out.append([(0xC0 | (cp >> 6)) as! u8, (0x80 | (cp & 0x3F)) as! u8]);
     } else if cp < 0x10000 {
-        out.push((0xE0 | (cp >> 12)) as! u8);
-        out.push((0x80 | ((cp >> 6) & 0x3F)) as! u8);
-        out.push((0x80 | (cp & 0x3F)) as! u8);
+        out.append([(0xE0 | (cp >> 12)) as! u8, (0x80 | ((cp >> 6) & 0x3F)) as! u8, (0x80 | (cp & 0x3F)) as! u8]);
     } else {
-        out.push((0xF0 | (cp >> 18)) as! u8);
-        out.push((0x80 | ((cp >> 12) & 0x3F)) as! u8);
-        out.push((0x80 | ((cp >> 6) & 0x3F)) as! u8);
-        out.push((0x80 | (cp & 0x3F)) as! u8);
+        out.append([(0xF0 | (cp >> 18)) as! u8, (0x80 | ((cp >> 12) & 0x3F)) as! u8, (0x80 | ((cp >> 6) & 0x3F)) as! u8, (0x80 | (cp & 0x3F)) as! u8]);
     }
 }
 

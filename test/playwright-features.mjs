@@ -4582,6 +4582,37 @@ T.arrayResults = async ({page}) => {
     return [handlers, original, inherited, own, result.length, Object.keys(result), result[0], custom, a.length];
   });
   assert.deepEqual(values, [['ready'], 1, 4, 3, 3, ['0'], 5, 6, 1]);
+  const mapped = await page.evaluate(() => {
+    const list = document.createElement('div');
+    list.innerHTML = '<i></i><b></b>';
+    function close(source) {
+      const proto = Object.getPrototypeOf(source[Symbol.iterator]());
+      let next;
+      try {
+        Array.from(source, () => {
+          proto.return = function () {
+            next = this.next().value;
+            throw 99;
+          };
+          throw 42;
+        });
+      } catch (e) {
+        if (typeof next === 'object') next = next.localName;
+        return [e, next];
+      } finally {
+        delete proto.return;
+      }
+    }
+    let reads = 0;
+    const proxy = new Proxy([1, 2], {get(t, k, r) {
+      if (k === 'length') reads++;
+      return Reflect.get(t, k, r);
+    }});
+    const result = Array.from(proxy, x => x * 2);
+    const plain = Array.from(proxy);
+    return [result, plain, reads, close([1, 2]), close(new Set([1, 2])), close(list.childNodes)];
+  });
+  assert.deepEqual(mapped, [[2, 4], [1, 2], 6, [42, 2], [42, 2], [42, 'b']]);
 };
 T.textBuffers = async ({page}) => {
   const values = await page.evaluate(() => {
@@ -16953,6 +16984,118 @@ T.reversedCounterMath = async ({page}) => {
 T.runtimeFastPaths = async ({ page, context }) => {
   await page.setContent('<!doctype html><main id="m"></main><div id="ed" contenteditable="true">hi</div>');
 
+  const metadata = await page.evaluate(() => {
+    function bind(f) { return Function.prototype.bind.call(f, null, 1); }
+    function check() {
+      function f() {}
+      const values = [];
+      for (const length of [3.9, NaN, -1, Infinity, '3']) {
+        Object.defineProperty(f, 'length', {value: length, configurable: true});
+        values.push(String(bind(f).length));
+      }
+      delete f.length;
+      delete f.name;
+      const proto = {length: 8, name: 'inherited'};
+      Object.setPrototypeOf(f, proto);
+      const b = bind(f);
+      values.push(b.length, b.name, Object.getPrototypeOf(b) === proto);
+      Object.defineProperties(f, {
+        length: {configurable: true, get() { throw 'length'; }},
+        name: {get() { throw 'name'; }},
+      });
+      try { bind(f); } catch (e) { values.push(e); }
+      delete f.length;
+      try { bind(f); } catch (e) { values.push(e); }
+      return values;
+    }
+    const first = check();
+    for (let i = 0; i < 32; i++) check();
+    return [first, check()];
+  });
+  const expected = ['2', '0', '0', 'Infinity', '0', 0, 'bound inherited', true, 'length', 'name'];
+  assert.deepEqual(metadata, [expected, expected]);
+
+  const borrowed = await page.evaluate(() => {
+    const div = document.createElement('div');
+    div.className = 'a b';
+    div.append('test', document.createElement('i'));
+    const frag = document.createDocumentFragment();
+    const wrong = [
+      [DOMTokenList, 'length', div.attributes],
+      [NamedNodeMap, 'length', div.classList],
+      [NamedNodeMap, 'length', div.childNodes],
+      [Element, 'firstElementChild', document],
+      [Document, 'lastElementChild', frag],
+      [DocumentFragment, 'childElementCount', div],
+      [Element, 'nextElementSibling', div.firstChild],
+      [CharacterData, 'previousElementSibling', div],
+    ];
+    let rejected = 0;
+    for (let i = 0; i < 32; i++) {
+      if (div.attributes.length !== 1 || div.classList.length !== 2 || div.childNodes.length !== 2 ||
+          div.firstChild.nextElementSibling !== div.lastElementChild || frag.childElementCount) return -1;
+      for (const [ctor, name, receiver] of wrong) {
+        const get = Object.getOwnPropertyDescriptor(ctor.prototype, name).get;
+        try { get.call(receiver); } catch (e) { if (e instanceof TypeError) rejected++; }
+      }
+    }
+    return rejected;
+  });
+  assert.equal(borrowed, 32 * 8);
+
+  const zeros = await page.evaluate(() => {
+    function visit(set) {
+      let result;
+      set.forEach((v, k) => { result = Object.is(v, 0) && Object.is(k, 0); });
+      return result;
+    }
+    for (let i = 0; i < 32; i++) {
+      if (!visit(new Set([-0])) || !visit(new Set().add(-0))) return false;
+    }
+    return true;
+  });
+  assert.ok(zeros);
+
+  const headers = await page.evaluate(() => {
+    let calls = 0;
+    class Problem extends Error {
+      get name() { calls++; this.message = 'changed'; return 'Problem'; }
+    }
+    const e = new Problem('original');
+    function capture() {
+      const o = {name: 'N', message: 'M'};
+      Error.captureStackTrace(o, capture);
+      return o.stack.includes('at capture (');
+    }
+    const out = [calls, e.stack.split('\n')[0], calls, e.message, capture()];
+    const renamed = new Error('original');
+    renamed.name = 'Changed';
+    renamed.message = 'later';
+    out.push(renamed.stack.split('\n')[0]);
+    const message = Object.getOwnPropertyDescriptor(Error.prototype, 'message');
+    try {
+      Object.defineProperty(Error.prototype, 'message', {get() { throw 7; }});
+      out.push(new Error().stack.split('\n')[0]);
+    } finally {
+      Object.defineProperty(Error.prototype, 'message', message);
+    }
+    for (const target of [null, Object.freeze({}), Object.defineProperty({}, 'stack', {value: 1})]) {
+      try { Error.captureStackTrace(target); } catch (e) { out.push(e.name); }
+    }
+    const d = Object.getOwnPropertyDescriptor(Error.prototype, 'name');
+    try {
+      Error.prototype.name = '';
+      out.push(new Error('message').stack.split('\n')[0]);
+      Object.defineProperty(Error.prototype, 'name', {get() { throw 7; }});
+      out.push(new Error().stack.split('\n')[0]);
+    } finally {
+      Object.defineProperty(Error.prototype, 'name', d);
+    }
+    return out;
+  });
+  assert.deepEqual(headers, [0, 'Problem: original', 1, 'changed', false, 'Changed: original', 'Error',
+    'TypeError', 'TypeError', 'TypeError', 'message', '<error>']);
+
   // 1. Hot JIT DOM host_leaf getters/setters/methods, prototype/own shadowing, MutationObserver,
   //    live NodeList/HTMLCollection, XML/multiple documents, SVG className, and scoped registries.
   const domRes = await page.evaluate(() => {
@@ -17173,6 +17316,24 @@ T.runtimeFastPaths = async ({ page, context }) => {
 
   // 2. Isolated world + Reflect.get isolation on DOM wrappers and styleProxy under hot JIT loops.
   const cdp = await context.newCDPSession(page);
+  await page.evaluate(() => {
+    const error = new Error('x'.repeat(2048));
+    error.message = 'changed';
+    let calls = 0;
+    const target = {get name() { calls++; return 'Later'; }};
+    Error.captureStackTrace(target);
+    target.message = 'read';
+    const pending = new Promise((_, reject) => { window.onlyReject = reject; }).catch(e => e);
+    window.afterGC = async () => {
+      onlyReject(42);
+      onlyReject(99);
+      const result = [calls, target.stack.split('\n')[0], calls, error.stack.startsWith('Error: ' + 'x'.repeat(2048)), await pending];
+      target.stack = 17;
+      return [...result, target.stack];
+    };
+  });
+  await cdp.send('HeapProfiler.collectGarbage');
+  assert.deepEqual(await page.evaluate(() => afterGC()), [0, 'Later: read', 1, true, 42, 17]);
   const { frameTree } = await cdp.send('Page.getFrameTree');
   const { executionContextId: isoId } = await cdp.send('Page.createIsolatedWorld', {
     frameId: frameTree.frame.id, worldName: 'fp-iso'

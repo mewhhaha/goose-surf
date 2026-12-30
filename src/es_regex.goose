@@ -563,7 +563,7 @@ fn sort_ranges(r: i64[>..]&) {
 }
 fn negate_ranges(src: const i64[:], out: i64[>..]&) {
     var tmp: i64[>..] = [];
-    for x in src { tmp.push(x); }
+    tmp.append(src);
     sort_ranges(tmp);
     var next: i64 = 0;
     var i: i64 = 0;
@@ -692,7 +692,7 @@ fn rp_property(rp: RParse&, neg: bool, r: i64[>..]&) {
     else if name[..st] == "Script_Extensions" || name[..st] == "scx" { key.append("scx"); key.append(name[st..]); }
     if (st == 0 && name.contains('=')) || !add_property_ranges(key[..], tmp) { rp_err(rp, "Invalid property name"); return; }
     if neg && (rp.flags & (RE_VSETS | RE_ICASE)) == (RE_VSETS | RE_ICASE) { vs_fold(tmp); }
-    if neg { negate_ranges(tmp[..], r); } else { for x in tmp { r.push(x); } }
+    if neg { negate_ranges(tmp[..], r); } else { r.append(tmp[..]); }
 }
 
 // Class escape inside or outside []: \d \D \w \W \s \S \p \P. Returns true if handled.
@@ -709,7 +709,7 @@ fn rp_class_escape(rp: RParse&, c: i64, r: i64[>..]&) -> bool {
             }
         }
         if c == 115 || c == 83 { add_ranges_s(tmp); }
-        if c == 68 || c == 87 || c == 83 { negate_ranges(tmp[..], r); } else { for x in tmp { r.push(x); } }
+        if c == 68 || c == 87 || c == 83 { negate_ranges(tmp[..], r); } else { r.append(tmp[..]); }
         rp.pos += 1;
         return true;
     }
@@ -764,7 +764,7 @@ fn vs_and(a: i64[>..]&, b: i64[>..]&) {
         if a[i + 1] < b[j + 1] { i += 2; } else { j += 2; }
     }
     a.clear();
-    for x in r { a.push(x); }
+    a.append(r[..]);
 }
 // Is c one that stands for nothing by itself in such a class?
 fn vs_syntax(c: i64) -> bool { return c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '-' || c == '|'; }
@@ -820,26 +820,26 @@ fn vs_fold(r: i64[>..]&) {
 fn vs_combine(rp: RParse&, mark: i64, m2: i64, without: bool) {
     var a: i64[>..] = [];
     var b: i64[>..] = [];
-    for i in mark..m2 { a.push(rp.vs[i]); }
-    for i in m2..rp.vs.len { b.push(rp.vs[i]); }
+    if mark < m2 { a.append(rp.vs[mark..m2]); }
+    if m2 < rp.vs.len { b.append(rp.vs[m2..rp.vs.len]); }
     if (rp.flags & RE_ICASE) != 0 { vs_fold(a); vs_fold(b); }
     if without { var nb: i64[>..] = []; vs_not(b, nb); vs_and(a, nb); } else { vs_and(a, b); }
     rp.vs.resize(mark, 0);
-    for x in a { rp.vs.push(x); }
+    rp.vs.append(a[..]);
 }
 fn vs_flip(rp: RParse&, mark: i64) {
     var a: i64[>..] = [];
     var r: i64[>..] = [];
-    for i in mark..rp.vs.len { a.push(rp.vs[i]); }
+    if mark < rp.vs.len { a.append(rp.vs[mark..rp.vs.len]); }
     if (rp.flags & RE_ICASE) != 0 { vs_fold(a); }
     vs_not(a, r);
     rp.vs.resize(mark, 0);
-    for x in r { rp.vs.push(x); }
+    rp.vs.append(r[..]);
 }
 fn vs_escape(rp: RParse&, d: i64) -> bool {
     var r: i64[>..] = [];
     if !rp_class_escape(rp, d, r) { return false; }
-    for x in r { rp.vs.push(x); }
+    rp.vs.append(r[..]);
     return true;
 }
 // One thing in a class: whether it was a single character.
@@ -1062,7 +1062,7 @@ fn rp_class(es: Es&, rp: RParse&) -> i64 {
                     if rp_unicode(rp) { rp_err(rp, "Invalid class range"); return -1; }
                     // [a-\d]: literal '-' in annex B
                     r.push(lo); r.push(lo); r.push(45); r.push(45);
-                    for x in tmp { r.push(x); }
+                    r.append(tmp[..]);
                     continue;
                 }
                 hi = rp_char_escape(rp, true);
@@ -2129,16 +2129,30 @@ fn re_flag_bits(es: const Es&, f: i64) -> i64 {
     return bits;
 }
 fn re_flags_string(es: Es&, bits: i64) -> i64 {
-    var b: u8[>..] = [];
-    if (bits & RE_INDICES) != 0 { b.push('d'); }
-    if (bits & RE_GLOBAL) != 0 { b.push('g'); }
-    if (bits & RE_ICASE) != 0 { b.push('i'); }
-    if (bits & RE_MULTI) != 0 { b.push('m'); }
-    if (bits & RE_DOTALL) != 0 { b.push('s'); }
-    if (bits & RE_UNICODE) != 0 { b.push('u'); }
-    if (bits & RE_VSETS) != 0 { b.push('v'); }
-    if (bits & RE_STICKY) != 0 { b.push('y'); }
-    return atom(es, b[..]);
+    if bits == 0 { return A_EMPTY; }
+    let idx = bits & 255;
+    if es.re_flags_gc != es.collections || es.re_flags_floor != es.gc_floor || es.re_flags_atoms.len != 256 {
+        es.re_flags_atoms.resize(256, -1);
+        for i in 256 { es.re_flags_atoms[i] = -1; }
+        es.re_flags_gc = es.collections;
+        es.re_flags_floor = es.gc_floor;
+    } else {
+        let hit = es.re_flags_atoms[idx] as i64;
+        if hit >= 0 { return hit; }
+    }
+    var b: u8[8] = [0; 8];
+    var n: i64 = 0;
+    if (bits & RE_INDICES) != 0 { b[n] = 'd'; n += 1; }
+    if (bits & RE_GLOBAL) != 0 { b[n] = 'g'; n += 1; }
+    if (bits & RE_ICASE) != 0 { b[n] = 'i'; n += 1; }
+    if (bits & RE_MULTI) != 0 { b[n] = 'm'; n += 1; }
+    if (bits & RE_DOTALL) != 0 { b[n] = 's'; n += 1; }
+    if (bits & RE_UNICODE) != 0 { b[n] = 'u'; n += 1; }
+    if (bits & RE_VSETS) != 0 { b[n] = 'v'; n += 1; }
+    if (bits & RE_STICKY) != 0 { b[n] = 'y'; n += 1; }
+    let id = atom(es, b[0..n]);
+    es.re_flags_atoms[idx] = id as i32;
+    return id;
 }
 
 // Create a RegExp object. src and flags are string ids.
@@ -2342,7 +2356,8 @@ recursive fn regexp_builtin_exec(es: Es&, re: i64, s: i64) -> Val, bool {
 
 // RegExpExec honoring a user-defined exec method.
 recursive fn regexp_exec(es: Es&, re: i64, s: i64) -> Val, bool {
-    let ex, ok = get_from(es, re, atom(es, "exec"), v_obj(re));
+    if es.exec_atom < 0 { es.exec_atom = atom(es, "exec") as i32; }
+    let ex, ok = get_from(es, re, es.exec_atom, v_obj(re));
     if !ok { return v_undef(), false; }
     if ex.k == VK_OBJ && es.objs[ex.r].cls == OC_NATIVE && es.objs[ex.r].a == 951 && es.objs[re].cls == OC_REGEXP &&
        !child_builtin(es.objs[ex.r]) && builtin_world(es) == 0 {
@@ -2529,17 +2544,28 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
     let rlen = es.strs[rs].len;
     let s_start = es.strs[s].start;
     let rs_start = es.strs[rs].start;
-    var out_u: u16[>..] = [];
+    if !global {
+        let e = es.re_caps[1];
+        let total = m0 + rlen + (slen - e);
+        if total == 0 { return A_EMPTY, e; }
+        let u0 = es.units.len;
+        es.units.resize(u0 + total, 0);
+        if m0 > 0 { es.units[u0..u0 + m0].copy_from(es.units[s_start..s_start + m0]); }
+        if rlen > 0 { es.units[u0 + m0..u0 + m0 + rlen].copy_from(es.units[rs_start..rs_start + rlen]); }
+        let tlen = slen - e;
+        if tlen > 0 { es.units[u0 + m0 + rlen..u0 + total].copy_from(es.units[s_start + e..s_start + slen]); }
+        return js_tail(es, u0), e;
+    }
+    es.ubuf.clear();
     var next_pos: i64 = 0;
     var m = m0;
     var end_e: i64 = 0;
     loop {
         let e = es.re_caps[1];
         end_e = e;
-        if m > next_pos { out_u.append(es.units[s_start + next_pos..s_start + m]); }
-        if rlen > 0 { out_u.append(es.units[rs_start..rs_start + rlen]); }
+        if m > next_pos { es.ubuf.append(es.units[s_start + next_pos..s_start + m]); }
+        if rlen > 0 { es.ubuf.append(es.units[rs_start..rs_start + rlen]); }
         next_pos = e;
-        if !global { break; }
         let npos = if e == m { advance_index(es, s, e, uni) } else { e };
         if npos > slen { break; }
         m = re_exec_at(es, prog, s, npos, sticky);
@@ -2548,52 +2574,137 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
             break;
         }
     }
-    if next_pos < slen { out_u.append(es.units[s_start + next_pos..s_start + slen]); }
-    let u0 = es.units.len;
-    es.units.append(out_u[..]);
-    return js_tail(es, u0), end_e;
+    if next_pos < slen { es.ubuf.append(es.units[s_start + next_pos..s_start + slen]); }
+    if es.ubuf.len == 0 { return A_EMPTY, end_e; }
+    return js_units(es, es.ubuf[..]), end_e;
 }
 
 recursive fn regexp_replace(es: Es&, re: i64, s: i64, rep: Val) -> Val, bool {
     let fnrep = is_callable(es, rep);
     var rs = A_EMPTY;
     if !fnrep { let x, ok = to_string(es, rep); if !ok { return v_undef(), false; } rs = x; }
-    let bits, read = regexp_public_flags(es, re, false);
-    if !read { return v_undef(), false; }
+    let intact = regexp_intrinsics_intact(es, re);
+    var bits: i64 = 0;
+    if intact {
+        bits = es.objs[re].b;
+    } else {
+        let fb, read = regexp_public_flags(es, re, false);
+        if !read { return v_undef(), false; }
+        bits = fb;
+    }
     let global = (bits & RE_GLOBAL) != 0;
     let uni = (bits & (RE_UNICODE | RE_VSETS)) != 0;
-    if !fnrep && regexp_intrinsics_intact(es, re) && builtin_world(es) == 0 {
-        let prog = re_prog(es, re);
-        let pbase = prog * RP_STRIDE;
-        let ncap = es.re_progs[pbase + 1];
-        let has_names = es.re_progs[pbase + 5] != 0;
-        var has_dollar = false;
-        let rlen = es.strs[rs].len;
-        for i in rlen { if unit_at(es, rs, i) == 36 { has_dollar = true; break; } }
-        if !has_dollar || !has_names {
-            let slen = es.strs[s].len;
-            let sticky = (bits & RE_STICKY) != 0;
-            var pos: i64 = 0;
-            if global {
-                if !re_write_index(es, re, 0) { return v_undef(), false; }
-            } else {
-                let idx, ok_li = re_get_last_index(es, re);
-                if !ok_li { return v_undef(), false; }
-                if sticky { pos = idx; }
-            }
-            if pos > slen {
-                if sticky && !re_write_index(es, re, 0) { return v_undef(), false; }
-                return v_str(s), true;
-            }
-            let m0 = re_exec_at(es, prog, s, pos, sticky);
-            if m0 < 0 {
-                if m0 == RE_NO_ROOM { return v_undef(), re_no_room(es); }
-                if (global || sticky) && !re_write_index(es, re, 0) { return v_undef(), false; }
-                return v_str(s), true;
-            }
-            if !has_dollar {
-                let res_id, end_e = re_replace_plain(es, prog, s, rs, m0, global, sticky, uni);
-                if res_id < 0 { return v_undef(), re_no_room(es); }
+    if intact && builtin_world(es) == 0 {
+        let sticky = (bits & RE_STICKY) != 0;
+        let slen = es.strs[s].len;
+        let prog0 = re_prog(es, re);
+        let pbase0 = prog0 * RP_STRIDE;
+        let has_names0 = es.re_progs[pbase0 + 5] != 0;
+        if !fnrep {
+            var has_dollar = false;
+            let rlen = es.strs[rs].len;
+            let rs_start = es.strs[rs].start;
+            for i in rlen { if es.units[rs_start + i] == 36 { has_dollar = true; break; } }
+            if !has_dollar || !has_names0 {
+                var pos: i64 = 0;
+                if global {
+                    if !re_write_index(es, re, 0) { return v_undef(), false; }
+                } else {
+                    let idx, ok_li = re_get_last_index(es, re);
+                    if !ok_li { return v_undef(), false; }
+                    if sticky { pos = idx; }
+                }
+                if pos > slen {
+                    if sticky && !re_write_index(es, re, 0) { return v_undef(), false; }
+                    return v_str(s), true;
+                }
+                let prog = re_prog(es, re);
+                let ncap = es.re_progs[prog * RP_STRIDE + 1];
+                let m0 = re_exec_at(es, prog, s, pos, sticky);
+                if m0 < 0 {
+                    if m0 == RE_NO_ROOM { return v_undef(), re_no_room(es); }
+                    if (global || sticky) && !re_write_index(es, re, 0) { return v_undef(), false; }
+                    return v_str(s), true;
+                }
+                if !has_dollar {
+                    let res_id, end_e = re_replace_plain(es, prog, s, rs, m0, global, sticky, uni);
+                    if res_id < 0 { return v_undef(), re_no_room(es); }
+                    if global {
+                        if !re_write_index(es, re, 0) { return v_undef(), false; }
+                    } else if sticky {
+                        if !re_write_index(es, re, end_e) { return v_undef(), false; }
+                    }
+                    return v_str(res_id), true;
+                }
+                let s_start = es.strs[s].start;
+                let r_start = es.strs[rs].start;
+                es.ubuf.clear();
+                var next_pos: i64 = 0;
+                var m = m0;
+                var end_e: i64 = 0;
+                loop {
+                    let e = es.re_caps[1];
+                    end_e = e;
+                    if m > next_pos { es.ubuf.append(es.units[s_start + next_pos..s_start + m]); }
+                    var ri: i64 = 0;
+                    var seg: i64 = 0;
+                    while ri < rlen {
+                        if es.units[r_start + ri] == 36 && ri + 1 < rlen {
+                            let d = es.units[r_start + ri + 1] as i64;
+                            if d == 36 {
+                                if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
+                                es.ubuf.push(36);
+                                ri += 2; seg = ri; continue;
+                            }
+                            if d == 38 {
+                                if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
+                                if e > m { es.ubuf.append(es.units[s_start + m..s_start + e]); }
+                                ri += 2; seg = ri; continue;
+                            }
+                            if d == 96 {
+                                if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
+                                if m > 0 { es.ubuf.append(es.units[s_start..s_start + m]); }
+                                ri += 2; seg = ri; continue;
+                            }
+                            if d == 39 {
+                                if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
+                                if e < slen { es.ubuf.append(es.units[s_start + e..s_start + slen]); }
+                                ri += 2; seg = ri; continue;
+                            }
+                            if d >= 48 && d <= 57 {
+                                var num = d - 48;
+                                var used: i64 = 2;
+                                if ri + 2 < rlen {
+                                    let d2 = es.units[r_start + ri + 2] as i64;
+                                    if d2 >= 48 && d2 <= 57 && num * 10 + (d2 - 48) < ncap && num * 10 + (d2 - 48) >= 1 {
+                                        num = num * 10 + (d2 - 48);
+                                        used = 3;
+                                    }
+                                }
+                                if num >= 1 && num < ncap {
+                                    if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
+                                    let cs = es.re_caps[num * 2];
+                                    let ce = es.re_caps[num * 2 + 1];
+                                    if cs >= 0 && ce > cs { es.ubuf.append(es.units[s_start + cs..s_start + ce]); }
+                                    ri += used; seg = ri; continue;
+                                }
+                            }
+                        }
+                        ri += 1;
+                    }
+                    if seg < rlen { es.ubuf.append(es.units[r_start + seg..r_start + rlen]); }
+                    next_pos = e;
+                    if !global { break; }
+                    let npos = if e == m { advance_index(es, s, e, uni) } else { e };
+                    if npos > slen { break; }
+                    m = re_exec_at(es, prog, s, npos, sticky);
+                    if m < 0 {
+                        if m == RE_NO_ROOM { return v_undef(), re_no_room(es); }
+                        break;
+                    }
+                }
+                if next_pos < slen { es.ubuf.append(es.units[s_start + next_pos..s_start + slen]); }
+                let res_id = if es.ubuf.len == 0 { A_EMPTY } else { js_units(es, es.ubuf[..]) };
                 if global {
                     if !re_write_index(es, re, 0) { return v_undef(), false; }
                 } else if sticky {
@@ -2601,79 +2712,136 @@ recursive fn regexp_replace(es: Es&, re: i64, s: i64, rep: Val) -> Val, bool {
                 }
                 return v_str(res_id), true;
             }
-            let mark = es.ktmp.len;
-            var next_pos: i64 = 0;
-            var m = m0;
-            loop {
-                let e = es.re_caps[1];
-                if m > next_pos { es.ktmp.push(str_slice(es, s, next_pos, m)); }
-                if !has_dollar {
-                    if rlen > 0 { es.ktmp.push(rs); }
+        } else if !has_names0 {
+            let f_li = es.objs[re].first as i64;
+            let plain_li = global || (f_li >= 0 && es.props[f_li].key == A_LAST_INDEX && es.props[f_li].v < PV_TAG);
+            if plain_li {
+                var pos: i64 = 0;
+                if global {
+                    if !re_write_index(es, re, 0) { return v_undef(), false; }
                 } else {
-                    var ri: i64 = 0;
-                    var seg = 0;
-                    while ri < rlen {
-                        if unit_at(es, rs, ri) == 36 && ri + 1 < rlen {
-                            let d = unit_at(es, rs, ri + 1);
-                            if d == 36 {
-                                if ri > seg { es.ktmp.push(str_slice(es, rs, seg, ri)); }
-                                es.ktmp.push(str_slice(es, rs, ri, ri + 1));
-                                ri += 2; seg = ri; continue;
-                            }
-                            if d == 38 {
-                                if ri > seg { es.ktmp.push(str_slice(es, rs, seg, ri)); }
-                                if e > m { es.ktmp.push(str_slice(es, s, m, e)); }
-                                ri += 2; seg = ri; continue;
-                            }
-                            if d == 96 {
-                                if ri > seg { es.ktmp.push(str_slice(es, rs, seg, ri)); }
-                                if m > 0 { es.ktmp.push(str_slice(es, s, 0, m)); }
-                                ri += 2; seg = ri; continue;
-                            }
-                            if d == 39 {
-                                if ri > seg { es.ktmp.push(str_slice(es, rs, seg, ri)); }
-                                if e < slen { es.ktmp.push(str_slice(es, s, e, slen)); }
-                                ri += 2; seg = ri; continue;
-                            }
-                            if d >= 48 && d <= 57 {
-                                var num = d - 48;
-                                var used: i64 = 2;
-                                if ri + 2 < rlen {
-                                    let d2 = unit_at(es, rs, ri + 2);
-                                    if d2 >= 48 && d2 <= 57 && num * 10 + (d2 - 48) < ncap && num * 10 + (d2 - 48) >= 1 {
-                                        num = num * 10 + (d2 - 48);
-                                        used = 3;
-                                    }
-                                }
-                                if num >= 1 && num < ncap {
-                                    if ri > seg { es.ktmp.push(str_slice(es, rs, seg, ri)); }
-                                    let cs = es.re_caps[num * 2];
-                                    let ce = es.re_caps[num * 2 + 1];
-                                    if cs >= 0 && ce > cs { es.ktmp.push(str_slice(es, s, cs, ce)); }
-                                    ri += used; seg = ri; continue;
-                                }
-                            }
-                        }
-                        ri += 1;
-                    }
-                    if seg < rlen { es.ktmp.push(if seg == 0 { rs } else { str_slice(es, rs, seg, rlen) }); }
+                    let idx, ok_li = re_get_last_index(es, re);
+                    if !ok_li { return v_undef(), false; }
+                    if sticky { pos = idx; }
                 }
-                next_pos = e;
+                if pos > slen {
+                    if sticky && !re_write_index(es, re, 0) { return v_undef(), false; }
+                    return v_str(s), true;
+                }
+                let prog = prog0;
+                let ncap = es.re_progs[pbase0 + 1];
+                let m0 = re_exec_at(es, prog, s, pos, sticky);
+                if m0 < 0 {
+                    if m0 == RE_NO_ROOM { return v_undef(), re_no_room(es); }
+                    if (global || sticky) && !re_write_index(es, re, 0) { return v_undef(), false; }
+                    return v_str(s), true;
+                }
+                let cb_plain_fn = rep.k == VK_OBJ && es.objs[rep.r].cls == OC_FUNC &&
+                    (es.tmpls[es.objs[rep.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0;
                 if !global {
-                    if sticky && !re_write_index(es, re, e) { es.ktmp.resize(mark); return v_undef(), false; }
-                    break;
+                    let e0 = es.re_caps[1];
+                    if sticky && !re_write_index(es, re, e0) { return v_undef(), false; }
+                    let cb0 = es.sp;
+                    push(es, rep);
+                    push(es, v_undef());
+                    push(es, v_str(str_slice(es, s, m0, e0)));
+                    for ci in 1..ncap {
+                        let cs = es.re_caps[ci * 2];
+                        let ce = es.re_caps[ci * 2 + 1];
+                        if cs < 0 || ce < 0 { push(es, v_undef()); }
+                        else { push(es, v_str(str_slice(es, s, cs, ce))); }
+                    }
+                    push(es, v_int(m0));
+                    push(es, v_str(s));
+                    var x = v_undef();
+                    var ok8 = false;
+                    if cb_plain_fn {
+                        let rv, okc = call_plain_func(es, rep.r, cb0 + 2, ncap + 2);
+                        x = rv; ok8 = okc;
+                    } else {
+                        let rv, okc = call_at(es, cb0 + 2, ncap + 2);
+                        x = rv; ok8 = okc;
+                    }
+                    if !ok8 { return v_undef(), false; }
+                    let xs, ok9 = to_string(es, x);
+                    if !ok9 { return v_undef(), false; }
+                    let s_start = es.strs[s].start;
+                    let xs_st = es.strs[xs];
+                    es.ubuf.clear();
+                    if m0 > 0 { es.ubuf.append(es.units[s_start..s_start + m0]); }
+                    if xs_st.len > 0 { es.ubuf.append(es.units[xs_st.start..xs_st.start + xs_st.len]); }
+                    if e0 < slen { es.ubuf.append(es.units[s_start + e0..s_start + slen]); }
+                    if es.ubuf.len == 0 { return v_str(A_EMPTY), true; }
+                    return v_str(js_units(es, es.ubuf[..])), true;
                 }
-                let npos = if e == m { advance_index(es, s, e, uni) } else { e };
-                if npos > slen { break; }
-                m = re_exec_at(es, prog, s, npos, sticky);
-                if m < 0 {
-                    if m == RE_NO_ROOM { es.ktmp.resize(mark); return v_undef(), re_no_room(es); }
-                    break;
+                let stride = ncap * 2;
+                let cmark = es.ktmp.len;
+                var m = m0;
+                loop {
+                    let e = es.re_caps[1];
+                    es.ktmp.append(es.re_caps[0..stride]);
+                    let npos = if e == m { advance_index(es, s, e, uni) } else { e };
+                    if npos > slen { break; }
+                    m = re_exec_at(es, prog, s, npos, sticky);
+                    if m < 0 {
+                        if m == RE_NO_ROOM { es.ktmp.resize(cmark); return v_undef(), re_no_room(es); }
+                        break;
+                    }
                 }
+                if !re_write_index(es, re, 0) { es.ktmp.resize(cmark); return v_undef(), false; }
+                let nmatches = (es.ktmp.len - cmark) / stride;
+                let rb = es.sp;
+                var pace = call_pace(es);
+                for mi in nmatches {
+                    let off = cmark + mi * stride;
+                    let ms0 = es.ktmp[off];
+                    let me0 = es.ktmp[off + 1];
+                    let cb0 = es.sp;
+                    push(es, rep);
+                    push(es, v_undef());
+                    push(es, v_str(str_slice(es, s, ms0, me0)));
+                    for ci in 1..ncap {
+                        let cs = es.ktmp[off + ci * 2];
+                        let ce = es.ktmp[off + ci * 2 + 1];
+                        if cs < 0 || ce < 0 { push(es, v_undef()); }
+                        else { push(es, v_str(str_slice(es, s, cs, ce))); }
+                    }
+                    push(es, v_int(ms0));
+                    push(es, v_str(s));
+                    var x = v_undef();
+                    var ok8 = false;
+                    if cb_plain_fn {
+                        let rv, okc = call_plain_func(es, rep.r, cb0 + 2, ncap + 2);
+                        x = rv; ok8 = okc;
+                    } else {
+                        let rv, okc = call_at(es, cb0 + 2, ncap + 2);
+                        x = rv; ok8 = okc;
+                    }
+                    if !ok8 { es.sp = rb; es.ktmp.resize(cmark); return v_undef(), false; }
+                    let xs, ok9 = to_string(es, x);
+                    if !ok9 { es.sp = rb; es.ktmp.resize(cmark); return v_undef(), false; }
+                    push(es, v_str(xs));
+                    between_calls(es, pace);
+                }
+                let s_start = es.strs[s].start;
+                es.ubuf.clear();
+                var next_pos: i64 = 0;
+                for mi in nmatches {
+                    let off = cmark + mi * stride;
+                    let ms0 = es.ktmp[off];
+                    let me0 = es.ktmp[off + 1];
+                    if ms0 > next_pos { es.ubuf.append(es.units[s_start + next_pos..s_start + ms0]); }
+                    let rep_id = es.stack[rb + mi].r;
+                    let rep_st = es.strs[rep_id];
+                    if rep_st.len > 0 { es.ubuf.append(es.units[rep_st.start..rep_st.start + rep_st.len]); }
+                    next_pos = me0;
+                }
+                es.sp = rb;
+                es.ktmp.resize(cmark);
+                if next_pos < slen { es.ubuf.append(es.units[s_start + next_pos..s_start + slen]); }
+                if es.ubuf.len == 0 { return v_str(A_EMPTY), true; }
+                return v_str(js_units(es, es.ubuf[..])), true;
             }
-            if global && !re_write_index(es, re, 0) { es.ktmp.resize(mark); return v_undef(), false; }
-            if next_pos < slen { es.ktmp.push(str_slice(es, s, next_pos, slen)); }
-            return v_str(concat_ktmp(es, mark)), true;
         }
     }
     if global && !re_write_index(es, re, 0) { return v_undef(), false; }
@@ -2839,13 +3007,17 @@ fn regexp_getter(es: Es&, obj: i64, key: i64, id: i64) -> bool {
 // properties can keep the same slots, so always read their values.
 fn regexp_intrinsics_intact(es: Es&, rx: i64) -> bool {
     if es.objs[rx].cls != OC_REGEXP || es.objs[rx].count != 1 || es.objs[rx].seed_idx >= 0 { return false; }
+    let f = es.objs[rx].first as i64;
+    if f < 0 || es.props[f].key != A_LAST_INDEX { return false; }
     let proto = js_intrinsic(es, P_REGEXP);
     if es.objs[rx].proto != proto { return false; }
     let ctor = js_intrinsic(es, C_REGEXP);
     if es.regexp_proto != proto || es.regexp_proto_ver != es.proto_ver {
         let cp = own(es, proto, A_CONSTRUCTOR);
-        let ep = own(es, proto, atom(es, "exec"));
+        if es.exec_atom < 0 { es.exec_atom = atom(es, "exec") as i32; }
+        let ep = own(es, proto, es.exec_atom);
         let mp = own(es, proto, key_sym(SYM_MATCH));
+        let rp = own(es, proto, key_sym(SYM_REPLACE));
         if cp < 0 || ep < 0 || mp < 0 || ((es.props[cp].flags | es.props[ep].flags | es.props[mp].flags) & PF_ACCESSOR) != 0 { return false; }
         if !regexp_getter(es, ctor, key_sym(SYM_SPECIES), 870) ||
            !regexp_getter(es, proto, A_FLAGS, 955) || !regexp_getter(es, proto, A_GLOBAL, 956) ||
@@ -2859,10 +3031,59 @@ fn regexp_intrinsics_intact(es: Es&, rx: i64) -> bool {
         es.regexp_proto_ver = es.proto_ver;
         es.regexp_ctor_slot = cp;
         es.regexp_exec_slot = ep;
+        es.regexp_match_slot = mp;
+        es.regexp_replace_slot = if rp >= 0 && (es.props[rp].flags & PF_ACCESSOR) == 0 { rp } else { -1 };
     }
     let exec = val_unpack(es.props[es.regexp_exec_slot].v);
     return es.props[es.regexp_ctor_slot].v == val_pack(v_obj(ctor)) &&
         exec.k == VK_OBJ && es.objs[exec.r].cls == OC_NATIVE && es.objs[exec.r].a == 951;
+}
+
+fn regexp_replace_fast_ok(es: Es&, rx: i64, all: bool) -> bool {
+    if es.kept_any || !regexp_intrinsics_intact(es, rx) { return false; }
+    let rp = es.regexp_replace_slot;
+    if rp < 0 { return false; }
+    let mv = es.props[rp].v;
+    if mv < PV_TAG || pv_k(mv) != VK_OBJ { return false; }
+    let mo = pv_r(mv) as i64;
+    if es.objs[mo].cls != OC_NATIVE || es.objs[mo].a != 964 { return false; }
+    let bw = builtin_world(es);
+    if !((!child_builtin(es.objs[mo]) && bw == 0) ||
+         (child_builtin(es.objs[mo]) && world_realm(pv_r(es.objs[mo].pv)) == bw)) {
+        return false;
+    }
+    if all {
+        let mp = es.regexp_match_slot;
+        if mp < 0 { return false; }
+        if !truthy(es, val_unpack(es.props[mp].v)) { return false; }
+        if (es.objs[rx].b & RE_GLOBAL) == 0 { return false; }
+    }
+    return true;
+}
+
+fn regexp_flags_getters_intact(es: Es&, rx: i64) -> bool {
+    if es.kept_any || es.objs[rx].cls != OC_REGEXP || es.objs[rx].seed_idx >= 0 { return false; }
+    let cnt = es.objs[rx].count as i64;
+    if cnt > 1 { return false; }
+    if cnt == 1 {
+        let f = es.objs[rx].first as i64;
+        if f < 0 || es.props[f].key != A_LAST_INDEX { return false; }
+    }
+    let proto: i64 = es.objs[rx].proto;
+    if proto < 0 || es.objs[proto].cls != OC_PLAIN { return false; }
+    if es.regexp_flags_proto == proto && es.regexp_flags_ver == es.proto_ver { return true; }
+    if !regexp_getter(es, proto, A_GLOBAL, 956) ||
+       !regexp_getter(es, proto, atom(es, "ignoreCase"), 957) ||
+       !regexp_getter(es, proto, atom(es, "multiline"), 958) ||
+       !regexp_getter(es, proto, atom(es, "sticky"), 959) ||
+       !regexp_getter(es, proto, atom(es, "unicode"), 960) ||
+       !regexp_getter(es, proto, atom(es, "dotAll"), 961) ||
+       !regexp_getter(es, proto, atom(es, "hasIndices"), 962) ||
+       !regexp_getter(es, proto, atom(es, "unicodeSets"), 970) { return false; }
+    mark_proto(es, proto);
+    es.regexp_flags_proto = proto;
+    es.regexp_flags_ver = es.proto_ver;
+    return true;
 }
 
 recursive fn regexp_split(es: Es&, rx: i64, s: i64, limv: Val) -> Val, bool {
@@ -3105,6 +3326,9 @@ recursive fn native_regexp(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
     }
     if id == 955 {
         if this.k != VK_OBJ { throw_type(es, "RegExp.prototype.flags getter called on non-object"); return v_undef(), false; }
+        if regexp_flags_getters_intact(es, this.r) {
+            return v_str(re_flags_string(es, es.objs[this.r].b)), true;
+        }
         let names: i64[8] = [atom(es, "hasIndices"), atom(es, "global"), atom(es, "ignoreCase"), atom(es, "multiline"),
                              atom(es, "dotAll"), atom(es, "unicode"), atom(es, "unicodeSets"), atom(es, "sticky")];
         let flags: i64[8] = [RE_INDICES, RE_GLOBAL, RE_ICASE, RE_MULTI, RE_DOTALL, RE_UNICODE, RE_VSETS, RE_STICKY];
@@ -3147,10 +3371,9 @@ recursive fn native_regexp(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         if !ok3 { return v_undef(), false; }
         let fs, ok4 = to_string(es, fv);
         if !ok4 { return v_undef(), false; }
-        var parts: i64[>..] = [];
-        parts.push(atom(es, "/")); parts.push(ss); parts.push(atom(es, "/")); parts.push(fs);
+        let slash = atom(es, "/");
         let mark = es.ktmp.len;
-        for x in parts { es.ktmp.push(x); }
+        es.ktmp.push(slash); es.ktmp.push(ss); es.ktmp.push(slash); es.ktmp.push(fs);
         return v_str(concat_ktmp(es, mark)), true;
     }
     if this.k != VK_OBJ { throw_type(es, "RegExp method called on non-object"); return v_undef(), false; }

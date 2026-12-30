@@ -19,7 +19,7 @@ function runTimelineTests(source, assert) {
     const evaluate = new Function(
       'G', 'K', '$', 'EventTarget', 'hide', 'need', 'tag', 'illegal', 'str',
       'fail', 'setTimeout', 'fireSimple', 'pageOrigin', 'report', 'onHandlers', 'getters', 'toULong',
-      source + '\nreturn {PerformanceObserver};',
+      source + '\nG.PerformanceMeasure = PerformanceMeasure; return {PerformanceObserver};',
     );
     const {PerformanceObserver} = evaluate(
       G, K, {symbol: Symbol}, class {}, hide, need, () => {},
@@ -53,6 +53,40 @@ function runTimelineTests(source, assert) {
     assert(false, 'expected throw ' + name);
   };
   for (const document of [true, false]) {
+    const t = realm(document);
+    const p = t.performance, bad = {toString() { throw new RangeError(); }};
+    checkThrows(() => p.clearMeasures(bad), 'RangeError');
+    const order = [];
+    new t.Observer((list, observer) => {
+      observer.disconnect();
+      order.push(...list.getEntriesByName('tie'));
+      assert(list.getEntriesByType('mark').length === 2, 'observer uses internal type');
+    }).observe({entryTypes: ['mark', 'measure']});
+    const mark = p.mark('tie', {startTime: 0});
+    for (const key of ['name', 'startTime', 'entryType'])
+      Object.defineProperty(mark, key, {get() { throw new Error('public getter ' + key); }});
+    const measure = p.measure('tie', {start: 'tie', end: 1});
+    const last = p.mark('tie', {startTime: 0});
+    checkThrows(() => p.clearMeasures(bad), 'RangeError');
+    assert(p.getEntriesByName('tie', 'mark')[0] === mark, 'lookup uses internal name');
+    const entries = p.getEntries();
+    if (document) assert(entries.shift().entryType === 'navigation', 'navigation wins ties');
+    assert(entries[0] === mark && entries[1] === measure && entries[2] === last, 'stable timeline ties');
+    let conversions = 0;
+    p.clearMarks({toString() { conversions++; return 'tie'; }});
+    assert(conversions === 1 && p.getEntriesByType('mark').length === 0, 'convert a clear name once');
+    t.drain();
+    assert(order[0] === mark && order[1] === measure && order[2] === last, 'clearing leaves observer queue intact');
+
+    p.setResourceTimingBufferSize(0);
+    t.K.recordResource('fetch', 'http://localhost/r9', 1, {status:200});
+    t.K.holdsRender('http://localhost/r9');
+    t.onFull(() => { p.mark('before drain', {startTime:1}); p.setResourceTimingBufferSize(1); });
+    t.drain();
+    const resource = p.getEntriesByType('resource')[0];
+    assert(resource.renderBlockingStatus === 'blocking', 'hold a deferred resource');
+    assert(p.getEntries().at(-1) === resource, 'overflow joins equal starts at drain time');
+
     const b = realm(document);
     const first = b.performance.getEntriesByType('navigation')[0];
     if (document) {

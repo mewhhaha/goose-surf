@@ -24,41 +24,104 @@ fn make_suppressed_error(es: Es&, err: Val, suppressed: Val) -> Val {
     return v_obj(o);
 }
 fn error_stack_text(es: Es&, proto: i64, m: i64) -> i64 {
-    let st = es.units.len;
-    if proto == P_TYPE_ERROR { push_ascii(es.units, "TypeError"); }
-    else if proto == P_RANGE_ERROR { push_ascii(es.units, "RangeError"); }
-    else if proto == P_SYNTAX_ERROR { push_ascii(es.units, "SyntaxError"); }
-    else if proto == P_REFERENCE_ERROR { push_ascii(es.units, "ReferenceError"); }
-    else if proto == P_URI_ERROR { push_ascii(es.units, "URIError"); }
-    else if proto == P_SUPPRESSED_ERROR { push_ascii(es.units, "SuppressedError"); }
-    else { push_ascii(es.units, "Error"); }
+    es.ubuf.clear();
+    if proto == P_TYPE_ERROR { push_ascii(es.ubuf, "TypeError"); }
+    else if proto == P_RANGE_ERROR { push_ascii(es.ubuf, "RangeError"); }
+    else if proto == P_SYNTAX_ERROR { push_ascii(es.ubuf, "SyntaxError"); }
+    else if proto == P_REFERENCE_ERROR { push_ascii(es.ubuf, "ReferenceError"); }
+    else if proto == P_URI_ERROR { push_ascii(es.ubuf, "URIError"); }
+    else if proto == P_SUPPRESSED_ERROR { push_ascii(es.ubuf, "SuppressedError"); }
+    else { push_ascii(es.ubuf, "Error"); }
     let ms = es.strs[m];
     if ms.len > 0 {
-        push_ascii(es.units, ": ");
-        for i in ms.len { es.units.push(es.units[ms.start + i]); }
+        push_ascii(es.ubuf, ": ");
+        es.ubuf.append(es.units[ms.start..ms.start + ms.len]);
     }
-    es.ubuf.clear();
     push_stack(es, es.ubuf, es.fp - 1);
-    es.units.append(es.ubuf[..]);
-    return js_tail(es, st);
+    return js_units(es, es.ubuf[..]);
 }
 // "\n    at f (<anonymous>)" for the functions running, innermost first. The
 // platform's own functions are left out.
-recursive fn push_int(out: u16[>..]&, n: i64) {
-    if n >= 10 { push_int(out, n / 10); }
-    out.push((48 + n % 10) as! u16);
+fn push_int(out: u16[>..]&, n: i64) {
+    if n < 10 { out.push((48 + n) as! u16); return; }
+    var buf: u16[20] = [0; 20];
+    var i: i64 = 20;
+    var v = n;
+    while v > 0 {
+        i -= 1;
+        buf[i] = (48 + v % 10) as! u16;
+        v /= 10;
+    }
+    out.append(buf[i..20]);
 }
+struct CodePosCache {
+    tmpl: i32 = -1,
+    mark_idx: i32 = -1,
+    code_start: i64 = -1,
+    pc: i64 = -1,
+    pos: i64 = -1,
+    gc_gen: i64 = -1,
+}
+var code_pos_cache: CodePosCache[1024] = [CodePosCache {}; 1024];
+
+struct PlaceCache {
+    pos: i64 = -1,
+    src_idx: i32 = -1,
+    line: i32 = 0,
+    col: i32 = 0,
+    src_start: i32 = -1,
+    src_end: i32 = -1,
+    gc_gen: i64 = -1,
+}
+var place_cache: PlaceCache[1024] = [PlaceCache {}; 1024];
+
 // Where in es.src the code at pc, or right before it, is from; or -1.
 fn code_pos(es: const Es&, t: i64, pc: i64) -> i64 {
+    let slot = (pc ^ (pc >> 10)) & 1023;
+    let c = code_pos_cache[slot];
+    if c.gc_gen == es.collections && c.pc == pc && c.tmpl == t {
+        let idx: i64 = c.mark_idx;
+        if idx >= 0 && idx < es.mark_pc.len && es.mark_pc[idx] < pc &&
+           es.mark_pc[idx] >= es.tmpls[t].code_start &&
+           (idx + 1 >= es.mark_pc.len || es.mark_pc[idx + 1] >= pc) {
+            return es.mark_pos[idx];
+        }
+        if idx == -1 && c.code_start == es.tmpls[t].code_start && c.pos == es.mark_pc.len {
+            return -1;
+        }
+    }
     var lo: i64 = 0;
     var hi = es.mark_pc.len;
     while lo < hi { let m = (lo + hi) / 2; if es.mark_pc[m] < pc { lo = m + 1; } else { hi = m; } }
-    if lo == 0 || es.mark_pc[lo - 1] < es.tmpls[t].code_start { return -1; }
-    return es.mark_pos[lo - 1];
+    if lo == 0 || es.mark_pc[lo - 1] < es.tmpls[t].code_start {
+        code_pos_cache[slot] = CodePosCache {
+            tmpl: t as i32, mark_idx: -1, code_start: es.tmpls[t].code_start,
+            pc: pc, pos: es.mark_pc.len, gc_gen: es.collections,
+        };
+        return -1;
+    }
+    let idx = lo - 1;
+    let res = es.mark_pos[idx];
+    code_pos_cache[slot] = CodePosCache {
+        tmpl: t as i32, mark_idx: idx as i32, code_start: es.tmpls[t].code_start,
+        pc: pc, pos: res, gc_gen: es.collections,
+    };
+    return res;
 }
 // The script that a place in es.src is in (or -1), and the line and column there.
 fn source_place(es: Es&, pos: i64) -> i64, i64, i64 {
     if pos < 0 { return -1, 0, 0; }
+    let slot = (pos ^ (pos >> 10)) & 1023;
+    let c = place_cache[slot];
+    if c.pos == pos && c.gc_gen == es.collections {
+        let k: i64 = c.src_idx;
+        if k >= 0 && k < es.srcs.len &&
+           es.srcs[k].start == c.src_start &&
+           es.srcs[k].end == c.src_end &&
+           es.srcs[k].l0 >= 0 {
+            return k, c.line, c.col;
+        }
+    }
     var lo: i64 = 0;
     var hi = es.srcs.len;
     while lo < hi { let m = (lo + hi) / 2; if es.srcs[m].start <= pos { lo = m + 1; } else { hi = m; } }
@@ -78,7 +141,13 @@ fn source_place(es: Es&, pos: i64) -> i64, i64, i64 {
     if a > 0 { from = es.src_nl[s.l0 + a - 1] + 1; }
     var col = pos - from;
     if col < 4096 { col = 0; for i in from..pos { let b = es.src[i] as i64; if (b & 0xC0) != 0x80 { col += 1; if b >= 0xF0 { col += 1; } } } }
-    return k, s.line + a, col + 1;
+    let line = s.line + a;
+    let col1 = col + 1;
+    place_cache[slot] = PlaceCache {
+        pos: pos, src_idx: k as i32, line: line as i32, col: col1 as i32,
+        src_start: s.start as i32, src_end: s.end as i32, gc_gen: es.collections,
+    };
+    return k, line, col1;
 }
 // The page's number for the script that a place in es.src belongs to. The
 // page keeps what an import() there needs to know, see scriptHost in
@@ -129,7 +198,10 @@ fn push_place(es: Es&, out: u16[>..]&, pos: i64) {
     let k, line, col = source_place(es, pos);
     var url: i64 = -1;
     if k >= 0 { url = es.srcs[k].url; }
-    if url >= 0 { let s = es.strs[url]; for i in s.len { out.push(es.units[s.start + i]); } } else { push_ascii(out, "<anonymous>"); }
+    if url >= 0 {
+        let s = es.strs[url];
+        if s.len > 0 { out.append(es.units[s.start..s.start + s.len]); }
+    } else { push_ascii(out, "<anonymous>"); }
     if k < 0 { return; }
     out.push(58 as u16); push_int(out, line); out.push(58 as u16); push_int(out, col);
 }
@@ -147,7 +219,8 @@ fn ctor_name(es: Es&, o: i64) -> i64 {
         p = es.objs[p].proto;
         guard_n += 1;
     }
-    return atom(es, "Object");
+    if es.obj_ctor_atom < 0 { es.obj_ctor_atom = atom(es, "Object") as i32; }
+    return es.obj_ctor_atom;
 }
 fn push_stack(es: Es&, out: u16[>..]&, from: i64) {
     var fi = from;
@@ -155,9 +228,9 @@ fn push_stack(es: Es&, out: u16[>..]&, from: i64) {
     while fi >= 0 && n < 10 {
         let frame = es.frames[fi];
         let t = frame.tmpl;
-        let pos = code_pos(es, t, frame.pc);
         fi -= 1;
         if is_prelude(es, t) { continue; }
+        let pos = code_pos(es, t, frame.pc);
         n += 1;
         push_ascii(out, "\n    at ");
         let nm = es.tmpls[t].name;
@@ -171,7 +244,8 @@ fn push_stack(es: Es&, out: u16[>..]&, from: i64) {
                     if method >= 0 && (es.props[method].flags & PF_ACCESSOR) == 0 &&
                         pv_k(es.props[method].v) == VK_OBJ && pv_r(es.props[method].v) == frame.fobj {
                         let owner = ctor_name(es, proto);
-                        if owner != atom(es, "Object") && es.strs[owner].len > 0 {
+                        if es.obj_ctor_atom < 0 { es.obj_ctor_atom = atom(es, "Object") as i32; }
+                        if owner != es.obj_ctor_atom && es.strs[owner].len > 0 {
                             let name = es.strs[owner];
                             out.append(es.units[name.start..name.start + name.len]);
                             out.push(46);
@@ -180,7 +254,7 @@ fn push_stack(es: Es&, out: u16[>..]&, from: i64) {
                 }
             }
             let s = es.strs[nm];
-            for i in s.len { out.push(es.units[s.start + i]); }
+            out.append(es.units[s.start..s.start + s.len]);
             push_ascii(out, " ("); push_place(es, out, pos); push_ascii(out, ")");
         } else { push_place(es, out, pos); }
     }
@@ -2246,16 +2320,16 @@ recursive fn to_promise(es: Es&, v: Val) -> i64 {
     return p;
 }
 
-// Resolving functions for a promise: native ids with shared "already" record.
+// Resolving functions for a promise: share the already-resolved flag in res.c
+// while res.d and rej.d both point to res (traced by GC).
 recursive fn resolving_functions(es: Es&, p: i64) -> i64, i64 {
-    let rec = obj_new(es, -1, OC_PLAIN);
-    es.objs[rec].a = 0;
     let res = make_native_anon(es, NATIVE_RESOLVE_FN, 1);
     es.objs[res].b = p;
-    es.objs[res].d = rec;
+    es.objs[res].c = 0;
+    es.objs[res].d = res;
     let rej = make_native_anon(es, NATIVE_REJECT_FN, 1);
     es.objs[rej].b = p;
-    es.objs[rej].d = rec;
+    es.objs[rej].d = res;
     return res, rej;
 }
 
@@ -2270,7 +2344,22 @@ recursive fn run_job(es: Es&, j: Job) {
             }
             return;
         }
-        let r, ok = call1(es, j.a, v_undef(), j.b);
+        var r = v_undef();
+        var ok = false;
+        if j.a.k == VK_OBJ && es.objs[j.a.r].cls == OC_FUNC &&
+           (es.tmpls[es.objs[j.a.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0 {
+            let base = es.sp;
+            if base + 3 > es.stack.len { es.stack.resize(base + 16, Val {}); }
+            es.stack[base] = j.a;
+            es.stack[base + 1] = v_undef();
+            es.stack[base + 2] = j.b;
+            es.sp = base + 3;
+            let rv, okc = call_plain_func(es, j.a.r, base + 2, 1);
+            r = rv; ok = okc;
+        } else {
+            let rv, okc = call1(es, j.a, v_undef(), j.b);
+            r = rv; ok = okc;
+        }
         if derived < 0 { return; }
         if ok {
             if es.objs[derived].cls == OC_PROMISE { promise_resolve_val(es, derived, r); }
@@ -2288,8 +2377,8 @@ recursive fn run_job(es: Es&, j: Job) {
         let r, ok = call2(es, j.c, j.b, v_obj(res), v_obj(rej));
         if !ok {
             let e = es.exc;
-            if es.objs[es.objs[res].d].a == 0 {
-                es.objs[es.objs[res].d].a = 1;
+            if es.objs[res].c == 0 {
+                es.objs[res].c = 1;
                 promise_reject(es, p, e);
             }
         }

@@ -1286,7 +1286,7 @@ const liveList = (proto, compute, names, owner) => {
       items = compute();
       seen = v;
       if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === HTMLAllCollection.prototype || proto === K.NamedNodeMapProto || proto === K.DOMTokenListProto)
-        $.listSnapshot(t[SELF_LIST], items, t, liveHandler, v, owner || null);
+        $.listSnapshot(t[SELF_LIST], items, t, liveHandler, v, owner || null, treeState.liveBrands.get(t[SELF_LIST]));
     }
     return items;
   });
