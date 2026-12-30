@@ -7,6 +7,11 @@ the one of the second run, for both browsers: compare the ratios with older repo
 
 ## Time
 
+The times below are from 352611c, before the fixes of the third run. #460 to #469 merged fixes for 3, 6, 7, 8, 9, 14, 16,
+17, 18, 21, 22, 23, 24, a part of 5 and 13, and for the pages that end. Still as slow as before: 1 (clicks by role), 2 (CodeMirror), 4,
+10, 15, 19. Fixes for 11, 12 and 20 were not merged when this was written. New findings are in `run3-new`, `run3-calls`, `run3-editors`
+and `run3-playwright`.
+
 | # | Problem | Times | Details |
 |---|---|---|---|
 | 1 | Playwright: 20 `getByRole().click()`; 20 `getByText()`; `ariaSnapshot()` of 2,000 rows | 1,324 / 667; 310 / 43; 2,815 / 421 | → all-2/README.md 5. Half of it is Playwright's own script |
@@ -45,7 +50,7 @@ Not measured again: the start (15 for Goose Surf, Chromium not run), `:last-chil
 
 ## Memory
 
-- A page that reloads one module 400 times holds 94 MB, Chromium 58. #458 added about 9. → modules `modules-hot-memory`
+- A page that reloads one module 400 times holds 94 MB, Chromium 58. #458 changed it by 1 MB at most. → modules `modules-hot-memory`
 - 3 s after 12 MB of JSON a page holds 175 MB, Chromium 97.
 - Not measured again: the node table never gets shorter; the process grows by 4 to 5 KB a page while crawling, up to 62 MiB.
 

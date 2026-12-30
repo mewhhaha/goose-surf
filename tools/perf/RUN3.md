@@ -62,6 +62,14 @@ and fix-wrong (`ks_dom.goose`, `ks_web.goose`). They are told of each other.
   each batch, not at the end.
 - Some measurements were noise. A gain or loss under 7% counts only after builds by turns, three rounds.
 - After a fix, ask what got slower: small pages first.
+- The third run started fixes of round 2 while round 1 still ran, as soon as a search had reported. That saved about an
+  hour, and only two pairs of branches met in the same lines.
+- The same build became twice as slow in some cases (Comlink) within two hours on the same machine, and Chromium did not. Compare
+  only builds measured by turns, never with a table from earlier in the day.
+- A build that was just written takes 3 MB more memory than one from an hour ago. Build both sides fresh for memory.
+- Tests written in terms of what Chromium does can break a case of WPT that Chromium itself fails. The project keeps those, and only
+  its CI runs WPT. Fetch the pages next to the change and run them before the pull request.
+- The libraries that the data repros use live in `out/data-libs`. Don't replace the whole `out` folder.
 
 ## Checks
 
