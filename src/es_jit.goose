@@ -8478,20 +8478,12 @@ recursive fn jit_try_native_fast(
                 let np = own_prop(es, fo, A_NAME);
                 if lp >= 0 && np >= 0 && ((es.props[lp].flags | es.props[np].flags) & PF_ACCESSOR) == 0 {
                     let lvu = es.props[lp].v;
-                    var len_ok = true;
                     if lvu < PV_TAG {
-                        let lf = binary::f64_of_bits(lvu);
-                        if lf != lf { len_ok = false; }
-                        else {
-                            len = lf - ((max(argc - 1, 0)) as f64);
-                            if len < 0.0 { len = 0.0; }
-                        }
+                        len = bound_length(binary::f64_of_bits(lvu), max(argc - 1, 0));
                     }
-                    if len_ok {
-                        let nvu = es.props[np].v;
-                        nm = if nvu >= PV_TAG && ((nvu >> 32) & 0xFFFF) == VK_STR { pv_r(nvu) as i64 } else { A_EMPTY };
-                        got_meta = true;
-                    }
+                    let nvu = es.props[np].v;
+                    nm = if nvu >= PV_TAG && ((nvu >> 32) & 0xFFFF) == VK_STR { pv_r(nvu) as i64 } else { A_EMPTY };
+                    got_meta = true;
                 }
             }
             if got_meta {

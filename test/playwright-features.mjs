@@ -16984,6 +16984,37 @@ T.reversedCounterMath = async ({page}) => {
 T.runtimeFastPaths = async ({ page, context }) => {
   await page.setContent('<!doctype html><main id="m"></main><div id="ed" contenteditable="true">hi</div>');
 
+  const metadata = await page.evaluate(() => {
+    function bind(f) { return Function.prototype.bind.call(f, null, 1); }
+    function check() {
+      function f() {}
+      const values = [];
+      for (const length of [3.9, NaN, -1, Infinity, '3']) {
+        Object.defineProperty(f, 'length', {value: length, configurable: true});
+        values.push(String(bind(f).length));
+      }
+      delete f.length;
+      delete f.name;
+      const proto = {length: 8, name: 'inherited'};
+      Object.setPrototypeOf(f, proto);
+      const b = bind(f);
+      values.push(b.length, b.name, Object.getPrototypeOf(b) === proto);
+      Object.defineProperties(f, {
+        length: {configurable: true, get() { throw 'length'; }},
+        name: {get() { throw 'name'; }},
+      });
+      try { bind(f); } catch (e) { values.push(e); }
+      delete f.length;
+      try { bind(f); } catch (e) { values.push(e); }
+      return values;
+    }
+    const first = check();
+    for (let i = 0; i < 32; i++) check();
+    return [first, check()];
+  });
+  const expected = ['2', '0', '0', 'Infinity', '0', 0, 'bound inherited', true, 'length', 'name'];
+  assert.deepEqual(metadata, [expected, expected]);
+
   // 1. Hot JIT DOM host_leaf getters/setters/methods, prototype/own shadowing, MutationObserver,
   //    live NodeList/HTMLCollection, XML/multiple documents, SVG className, and scoped registries.
   const domRes = await page.evaluate(() => {

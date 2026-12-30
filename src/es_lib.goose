@@ -2133,7 +2133,9 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
         203 => {
             if !is_callable(es, this) { throw_type(es, "Bind must be called on a function"); return v_undef(), false; }
             let tf = this.r;
-            let b = obj_new(es, es.objs[tf].proto, OC_BOUND);
+            let proto, got_proto = object_prototype(es, tf);
+            if !got_proto { return v_undef(), false; }
+            let b = obj_new(es, if proto.k == VK_OBJ { proto.r as i64 } else { -1 }, OC_BOUND);
             es.objs[b].a = tf;
             es.objs[b].callable = true;
             es.objs[b].ctor = es.objs[tf].ctor;
@@ -2145,14 +2147,13 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
             es.objs[b].el_len = n_el as u32;
             es.objs[b].pv = pv_tag(1, 0);
             let tcls = es.objs[tf].cls;
-            let sub = (max(argc - 1, 0)) as f64;
+            let sub = max(argc - 1, 0);
             var len = 0.0;
             var nm: i64 = -1;
             var have_fast = false;
             if tcls == OC_FUNC && !fn_mat(es.objs[tf].pv) && es.objs[tf].count == 0 && es.objs[tf].seed_idx < 0 {
                 let t = es.objs[tf].a;
-                len = (es.tmpls[t].nparams as f64) - sub;
-                if len < 0.0 { len = 0.0; }
+                len = bound_length(es.tmpls[t].nparams as f64, sub);
                 let pending = fn_pending(es.objs[tf].pv);
                 nm = es.tmpls[t].name;
                 if pending > 0 { nm = accessor_name(es, pending - 1, 1); }
@@ -2165,8 +2166,7 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
                 if lp >= 0 && np >= 0 && ((es.props[lp].flags | es.props[np].flags) & PF_ACCESSOR) == 0 {
                     let lvu = es.props[lp].v;
                     if lvu < PV_TAG {
-                        len = binary::f64_of_bits(lvu) - sub;
-                        if len < 0.0 { len = 0.0; }
+                        len = bound_length(binary::f64_of_bits(lvu), sub);
                     }
                     let nvu = es.props[np].v;
                     nm = if nvu >= PV_TAG && pv_k(nvu) == VK_STR { pv_r(nvu) as i64 } else { A_EMPTY };
@@ -2174,10 +2174,16 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
                 }
             }
             if !have_fast {
-                let lv, ok = get(es, this, A_LENGTH);
-                if ok && lv.k == VK_NUM { len = lv.n - sub; if len < 0.0 { len = 0.0; } }
+                let has_len, checked = owns(es, tf, A_LENGTH);
+                if !checked { return v_undef(), false; }
+                if truthy(es, has_len) {
+                    let lv, ok = get(es, this, A_LENGTH);
+                    if !ok { return v_undef(), false; }
+                    if lv.k == VK_NUM { len = bound_length(lv.n, sub); }
+                }
                 let nv, ok2 = get(es, this, A_NAME);
-                nm = if ok2 && nv.k == VK_STR { nv.r as i64 } else { A_EMPTY };
+                if !ok2 { return v_undef(), false; }
+                nm = if nv.k == VK_STR { nv.r as i64 } else { A_EMPTY };
             }
             add_prop(es, b, A_LENGTH, v_num(len), PF_CONF);
             var bname: i64 = 0;
