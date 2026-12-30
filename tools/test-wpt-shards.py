@@ -60,7 +60,7 @@ class Shards(unittest.TestCase):
             if url != source:
                 variant[0] = url[1:]
             if kind in ('reftest', 'print-reftest'):
-                variant.append([[case.get('ref', '/ref.html'), '==']])
+                variant.append([[case.get('ref', '/ref.html'), case.get('rel', '==')]])
             leaf.append([*variant, case.get('metadata', {})])
         manifest = {'version': 9, 'url_base': '/', 'items': items}
         (self.root / 'inventory').write_text(json.dumps(manifest))
@@ -136,10 +136,46 @@ class Shards(unittest.TestCase):
         for entry in hist_plan['hosts'].values():
             self.assertEqual(entry['deferred'][self.urls[3]], 'nested reference chain')
 
+    def test_graph_replay_requires_each_successful_branch(self):
+        spec = importlib.util.spec_from_file_location('planner', self.root / 'tools/wpt-shards.py')
+        planner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(planner)
+        refs = {
+            '/root': [[['/bad', '=='], ['/left', '=='], ['/right', '!=']], {}],
+            '/left': [[['/shared', '!=']], {}],
+            '/right': [[['/shared', '==']], {}],
+            '/shared': [[['/leaf', '==']], {}],
+        }
+        origin = 'http://localhost:8000'
+
+        def link(source, target, depth, delta=0, rel='match'):
+            return {'from': origin + source, 'to': origin + target, 'rel': rel,
+                    'depth': depth, 'match': (delta == 0) == (rel == 'match'),
+                    'diffPixels': int(bool(delta)), 'totalPixels': 100, 'worstDelta': delta,
+                    'fuzzy': None, 'refCached': False, 'reason': 'compared'}
+
+        links = [link('/root', '/bad', 1, 255), link('/root', '/left', 1),
+                 link('/left', '/shared', 2, 255, 'mismatch'), link('/shared', '/leaf', 3),
+                 link('/root', '/right', 1, 255, 'mismatch'), link('/right', '/shared', 2),
+                 link('/shared', '/leaf', 3)]
+
+        def replay(records):
+            row = dict(actual='PASS', reftest=dict(nested=True, comparisons=records))
+            planner.check_reftest('/root', row, refs, 'localhost')
+
+        replay(links)
+        # One depth-3 branch cannot cover a missing mandatory sibling or its child.
+        for n in (4, 5, 6):
+            with self.assertRaisesRegex(ValueError, 'missing reftest link'):
+                replay(links[:n])
+        refs['/shared'][0][0][0] = '/root'
+        with self.assertRaisesRegex(ValueError, 'cyclic link'):
+            replay(links[:3] + [link('/shared', '/root', 3)])
+
     def test_reconcile_nested_reftest_link_evidence(self):
         target = '/svg/shapes/second.svg'
         self.cases[3].update(ref=target)
-        self.cases.append(case(target, 'reftest'))
+        self.cases.append(dict(case(target, 'reftest'), rel='!='))
         self.inputs()
         self.cli()
         plan = json.loads((self.root / 'out/plan.json').read_bytes())
@@ -185,16 +221,36 @@ class Shards(unittest.TestCase):
         )
         for c in good_reftest['comparisons']:
             c['from'] = c.pop('from_')
+            c.update(fuzzy=None, refCached=False, totalPixels=480000,
+                     worstDelta=255 * int(bool(c['diffPixels'])), reason='compared')
 
         # Valid depth-2 nested pass reconciles cleanly.
         write_evidence('PASS', 'reftest [mismatch] [d1 match] byte-equal; [d2 mismatch] diff=42', good_reftest)
         rep = self.report()
         self.assertEqual(rep['hosts']['node']['firstAttempt'], {'PASS': 1})
 
+        write_evidence('PASS', 'reftest [match] no links', None)
+        self.report('missing reftest link evidence')
+        first, second = good_reftest['comparisons']
+        for field, value, error in [
+            ('depth', 33, 'depth'),
+            ('depth', 3, 'link'),
+            ('from', first['from'], 'link'),
+            ('to', first['from'], 'link'),
+            ('rel', 'match', 'link'),
+            ('match', False, 'verdict'),
+            ('diffPixels', -1, 'pixels'),
+            ('worstDelta', 0, 'pixels'),
+            ('fuzzy', {'maxDiff': 255}, 'fuzzy'),
+        ]:
+            bad = dict(good_reftest, comparisons=[first, dict(second, **{field:value})])
+            write_evidence('PASS', 'reftest [mismatch] ...', bad)
+            self.report(error)
+
         # Shallow depth-1 PASS for a nested reftest must be rejected.
         shallow = dict(good_reftest, nested=False, comparisons=[good_reftest['comparisons'][0]])
         write_evidence('PASS', 'reftest [match] byte-equal', shallow)
-        self.report('without traversing nested link')
+        self.report('missing reftest link evidence')
 
         # Passing reftest with a cycle or error link must be rejected.
         cyclic_pass = dict(good_reftest, comparisons=[
@@ -558,6 +614,12 @@ class ScheduledResumableShards(unittest.TestCase):
                                         actual=actual, reason=reason, subtests=[]))
                 rows[url] = dict(theirs='UNLISTED', actual=actual, reason=reason, pass_=0, failed=[])
                 rows[url]['pass'] = rows[url].pop('pass_')
+                origin = 'http://' + self.plan['setup']['hosts'][host]['origin'] + ':8000'
+                diff = 4 * int(actual != 'PASS')
+                link = {'from': origin + url, 'to': origin + '/ref.html', 'rel': 'match', 'depth': 1,
+                        'match': actual == 'PASS', 'diffPixels': diff, 'totalPixels': 100, 'worstDelta': diff,
+                        'fuzzy': None, 'refCached': False, 'reason': reason}
+                rows[url]['reftest'] = raw_results[-1]['reftest'] = dict(nested=False, comparisons=[link])
             else:
                 if actual == 'PASS':
                     subtests = [dict(name='ok', status='PASS', message=None)]

@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 HOSTS = {
@@ -105,7 +105,7 @@ def load_cases(inventory, selection, pin):
             raise ValueError('expected a nonempty coverage list with unique URLs')
         wanted = set(urls)
     seen, runner, cases, counts, areas = set(), set(), {}, {}, Counter()
-    reftests = set()
+    reftests = {}
     for kind, tree in data['items'].items():
         sources = entries = 0
         for source, variants in leaves(tree):
@@ -121,7 +121,7 @@ def load_cases(inventory, selection, pin):
                 if kind in RUNNER:
                     runner.add(url)
                 if kind == 'reftest':
-                    reftests.add(url)
+                    reftests[url] = variant[1:]
                 area = '/'.join(url.split('/')[1:3 if url.startswith('/css/') else 2])
                 areas[area] += 1
                 if selection == 'runner' and kind not in RUNNER:
@@ -154,13 +154,22 @@ def load_cases(inventory, selection, pin):
             wanted = runner
     if wanted != cases.keys():
         raise ValueError(f'absent from inventory: {sorted(wanted ^ cases.keys())}')
-    # The patched executor compares alternatives on one page only. Check
-    # targets in the full inventory even for an explicit single-URL selection.
+    # Keep outgoing links for descendants outside a selected subset without
+    # adding them to the coverage denominator or scheduling them as tests.
+    dependencies = {}
+    pending = []
     for case in cases.values():
         if case['type'] == 'reftest':
-            case['nested'] = any(ref in reftests for ref, _ in case['metadata'][0])
+            nested = [ref for ref, _ in case['metadata'][0] if ref in reftests]
+            case['nested'] = bool(nested)
+            pending.extend(nested)
+    while pending:
+        url = pending.pop()
+        if url not in cases and url not in dependencies:
+            dependencies[url] = reftests[url]
+            pending.extend(ref for ref, _ in reftests[url][0] if ref in reftests)
     check_totals(baseline, counts, areas, runner)
-    return [cases[url] for url in sorted(cases)], baseline
+    return [cases[url] for url in sorted(cases)], baseline, dependencies
 
 
 def defer(case, host, *, defer_nested=False):
@@ -197,11 +206,13 @@ def generate(inventory, selection, size, *, historical_setup=None, defer_nested=
     config = setup()
     if historical_setup is not None:
         config = {**config, **historical_setup}
-    cases, baseline = load_cases(inventory, selection, config['wpt'])
+    cases, baseline, dependencies = load_cases(inventory, selection, config['wpt'])
     files = {}
     version = 2 if (historical_setup is not None or defer_nested) else 3
     plan = {'version': version, 'setup': config, 'size': size, 'baseline': baseline,
             'coverageSha256': digest(encode(cases)), 'cases': cases, 'hosts': {}}
+    if dependencies and version == 3:
+        plan['referenceDependencies'] = dependencies
     for host in HOSTS:
         groups = defaultdict(list)
         deferred = {}
@@ -411,7 +422,98 @@ def execute(directory, dest, host, shard, config):
                 shutil.copyfile(checked_path(path), dest / path.name)
 
 
-def reconcile(dest, host, shard, urls, config, build, cases_by_url=None):
+def reference_index(plan):
+    refs = {c['url']: c['metadata'] for c in plan['cases'] if c['type'] == 'reftest'}
+    refs.update(plan.get('referenceDependencies', {}))
+    return refs
+
+
+def check_pixels(url, link, metadata, target, relation):
+    pixels, total, delta = (link.get(k) for k in ('diffPixels', 'totalPixels', 'worstDelta'))
+    check(all(type(n) is int for n in (pixels, total, delta))
+          and 0 <= pixels <= total and 0 <= delta <= 255, f'{url}: invalid comparison pixels')
+    default = specific = None
+    for key, bounds in metadata.get('fuzzy', []):
+        if key is None:
+            default = bounds
+        elif key[1:] == [target, relation]:
+            specific = bounds
+    bounds = specific or default
+    fuzzy = None
+    if bounds:
+        (lo, hi), (few, many) = bounds
+        fuzzy = dict(minDiff=lo, maxDiff=hi, minPixels=few, maxPixels=many, target=None)
+        if specific:
+            fuzzy['target'] = link['to']
+        check(bool(pixels) == bool(delta), f'{url}: inconsistent fuzzy pixels')
+        equal = (not pixels and (not lo or not few)) or (lo <= delta <= hi and few <= pixels <= many)
+    else:
+        # Without a declaration the executor ignores one-level raster noise.
+        check(bool(pixels) == (delta > 1), f'{url}: inconsistent comparison pixels')
+        equal = not pixels
+    check('fuzzy' in link and encode(link['fuzzy']) == encode(fuzzy), f'{url}: conflicting fuzzy evidence')
+    check(link.get('match') is (equal == (relation == '==')), f'{url}: conflicting pixel verdict')
+    check(type(link.get('refCached')) is bool and isinstance(link.get('reason'), str)
+          and link['reason'], f'{url}: incomplete comparison evidence')
+
+
+def check_reftest(url, result, refs, host):
+    """Replay the executor's depth-first, short-circuit evaluation against the pinned graph."""
+    actual, evidence = result['actual'], result.get('reftest')
+    scored = actual in ('PASS', 'FAIL')
+    if not scored and evidence is None:
+        return
+    check(isinstance(evidence, dict) and isinstance(evidence.get('comparisons'), list)
+          and evidence['comparisons'], f'{url}: missing reftest link evidence')
+    links = evidence['comparisons']
+    for link in links:
+        check(isinstance(link, dict) and link.get('rel') in ('match', 'mismatch')
+              and isinstance(link.get('from'), str) and link['from']
+              and isinstance(link.get('to'), str)
+              and type(link.get('depth')) is int and link['depth'] >= 1,
+              f'{url}: invalid reftest link record')
+    if not scored:
+        return
+    check(all(not c.get('cycle') and not c.get('error') and 'actual' not in c for c in links),
+          f'{url}: incomplete or cyclic link')
+    check(all(c['depth'] <= 32 for c in links), f'{url}: reference depth overflow')
+    scheme = 'http'
+    port = 8000
+    if '.https.' in url:
+        scheme, port = 'https', 8443
+    origin = f'{scheme}://{host}:{port}'
+    remaining = iter(links)
+
+    def visit(source, ancestors):
+        if source not in refs:
+            return True
+        edges, metadata = refs[source]
+        path = ancestors + (source,)
+
+        def compare(edge):
+            target, relation = edge
+            link = next(remaining, None)
+            check(link is not None, f'{url}: missing reftest link evidence at {source}')
+            check(target not in path, f'{url}: cyclic link to {target}')
+            check(link['depth'] == len(path) and link['from'] == origin + source
+                  and link['to'] == urljoin(origin + source, target)
+                  and link['rel'] == {'==': 'match', '!=': 'mismatch'}[relation],
+                  f'{url}: wrong reference link at {source}')
+            check_pixels(url, link, metadata, target, relation)
+            return link['match'] and visit(target, path)
+
+        positives = [edge for edge in edges if edge[1] == '==']
+        if positives and not any(map(compare, positives)):
+            return False
+        return all(compare(edge) for edge in edges if edge[1] == '!=')
+
+    passed = visit(url, ())
+    check(next(remaining, None) is None and evidence.get('nested') is any(c['depth'] > 1 for c in links),
+          f'{url}: unexpected reftest link evidence')
+    check(passed == (actual == 'PASS'), f'{url}: conflicting reftest verdict')
+
+
+def reconcile(dest, host, shard, urls, config, build, refs):
     checked_path(dest)
     check(all(p.is_file() and not p.is_symlink() for p in dest.iterdir()),
           f'invalid receipt file in {dest}')
@@ -460,25 +562,9 @@ def reconcile(dest, host, shard, urls, config, build, cases_by_url=None):
         if shard['type'] == 'reftest':
             if actual in ('PASS', 'FAIL'):
                 check(str(reason).startswith('reftest ['), f'{url}: missing screenshot comparison')
-            reftest = row.get('reftest')
-            if reftest is not None:
-                check(isinstance(reftest, dict) and encode(result.get('reftest')) == encode(reftest),
-                      f'{url}: conflicting reftest comparison evidence')
-                comparisons = reftest.get('comparisons')
-                check(isinstance(comparisons, list) and bool(comparisons),
-                      f'{url}: missing reftest link evidence')
-                for comp in comparisons:
-                    check(isinstance(comp, dict) and comp.get('rel') in ('match', 'mismatch')
-                          and isinstance(comp.get('from'), str) and bool(comp['from'])
-                          and isinstance(comp.get('to'), str) and bool(comp['to'])
-                          and type(comp.get('depth')) is int and comp['depth'] >= 1,
-                          f'{url}: invalid reftest link record')
-                if actual == 'PASS':
-                    check(all(not comp.get('cycle') and not comp.get('error') for comp in comparisons),
-                          f'{url}: passing reftest has incomplete or cyclic link')
-                    if cases_by_url and cases_by_url.get(url, {}).get('nested'):
-                        check(any(comp['depth'] >= 2 for comp in comparisons),
-                              f'{url}: nested reftest passed without traversing nested link')
+            check(encode(result.get('reftest')) == encode(row.get('reftest')),
+                  f'{url}: conflicting reftest comparison evidence')
+            check_reftest(url, result, refs, HOSTS[host]['origin'])
         elif actual in ('PASS', 'FAIL'):
             if shard['type'] == 'crashtest':
                 check(str(reason).startswith('crashtest:'), f'{url}: missing crash check')
@@ -595,6 +681,7 @@ def validate_report_data(data, plan, files, index, run_attempt=1):
     hosts_data = data['hosts']
     check(isinstance(hosts_data, dict) and set(hosts_data) == set(HOSTS), 'invalid shard hosts')
     remaining = set(names)
+    refs = reference_index(plan)
     results_by_host = {}
     for host in HOSTS:
         entry = plan['hosts'][host]
@@ -612,6 +699,8 @@ def validate_report_data(data, plan, files, index, run_attempt=1):
         check((host in builds) == bool(selected), f'unattributed shard build: {host}')
         for url, row in results.items():
             check_no_retry_row(row, url, run_attempt)
+            if url in refs:
+                check_reftest(url, row, refs, HOSTS[host]['origin'])
             check(row.get('url', url) == url and row.get('host', host) == host
                   and row.get('hostMode', host) == host, f'{url}: mismatched host or url')
             check(row.get('actual') in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP')
@@ -688,13 +777,13 @@ def load_verified_input(path, plan, files, index, *, allow_retry_run=False):
         check(type(raw_attempt) is int and raw_attempt == attempt and raw_run == run,
               'run.json disagrees with report')
         check(directories <= {Path(n).stem for n in names}, 'unexpected receipt directory')
-        cases_by_url = {c['url']: c for c in plan['cases']}
+        refs = reference_index(plan)
         for name in names:
             host, shard = index[name]
             dest = path / Path(name).stem
             check(dest.is_dir() and not dest.is_symlink(), f'missing receipt directory: {name}')
             check(not (dest / 'setup-error').exists(), f'shard has setup-error: {name}')
-            rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], builds[host], cases_by_url)
+            rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], builds[host], refs)
             label_attempt(rows, attempt)
             check(encode(rows) == encode({url: results[host][url] for url in rows}),
                   'report.json disagrees with raw receipts')
@@ -1153,7 +1242,7 @@ def measure(args, plan, files):
     shard_receipts = {}
     if (root / 'setup-error').exists():
         errors['setup'] = (root / 'setup-error').read_text()
-    cases_by_url = {c['url']: c for c in plan['cases']}
+    refs = reference_index(plan)
     for host in HOSTS:
         for name in names:
             if 'setup' in errors:
@@ -1165,7 +1254,7 @@ def measure(args, plan, files):
                 dest = root / Path(name).stem
                 if (dest / 'setup-error').exists():
                     raise ValueError((dest / 'setup-error').read_text())
-                rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], run['builds'][host], cases_by_url)
+                rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], run['builds'][host], refs)
                 label_attempt(rows, attempt)
                 shard_receipts[name] = shard_receipt_meta(dest, host, shard)
                 results_by_host[host].update(rows)
