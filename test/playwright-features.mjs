@@ -827,6 +827,7 @@ T.typedPositions = async ({page,reference}) => {
       ['offset-anchor', ['auto']],
       ['offset-position', ['normal', 'auto']],
       ['perspective-origin', []],
+      ['transform-origin', []],
       ['mask-position', []],
     ];
     const matrix = allPositionProps.map(([prop, allowedKeywords]) => {
@@ -849,6 +850,7 @@ T.typedPositions = async ({page,reference}) => {
         const got = m.get(prop);
         return got.constructor.name + ':' + String(got);
       });
+      node.style.setProperty('--A', '23px 34px');
       const varRef = (() => {
         try {
           m.set(prop, new CSSUnparsedValue([' ', new CSSVariableReferenceValue('--A')]));
@@ -856,6 +858,7 @@ T.typedPositions = async ({page,reference}) => {
           return got.constructor.name + ':' + String(got).trim();
         } catch (e) { return e.name; }
       })();
+      const resolved = getComputedStyle(node).getPropertyValue(prop);
       // Cross-property opaque CSSStyleValue must throw TypeError.
       const otherProp = prop === 'background-position' ? 'mask-position' : 'background-position';
       const crossProp = (() => {
@@ -865,9 +868,12 @@ T.typedPositions = async ({page,reference}) => {
       // Roundtrip valid <position> values as opaque CSSStyleValue across elements.
       const rtSource = document.body.appendChild(document.createElement('div'));
       const rtTarget = document.body.appendChild(document.createElement('div'));
-      const samples = ['center', 'left top', 'right 10px bottom 20px', '20% 30px', 'calc(10px + 20%) top'];
+      const samples = ['center', 'left top', '20% 30px', 'calc(10px + 20%) top'];
+      if (prop === 'transform-origin') samples.push('10px 20px 30px');
+      else samples.push('right 10px bottom 20px');
       if (prop === 'background-position' || prop === 'mask-position') samples.push('left top, right bottom');
       const roundtrip = samples.map(cssText => {
+        rtSource.style.removeProperty(prop);
         rtSource.style.setProperty(prop, cssText);
         const vals = rtSource.attributeStyleMap.getAll(prop);
         rtTarget.attributeStyleMap.set(prop, ...vals);
@@ -878,7 +884,12 @@ T.typedPositions = async ({page,reference}) => {
         ];
       });
       // Native stylesheet cascade must reject invalid units/types without clobbering 10px 20px.
-      const cascade = ['10deg', '10s', '"foo"', '#fff', 'calc(10deg)', 'calc(5)', 'foo(10px)'].map(bad => {
+      const invalid = ['10deg', '10s', '"foo"', '#fff', 'calc(10deg)', 'calc(5)', 'foo(10px)',
+        'calc(2px / 1px)', 'calc(2quux)', 'calc(foo(1px))', 'calc(size)', 'left 10px right', '10 20', 'left left', '10px 20px 5%'];
+      if (prop !== 'transform-origin') invalid.push('10px 20px 30px');
+      if (prop === 'background-position') invalid.push('left top, 2deg', 'center,', 'top, , left');
+      else invalid.push('left 10px top');
+      const cascade = invalid.map(bad => {
         const st = document.head.appendChild(document.createElement('style'));
         const probe = document.body.appendChild(document.createElement('div'));
         probe.id = 'pos-cascade-probe';
@@ -887,13 +898,27 @@ T.typedPositions = async ({page,reference}) => {
         const cm = String(probe.computedStyleMap().get(prop));
         probe.remove();
         st.remove();
-        return [cs, cm];
+        return [bad, cs, cm];
       });
       node.remove(); rtSource.remove(); rtTarget.remove();
-      return {prop, allowedKeywords, rejected, preserved, standalone, wide, varRef, crossProp, roundtrip, cascade};
+      return {prop, allowedKeywords, rejected, preserved, standalone, wide, varRef, resolved, crossProp, roundtrip, cascade};
     });
     el.remove();
-    return {core, matrix};
+    const probe = document.body.appendChild(document.createElement('div'));
+    const rule = document.head.appendChild(document.createElement('style'));
+    probe.id = 'valid-position';
+    const positions = [
+      ['object-position', 'center'], ['object-position', '0 0'], ['object-position', 'left 10px top 20%'],
+      ['object-position', 'calc(10px + 5%)'], ['object-position', 'x-start 10px y-end 20px'],
+      ['background-position', 'left 10px top, right bottom'], ['transform-origin', '10px 20px 30px'],
+      ['offset-anchor', 'auto'], ['offset-position', 'normal'], ['offset-position', 'auto'],
+    ].map(([prop, value]) => {
+      rule.textContent = '#valid-position { ' + prop + ': 1px 2px; ' + prop + ': ' + value + ' }';
+      return getComputedStyle(probe).getPropertyValue(prop);
+    });
+    probe.remove();
+    rule.remove();
+    return {core, matrix, positions};
   },values);
   const expected = ['0% 0%','50% 50%'].map(initial => ({
     pairs:[['initial',initial],['center center','50% 50%'],['right center','100% 50%'],
@@ -906,6 +931,10 @@ T.typedPositions = async ({page,reference}) => {
     for (const pair of expected[1].pairs.slice(1)) pair[0] = pair[1];
   }
   assert.deepEqual(result.core,expected);
+  let logical = '10px calc(100% - 20px)';
+  if (reference) logical = '1px 2px'; // Chromium 1259 lacks the logical edges.
+  assert.deepEqual(result.positions, ['50% 50%', '0px 0px', '10px 20%', 'calc(5% + 10px) 50%', logical,
+    '10px 0%, 100% 100%', '10px 20px 30px', 'auto', 'normal', 'auto']);
   const legacyPosition = new Set(['object-position', 'offset-anchor', 'offset-position', 'perspective-origin']);
   const shorthandPosition = new Set(['background-position', 'mask-position']);
   for (const row of result.matrix) {
@@ -916,6 +945,7 @@ T.typedPositions = async ({page,reference}) => {
     const wideKind = reference && shorthandPosition.has(row.prop) ? 'CSSStyleValue' : 'CSSKeywordValue';
     assert.deepEqual(row.wide, ['initial', 'inherit', 'unset', 'revert'].map(kw => wideKind + ':' + kw), row.prop + ' wide');
     assert.equal(row.varRef, reference && shorthandPosition.has(row.prop) ? 'CSSStyleValue:var(--A)' : 'CSSUnparsedValue:var(--A)', row.prop + ' varRef');
+    assert.equal(row.resolved, '23px 34px', row.prop + ' resolved var()');
     assert.equal(row.crossProp, 'TypeError', row.prop + ' crossProp');
     const rtKind = reference && legacyPosition.has(row.prop) ? 'CSSPositionValue' : 'CSSStyleValue';
     for (const [kind, sameSpecified, sameComputed] of row.roundtrip) {
@@ -923,7 +953,9 @@ T.typedPositions = async ({page,reference}) => {
       assert.equal(sameComputed, true, row.prop + ' roundtrip computed');
       if (!reference || !legacyPosition.has(row.prop)) assert.equal(sameSpecified, true, row.prop + ' roundtrip specified');
     }
-    assert.deepEqual(row.cascade, Array(7).fill(['10px 20px', '10px 20px']), row.prop + ' cascade');
+    for (const [bad, cs, cm] of row.cascade) {
+      assert.deepEqual([cs, cm], ['10px 20px', '10px 20px'], row.prop + ' cascade ' + bad);
+    }
   }
 };
 
@@ -963,11 +995,11 @@ T.identifierBoundaries = async ({page,reference}) => {
     });
     // Cross-surface checks (HTML style attr, stylesheet rule, selector, querySelector,
     // getElementsByClassName, custom property) on key boundary, gap, and surrogate code points.
-    const surfaceCps = [0x80, 0xb7, 0xd7, 0x203e, 0x203f, 0x2040, 0x2041, 0x206f, 0x2070, 0x218f, 0x2190, 0x3000, 0x3001, 0xd800, 0xfffd, 0x10000];
+    const surfaceCps = [...points, 0xdbff, 0xdc00, 0xdfff, 0x1f600, 0x10ffff];
     const surfaces = surfaceCps.map(cp => {
       const ch = String.fromCodePoint(cp);
       const raw = 'f' + ch + 'oo';
-      const pre = 'f' + (cp === 0xd800 ? '\ufffd' : ch) + 'oo';
+      const pre = raw.toWellFormed();
       const host = document.body.appendChild(document.createElement('div'));
       host.innerHTML = `<div style="animation-name: old; animation-name: ${raw}"></div>`;
       const attrVal = [host.firstChild.style.animationName, getComputedStyle(host.firstChild).animationName];
@@ -994,23 +1026,76 @@ T.identifierBoundaries = async ({page,reference}) => {
       target.remove();
       return {cp, pre, attrVal, declVal, customVal, selRules, selColor, byClass, qsel};
     });
+    // Direct API keys are literal DOMStrings. Only CSS source decodes escapes
+    // and replaces NUL or unpaired UTF-16 units with the replacement character.
+    const element = document.body.appendChild(document.createElement('div'));
+    const inline = element.style, map = element.attributeStyleMap;
+    const cases = ['f\ud800', 'f\ud800oo', 'f\udc00oo', 'f\udfffoo', 'f\0oo', 'f😀oo', 'f\u{10ffff}oo'];
+    const units = cases.map(raw => {
+      const pre = raw.replace(/\0/g, '\ufffd').toWellFormed();
+      element.className = pre;
+      element.setAttribute('data-probe', pre);
+      const selector = element.matches('.' + raw);
+      const quoted = element.matches('[data-probe="' + raw + '"]');
+      const escaped = element.matches('.f\\' + raw.slice(1));
+      element.className = raw;
+      const literal = document.getElementsByClassName(raw);
+      const byClass = literal[0] === element;
+      element.className = pre;
+      const live = literal.length === Number(raw === pre);
+      return [raw, selector, quoted, escaped, byClass, live, CSS.escape(raw) === raw.replace(/\0/g, '\ufffd')];
+    });
+    element.className = 'f\ufffdoo';
+    element.setAttribute('data-probe', 'f\ufffdoo');
+    const escapes = ['\\0 ', '\\d800 ', '\\110000 '].map(escape =>
+      element.matches('.f' + escape + 'oo[data-probe="f' + escape + 'oo"]'));
+    const names = [...cases, 'f\\6f o', 'f\x80oo', 'f\u203eoo', 'f:oo', 'f oo'].map(part => {
+      const name = '--' + part;
+      inline.setProperty(name, '42px');
+      const a = [inline.getPropertyValue(name), getComputedStyle(element).getPropertyValue(name),
+        inline.removeProperty(name), getComputedStyle(element).getPropertyValue(name)];
+      map.set(name, new CSSUnparsedValue(['17px']));
+      const b = [String(map.get(name)), getComputedStyle(element).getPropertyValue(name),
+        inline.removeProperty(name), getComputedStyle(element).getPropertyValue(name)];
+      return [part, a, b];
+    });
+    const tags = [0x80, 0x203e, 0xd800, 0xdfff, 0x10000, 0x1f600, 0x10ffff].map(cp => {
+      const name = 'x-' + String.fromCodePoint(cp);
+      const tag = element.appendChild(document.createElement(name));
+      return element.getElementsByTagName(name)[0] === tag && CSS.escape(name) === name;
+    });
+    const sourceNames = [
+      ['--f\\6f o', '--foo'], ['\\2d -MixedCase', '--MixedCase'], ['-\\2d MixedCase', '--MixedCase'],
+      ['--f\\80 oo', '--f\x80oo'], ['--f\\203e oo', '--f\u203eoo'],
+      ['--f\\0 oo', '--f\ufffdoo'], ['--f\\d800 oo', '--f\ufffdoo'], ['--f\\ oo', '--f oo'],
+    ].map(([source, key]) => {
+      element.setAttribute('style', source + ': 14px; width: var(' + source + ')');
+      const cs = getComputedStyle(element);
+      const before = [inline.getPropertyValue(key), cs.getPropertyValue(key), cs.width];
+      inline.color = 'red';
+      return [source, before, getComputedStyle(element).getPropertyValue(key), inline.removeProperty(key)];
+    });
+    element.remove();
     // Invalid animation-name stylesheet declarations must preserve prior valid value.
-    const badAnim = ['123', 'two words', 'a, b c', '""', 'one, initial', 'default, two'].map(bad => {
+    const wide = ['initial', 'inherit', 'unset', 'revert', 'revert-layer'];
+    const invalid = ['123', 'two words', 'a, b c', '""', 'default', 'default, two', 'a,,b', 'a,',
+      ...wide.map(kw => 'one, ' + kw)];
+    const animations = [...invalid, ...wide, '"foo"', 'none', 'a, none, b', 'var(--x)'].map(value => {
       const target = document.body.appendChild(document.createElement('div'));
       target.id = 'anim-probe';
       const st = document.head.appendChild(document.createElement('style'));
-      st.textContent = `#anim-probe { animation-name: old; animation-name: ${bad}; }`;
+      st.textContent = `#anim-probe { --x: spin; animation-name: old; animation-name: ${value}; }`;
       const got = [st.sheet.cssRules[0].style.animationName, getComputedStyle(target).animationName];
       st.remove(); target.remove();
-      return got;
+      return [value, ...got];
     });
-    return {accepted, surrogate, fullTable, surfaces, badAnim, ranges};
+    return {accepted, surrogate, fullTable, surfaces, ranges, units, escapes, names, tags, sourceNames, animations};
   });
   assert.equal(result.surrogate,'f\ufffdoo');
   if (reference) assert.deepEqual(result.accepted,Array(10).fill(true));
   else assert.deepEqual(result.accepted,[false,true,true,false,false,true,true,false,true,true]);
   assert.equal(result.fullTable.length, 58);
-  const inRanges = cp => cp === 0xd800 || result.ranges.some(([a, b]) => a <= cp && cp <= b);
+  const inRanges = cp => (cp >= 0xd800 && cp <= 0xdfff) || cp >= 0x10000 || result.ranges.some(([a, b]) => a <= cp && cp <= b);
   for (const [cp, ok] of result.fullTable) {
     assert.equal(ok, reference ? true : inRanges(cp), 'fullTable U+' + cp.toString(16));
   }
@@ -1025,7 +1110,27 @@ T.identifierBoundaries = async ({page,reference}) => {
     assert.equal(s.byClass, 1, 'byClass U+' + s.cp.toString(16));
     assert.equal(s.qsel, valid ? 'MATCH' : 'SyntaxError', 'qsel U+' + s.cp.toString(16));
   }
-  assert.deepEqual(result.badAnim, Array(6).fill(['old', 'old']));
+  for (const [raw, ...row] of result.units) {
+    // Chromium 1259 keeps lone surrogates in quoted attribute selectors.
+    const expected = Array(6).fill(true);
+    if (reference && !raw.isWellFormed()) expected[1] = false;
+    assert.deepEqual(row, expected, JSON.stringify(raw));
+  }
+  assert.deepEqual(result.escapes, [true, true, true]);
+  assert.deepEqual(result.tags, Array(7).fill(true));
+  for (const [part, a, b] of result.names) {
+    assert.deepEqual(a, ['42px', '42px', '42px', ''], 'style ' + JSON.stringify(part));
+    assert.deepEqual(b, ['17px', '17px', '17px', ''], 'styleMap ' + JSON.stringify(part));
+  }
+  for (const [source, before, after, removed] of result.sourceNames) {
+    assert.deepEqual([...before, after, removed], Array(5).fill('14px'), source);
+  }
+  const valid = new Map([['"foo"', ['foo', 'foo']], ['none', ['none', 'none']],
+    ['a, none, b', ['a, none, b', 'a, none, b']], ['var(--x)', ['var(--x)', 'spin']]]);
+  for (const kw of ['initial', 'inherit', 'unset', 'revert', 'revert-layer']) valid.set(kw, [kw, 'none']);
+  for (const [value, specified, computed] of result.animations) {
+    assert.deepEqual([specified, computed], valid.get(value) || ['old', 'old'], value);
+  }
 };
 
 T.containerContrast = async ({page}) => {

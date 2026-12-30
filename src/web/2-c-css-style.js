@@ -58,20 +58,18 @@ const split = (text, each, nested) => {
     }
     if (!plain) { if (text[i] === '{') i = blockEnd(text, i); i++; continue; }
     if (colon >= 0 && colon < i) {
-      let name = strip(text.slice(s, colon)), v = text.slice(colon + 1, i), imp = false;
+      let name = CSSP.trimCSSWhitespace(text.slice(s, colon)), v = text.slice(colon + 1, i), imp = false;
       const m = /!\s*(?:\/\*[^]*?\*\/\s*)?important\s*(?:\/\*[^]*?\*\/\s*)?$/i.exec(v);
       if (m) { v = v.slice(0, m.index); imp = true; }
-      if (/^-?[a-zA-Z_][-\w]*$/.test(name) || /^--[-\w]+$/.test(name)) {
-        const custom = name.startsWith('--'), trimmed = CSSP.stripOuter(v);
-        each(custom ? name : lc(name), custom ? (trimmed === '' ? ' ' : trimmed) : trimmed, imp);
-      } else {
-        const t = CSSV.tokenize(name);
-        if (t.length === 1 && t[0].t === 'i' && t[0].v !== '--') {
-          name = t[0].v;
-          const custom = name.startsWith('--'), trimmed = CSSP.stripOuter(v);
-          each(custom ? name : lc(name), custom ? (trimmed === '' ? ' ' : trimmed) : trimmed, imp);
-        }
+      if (!/^(?:-?[a-zA-Z_][-\w]*|--[-\w]+)$/.test(name)) {
+        const t = CSSV.tokenize(text.slice(s, colon));
+        if (t.length !== 1 || t[0].t !== 'i' || t[0].v === '--') { i++; continue; }
+        name = t[0].v;
       }
+      v = CSSP.stripOuter(v);
+      if (!name.startsWith('--')) name = lc(name);
+      else if (!v) v = ' ';
+      each(name, v, imp);
     } else if (nested && text[s] === '@') nested(text.slice(s, i), null);
     i++;
   }
@@ -460,7 +458,12 @@ for (const [p, d] of PROPS) {
 }
 // Declarations keep the decoded identifier as their key. Escape it
 // again when a style edit writes the block back to the attribute.
-const declaredName = name => name.startsWith('--') ? CSSV.idText(name) : name;
+const declaredName = name => {
+  if (!name.startsWith('--')) return name;
+  if (!name.includes('\0')) return CSSV.idText(name);
+  // Escape each part as a continuation of the dashed identifier.
+  return name.split('\0').map(part => CSSV.idText('--' + part).slice(2)).join('\\0 ');
+};
 const oneLine = (map, cascade, hint) => {
   if (hint !== undefined && !oneLong.has(hint)) {
     const e = map.get(hint);
@@ -849,6 +852,12 @@ const inlineBlock = el => cached(el, 'inlineBlock', () => {
     }
   };
   const putPlain = t => {
+    // A literal DOMString key can contain NUL or a lone surrogate. Keep the
+    // internal declaration text separate from CSS source and its parse cache.
+    if (t.includes('\\') && /\\(?:0|d[89a-f][\da-f]{2}) /.test(t)) {
+      putResolved(t, ' ' + t);
+      return;
+    }
     if (!treeState.editLog && !observers.length && !el[ATTRS] && !el[UP] && el.setAttribute === Element.prototype.setAttribute) {
       $.setAttr(el, 'style', t);
     } else if (K.attrGuard) {

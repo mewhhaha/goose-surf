@@ -49,6 +49,7 @@ var sel_nth2_target: i64 = -1;
 var sel_nth2_hit: bool = false;
 
 // mode: 1 inside :has(), 2 a single compound, 4 without pseudo-elements.
+const SP_DOM_NAME: i64 = 128; // custom property name serialized from a DOMString
 const SP_PICKER: i64 = 64; // in SelP.mode: inside of a :not() or :is() on ::picker(select)
 struct SelP { pos: i64, end: i64, err: bool = false, mode: i64 = 0 }
 
@@ -76,10 +77,12 @@ fn is_css_non_ascii_ident(c: i64) -> bool {
         (c >= 0x00F8 && c <= 0x037D) || (c >= 0x037F && c <= 0x1FFF) ||
         c == 0x200C || c == 0x200D || c == 0x203F || c == 0x2040 ||
         (c >= 0x2070 && c <= 0x218F) || (c >= 0x2C00 && c <= 0x2FEF) ||
-        (c >= 0x3001 && c <= 0xDFFF) || (c >= 0xF900 && c <= 0xFDCF) ||
-        (c >= 0xFDF0 && c <= 0xFFFD);
+        (c >= 0x3001 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFDCF) ||
+        (c >= 0xFDF0 && c <= 0xFFFD) || c >= 0x10000;
 }
-fn is_css_ident_start(c: i64) -> bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '\\' || c == 0 || (c >= 0x80 && is_css_non_ascii_ident(c)); }
+// The scanner sees UTF-16 units. A surrogate starts either a supplementary
+// code point or U+FFFD, both allowed. sp_push_unit consumes the pair once.
+fn is_css_ident_start(c: i64) -> bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '\\' || c == 0 || (c >= 0x80 && (is_css_non_ascii_ident(c) || c >= 0xD800 && c <= 0xDFFF)); }
 fn is_css_ident(c: i64) -> bool { return is_css_ident_start(c) || (c >= '0' && c <= '9') || c == '-'; }
 fn is_css_nl(c: i64) -> bool { return c == 10 || c == 12 || c == 13; }
 fn css_hex(c: i64) -> i64 {
@@ -121,7 +124,12 @@ fn sp_escape(es: const Es&, sp: SelP&, out: u16[>..]&) {
             sp.pos += 1;
             if c == 13 && sp_unit(es, sp, 0) == 10 { sp.pos += 1; }
         }
-        if v == 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF) { v = 0xFFFD; }
+        if v == 0 || v >= 0xD800 && v <= 0xDFFF {
+            // CSSOM keys can contain units that CSS source cannot express.
+            if sp.mode == SP_DOM_NAME { out.push(v as! u16); return; }
+            v = 0xFFFD;
+        }
+        if v > 0x10FFFF { v = 0xFFFD; }
         push_cp(out, v);
         return;
     }
