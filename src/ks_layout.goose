@@ -4500,7 +4500,7 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     es.boxes[b].owed = false;
     if es.keeping { keep_open(es, b); }
     es.boxes[b].laid = es.lay_gen;
-    if stored || es.storing && b < es.lay_in.len && es.lay_in[b] >= 0 { lay_put(es, b, LAY_NOT); }
+    if stored || es.storing && b < es.lay_in.len && es.lay_in[b] != -1 { lay_put(es, b, LAY_NOT); }
     let floats = es.floats.len;
     es.lay_depth += 1;
     let misses = es.pct_miss;

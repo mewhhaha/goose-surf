@@ -137,18 +137,22 @@ fn keep_begin(es: Es&) -> bool {
 }
 // Is this node as it was, and nothing that has to be looked at anyway?
 fn node_plain(d: const DNode&, k: const KeptNode&) -> bool { return d.style == k.style && d.data == k.data && d.child_ver == k.kids && d.ns != 1; }
-// Nothing stays. Take the notes for the next layout on the way.
+// Nothing stays. Take the notes for the next layout on the way, if it can have use for them.
 fn keep_fresh(es: Es&) {
     es.svg_has_foreign = false; es.svg_has_blend = false;
     es.keep_dirty.clear();
-    es.kept.resize(es.nodes.len, KeptNode {});
     es.kept_list.clear();
-    es.kept_full = false;
     for n in es.nodes.len {
-        if es.nodes[n].kind == 0 { es.kept[n] = KeptNode {}; continue; }
+        if es.nodes[n].kind == 0 { continue; }
         es.nodes[n].box = -1;
         svg_look(es, n);
-        es.kept[n] = KeptNode { style: es.nodes[n].style, data: es.nodes[n].data, kids: es.nodes[n].child_ver, listed: true };
+    }
+    es.kept_full = !keep_worth(es);
+    if es.kept_full { return; }
+    es.kept.resize(es.nodes.len, KeptNode {});
+    for n in es.nodes.len {
+        let d = es.nodes[n];
+        es.kept[n] = if d.kind == 0 { KeptNode {} } else { KeptNode { style: d.style, data: d.data, kids: d.child_ver, listed: true } };
     }
     // Scripts can hold much that is not on the page. It takes no looking after until it is put there (keep_joined).
     // Shadow trees and the engine's own nodes are no one's children, and stay.
@@ -522,8 +526,8 @@ fn keep_end(es: Es&) {
     es.kept_vw = es.vw;
     es.kept_vh = es.vh;
     es.kept_ok = es.storing && keep_fits(es) && !es.keep_cols;
-    // Something here, such as ruby, showed only while it was laid out. It will next time too.
-    if es.storing && !es.kept_ok { es.keep_rest = if lay_has_ruby { 16 } else { 4 }; }
+    // The notes were for nothing: ruby and columns, for instance, show only on the way. They will next time too.
+    if !es.kept_ok && !es.kept_full && !es.flow_reuse { es.keep_rest = if lay_has_ruby { 16 } else { 4 }; }
     if !es.kept_ok { es.keeping = false; es.kept_full = true; es.kept_list.clear(); return; }
     if !es.keeping {
         es.kept_boxes = es.boxes.len;
