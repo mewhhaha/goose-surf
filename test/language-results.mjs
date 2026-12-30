@@ -28,6 +28,17 @@ function letters() {
       lines.push(JSON.stringify([letter, flags, found, doubled, pairs.search(new RegExp(`${letter}+${next}$`, flags.slice(1)))]));
     }
   }
+  // One letter alone, or at the ends of the text, doesn't go through the matcher.
+  const shapes = [c => c, c => 'x' + c, c => '^' + c, c => c + '$', c => `^${c}$`, c => `^${c}x`, c => `x${c}$`, c => `^${c}+`, c => `[${c}]{1,2}$`, c => `^[${c}x]+$`, c => `(?:${c})+`];
+  const groups = ['kK\u212a', 'sS\u017f\u00df\u1e9e', 'iI\u0130\u0131', 'σςΣ', 'µμΜ', 'åÅ\u212b', 'ωΩ\u2126', 'éÉ', 'a1'];
+  for (const group of groups) for (const letter of group) for (const flags of ['i', 'iu', 'iv', 'gi', 'giu', 'iy']) for (const shape of shapes) {
+    const pattern = new RegExp(shape(letter), flags);
+    const found = [...group].flatMap(other => [other, 'x' + other, `a${other}${other}x`]).map(text => {
+      pattern.lastIndex = 0;
+      return [pattern.test(text), text.replace(pattern, '-'), text.replace(pattern, x => x.length), text.search(pattern), text.split(pattern)].join();
+    });
+    lines.push(`${pattern} ${found.join(' ')}`);
+  }
   for (const pattern of ['\\w', '\\W', '[^\\W]', '\\b']) for (const flags of ['gi', 'giu', 'giv']) lines.push(`${pattern} ${flags} ${text.match(new RegExp(pattern, flags)).join('')}`);
   for (const flags of ['i', 'iu', 'iv', 'u']) lines.push(`${flags} ${new RegExp('(𐐀b)\\1', flags).test('𐐀b𐐨B')} ${new RegExp('(?<=\\1(𐐀b))c', flags).test('𐐨B𐐀bc')}`);
   return lines;

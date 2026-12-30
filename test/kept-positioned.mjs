@@ -41,9 +41,10 @@ try {
       for (const change of [() => t.style.padding = '9px', () => t.before(document.createElement('hr')), () => t.parentNode.style.width = '300px', () => t.parentNode.firstChild.append('longer'), () => t.remove()]) {
         change();
         const kept = look();
-        // Nothing is kept of a page with columns, nor from it to the next.
+        // Nothing is kept of a page with a foreignObject, nor from it to the next.
         const x = document.createElement('div');
-        x.style.cssText = 'columns: 2; position: absolute';
+        x.style.cssText = 'position: absolute';
+        x.innerHTML = '<svg width="9" height="9"><foreignObject width="9" height="9"></foreignObject></svg>';
         document.documentElement.append(x);
         document.body.offsetHeight;
         x.remove();

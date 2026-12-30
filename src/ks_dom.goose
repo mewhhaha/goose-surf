@@ -935,7 +935,7 @@ fn style_siblings(es: Es&, n: i64) {
 // :has(), adjacent sibling selectors and :nth-child(... of :empty).
 fn touch_empty(es: Es&, parent: i64) {
     if !es.sx_empty { return; }
-    if es.has_struct { es.sd_full = true; return; }
+    if es.has_struct || es.sx_has > 0 && has_gate_active(es) && (es.has_gate_struct || es.has_gate_any) { es.sd_full = true; return; }
     if !sx_empty_in_anc && !es.rule_stale { style_mark_anim(es, parent); }
     else { style_mark(es, parent); }
     style_siblings(es, parent);

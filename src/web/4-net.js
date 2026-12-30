@@ -3,6 +3,7 @@ const ALGOS = $.symbol('abort algorithms'), AB = $.symbol('abort');
 const isAbortSignal = signal => !!signal && Object.prototype.hasOwnProperty.call(signal, ALGOS);
 const newSignal = (proto = AbortSignal.prototype) => { const s = Object.create(proto); hide(s, AB, { aborted: false, reason: undefined, sources: [], dependents: [], dependent: false }); hide(s, ALGOS, new Set()); return s; };
 const abortReason = r => (r === undefined ? new DOMException('signal is aborted without reason', 'AbortError') : r);
+const snapshotSet = set => { const l = []; set.forEach(f => l.push(f)); return l; };
 const abortSignal = (s, reason) => {
   if (s[AB].aborted) return;
   s[AB].aborted = true;
@@ -10,8 +11,7 @@ const abortSignal = (s, reason) => {
   const all = [s], deps = s[AB].dependents;
   for (let i = 0; i < deps.length; i++) { const d = deps[i]; if (!d[AB].aborted) { d[AB].aborted = true; d[AB].reason = s[AB].reason; all.push(d); } }
   for (let i = 0; i < all.length; i++) {
-    const x = all[i], l = [];
-    x[ALGOS].forEach(f => l.push(f));
+    const x = all[i], l = snapshotSet(x[ALGOS]);
     x[ALGOS].clear();
     for (let j = 0; j < l.length; j++) l[j]();
     fireSimple(x, 'abort');
@@ -562,13 +562,16 @@ const getCodecRegistry = () => codecRegistry ??= (G.FinalizationRegistry ? new G
 const FORMATS = ['deflate', 'deflate-raw', 'gzip', 'brotli'];
 const formatOf = (f, what) => { f = str(f); if (!FORMATS.includes(f)) throw new TypeError(`Failed to construct '${what}': Unsupported compression format: '${f}'`); return f; };
 const chunkBytes = v => { if (v === null || typeof v !== 'object' || (!ArrayBuffer.isView(v) && !isBuffer(v)) || $.bufferInfo(ArrayBuffer.isView(v) ? v.buffer : v, 1)) throw new TypeError('The provided value is not of type \'(ArrayBuffer or ArrayBufferView)\''); return pack(v); };
+const makeBrotliCompressTransform = format => {
+  let all = '';
+  return makeTransform(chunk => { all += chunkBytes(chunk); }, put => { put(unpack(codec(format, all, false, true).bytes)); });
+};
 class CompressionStream {
   constructor(format) {
     need(1, arguments, "'CompressionStream'");
     format = formatOf(format, 'CompressionStream');
     if (format === 'brotli' && !$.brotliStreams) {
-      let all = '';
-      hide(this, TS, makeTransform(chunk => { all += chunkBytes(chunk); }, put => { put(unpack(codec(format, all, false, true).bytes)); }));
+      hide(this, TS, makeBrotliCompressTransform(format));
       return;
     }
     const box = { h: $.codecOpen(format, false) };
@@ -596,20 +599,23 @@ class CompressionStream {
 }
 transformMembers(CompressionStream);
 tag(CompressionStream, 'CompressionStream');
+const makeBrotliDecompressTransform = format => {
+  let all = '', given = 0, ended = false;
+  const go = (put, last) => {
+    const r = codec(format, all, true, last);
+    if (r.bytes && r.bytes.length > given) { const t = r.bytes.slice(given); given = r.bytes.length; put(unpack(t)); }
+    if (r.error) throw new TypeError(r.error);
+    ended = r.ended;
+    if (r.extra) throw new TypeError('Junk found after end of compressed data.');
+  };
+  return makeTransform((chunk, put) => { const b = chunkBytes(chunk); if (b === '') return; if (ended) throw new TypeError('Junk found after end of compressed data.'); all += b; go(put, false); }, put => { go(put, true); });
+};
 class DecompressionStream {
   constructor(format) {
     need(1, arguments, "'DecompressionStream'");
     format = formatOf(format, 'DecompressionStream');
     if (format === 'brotli' && !$.brotliStreams) {
-      let all = '', given = 0, ended = false;
-      const go = (put, last) => {
-        const r = codec(format, all, true, last);
-        if (r.bytes && r.bytes.length > given) { const t = r.bytes.slice(given); given = r.bytes.length; put(unpack(t)); }
-        if (r.error) throw new TypeError(r.error);
-        ended = r.ended;
-        if (r.extra) throw new TypeError('Junk found after end of compressed data.');
-      };
-      hide(this, TS, makeTransform((chunk, put) => { const b = chunkBytes(chunk); if (b === '') return; if (ended) throw new TypeError('Junk found after end of compressed data.'); all += b; go(put, false); }, put => { go(put, true); }));
+      hide(this, TS, makeBrotliDecompressTransform(format));
       return;
     }
     const box = { h: $.codecOpen(format, true) };
@@ -748,23 +754,32 @@ const bodyStream = b => {
   return b.stream;
 };
 const unpackIn = (s, w) => { const a = new (w ? w.Uint8Array : Uint8Array)(s.length); $.unlatin1(s, a.buffer); return a; };
-// All the bytes of a stream.
+// All the bytes of a stream, in parts. A byte stream took over the buffer of
+// what was put into it, so nothing can change such a part any more.
 const readAll = (stream, outRef) => {
-  const reader = acquireReader(stream), d = pledge(), parts = [];
+  const reader = acquireReader(stream), d = pledge(), parts = [], ours = stream[ST].ctl[ST].kind === 'byte controller';
   if (outRef) outRef.reader = reader;
   const next = () => readDefault(reader, {
-    chunk: c => { if (!(c instanceof Uint8Array)) { const e = new TypeError('Received non-Uint8Array chunk'); d.reject(e); cancelReadable(stream, e); return; } parts.push(pack(c)); next(); },
-    close: () => d.resolve(parts.join('')),
+    chunk: c => { if (!(c instanceof Uint8Array)) { const e = new TypeError('Received non-Uint8Array chunk'); d.reject(e); cancelReadable(stream, e); return; } parts.push(ours ? c : new Uint8Array(c)); next(); },
+    close: () => d.resolve(parts),
     error: e => d.reject(e),
   });
   next();
   return d.promise;
 };
+const joinParts = parts => {
+  let size = 0, at = 0;
+  for (const p of parts) size += p.length;
+  const a = new Uint8Array(size);
+  for (const p of parts) { a.set(p, at); at += p.length; }
+  return a;
+};
+// Bytes are a string with a unit for each, or a Uint8Array.
 const consume = (b, f) => {
   if (b && 'abortError' in b && !(b.stream && readableLocked(b.stream))) return rejectedWith(b.abortError);
   if (bodyBusy(b)) return rejectedWith(new TypeError('body stream already read'));
   if (!b) { try { return resolvedWith(f('')); } catch (e) { return rejectedWith(e); } }
-  if (b.stream) return then(readAll(b.stream), f);
+  if (b.stream) return then(readAll(b.stream), parts => f(joinParts(parts)));
   b.used = true;
   return then(resolvedWith(b.bytes), f);
 };
@@ -776,24 +791,41 @@ const cloneBody = b => {
   b.bytes = null;
   return { bytes: null, stream: two, used: false };
 };
+const latinBody = d => (typeof d === 'string' ? d : pack(d));
+const bodyText = d => (typeof d === 'string' ? unbom(d) : decodeAll(d[0] === 0xef && d[1] === 0xbb && d[2] === 0xbf ? new Uint8Array(d.buffer, 3) : d, 'UTF-8'));
+const bodyBytes = (d, w) => {
+  if (typeof d === 'string') return unpackIn(d, w);
+  if (!w) return d;
+  const a = new w.Uint8Array(d.length);
+  a.set(d);
+  return a;
+};
 const bodyMembers = {
-  arrayBuffer: (d, h, w) => unpackIn(d, w).buffer,
-  blob: (d, h, w) => { const m = mimeOf(h), b = makeBlob(d, m ? mimeText(m) : ''); if (w && w.Blob) Object.setPrototypeOf(b, w.Blob.prototype); return b; },
-  bytes: (d, h, w) => unpackIn(d, w),
+  arrayBuffer: (d, h, w) => bodyBytes(d, w).buffer,
+  blob: (d, h, w) => { const m = mimeOf(h), b = makeBlob(latinBody(d), m ? mimeText(m) : ''); if (w && w.Blob) Object.setPrototypeOf(b, w.Blob.prototype); return b; },
+  bytes: (d, h, w) => bodyBytes(d, w),
   formData: (d, h, w) => {
     const m = mimeOf(h), f = new FormData();
+    d = latinBody(d);
     if (m && m.essence === 'multipart/form-data') f._l = parseMultipart(d, m.params.get('boundary'));
     else if (m && m.essence === 'application/x-www-form-urlencoded') f._l = parseQSBytes(d);
     else throw new TypeError('Could not parse content as FormData.');
     if (w && w.FormData) Object.setPrototypeOf(f, w.FormData.prototype);
     return f;
   },
-  json: (d, h, w) => (w ? w.JSON : JSON).parse(unbom(d)),
-  text: d => unbom(d),
+  json: (d, h, w) => (w ? w.JSON : JSON).parse(bodyText(d)),
+  text: bodyText,
 };
+const makeBodyMethod = k => ({
+  [k]() {
+    if (!this || !this[BODY]) return rejectedWith(new TypeError('Illegal invocation'));
+    const h = this[BODY].headers[HL], w = peerRealm(this);
+    return consume(this[BODY].body, d => bodyMembers[k](d, h, w));
+  },
+})[k];
 const bodied = C => {
   getters(C.prototype, { body() { return bodyStream(this[BODY].body); }, bodyUsed() { return bodyUsed(this[BODY].body); } });
-  for (const k of Object.keys(bodyMembers)) Object.defineProperty(C.prototype, k, { value: { [k]() { if (!this || !this[BODY]) return rejectedWith(new TypeError('Illegal invocation')); const h = this[BODY].headers[HL], w = peerRealm(this); return consume(this[BODY].body, d => bodyMembers[k](d, h, w)); } }[k], writable: true, configurable: true, enumerable: true });
+  for (const k of Object.keys(bodyMembers)) Object.defineProperty(C.prototype, k, { value: makeBodyMethod(k), writable: true, configurable: true, enumerable: true });
   Object.defineProperty(C.prototype, 'textStream', {
     value: function textStream() {
       if (!this || !this[BODY]) throw new TypeError('Illegal invocation');
@@ -1000,6 +1032,19 @@ const linkFor = o => {
   }
   return null;
 };
+const queueLoadResult = (cb, r) => {
+  const id = ++fetchSeq;
+  inflight.set(id, cb);
+  queueTask(() => { if (inflight.delete(id)) cb(r); }, 'fetch');
+  return id;
+};
+const refuseLoad = (o, cb) => {
+  const id = ++fetchSeq;
+  inflight.set(id, cb);
+  K.resourceRefused(o.kind, o.url, o);
+  queueTask(() => { if (inflight.delete(id)) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); }, 'fetch');
+  return id;
+};
 const takeAhead = (o, cb) => {
   if (o.method !== 'GET') return 0;
   let way = wayOf(o);
@@ -1010,10 +1055,7 @@ const takeAhead = (o, cb) => {
   if (!entry) { if (K.readyState === 'loading') askedFor.add(way); return 0; }
   ahead.delete(way);
   if (!entry.result) { entry.then = cb; return entry.id; }
-  const id = ++fetchSeq;
-  inflight.set(id, cb);
-  queueTask(() => { if (inflight.delete(id)) cb(entry.result); }, 'fetch');
-  return id;
+  return queueLoadResult(cb, entry.result);
 };
 // Drops what nothing in the source came to ask for.
 const forgetAhead = links => {
@@ -1029,9 +1071,10 @@ const postBytes = (kind, o, name) => {
   if (typeof bytes === 'string' && bytes.length >= 256) $.post(kind, JSON.stringify({ ...o, [name]: undefined }), bytes);
   else $.post(kind, JSON.stringify(o));
 };
-const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); postBytes('fetch', { id, ...o, initiator: undefined, veiled: undefined }, 'body'); return id; };
-// Asks the host something, for a promise.
-K.hostAsk = (what, o) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => res(r.answer)); $.post('ask', JSON.stringify({ id, what, ...o })); });
+const tracedFetchCb = (wrapped, trace) => r => queueTask(() => wrapped(r), trace);
+const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? tracedFetchCb(wrapped, trace) : wrapped); postBytes('fetch', { id, ...o, initiator: undefined, veiled: undefined }, 'body'); return id; };
+// Asks the host something, for a promise. `part` is a buffer whose bytes go along, where they start and how many.
+K.hostAsk = (what, o, part = []) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => { if (r.bytes) r.answer.value = Object.setPrototypeOf(r.bytes, G.ArrayBuffer.prototype); res(r.answer); }); $.post('ask', JSON.stringify({ id, what, ...o }), ...part); });
 const cancelLoad = id => { if (id && inflight.delete(id) | follows.delete(id)) $.post('cancel', JSON.stringify({ id })); };
 K.fetched = (id, r) => { if (r.documentStream) return K.documentChunk(r); if (r.navigationTimes) K.navigationTimes(r.navigationTimes, r.stream); if (r.revokeBlob) { blobs.delete(r.revokeBlob); ownedURLs?.delete(r.revokeBlob); } if (r.storage) K.storageNow(r.storage); if (r.cookies) K.cookiesNow(r.cookies); if (r.offline !== undefined) { const next = !!r.offline; if (next !== !!K.offline) { K.offline = next; fire(G, new Event(next ? 'offline' : 'online')); } } if (r.window) K.windowEvent(r.window); if (r.frameLoaded) K.frameLoaded(r.frameLoaded, r.stopped, r.failed); if (r.frameTimed) K.frameTimed(...r.frameTimed); if (r.frameRemote) K.frameRemote(r.frameRemote); if (r.frameIntrinsic) K.frameIntrinsic(r.frameIntrinsic, r.size); if (r.service) K.serviceEvent(r.service); if (r.worker) K.workerEvent(r.worker, r.bytes); if (r.port) K.portEvent(r.port, r.bytes); if (r.broadcast) K.broadcast(r.broadcast, r.bytes); if (r.message !== undefined) K.workerMessage(r.message, r.bytes); if (r.run) K.workerRun(r.run); const cb = inflight.get(id); if (cb) { if (r.more === undefined) { inflight.delete(id); follows.delete(id); } cb(r); } };
 // The host knows nothing yet of what the first empty document of a frame asked for.
@@ -1064,11 +1107,20 @@ const blobResponse = (url, method, range, b = blobs.get(url.split('#')[0])) => {
   const body = b[BLOB_BYTES].slice(from, to + 1);
   return { status: 206, statusText: 'Partial Content', headers: [['content-length', String(body.length)], ['content-range', `bytes ${from}-${to}/${n}`], ['content-type', ct]], body, url };
 };
+const rangeHeaderOf = headers => {
+  if (!headers) return undefined;
+  let ranges = null;
+  for (let i = 0; i < headers.length; i++) {
+    const h = headers[i];
+    if (lc(h[0]) === 'range') (ranges ??= []).push(h[1]);
+  }
+  return ranges ? ranges.join(', ') : undefined;
+};
 const loadURL = (o, cb) => {
   let r, follow;
   if (policies.length || o.outside) {
     const then = policed(o, cb);
-    if (!then) { const id = ++fetchSeq; inflight.set(id, cb); K.resourceRefused(o.kind, o.url, o); queueTask(() => { if (inflight.delete(id)) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); }, 'fetch'); return id; }
+    if (!then) return refuseLoad(o, cb);
     cb = then;
     follow = then.follow;
     o = { ...o, policed: true };
@@ -1076,8 +1128,7 @@ const loadURL = (o, cb) => {
   if (o.by) o = { ...o, by: undefined };
   if (/^data:/.test(o.url)) r = dataURL(o.url, o.kind === 'image') || { error: 'bad data URL' };
   else if (/^blob:/.test(o.url) && (o.blob || blobs.has(o.url.split('#')[0]))) {
-    const ranges = (o.headers || []).filter(h => lc(h[0]) === 'range').map(h => h[1]);
-    r = blobResponse(o.url, o.method || 'GET', ranges.length ? ranges.join(', ') : undefined, o.blob) || { error: 'blob not found' };
+    r = blobResponse(o.url, o.method || 'GET', rangeHeaderOf(o.headers), o.blob) || { error: 'blob not found' };
   }
   else {
     let id = AHEAD.has(o.kind) && takeAhead(o, cb);
@@ -1085,10 +1136,7 @@ const loadURL = (o, cb) => {
     return id;
   }
   if (r.body !== undefined && (o.kind === 'script' || o.kind === 'stylesheet' || (o.kind === 'module' && mimeOf({ list: lowerHeaders(r.headers || []) })?.essence !== 'application/wasm'))) r.body = unbom(r.body);
-  const id = ++fetchSeq;
-  inflight.set(id, cb);
-  queueTask(() => { if (inflight.delete(id)) cb(r); }, 'fetch');
-  return id;
+  return queueLoadResult(cb, r);
 };
 // The headers a page may see of a response from elsewhere.
 const exposedHeaders = (list, credentials) => {
@@ -1100,6 +1148,7 @@ const exposedHeaders = (list, credentials) => {
   return list.filter(([k]) => all || names.has(lc(k)));
 };
 const lowerHeaders = l => l.filter(([k]) => !/^set-cookie2?$/i.test(k)).map(([k, v]) => [lc(k), v]);
+if (K._prejit) K._prejit.push(wayOf, linkFor, queueLoadResult, refuseLoad, takeAhead, postBytes, tracedFetchCb, hostFetch, cancelLoad, dataURL, blobResponse, rangeHeaderOf, loadURL, lowerHeaders, splitHeader, mimeOf);
 Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefined) {
   if (this !== undefined && this !== G) return rejectedWith(new TypeError("Illegal invocation"));
   if (arguments.length === 0) return rejectedWith(new TypeError("Failed to execute 'fetch' on 'Window': 1 argument required, but only 0 present."));
@@ -1140,10 +1189,10 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
         keptBytes += kept = body.length;
       }
       const list = r.headers[HL].list.map(e => [e[2] || e[0], e[1]]);
-      id = loadURL({ kind: 'fetch', initiator, stream: true, url: r.url, blob: r.blob, method: r.method, headers: list, body, redirect: r.redirect, credentials: r.credentials, mode: r.mode, referrer: r.referrer, policy: r.referrerPolicy, cache: r.cache, integrity: r.integrity, keepalive: r.keepalive, bodySourceNull }, x => {
+      id = loadURL({ kind: 'fetch', initiator, stream: 'buffer', url: r.url, blob: r.blob, method: r.method, headers: list, body, redirect: r.redirect, credentials: r.credentials, mode: r.mode, referrer: r.referrer, policy: r.referrerPolicy, cache: r.cache, integrity: r.integrity, keepalive: r.keepalive, bodySourceNull }, x => {
         if (over) return;
         if (x.error) { if (isOpaque) { stop(); return; } if (ctl) { stop(); errorBytes(ctl, new TypeError('network error')); } else bad(); return; }
-        if (x.chunk !== undefined) { if (!isOpaque) enqueueBytes(ctl, unpack(x.chunk)); return; }
+        if (x.chunk !== undefined) { if (!isOpaque) enqueueBytes(ctl, typeof x.chunk === 'string' ? unpack(x.chunk) : new Uint8Array(x.chunk)); return; }
         if (x.end) { stop(); if (!isOpaque && ctl) { closeBytes(ctl); if (ctl[ST].into.length) respondWith(ctl, 0); } return; }
         if (x.opaque) { isOpaque = true; if (x.more === undefined) stop(); res(newResponse({ type: 'opaque', status: 0 }, 'immutable')); return; }
         const o = { status: x.status, statusText: x.statusText, url: x.url.split('#')[0], redirected: !!x.redirected, type: x.cors ? 'cors' : 'basic', headers: lowerHeaders(x.cors ? exposedHeaders(x.headers, r.credentials) : x.headers) };
@@ -1163,7 +1212,7 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
     // and no network request will consume it or acquire a reader.
     if (r.url.startsWith('data:')) start(null);
     else if (r.body && r.body.stream) {
-      then(readAll(r.body.stream, reqReadRef), b => { reqReadRef.reader = null; start(b); }, e => { reqReadRef.reader = null; if (!over) { stop(); rej(e instanceof TypeError ? e : new TypeError('Failed to fetch')); } });
+      then(readAll(r.body.stream, reqReadRef), parts => { reqReadRef.reader = null; start(pack(joinParts(parts))); }, e => { reqReadRef.reader = null; if (!over) { stop(); rej(e instanceof TypeError ? e : new TypeError('Failed to fetch')); } });
     }
     else start(r.body ? r.body.bytes : null);
   });
@@ -1475,9 +1524,9 @@ onHandlers(XMLHttpRequest.prototype, ['readystatechange']);
 for (const [k, v] of [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]) for (const o of [XMLHttpRequest, XMLHttpRequest.prototype]) Object.defineProperty(o, k, { value: v, enumerable: true });
 tag(XMLHttpRequest, 'XMLHttpRequest');
 // Capture the network sender separately from the public origin property.
-const receivedMessage = (type, init) => {
-  const event = new MessageEvent(type, init);
-  hide(event, MESSAGE_ORIGIN, originRecord(init.origin));
+const receivedMessage = (type, data, origin, lastEventId = '') => {
+  const event = messageEvent(type, data, origin, lastEventId);
+  hide(event, MESSAGE_ORIGIN, originRecord(origin));
   return event;
 };
 class EventSource extends EventTarget {
@@ -1499,12 +1548,12 @@ class EventSource extends EventTarget {
     const line = l => {
       if (l === '') {
         s.last = id;
-        if (data.length) fire(this, receivedMessage(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
+        if (data.length) fire(this, receivedMessage(type || 'message', data.join('\n'), origin, s.last));
         type = ''; data = [];
         return;
       }
-      const m = /^([^:]*)(?:: ?([\s\S]*))?$/.exec(l), v = m[2] || '';
-      if (m[1] === 'data') data.push(v); else if (m[1] === 'event') type = v; else if (m[1] === 'id') { if (!v.includes('\0')) id = v; } else if (m[1] === 'retry' && /^\d+$/.test(v)) s.retry = +v;
+      const at = l.indexOf(':'), field = at < 0 ? l : l.slice(0, at), v = at < 0 ? '' : l.slice(l[at + 1] === ' ' ? at + 2 : at + 1);
+      if (field === 'data') data.push(v); else if (field === 'event') type = v; else if (field === 'id') { if (!v.includes('\0')) id = v; } else if (field === 'retry' && /^\d+$/.test(v)) s.retry = +v;
     };
     s.id = loadURL({ kind: 'eventsource', url: s.url, method: 'GET', headers: [['accept', 'text/event-stream'], ['cache-control', 'no-cache'], ...(s.last ? [['last-event-id', utf8(s.last)]] : [])], body: null, cache: 'no-store', credentials: s.with ? 'include' : 'same-origin' }, r => {
       if (s.state === 2) return;
@@ -1524,7 +1573,8 @@ class EventSource extends EventTarget {
       if (first) { first = false; if (bytes.startsWith('\xef\xbb\xbf')) { bytes = bytes.slice(3); cut -= 3; } }
       const ready = unutf8(bytes.slice(0, cut + 1));
       bytes = bytes.slice(cut + 1);
-      for (const l of ready.replace(/\r\n?/g, '\n').split('\n').slice(0, -1)) { line(l); if (s.state === 2) return; }
+      const lines = (ready.includes('\r') ? ready.replace(/\r\n?/g, '\n') : ready).split('\n');
+      for (let i = 0; i < lines.length - 1; i++) { line(lines[i]); if (s.state === 2) return; }
     });
   }
   close() { const s = this._s; if (s.state === 2) return; s.state = 2; clearTimeout(s.timer); inflight.delete(s.id); $.post('cancel', JSON.stringify({ id: s.id })); }
@@ -1554,7 +1604,7 @@ class WebSocket extends EventTarget {
     const s = { id: ++fetchSeq, url: u.href, state: 0, buffered: 0, protocol: '', extensions: '', binary: 'blob' };
     hide(this, WS_STATE, s);
     const origin = originOf(urlState(u));
-    const says = data => fire(this, receivedMessage('message', { data, origin }));
+    const says = data => fire(this, receivedMessage('message', data, origin));
     inflight.set(s.id, r => {
       if (r.opened) { if (s.state === 0) { s.state = 1; s.protocol = r.opened.protocol; s.extensions = r.opened.extensions; fireSimple(this, 'open'); } }
       else if (r.sent !== undefined) s.buffered = Math.max(0, s.buffered - r.sent);

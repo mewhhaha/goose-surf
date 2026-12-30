@@ -485,9 +485,23 @@ fn grid_has_name(es: const Es&, nm: i64, col: bool, name: i64, line: i64) -> boo
     for i in nm..es.gn.len { let g = es.gn[i]; if g.col == col && g.line == line && g.name == name { return true; } }
     return false;
 }
+// The first line called `name` after line l, or n + 1, and the last one
+// before l, or -1. Both go through the names once, however many lines there are.
+fn grid_next(es: const Es&, nm: i64, col: bool, name: i64, l: i64, n: i64) -> i64 {
+    var at = n + 1;
+    for i in nm..es.gn.len { let g = es.gn[i]; if g.name == name && g.col == col && g.line > l && g.line < at { at = g.line; } }
+    return at;
+}
+fn grid_previous(es: const Es&, nm: i64, col: bool, name: i64, l: i64) -> i64 {
+    var at: i64 = -1;
+    for i in nm..es.gn.len { let g = es.gn[i]; if g.name == name && g.col == col && g.line < l && g.line > at { at = g.line; } }
+    return at;
+}
 // The k-th line called `name` of the n + 1 there are; all that come after
 // them, or before for a negative k, have it too.
 fn grid_nth(es: const Es&, nm: i64, col: bool, name: i64, k: i64, n: i64) -> i64 {
+    if k == 1 { return grid_next(es, nm, col, name, -1, n); }
+    if k == -1 { return grid_previous(es, nm, col, name, n + 1); }
     var left = k;
     if k > 0 {
         for l in n + 1 { if grid_has_name(es, nm, col, name, l) { left -= 1; if left == 0 { return l; } } }
@@ -525,7 +539,8 @@ fn grid_line(es: Es&, st: i64, p: i64, n: i64, nm: i64, col: bool, is_end: bool)
     if name >= 0 && num == 0 {
         // an area's own line comes first
         let full = grid_name_side(es, name, is_end);
-        for l in n + 1 { if grid_has_name(es, nm, col, full, l) { return 1, l, -1; } }
+        let l = grid_next(es, nm, col, full, -1, n);
+        if l <= n { return 1, l, -1; }
         return 1, grid_nth(es, nm, col, name, 1, n), -1;
     }
     if name >= 0 { return 1, grid_nth(es, nm, col, name, num, n), -1; }
@@ -541,6 +556,7 @@ fn grid_span(es: Es&, st: i64, p0: i64, p1: i64, n: i64, nm: i64, col: bool) -> 
     if k0 == 1 {
         if k1 != 2 { return v0, 1; }
         if n1 < 0 { return v0, v1; }
+        if v1 == 1 { return v0, min(max(1, grid_next(es, nm, col, n1, v0, n) - v0), 10000); }
         var l = v0;
         var left = v1;
         while left > 0 && l < v0 + 10000 { l += 1; if l > n || grid_has_name(es, nm, col, n1, l) { left -= 1; } }
@@ -549,6 +565,7 @@ fn grid_span(es: Es&, st: i64, p0: i64, p1: i64, n: i64, nm: i64, col: bool) -> 
     if k1 == 1 {
         if k0 != 2 { return v1 - 1, 1; }
         if n0 < 0 { return v1 - v0, v0; }
+        if v0 == 1 { let l = max(min(v1 - 1, grid_previous(es, nm, col, n0, v1)), v1 - 10000); return l, v1 - l; }
         var l = v1;
         var left = v0;
         while left > 0 && l > v1 - 10000 { l -= 1; if l < 0 || grid_has_name(es, nm, col, n0, l) { left -= 1; } }
@@ -921,6 +938,10 @@ recursive fn grid_setup(es: Es&, b: i64, cw: f64, ch: f64, cgap: f64, rgap: f64,
     }
     if sg.cs > 0 { nc = sg.cs; }
     if sg.rs > 0 { nr = sg.rs; }
+    // Without explicit tracks the grid ends with its last item, as in
+    // Chromium, even if that is before the explicit line.
+    if s.ec == 0 && !lanes { nc = 0; }
+    if s.er == 0 && !lanes { nr = 0; }
     for i in gm..es.gi.len { let g = es.gi[i]; nc = max(nc, g.c + g.cs); nr = max(nr, g.r + g.rs); }
     // Reverse the implicit stacking levels after placement, before sizing.
     // Definite positions and line names on the track axis keep their indices.
@@ -1296,7 +1317,7 @@ recursive fn grid_measure(es: Es&, s: GridS, rows: bool, gap: f64, cross: f64, c
             // An orthogonal line spans the distributed space between
             // rows as well as their track sizes and declared gaps.
             if s.rows_resolved && g.rs > 1 && g.known_h < 0.0 && !s.fill_x && !s.fill_y &&
-                vertical_context(es, b) && grid_distributed_rows(es, s) {
+                (vertical_context(es, b) || !rows && grid_ratio_fills(es, s, i)) && grid_distributed_rows(es, s) {
                 known = lane_width(es, s.t0 + s.nc, g.r, g.rs);
             }
             // The preliminary lane is not the final placement. Wrapping
@@ -1332,7 +1353,8 @@ recursive fn grid_measure(es: Es&, s: GridS, rows: bool, gap: f64, cross: f64, c
             if g.ghost & 4 != 0 && es.boxes[b].anon && writing_axis(s_kw(es, es.boxes[b].st, X_WRITING_MODE)) != 0 {
                 lo = vertical_size(es, b, -1.0, -1.0, known);
                 hi = lo;
-            } else {
+            } else if known < 0.0 || !grid_ratio_fills(es, s, i) {
+                // the ratio alone gives the width in rows of a known height
                 let a, z = intrinsic(es, b);
                 lo = a; hi = z;
             }
@@ -1342,7 +1364,7 @@ recursive fn grid_measure(es: Es&, s: GridS, rows: bool, gap: f64, cross: f64, c
             // The transferred contribution is subject to the item's
             // own limits. Cyclic percentages act as auto for ordinary
             // boxes. Replaced items keep their intrinsic minimum instead.
-            let w = grid_ratio_width(es, b, known, true, s.sub.rs > 0);
+            let w = grid_ratio_width(es, b, known, true, s.sub.rs > 0 || grid_ratio_fills(es, s, i));
             if w >= 0.0 {
                 hi = clamp_w(es, b, w, -1.0);
                 lo = hi;
@@ -1399,6 +1421,23 @@ recursive fn grid_measure(es: Es&, s: GridS, rows: bool, gap: f64, cross: f64, c
 fn grid_cyclic_ratio(es: Es&, b: i64) -> bool {
     let x = es.boxes[b];
     return !x.anon && x.kind != BX_REPL && s_pct(es, x.st, X_HEIGHT) && aspect_of(es, b) > 0.0;
+}
+// Does item i, with an aspect ratio, get its width from the rows it fills,
+// once they have a size? The columns are then measured a second time.
+// The item keeps the answer, since a ratio is read from its text.
+fn grid_ratio_fills(es: Es&, s: GridS, i: i64) -> bool {
+    if es.gi[i].ratio_fills < 0 {
+        let fills = grid_ratio_can_fill(es, s, es.gi[i].box);
+        es.gi[i].ratio_fills = if fills { 1 } else { 0 };
+    }
+    return es.gi[i].ratio_fills == 1;
+}
+fn grid_ratio_can_fill(es: Es&, s: GridS, c: i64) -> bool {
+    let x = es.boxes[c];
+    if s.fill_x || s.fill_y || x.anon || x.kind == BX_REPL || sv(es, x.st, X_ASPECT_RATIO).k != CV_STR || s_kw(es, x.st, X_HEIGHT) != W_AUTO ||
+        s_kw(es, x.st, X_WIDTH) != W_AUTO && !s_pct(es, x.st, X_WIDTH) { return false; }
+    let al = self_align(es, x.parent, c, X_ALIGN_SELF, X_ALIGN_ITEMS);
+    return (al == W_STRETCH || al == W_NORMAL) && !margin_auto(es, c, X_MARGIN_TOP) && !margin_auto(es, c, X_MARGIN_BOTTOM) && aspect_of(es, c) > 0.0;
 }
 // The height of an item's rows when fixed or already sized, or -1.
 fn grid_known(es: const Es&, s: GridS, g: GItem, gap: f64) -> f64 {
@@ -1529,7 +1568,10 @@ fn track_spread_at(es: Es&, g: GItem, at: i64, sp: i64, gap: f64, span: i64, ste
                 space -= d;
             }
         }
-        // A row lane can be placed at several starts. Its minimum
+        // Then tracks with a fixed minimum grow to their limits, as in the
+        // specification. Chromium leaves this out, and outside column lanes
+        // it is followed where such a track is at most `auto`.
+        // An item in a row lane can be placed at several starts. Its minimum
         // must fit at each one, without relying on fixed-minimum
         // neighbours to grow to their provisional limits.
         if space > 0.0001 && g.lane_axis != 2 {
@@ -1537,13 +1579,13 @@ fn track_spread_at(es: Es&, g: GItem, at: i64, sp: i64, gap: f64, span: i64, ste
                 var open: i64 = 0;
                 for k in at..at + sp {
                     let t = es.gt[k];
-                    if !t.on && t.mink == GK_PX && t.fit < 0.0 && track_beyond(t, step) && t.base + t.inc < t.limit - 0.0001 { open += 1; }
+                    if track_yields(t, g, step) { open += 1; }
                 }
                 if open == 0 || space <= 0.0001 { break; }
                 let each = space / (open as f64);
                 for k in at..at + sp {
                     let t = es.gt[k];
-                    if t.on || t.mink != GK_PX || t.fit >= 0.0 || !track_beyond(t, step) || t.base + t.inc >= t.limit - 0.0001 { continue; }
+                    if !track_yields(t, g, step) { continue; }
                     let d = min(each, t.limit - t.base - t.inc);
                     es.gt[k].inc += d;
                     space -= d;
@@ -1576,21 +1618,41 @@ fn track_spread_at(es: Es&, g: GItem, at: i64, sp: i64, gap: f64, span: i64, ste
             var over: i64 = 0;
             for k in at..at + sp { let t = es.gt[k]; if t.on && t.fit < 0.0 { over += 1; } }
             if over > 0 { for k in at..at + sp { let t = es.gt[k]; if t.on && t.fit < 0.0 { es.gt[k].inc += space / (over as f64); } } }
+            else {
+                // fit-content() tracks alone take the rest, up to their argument
+                for round in sp + 1 {
+                    var open: i64 = 0;
+                    for k in at..at + sp { let t = es.gt[k]; if t.on && fit_room(t) > t.inc + 0.0001 { open += 1; } }
+                    if open == 0 || space <= 0.0001 { break; }
+                    let each = space / (open as f64);
+                    for k in at..at + sp {
+                        let t = es.gt[k];
+                        if !t.on || fit_room(t) <= t.inc + 0.0001 { continue; }
+                        let d = min(each, fit_room(t) - t.inc);
+                        es.gt[k].inc += d;
+                        space -= d;
+                    }
+                }
+            }
         }
     }
     for k in at..at + sp { let t = es.gt[k]; if t.on || t.inc > 0.0 { es.gt[k].plan = max(t.plan, t.inc); } }
+}
+// May this track with a fixed minimum grow for an item that spans it and others?
+fn track_yields(t: GTrack, g: GItem, step: i64) -> bool {
+    return !t.on && t.mink == GK_PX && t.fit < 0.0 && track_beyond(t, step) && (g.lane_axis == 1 || t.maxk != GK_AUTO) && t.base + t.inc < t.limit - 0.0001;
 }
 fn track_beyond(t: GTrack, step: i64) -> bool {
     if step == 3 { return t.maxk == GK_MAX || t.maxk == GK_AUTO; }
     return t.maxk != GK_PX && t.maxk != GK_FR;
 }
+// How much a fit-content() track may grow until it is as wide as its argument.
+fn fit_room(t: GTrack) -> f64 { return max(0.0, t.fit - (if t.limit >= GT_INF { t.base } else { t.limit })); }
 // How much the limit of a track may be raised when there are others.
 fn track_room(t: GTrack) -> f64 {
     if t.limit >= GT_INF || t.grow {
         if t.fit < 0.0 { return GT_INF; }
-        var at = t.limit;
-        if at >= GT_INF { at = t.base; }
-        return max(0.0, t.fit - at);
+        return fit_room(t);
     }
     return 0.0;
 }
@@ -2031,7 +2093,34 @@ fn lane_align(how: i64, reversed: bool) -> i64 {
     return how;
 }
 fn grid_stretches(k: i64) -> bool { return k == W_NORMAL || k == W_STRETCH || k < 0; }
-fn grid_width_depends_on_rows(es: const Es&, b: i64, s: GridS, ge: i64, gap: f64) -> bool {
+// Do equal flexible columns share the whole width of the grid? No item then
+// made one wider, and none does as long as it fits in its columns.
+fn grid_even_columns(es: const Es&, s: GridS, cw: f64, gap: f64) -> bool {
+    if s.nc == 0 || cw < 0.0 || s.fill_x || s.fill_y { return false; }
+    let first = es.gt[s.t0];
+    var sum = gap * ((s.nc - 1) as f64);
+    for k in s.t0..s.t0 + s.nc {
+        let t = es.gt[k];
+        if t.maxk != GK_FR || t.maxv != first.maxv || t.gone || abs_f(t.base - first.base) > 0.001 { return false; }
+        sum += t.base;
+    }
+    return sum <= cw + 0.01;
+}
+// Does the width that an item with a ratio gets from its sized rows fit in
+// its even columns, which it fills?
+fn grid_ratio_fits(es: Es&, b: i64, s: GridS, g: GItem, gap: f64) -> bool {
+    let x = es.boxes[g.box];
+    let js = self_align(es, b, g.box, X_JUSTIFY_SELF, X_JUSTIFY_ITEMS);
+    if js != W_NORMAL && js != W_STRETCH || g.hull != 0 || s_kw(es, x.st, X_WIDTH) != W_AUTO || !s_auto(es, x.st, X_WIDTH) ||
+        margin_auto(es, g.box, X_MARGIN_LEFT) || margin_auto(es, g.box, X_MARGIN_RIGHT) { return false; }
+    let known = if g.known_h >= 0.0 { g.known_h } else { grid_known(es, s, g, gap) };
+    let w = clamp_w(es, g.box, grid_ratio_width(es, g.box, known, true, true), -1.0);
+    return w + lb_ml(es, x) + lb_mr(es, x) + g.xl + g.xr <= lane_width(es, s.t0, g.c, g.cs) + 0.001;
+}
+// `even`: the columns are sized, and grid_even_columns.
+fn grid_width_depends_on_rows(es: Es&, b: i64, s: GridS, ge: i64, gap: f64, even: bool = false) -> bool {
+    var resolved = s;
+    resolved.rows_resolved = true;
     for i in s.gm..ge {
         let g = es.gi[i];
         let x = es.boxes[g.box];
@@ -2044,7 +2133,9 @@ fn grid_width_depends_on_rows(es: const Es&, b: i64, s: GridS, ge: i64, gap: f64
                 if t.mink == GK_PX && t.maxk == GK_PX && t.maxv > t.minv { return true; }
             }
         }
-        if !x.anon && (s.stack_cols && g.hull & 2 != 0 || s_pct(es, x.st, X_HEIGHT) || x.pct && grid_tall(es, b, g.box) || vertical_context(es, g.box)) && grid_known(es, s, g, gap) < 0.0 { return true; }
+        let ratio = grid_ratio_fills(es, s, i) && !(even && grid_ratio_fits(es, b, resolved, g, gap));
+        if g.known_h >= 0.0 && ratio { return true; }
+        if !x.anon && (s.stack_cols && g.hull & 2 != 0 || s_pct(es, x.st, X_HEIGHT) || x.pct && grid_tall(es, b, g.box) || vertical_context(es, g.box) || ratio) && grid_known(es, s, g, gap) < 0.0 { return true; }
     }
     return false;
 }
@@ -2076,6 +2167,24 @@ recursive fn empty_grid_size(es: Es&, b: i64, rows: bool, cbh: f64) -> f64, f64 
     let hi = track_positions(es, t, n, -1.0, W_NORMAL, false);
     grid_close(es, s);
     return lo, hi;
+}
+// Measure the columns of a grid once more, with the rows that its items need
+// in columns of their least (mode 1) or their preferred width (mode 2).
+recursive fn grid_measure_by_rows(es: Es&, b: i64, s: GridS, ge: i64, gap: f64, rgap: f64, ch: f64, mode: i64) {
+    let st = es.boxes[b].st;
+    track_size(es, s.t0, s.nc, s.gm, false, -1.0, gap, false, mode);
+    let _w = track_positions(es, s.t0, s.nc, -1.0, W_NORMAL, false);
+    grid_natural_heights(es, b, s, ge, gap, rgap);
+    grid_measure(es, s, true, rgap, 0.0, ch);
+    track_size(es, s.t0 + s.nc, s.nr, s.gm, true, ch, rgap, grid_stretches(s_kw(es, st, X_ALIGN_CONTENT)), 0);
+    grid_fix_rows(es, s);
+    var resolved = s;
+    if !s.fill_x && !s.fill_y && grid_distributed_rows(es, s) {
+        let _rows = track_positions(es, s.t0 + s.nc, s.nr, ch, s_kw(es, st, X_ALIGN_CONTENT), false);
+        resolved.rows_resolved = true;
+    }
+    grid_share_rows(es, resolved, ge, rgap);
+    grid_measure(es, resolved, false, gap, rgap, ch, true);
 }
 recursive fn grid_intrinsic(es: Es&, b: i64, cbh: f64) -> f64, f64 {
     // Without retained layout there is no lay_in entry to invalidate.
@@ -2112,20 +2221,35 @@ recursive fn grid_intrinsic(es: Es&, b: i64, cbh: f64) -> f64, f64 {
             if vertical_context(es, item) && item_align(es, b, item) != W_STRETCH { orthogonal = true; break; }
         }
     }
-    if (ch >= 0.0 || s.stack_cols || orthogonal) && s.sub.rs == 0 && grid_width_depends_on_rows(es, b, s, ge, rgap) {
-        track_size(es, s.t0, s.nc, s.gm, false, -1.0, gap, false, 2);
-        let _w = track_positions(es, s.t0, s.nc, -1.0, W_NORMAL, false);
-        grid_natural_heights(es, b, s, ge, gap, rgap);
-        grid_measure(es, s, true, rgap, 0.0, ch);
-        track_size(es, s.t0 + s.nc, s.nr, s.gm, true, ch, rgap, grid_stretches(s_kw(es, st, X_ALIGN_CONTENT)), 0);
-        grid_fix_rows(es, s);
-        var resolved = s;
-        if !s.fill_x && !s.fill_y && grid_distributed_rows(es, s) {
-            let _rows = track_positions(es, s.t0 + s.nc, s.nr, ch, s_kw(es, st, X_ALIGN_CONTENT), false);
-            resolved.rows_resolved = true;
+    var ratio = false;
+    for i in s.gm..ge { if grid_ratio_fills(es, s, i) { ratio = true; break; } }
+    if (ch >= 0.0 || s.stack_cols || orthogonal || ratio) && s.sub.rs == 0 && grid_width_depends_on_rows(es, b, s, ge, rgap) {
+        if ratio {
+            // Items get narrower and higher columns the least width, and
+            // their ratio turns that height into a width of its own.
+            // Columns that are as wide in both need this only once.
+            let rows = es.gt.len;
+            for k in s.nr { let t = es.gt[s.t0 + s.nc + k]; es.gt.push(t); }
+            track_size(es, s.t0, s.nc, s.gm, false, -1.0, gap, false, 2);
+            let widest = es.gt.len;
+            for k in s.nc { let t = es.gt[s.t0 + k]; es.gt.push(t); }
+            track_size(es, s.t0, s.nc, s.gm, false, -1.0, gap, false, 1);
+            var same = true;
+            for k in s.nc { if abs_f(es.gt[widest + k].base - es.gt[s.t0 + k].base) > 0.001 { same = false; break; } }
+            grid_measure_by_rows(es, b, s, ge, gap, rgap, ch, 1);
+            track_size(es, s.t0, s.nc, s.gm, false, -1.0, gap, false, 1);
+            let lo = track_positions(es, s.t0, s.nc, -1.0, W_NORMAL, false);
+            if !same {
+                for k in s.nr { es.gt[s.t0 + s.nc + k] = es.gt[rows + k]; }
+                grid_measure(es, s, false, gap, rgap, ch, true);
+                grid_measure_by_rows(es, b, s, ge, gap, rgap, ch, 2);
+            }
+            track_size(es, s.t0, s.nc, s.gm, false, -1.0, gap, false, 2);
+            let hi = track_positions(es, s.t0, s.nc, -1.0, W_NORMAL, false);
+            grid_close(es, s);
+            return lo, max(lo, hi);
         }
-        grid_share_rows(es, resolved, ge, rgap);
-        grid_measure(es, resolved, false, gap, rgap, ch, true);
+        grid_measure_by_rows(es, b, s, ge, gap, rgap, ch, 2);
     }
     // A row-oriented lane grid grows as wide as its longest stack.
     // Use intrinsic contributions without committing positions. Only
@@ -3056,6 +3180,12 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
             let limited = if mx >= 0.0 { min(total, mx - vedge(es, b)) } else { total };
             room = max(limited, mh);
             rgap = s_len(es, st, X_ROW_GAP, room);
+            // Percentages get a size here, but the width of an item with a
+            // ratio still comes from the rows as they were without them.
+            for i in gm..ge {
+                let g = es.gi[i];
+                if grid_ratio_fills(es, s, i) && grid_known(es, s, g, rgap) < 0.0 { es.gi[i].known_h = grid_known(es, resolved, g, rgap); }
+            }
             es.gt.resize(rt);
             grid_tracks(es, b, true, room, s.ar, s.orw, s.nr);
             track_size(es, rt, s.nr, gm, true, room, rgap, grid_stretches(ac), 0);
@@ -3071,7 +3201,7 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
     }
     else { es.gt_total = track_positions(es, rt, s.nr, room, ac, s_safe(es, st, X_ALIGN_CONTENT), s.fill_y && s.reverse_y, shift_y); }
     var total = es.gt_total;
-    if !sc && grid_width_depends_on_rows(es, b, s, ge, rgap) {
+    if !sc && grid_width_depends_on_rows(es, b, s, ge, rgap, !grid_distributed_rows(es, s) && grid_even_columns(es, s, cw, cgap)) {
         grid_share_rows(es, resolved, ge, rgap);
         grid_measure(es, resolved, false, cgap, rgap, ch);
         track_size(es, t0, s.nc, gm, false, cw, cgap, grid_stretches(jc), 0);
@@ -3102,7 +3232,7 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
             }
             if g.fit_baseline { realign = true; }
             let changed = abs_f(w - es.boxes[g.box].w) > 0.001;
-            if changed && grid_cyclic_ratio(es, g.box) { ratio_changed = true; }
+            if changed && (grid_cyclic_ratio(es, g.box) || grid_ratio_fills(es, s, i)) { ratio_changed = true; }
             if vertical_context(es, g.box) && item_align(es, b, g.box) != W_STRETCH { orthogonal = true; }
             if g.fit_baseline || changed || g.hull & 1 != 0 || (g.cbase_col && g.xshim > 0.0) {
                 if g.cbase_col && g.xshim > 0.0 {
@@ -3123,8 +3253,10 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
             // in column width can still resize the tracks inside it.
             grid_natural_heights(es, b, s, ge, cgap, rgap, cw);
             grid_measure(es, s, true, rgap, 0.0, ch);
-            track_size(es, rt, s.nr, gm, true, room, rgap, grid_stretches(ac), 0);
-            let _height = track_positions(es, rt, s.nr, room, ac, s_safe(es, st, X_ALIGN_CONTENT));
+            // The grid keeps the height of the first pass, and its rows share it.
+            let height = if room < 0.0 { total } else { room };
+            track_size(es, rt, s.nr, gm, true, height, rgap, grid_stretches(ac), 0);
+            let _height = track_positions(es, rt, s.nr, height, ac, s_safe(es, st, X_ALIGN_CONTENT));
             // Use the final rows for line wrapping. Changing the items
             // here must not feed back into another track sizing pass.
             if orthogonal { grid_natural_heights(es, b, resolved, ge, cgap, rgap, cw); }
@@ -3220,7 +3352,7 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
             // can take its preferred width from the completed row instead.
             let want = clamp_h(es, g.box, ah - lb_mt(es, x) - lb_mb(es, x), ah);
             let by = transfer_width(es, g.box, want, aspect_of(es, g.box));
-            let w = clamp_w(es, g.box, max(by, x.w), aw);
+            let w = clamp_w(es, g.box, by, aw);
             if apply_row_cbase || abs_f(w - x.w) > 0.001 { lay(es, g.box, w, -1.0, ah); }
         } else if !x.anon && (s_pct(es, x.st, X_HEIGHT) || s_pct(es, x.st, X_MIN_HEIGHT) || s_pct(es, x.st, X_MAX_HEIGHT) || fills_axis(es, x.st, X_HEIGHT)) {
             var w = x.w;

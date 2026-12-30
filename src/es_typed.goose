@@ -1061,12 +1061,14 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         es.objs[a0.r].b = 0;
         return v_obj(o), true;
     }
-    if id == 1472 { // unlatin1(string, buffer): the string's units into the buffer
-        if a0.k != VK_STR || a1.k != VK_OBJ || es.objs[a1.r].cls != OC_BUFFER || es.strs[a0.r].len > es.objs[a1.r].b {
+    if id == 1472 { // unlatin1(string, buffer, place): the string's units into the buffer, from its start or that place
+        let place = if argc > 2 { a2 } else { v_int(0) };
+        if a0.k != VK_STR || a1.k != VK_OBJ || es.objs[a1.r].cls != OC_BUFFER || place.k != VK_NUM ||
+            !(place.n >= 0.0 && place.n <= (es.objs[a1.r].b - es.strs[a0.r].len) as! f64) {
             return v_undef(), throw_range(es, "Invalid destination byte range");
         }
         let s = es.strs[a0.r];
-        let to = es.objs[a1.r].a;
+        let to = es.objs[a1.r].a + (place.n as! i64);
         for i in s.len { es.bytes[to + i] = (es.units[s.start + i] & 255) as! u8; }
         return v_undef(), true;
     }

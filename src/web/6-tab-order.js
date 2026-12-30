@@ -485,7 +485,7 @@ const stopAt = (all, i) => {
 // what an open popover holds after its opener, in an order of its own. From an
 // element that is no stop, Tab goes on in the order the page is read instead.
 // Also which of them can be reached. Undefined if there is more to it.
-const FIRST_STOP = 3;
+const FIRST_STOP = 4;
 const placesInOrder = (all, from, current) => {
   const here = current ? FIRST_STOP + all[0] : -1, listed = here >= 0 && all[here] === current;
   const isStop = listed && stopAt(all, here);
@@ -499,7 +499,7 @@ const placesInOrder = (all, from, current) => {
     return low;
   };
   // The popovers, from which place to which one holds them, and by the place of its opener.
-  const held = [], opened = new Map(), within = new Map();
+  const held = [], opened = new Map();
   for (const [p, by] of from) {
     const opener = all.indexOf(by, FIRST_STOP);
     if (opener < 0 || isHost(by)) return undefined;
@@ -509,39 +509,47 @@ const placesInOrder = (all, from, current) => {
     held.push(h);
     opened.set(opener, [...(opened.get(opener) || []), h]);
   }
-  // Of those in each other the inner one counts.
+  // Of those in each other the inner one counts, which comes last.
   held.sort((a, b) => $.order(a.popover, b.popover));
-  let around = null;
-  for (const h of held) {
-    for (let i = h.start; i < h.end; i++) within.set(i, h);
-    if (current && $.contains(h.popover, current)) around = h;
-  }
-  const isIn = (i, h) => (within.get(i) || null) === h;
+  const within = i => held.findLast(h => h.start <= i && i < h.end) || null;
+  const around = current && held.findLast(h => $.contains(h.popover, current)) || null;
+  // Places that follow each other are kept as one run, so that a long page takes
+  // no longer. An element that isn't in the list is at -1.
+  const runs = [], run = (low, high) => { if (low < high) runs.push([low, high]); };
   const lay = h => {
-    const places = [], end = h ? h.end : all.length;
-    // An element that isn't in the list goes where it would be.
-    let i = h ? h.start : FIRST_STOP, missing = read && !listed && h === around;
-    const add = i => { places.push(i); for (const o of opened.get(i) || []) for (const j of lay(o)) places.push(j); };
+    const end = h ? h.end : all.length;
+    let i = h ? h.start : FIRST_STOP;
+    const put = i => { run(i, i + 1); for (const o of opened.get(i) || []) lay(o); };
     if (!read) {
-      if (h && all[i] === h.popover) add(i++);
+      if (h && all[i] === h.popover) put(i++);
       const key = i => parseInt($.attr(all[i], 'tabindex'), 10);
-      positive.filter(j => j >= i && j < end && isIn(j, h)).sort((a, b) => key(a) - key(b) || a - b).forEach(add);
+      positive.filter(j => j >= i && j < end && within(j) === h).sort((a, b) => key(a) - key(b) || a - b).forEach(put);
     }
-    for (; i < end; i++) {
-      if (!isIn(i, h)) continue;
-      if (missing && i >= here) { places.push(-1); missing = false; }
-      if (read || !early.has(i)) add(i);
+    const inner = held.slice(held.indexOf(h) + 1).filter(o => o.start >= i && o.start < end && o.start < o.end);
+    const cuts = [...opened.keys(), ...(read ? [] : positive), ...inner.map(o => o.start)];
+    const missing = read && !listed && h === around;
+    if (missing) cuts.push(here);
+    for (const cut of cuts.sort((a, b) => a - b)) {
+      if (cut < i || cut >= end) continue;
+      run(i, cut);
+      i = cut;
+      if (missing && cut === here) run(-1, 0);
+      const past = Math.max(...inner.map(o => (o.start === cut ? o.end : cut)), cut);
+      if (past > cut) { i = past; continue; }
+      if (read || !early.has(cut)) put(cut);
+      i++;
     }
-    if (missing) places.push(-1);
-    return places;
+    run(i, end);
+    if (missing && here >= end) run(-1, 0);
   };
+  lay(null);
   const outside = new Set();
-  for (let h = around; h && !outside.has(h); h = within.get(h.opener)) outside.add(h);
+  for (let h = around; h && !outside.has(h); h = within(h.opener)) outside.add(h);
   return {
-    places: lay(null), at: listed ? here : -1,
+    runs, at: listed ? here : -1,
     // What a popover holds is found through its opener.
     reached(i) {
-      for (let h = within.get(i); h; h = within.get(h.opener)) {
+      for (let h = within(i); h; h = within(h.opener)) {
         if (all[h.opener] === current || outside.has(h)) return true;
         const ok = stopAt(all, h.opener);
         if (ok === undefined) return undefined;
@@ -551,36 +559,80 @@ const placesInOrder = (all, from, current) => {
     },
   };
 };
+// The items that share one stop with the one at a place in that list, in order.
+// Undefined if a shadow tree is beside them.
+const segmentAt = (all, at) => {
+  const group = groupOf(all[at]), items = [all[at]];
+  for (const step of [-1, 1]) for (let i = at + step; i >= FIRST_STOP && i < all.length; i += step) {
+    const is = stopAt(all, i);
+    if (is === undefined) return undefined;
+    if (!is) continue;
+    if (groupOf(all[i]) !== group) break;
+    if (step < 0) items.unshift(all[i]); else items.push(all[i]);
+  }
+  return { group, items };
+};
+// Out of an element that keeps the arrow keys, Tab goes to the item beside it.
+const besideInGroup = ({ group, items }, current, backward) => {
+  if (!(ownArrows(current) & groupMade(group).axes)) return null;
+  const same = isRadio(current) ? radioGroup(current) : [], step = backward ? -1 : 1;
+  for (let j = items.indexOf(current) + step; items[j]; j += step) if (!same.includes(items[j])) return items[j];
+  return null;
+};
 // The next stop is mostly near, so only a few have to be looked at. Undefined
 // if the document has an order that takes tabOrder(), or a shadow tree is next.
 const nextInDocument = (current, backward, place) => {
+  // Of a document that was written anew only the document itself is left.
+  if (current && $.kind(current) === 9) { current = null; place = AT_IT; }
   if (current && ($.name(current) === 'option' || isHost(current))) return undefined;
   const all = $.tabStops(current || document);
   if (!all || (current && all[0] < 0)) return undefined;
-  const from = movedPopovers(), turn = radioTurns(isTabStop);
-  let i, end = all.length, order = null;
+  const from = movedPopovers(), turn = radioTurns(isTabStop), grouped = all[3], step = backward ? -1 : 1;
+  let runs = [[FIRST_STOP, all.length]], r = backward ? runs.length - 1 : 0, i, order = null, passed = null, loose = false;
   if (all[2] || from.size) {
-    if (place !== AT_IT) return undefined;
+    if (place !== AT_IT || grouped) return undefined;
     order = placesInOrder(all, from, current);
     if (!order) return undefined;
-    end = order.places.length;
-    i = current ? order.places.indexOf(order.at) : backward ? end : -1;
-    if (current && i < 0) return undefined;
-    i += backward ? -1 : 1;
-  } else {
-    i = backward ? end - 1 : FIRST_STOP;
-    if (current) {
-      const at = FIRST_STOP + all[0], own = all[at] === current ? 1 : 0;
-      i = place === PAST_IT ? FIRST_STOP + all[1] : place === INTO_IT || !backward ? at + own : at;
-      if (backward) i--;
+    ({ runs } = order);
+    r = current ? runs.findIndex(([low, high]) => low <= order.at && order.at < high) : backward ? runs.length - 1 : 0;
+    if (current && r < 0) return undefined;
+    if (current) i = order.at + step;
+  } else if (current) {
+    const at = FIRST_STOP + all[0], own = all[at] === current ? 1 : 0;
+    i = place === PAST_IT ? FIRST_STOP + all[1] : place === INTO_IT || !backward ? at + own : at;
+    if (backward) i--;
+    if (grouped) {
+      if (place !== AT_IT) return undefined;
+      const is = own ? stopAt(all, at) : false;
+      if (is === undefined) return undefined;
+      loose = !is;
+      if (is && groupOf(current)) {
+        passed = segmentAt(all, at);
+        if (!passed) return undefined;
+        const beside = besideInGroup(passed, current, backward);
+        if (beside) return beside;
+      }
     }
   }
-  for (const first = order ? 0 : FIRST_STOP; i >= first && i < end; i += backward ? -1 : 1) {
-    const at = order ? order.places[i] : i, is = stopAt(all, at);
-    if (is === undefined) return undefined;
-    const ok = !order || order.reached(at);
-    if (ok === undefined) return undefined;
-    if (is && ok && turn(all[at])) return all[at];
+  for (; r >= 0 && r < runs.length; r += step, i = undefined) {
+    const [low, high] = runs[r];
+    if (i === undefined) i = backward ? high - 1 : low;
+    for (; i >= low && i < high; i += step) {
+      const is = stopAt(all, i);
+      if (is === undefined) return undefined;
+      const ok = !order || order.reached(i);
+      if (ok === undefined) return undefined;
+      if (!is || !ok) continue;
+      if (grouped && groupOf(all[i])) {
+        // What is no stop itself can part the items around it.
+        if (loose) return undefined;
+        if (passed && passed.items.includes(all[i])) continue;
+        const segment = segmentAt(all, i);
+        return segment && entryOf(segment);
+      }
+      if (turn(all[i])) return all[i];
+      loose = false;
+    }
   }
   return null;
 };
@@ -595,11 +647,8 @@ const nextIn = (all, current, backward) => {
   if (i >= 0) {
     const s = segments.get(current);
     if (s) {
-      // Out of an element that keeps the arrow keys, Tab goes to the item beside it.
-      if (ownArrows(current) & groupMade(s.group).axes) {
-        const same = isRadio(current) ? radioGroup(current) : [], step = backward ? -1 : 1;
-        for (let j = s.items.indexOf(current) + step; s.items[j]; j += step) if (!same.includes(s.items[j])) return s.items[j];
-      }
+      const beside = besideInGroup(s, current, backward);
+      if (beside) return beside;
       passed.add(s);
     }
     rest = backward ? order.slice(0, i).reverse() : order.slice(i + 1);

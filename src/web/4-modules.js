@@ -3,7 +3,15 @@
 const moduleMap = new Map(); // type and URL -> module
 const importMap = { imports: [], scopes: [], integrity: new Map() };
 // Mappings of an earlier map stand; the longest comes first.
-const addMappings = (list, more) => { for (const m of more) if (!list.some(([k]) => k === m[0])) list.push(m); list.sort((a, b) => b[0].length - a[0].length); };
+const hasMappingKey = (list, key) => {
+  for (let i = 0; i < list.length; i++) if (list[i][0] === key) return true;
+  return false;
+};
+const addMappings = (list, more) => { for (const m of more) if (!hasMappingKey(list, m[0])) list.push(m); list.sort((a, b) => b[0].length - a[0].length); };
+const findScope = (scopes, prefix) => {
+  for (let i = 0; i < scopes.length; i++) if (scopes[i][0] === prefix) return scopes[i];
+  return undefined;
+};
 K.importMap = text => {
   const base = K.baseURL();
   const entries = o => Object.entries(o || {}).map(([k, v]) => [/^(\/|\.\.?\/)/.test(k) ? new URL(k, base).href : k, new URL(v, base).href]);
@@ -12,7 +20,7 @@ K.importMap = text => {
     addMappings(importMap.imports, entries(m.imports));
     for (const [k, v] of Object.entries(m.scopes || {})) {
       const prefix = new URL(k, base).href;
-      let scope = importMap.scopes.find(s => s[0] === prefix);
+      let scope = findScope(importMap.scopes, prefix);
       if (!scope) importMap.scopes.push(scope = [prefix, []]);
       addMappings(scope[1], entries(v));
     }
@@ -349,27 +357,28 @@ const policyOf = headers => {
 const moduleRequest = (url, type, by, integrity) => ({ kind: 'module', url, method: 'GET', headers: MODULE_ACCEPT[type] ? [['accept', MODULE_ACCEPT[type]]] : [], body: null, mode: 'cors', credentials: by.credentials, policy: by.policy, referrer: by.url && /^https?:/.test(by.url) ? by.url : undefined, integrity: integrity || '', dest: MODULE_DEST[type] || 'script' });
 // `by` is the module or script that asks for it, or for one that a script
 // element names, the options of that. Only those have an integrity of their own.
+const moduleFetchFailure = url => ({ e: new TypeError(`Failed to fetch dynamically imported module: ${url}`), fetch: true });
+const finishModuleLoad = (m, key, url, type, r, done) => {
+  const hdr = readModuleHeaders(r.headers), essence = hdr[0];
+  if (r.error || r.status >= 400 || !moduleMimeOk(essence, type)) { m.failure = moduleFetchFailure(url); moduleMap.delete(key); }
+  else {
+    if (r.redirected && r.url) m.url = r.url;
+    if (hdr[1]) m.policy = hdr[1];
+    fillModule(m, r.body || '', type, essence);
+  }
+  m.settled = true;
+  done();
+};
 const fetchModule = (url, type, by = PLAIN, integrity = importMap.integrity.get(url), checked = false) => {
   type = type ?? undefined;
   if (type !== undefined && type !== '%source' && type !== 'json' && type !== 'text' && (type !== 'css' || !G.CSSStyleSheet)) throw new TypeError(`'${type}' is not a valid module type.`);
   const key = (type || '') + ' ' + url;
   let m = moduleMap.get(key);
   if (m) return m;
-  const failure = () => ({ e: new TypeError(`Failed to fetch dynamically imported module: ${url}`), fetch: true });
   const early = outside, rule = type === 'css' ? 'style' : type === 'json' || type === 'text' ? 'connect' : 'script';
-  if (!checked && !(early ? outsideAllows(url) : allowed(null, rule, url, by.parsed, { nonce: by.nonce || '', integrity: integrity || '' }))) { m = newModule(url); m.failure = failure(); return m; }
+  if (!checked && !(early ? outsideAllows(url) : allowed(null, rule, url, by.parsed, { nonce: by.nonce || '', integrity: integrity || '' }))) { m = newModule(url); m.failure = moduleFetchFailure(url); return m; }
   moduleMap.set(key, m = newModule(url, by));
-  m.loaded = new Promise(done => loadURL({ ...moduleRequest(url, type, by, integrity), checked: true, rule, outside: !!early, creator: K.importsAhead, nonce: by.nonce || '', parsed: by.parsed }, r => {
-    const hdr = readModuleHeaders(r.headers), essence = hdr[0];
-    if (r.error || r.status >= 400 || !moduleMimeOk(essence, type)) { m.failure = failure(); moduleMap.delete(key); }
-    else {
-      if (r.redirected && r.url) m.url = r.url;
-      if (hdr[1]) m.policy = hdr[1];
-      fillModule(m, r.body || '', type, essence);
-    }
-    m.settled = true;
-    done();
-  }));
+  m.loaded = new Promise(done => loadURL({ ...moduleRequest(url, type, by, integrity), checked: true, rule, outside: !!early, creator: K.importsAhead, nonce: by.nonce || '', parsed: by.parsed }, r => finishModuleLoad(m, key, url, type, r, done)));
   return m;
 };
 const inlineModule = (text, line, options) => { const m = newModule(K.baseURL(), options); m.line = line; fillModule(m, text); return m; };
@@ -402,27 +411,28 @@ const scanPendingLoads = (root, visited, watching) => {
   }
   return pending;
 };
+const onGraphNodeLoaded = (st, x) => {
+  if (st.done) return;
+  try {
+    const more = scanPendingLoads(x, st.visited, st.watching);
+    if (more) watchGraphNodes(st, more);
+  } catch (e) {
+    st.done = true;
+    st.reject(e);
+    return;
+  }
+  if (--st.left === 0) { st.done = true; st.resolve(); }
+};
+const makeGraphNodeThen = (st, x) => () => onGraphNodeLoaded(st, x);
+const watchGraphNodes = (st, nodes) => {
+  for (let i = 0; i < nodes.length; i++) {
+    const x = nodes[i];
+    st.left++;
+    x.loaded.then(makeGraphNodeThen(st, x));
+  }
+};
 const waitGraphLoads = (initial, visited, watching) => new Promise((resolve, reject) => {
-  let left = 0, done = false;
-  const watch = nodes => {
-    for (let i = 0; i < nodes.length; i++) {
-      const x = nodes[i];
-      left++;
-      x.loaded.then(() => {
-        if (done) return;
-        try {
-          const more = scanPendingLoads(x, visited, watching);
-          if (more) watch(more);
-        } catch (e) {
-          done = true;
-          reject(e);
-          return;
-        }
-        if (--left === 0) { done = true; resolve(); }
-      });
-    }
-  };
-  watch(initial);
+  watchGraphNodes({ visited, watching, resolve, reject, left: 0, done: false }, initial);
 });
 const visitModuleOrder = (x, seen, order, fresh) => {
   if (x.ready || seen.has(x)) return;
@@ -433,28 +443,32 @@ const visitModuleOrder = (x, seen, order, fresh) => {
   order.push(x);
   if (!x.linked) fresh.push(x);
 };
+const runWasmBody = x => {
+  const importObj = Object.create(null);
+  for (let i = 0; i < x.deps.length; i++) {
+    const spec = x.reqs[i * 2], dep = x.deps[i];
+    importObj[spec] = dep.isWasm ? dep.wasmInst.exports : dep.ns;
+  }
+  x.wasmInst = new G.WebAssembly.Instance(x.wasmMod, importObj);
+  K.wasmNSInst?.set(x.ns, x.wasmInst);
+};
+const makeWasmBody = x => () => runWasmBody(x);
+const readWasmExport = (x, name, kind) => {
+  if (!x.wasmInst) throw new ReferenceError(`Cannot access '${name}' before initialization`);
+  const val = x.wasmInst.exports[name];
+  if (kind === 'global') {
+    if (K.wasmGlobalIsV128?.(val)) throw new ReferenceError(`Cannot access v128 global export '${name}'`);
+    return val.value;
+  }
+  return val;
+};
+const makeWasmExportGetter = (x, name, kind) => () => readWasmExport(x, name, kind);
 const linkWasmModule = x => {
   x.names = new Map();
-  x.body = () => {
-    const importObj = Object.create(null);
-    for (let i = 0; i < x.deps.length; i++) {
-      const spec = x.reqs[i * 2], dep = x.deps[i];
-      importObj[spec] = dep.isWasm ? dep.wasmInst.exports : dep.ns;
-    }
-    x.wasmInst = new G.WebAssembly.Instance(x.wasmMod, importObj);
-    K.wasmNSInst?.set(x.ns, x.wasmInst);
-  };
+  x.body = makeWasmBody(x);
   for (let ei = 0; ei < x.wasmExports.length; ei++) {
-    const exp = x.wasmExports[ei], name = exp.name, kind = exp.kind;
-    x.names.set(name, () => {
-      if (!x.wasmInst) throw new ReferenceError(`Cannot access '${name}' before initialization`);
-      const val = x.wasmInst.exports[name];
-      if (kind === 'global') {
-        if (K.wasmGlobalIsV128?.(val)) throw new ReferenceError(`Cannot access v128 global export '${name}'`);
-        return val.value;
-      }
-      return val;
-    });
+    const exp = x.wasmExports[ei];
+    x.names.set(exp.name, makeWasmExportGetter(x, exp.name, exp.kind));
   }
 };
 const makeDepNsGetter = (x, dep) => () => x.deps[dep].ns;
@@ -707,7 +721,10 @@ const evalModule = m => {
   } catch (e) { moduleFailed(m, e); }
 };
 const runModule = m => { try { return evalModule(m); } catch (e) { return Promise.reject(e); } };
-if (K._prejit) K._prejit.push(prepExports, resolveExport, findExport, exportOrigin, starNames, scanPendingLoads, waitGraphLoads, visitModuleOrder, linkWasmModule, makeDepNsGetter, makeDepExportGetter, makeFromNsGetter, linkFreshModule, addStarEntry, mergeStarExports, finalizeFreshModule, validateModuleBindings, linkModuleGraph, isJsMime, essenceOfCT, mimeEssence, readModuleHeaders, moduleMimeOk, policyOf, newModule, moduleRequest, rememberScript, rememberModuleScript, fillModule, fillWasmModule, evalModule, runModule, moduleFailed);
+if (K._prejit) {
+  K._prejit.push(prepExports, resolveExport, findExport, exportOrigin, starNames, moduleFetchFailure, finishModuleLoad, fetchModule, scanPendingLoads, onGraphNodeLoaded, makeGraphNodeThen, makeGraphNodeThen(null, null), watchGraphNodes, waitGraphLoads, visitModuleOrder, runWasmBody, makeWasmBody, readWasmExport, makeWasmExportGetter, linkWasmModule);
+  K._prejit.push(makeDepNsGetter, makeDepExportGetter, makeFromNsGetter, linkFreshModule, addStarEntry, mergeStarExports, finalizeFreshModule, validateModuleBindings, linkModuleGraph, isJsMime, essenceOfCT, mimeEssence, readModuleHeaders, moduleMimeOk, policyOf, newModule, moduleRequest, rememberScript, rememberModuleScript, fillModule, fillWasmModule, awaitModule, evalModule, runModule, moduleFailed);
+}
 // import() for the code of a script.
 // What a module script's element runs at once writes nothing.
 const writeless = f => { const q = K.quiet; K.quiet = true; try { return f(); } finally { K.quiet = q; } };

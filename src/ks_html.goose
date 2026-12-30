@@ -154,10 +154,9 @@ fn html_entity(es: Es&, p: i64, end: i64, in_attr: bool) -> i64 {
     var n = i - s;
     var semi = i < end && es.units[i] == ';';
     while n > 0 {
-        es.hp_nb.clear();
-        for j in n { es.hp_nb.push(es.units[s + j]); }
-        let h = str_hash_units(es.hp_nb[..]);
-        let a = existing_atom(es, es.hp_nb[..], h);
+        let name_u = es.units[s..s + n];
+        let h = str_hash_units(name_u);
+        let a = existing_atom(es, name_u, h);
         if a >= 0 {
             let found = es.ents.get(a);
             if found {
@@ -198,7 +197,7 @@ fn h_top(es: const Es&) -> i64 {
     return es.hp_stack[es.hp_stack.len - 1];
 }
 fn h_top_code(es: const Es&) -> i64 { return node_code(es, h_top(es)); }
-fn h_pop(es: Es&) { if h_len(es) > 0 { es.hp_stack.resize(es.hp_stack.len - 1); } }
+fn h_pop(es: Es&) { if h_len(es) > 0 { es.hp_stack.pop(); } }
 // Does an element end a scope?
 fn h_barrier(es: const Es&, n: i64) -> bool {
     let d = es.nodes[n];
@@ -463,13 +462,13 @@ fn h_text(es: Es&, lo: i64, hi: i64) {
     if b >= 0 { prev = es.nodes[b].prev; }
     if prev >= 0 && es.nodes[prev].kind == NK_TEXT {
         units_add(es, es.nodes[prev].data);
-        for i in lo..hi { es.units.push(es.hp_vb[i]); }
+        es.units.append(es.hp_vb[lo..hi]);
         let joined = js_tail(es, start);
         h_text_told(es, prev);
         change_text(es, prev, joined);
         return;
     }
-    for i in lo..hi { es.units.push(es.hp_vb[i]); }
+    es.units.append(es.hp_vb[lo..hi]);
     let t = text_new(es, js_tail(es, start));
     node_insert(es, p, t, b);
     es.hp_text = t;
@@ -712,7 +711,7 @@ fn h_fmt_push(es: Es&, n: i64) {
 }
 fn h_fmt_remove(es: Es&, at: i64) {
     for i in at + 1..es.hp_fmt.len { es.hp_fmt[i - 1] = es.hp_fmt[i]; }
-    es.hp_fmt.resize(es.hp_fmt.len - 1);
+    es.hp_fmt.pop();
 }
 fn h_fmt_find(es: const Es&, n: i64) -> i64 {
     var i = es.hp_fmt.len - 1;
@@ -761,7 +760,7 @@ fn h_reconstruct(es: Es&) {
 }
 fn h_unstack(es: Es&, at: i64) {
     for i in at + 1..es.hp_stack.len { es.hp_stack[i - 1] = es.hp_stack[i]; }
-    es.hp_stack.resize(es.hp_stack.len - 1);
+    es.hp_stack.pop();
 }
 fn h_special(es: const Es&, n: i64) -> bool {
     let d = es.nodes[n];
@@ -788,7 +787,7 @@ fn h_adoption(es: Es&, name: i64, c: i64) {
     let top = h_top(es);
     if es.hp_fmt.len > es.h.fbase && es.hp_fmt[es.hp_fmt.len - 1] == top && node_code(es, top) == c {
         h_pop(es);
-        es.hp_fmt.resize(es.hp_fmt.len - 1);
+        es.hp_fmt.pop();
         return;
     }
     if node_code(es, top) == c && h_fmt_find(es, top) < 0 { h_pop(es); return; }
@@ -1256,7 +1255,7 @@ fn pi_attributes(es: Es&, data: i64, into: i64[>..]&) {
         while i < into.len && !known { known = into[i] == key; i += 2; }
         if known { into.clear(); return; }
         let start = es.units.len;
-        for u in es.hp_vb { es.units.push(u); }
+        es.units.append(es.hp_vb[..]);
         into.push(key);
         into.push(intern(es, str_from_tail(es, start)));
         p = next;
@@ -1381,7 +1380,7 @@ fn h_template_close(es: Es&) {
     }
     h_pop_until(es, HT_TEMPLATE);
     h_fmt_clear(es);
-    if es.hp_tmodes.len > es.h.tbase { es.hp_tmodes.resize(es.hp_tmodes.len - 1); }
+    if es.hp_tmodes.len > es.h.tbase { es.hp_tmodes.pop(); }
     h_reset_mode(es);
 }
 fn h_reset_mode(es: Es&) {
@@ -1517,7 +1516,7 @@ fn h_start_in(es: Es&, m: i64, name: i64, c: i64) -> bool {
             else if c == HT_COL { to = IM_COLGROUP; }
             else if c == HT_TR { to = IM_TBODY; }
             else if c == HT_TD || c == HT_TH { to = IM_ROW; }
-            if es.hp_tmodes.len > es.h.tbase { es.hp_tmodes.resize(es.hp_tmodes.len - 1); }
+            if es.hp_tmodes.len > es.h.tbase { es.hp_tmodes.pop(); }
             es.hp_tmodes.push(to);
             es.h.mode = to;
             return true;
@@ -2249,7 +2248,7 @@ fn h_tag(es: Es&) -> i64 {
         name = if fast >= 0 { fast } else { atom_units(es, es.units[n0..p]) };
     } else {
         es.hp_nb.clear();
-        for k in n0..p { es.hp_nb.push(es.units[k]); }
+        es.hp_nb.append(es.units[n0..p]);
         while p < end {
             let c = es.units[p] as i64;
             if is_html_ws(c) || c == '>' || c == '/' { break; }
@@ -2280,7 +2279,7 @@ fn h_tag(es: Es&) -> i64 {
             an = if fast >= 0 { fast } else { atom_units(es, es.units[first..p]) };
         } else {
             es.hp_nb.clear();
-            for k in first..p { es.hp_nb.push(es.units[k]); }
+            es.hp_nb.append(es.units[first..p]);
             while p < end {
                 let d = es.units[p] as i64;
                 if is_html_ws(d) || d == '>' || d == '/' || (d == '=' && p > first) { break; }
@@ -2307,7 +2306,7 @@ fn h_tag(es: Es&) -> i64 {
                     p += 1;
                 } else {
                     es.hp_vb.clear();
-                    for k in v0..p { es.hp_vb.push(es.units[k]); }
+                    es.hp_vb.append(es.units[v0..p]);
                     while p < end && es.units[p] != q { p = h_value_unit(es, p, end); }
                     if p < end { p += 1; } else { es.h.pos = p; return -1; }
                 }
@@ -2591,7 +2590,7 @@ fn h_option_step(es: Es&, name: i64, starts: bool) -> bool {
         let o = es.hp_options[es.hp_options.len - 1];
         if h_on_stack(es, o) >= 0 { break; }
         es.hp_seen.push(o);
-        es.hp_options.resize(es.hp_options.len - 1);
+        es.hp_options.pop();
         any = true;
     }
     if !starts || h_len(es) == 0 { return any; }
@@ -2616,7 +2615,7 @@ fn h_option_leaves(es: Es&, name: i64) -> bool {
     var far = start + 1;
     while far < es.hp_stack.len && !h_special(es, es.hp_stack[far]) { far += 1; }
     if far <= at || far >= es.hp_stack.len { return false; }
-    es.hp_options.resize(es.hp_options.len - 1);
+    es.hp_options.pop();
     es.hp_seen.push(o);
     return true;
 }

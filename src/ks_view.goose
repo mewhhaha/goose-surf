@@ -95,7 +95,7 @@ fn view_change(es: Es&) -> bool {
     let back = view_holds(es, es.away_view, es.shown);
     let keep = view_plain(es) && view_holds(es, left, left.realm) && !left.asks.layout_off;
     if !back && !keep { return false; }
-    es.kept_ok = false; es.lay_in.clear(); es.wide_memos.clear(); es.wide_last.clear();
+    es.kept_ok = false; es.row_at.clear(); es.table_at.clear(); es.lay_in.clear(); es.wide_memos.clear(); es.wide_last.clear();
     es.own_vars = -1;
     view_trade(es, back);
     let of = es.away_view;
@@ -150,7 +150,8 @@ fn view_trade(es: Es&, both: bool) {
     trade(es.shared_at, away.shared_at, both); trade(es.shared_styles, away.shared_styles, both); trade(es.shared_rules, away.shared_rules, both);
     trade(es.shared_hints, away.shared_hints, both); trade(es.caps_st, away.caps_st, both);
     trade(es.group_caption_styles, away.group_caption_styles, both); trade(es.feat_of, away.feat_of, both);
-    trade(es.feats_used, away.feats_used, both); trade(es.font_axes, away.font_axes, both); trade(es.css_moving, away.css_moving, both);
+    trade(es.feats_used, away.feats_used, both); trade(es.feats_seen, away.feats_seen, both); trade(es.feats_at, away.feats_at, both);
+    trade(es.font_axes, away.font_axes, both); trade(es.css_moving, away.css_moving, both);
     trade(es.css_easing, away.css_easing, both); trade(es.css_discrete, away.css_discrete, both); trade(es.root_fs, away.root_fs, both);
     trade(es.root_st, away.root_st, both); trade(es.font_unit_used, away.font_unit_used, both); trade(es.inh_used0, away.inh_used0, both);
     trade(es.inh_used1, away.inh_used1, both); trade(es.inh_used2, away.inh_used2, both); trade(es.inh_used3, away.inh_used3, both);

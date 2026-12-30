@@ -124,6 +124,7 @@ fn gc_init(es: Es&, roots: i64) {
     es.gc_floor = roots;
     es.gc_candidates.clear();
     es.gc_text_size = 0;
+    es.gc_text_end = es.units.len;
     es.text_seen = strs_len(es);
     if es.gc_host {
         // Host scripts are compiled once with quiet_tmpls == 0 (no source
@@ -143,7 +144,7 @@ fn gc_init(es: Es&, roots: i64) {
     es.field_ic.clear();
     es.proto_ic.clear();
     es.global_ic.clear();
-    jit_on_gc();
+    jit_on_gc(es);
     es.leaves.clear();
     es.cond_plans.clear();
     for i in es.tmpl_tier.len {
@@ -569,6 +570,7 @@ fn gc_text(es: Es&) {
             }
             es.gc_candidates.resize(keep);
             es.gc_text_size = 0;
+            es.gc_text_end = es.units.len;
             return;
         }
     }
@@ -743,6 +745,7 @@ fn gc_text(es: Es&) {
     }
     es.gc_candidates.resize(keep);
     es.gc_text_size = 0;
+    es.gc_text_end = es.units.len;
 }
 fn gc_val(es: Es&, v: Val) {
     if v.k == VK_OBJ { gc_mark(es, v.r); }
@@ -2262,7 +2265,7 @@ fn script_end(es: const Es&, i: i64) -> ScriptMark {
     return if i + 1 < es.scripts.len { es.scripts[i + 1] } else { script_mark(es, es.src.len) };
 }
 fn script_bytes(a: ScriptMark, b: ScriptMark) -> i64 {
-    return b.src - a.src + (b.code - a.code) * 2 + (b.wide - a.wide) * 4 + (b.tmpl - a.tmpl) * 58 + (b.marks - a.marks) * 16 +
+    return b.src - a.src + (b.code - a.code) * 2 + (b.wide - a.wide) * 4 + (b.tmpl - a.tmpl) * 58 + (b.marks - a.marks) * 8 +
         (b.constants - a.constants) * 8 + (b.debug_scopes - a.debug_scopes) * 36 + (b.debug_binds - a.debug_binds) * 16;
 }
 // Trim the suffix of unused scripts without moving any live data. Answers the
@@ -2640,7 +2643,7 @@ fn gc_paused(es: Es&, request: Val) {
     gc_bigs(es);
     gc_sweep(es);
     gc_dom(es);
-    jit_on_gc();
+    jit_on_gc(es);
     // Reuse storage while the script runs, then trim the whole batch
     // once the stack and command parameters are no longer roots.
     es.gc_retired = 0;
@@ -2757,7 +2760,7 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     gc_bigs(es);
     gc_sweep(es);
     gc_dom(es);
-    jit_on_gc();
+    jit_on_gc(es);
     gc_unpin(es, base);
     es.gc_tight = false;
     es.gc_finish = true;
@@ -2868,6 +2871,6 @@ fn gc_reclaim(es: Es&, force: bool = false) -> bool {
     gc_sweep(es);
     gc_dom(es);
     gc_regexps(es);
-    jit_on_gc();
+    jit_on_gc(es);
     return true;
 }

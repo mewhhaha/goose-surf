@@ -42,7 +42,7 @@ const fragmentURL = url => {
   // Search a block at a time. Avoid constructing a segment object for
   // every word in the document. Only matched blocks need a reverse map
   // from normalized text to the original UTF-16 offsets.
-  const searchable = run => {
+  const searchable = (run, fold) => {
     const pieces = [], blocks = [];
     let pos = 0, prev = 0;
     for (const cut of run.breaks) {
@@ -100,7 +100,7 @@ const fragmentURL = url => {
       }
       return after ? block.map.ends[index] : block.map.offsets[index];
     };
-    return {value, space, boundary, position};
+    return {value, blocks, space, boundary, position};
   };
   const find = (run, index, [prefix, start, end, suffix]) => {
     const {value, space, boundary, position} = index;
@@ -137,9 +137,45 @@ const fragmentURL = url => {
     const terms = href.slice(cut + 3).split('&').map(directive).filter(Boolean);
     if (!terms.length) return [];
     const run = textRun(document, 'found');
-    const index = searchable(run);
+    const index = searchable(run, fold);
     return terms.map(term => find(run, index, term)).filter(Boolean);
   };
+  // window.find(): selects the next place where the page shows this text. It
+  // doesn't look into controls, shadow trees and frames.
+  const plain = s => s.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\u00a0/g, ' ').replace(/\u00ad/g, '');
+  const loose = s => fold(plain(s));
+  const letter = s => /[\p{L}\p{N}\p{M}_]/u.test(s);
+  expose('find', function find() {
+    checkGlobal(this);
+    const [text, matchCase, backwards, wrap, wholeWord] = arguments, alike = matchCase ? plain : loose;
+    const wanted = text === undefined ? '' : alike(str(text));
+    if (!wanted || wanted.includes('\n')) return false;
+    const run = textRun(document, true), {value, blocks, position} = searchable(run, alike);
+    const fits = at => at >= 0 && (!wholeWord || !letter(value.charAt(at - 1)) && !letter(value.charAt(at + wanted.length)));
+    const next = at => { do at = value.indexOf(wanted, at + 1); while (at >= 0 && !fits(at)); return at; };
+    const last = at => { do at = at > 0 ? value.lastIndexOf(wanted, at - 1) : -1; while (at >= 0 && !fits(at)); return at; };
+    // Go on from what is selected.
+    const now = selRange0(G.getSelection())?.[R];
+    const from = now ? runPlace(run, backwards ? now.sc : now.ec, backwards ? now.so : now.eo) : -1;
+    let at;
+    if (from < 0) at = backwards ? -1 : next(-1);
+    else if (backwards) {
+      const block = blocks.find(b => b.start >= from);
+      at = last(block ? block.at : value.length);
+      while (at >= 0 && position(at + wanted.length - 1, true) > from) at = last(at);
+    } else {
+      const block = blocks.findLast(b => b.start <= from);
+      at = next((block ? block.at : 0) - 1);
+      while (at >= 0 && position(at, false) < from) at = next(at);
+    }
+    if (at < 0 && wrap) at = backwards ? last(value.length) : next(-1);
+    if (at < 0) return false;
+    const lo = runPoint(run, position(at, false), false), hi = runPoint(run, position(at + wanted.length - 1, true), true);
+    if (!lo || !hi) return false;
+    selectFrom(G.getSelection(), lo[0], lo[1], hi[0], hi[1]);
+    K.reveal($.parent(lo[0]), {ifNeeded:true, block:'center', inline:'center'}, () => $.rangeRect(lo[0], lo[1], hi[0], hi[1])[0] || $.rect($.parent(lo[0])));
+    return true;
+  });
   // HTML's ancestor revealing: closed details open and what is hidden until
   // it is found shows. Collect them first, innermost first. Stop once a
   // listener has changed one of those still to come. Only the first summary is

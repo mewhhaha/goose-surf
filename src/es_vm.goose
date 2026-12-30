@@ -44,7 +44,16 @@ fn error_stack_text(es: Es&, proto: i64, m: i64) -> i64 {
 // "\n    at f (<anonymous>)" for the functions running, innermost first. The
 // platform's own functions are left out.
 fn push_int(out: u16[>..]&, n: i64) {
-    if n < 10 { out.push((48 + n) as! u16); return; }
+    if n < 1000 {
+        // Division by 100 and by 10 as a multiplication, exact in this range.
+        let hundreds = (n * 41) >> 12;
+        let rest = n - hundreds * 100;
+        let tens = (rest * 103) >> 10;
+        if n >= 100 { out.push((48 + hundreds) as! u16); }
+        if n >= 10 { out.push((48 + tens) as! u16); }
+        out.push((48 + rest - tens * 10) as! u16);
+        return;
+    }
     var buf: u16[20] = [0; 20];
     var i: i64 = 20;
     var v = n;
@@ -102,7 +111,7 @@ fn code_pos(es: const Es&, t: i64, pc: i64) -> i64 {
         return -1;
     }
     let idx = lo - 1;
-    let res = es.mark_pos[idx];
+    let res: i64 = es.mark_pos[idx];
     code_pos_cache[slot] = CodePosCache {
         tmpl: t as i32, mark_idx: idx as i32, code_start: es.tmpls[t].code_start,
         pc: pc, pos: res, gc_gen: es.collections,
@@ -2923,14 +2932,26 @@ recursive fn iter_step(es: Es&, it: Val, nx: Val) -> Val, bool, bool {
 }
 var NATIVE_GEN_NEXT_OBJ: i64 = -1;
 
+// Whether a built-in iterator has no return method, as ordinary ones do not:
+// leaving a loop early then keeps the rest for the next reader. The last
+// prototype this was found for is noted for compiled code.
+recursive fn iter_no_return(es: Es&, it: i64) -> bool {
+    if es.objs[it].cls != OC_ITER || own_prop(es, it, A_RETURN) >= 0 { return false; }
+    let proto: i64 = es.objs[it].proto;
+    if proto < 0 { return true; }
+    if cached_proto_prop(es, A_RETURN, proto, A_RETURN) != -1 { return false; }
+    es.iter_plain_proto = proto as i32;
+    es.iter_plain_ver = lookup_ver(es);
+    return true;
+}
 recursive fn iter_close(es: Es&, it: Val) -> bool {
-    if it.k != VK_OBJ { return true; }
-    let cls = es.objs[it.r].cls;
-    if cls == OC_ITER { es.objs[it.r].a = ITK_DONE; return true; }
+    if it.k != VK_OBJ || iter_no_return(es, it.r) { return true; }
     let m, ok = get(es, it, A_RETURN);
     if !ok { return false; }
-    if !is_callable(es, m) { return true; }
+    if m.k == VK_UNDEF || m.k == VK_NULL { return true; }
+    if !is_callable(es, m) { return throw_type(es, "The iterator's 'return' method is not callable"); }
     let r, ok2 = call0(es, m, it);
+    if ok2 && r.k != VK_OBJ { return throw_type(es, "Iterator result is not an object"); }
     return ok2;
 }
 

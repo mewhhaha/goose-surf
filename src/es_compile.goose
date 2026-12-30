@@ -589,8 +589,8 @@ fn code_done(c: Cs&, es: Es&, mark: i64, marks: i64) -> i64 {
         let pc_delta = start - mark;
         let base = c.base;
         for j in mcount {
-            d_pc[j] = (s_pc[j] as i64) + pc_delta;
-            d_pos[j] = base + (s_pos[j] as i64);
+            d_pc[j] = (s_pc[j] + pc_delta) as! i32;
+            d_pos[j] = (base + s_pos[j]) as! i32;
         }
     }
     c.mark_pc.resize(marks, 0);
@@ -4747,12 +4747,12 @@ fn compile_export_getter(c: Cs&, p: const Ps&, es: Es&, mod_s: i64, fi: i64) -> 
         if name == A_UNDEFINED {
             code_push(es, OP_UNDEF);
         } else {
-            if es.quiet_tmpls != 0 { es.mark_pc.push(start); es.mark_pos.push(c.base + xn.pos); }
+            if es.quiet_tmpls != 0 { es.mark_pc.push(start as! i32); es.mark_pos.push((c.base + xn.pos) as! i32); }
             code_push(es, OP_GET_GLOBAL);
             code_push(es, name);
         }
     } else {
-        if es.quiet_tmpls != 0 { es.mark_pc.push(start); es.mark_pos.push(c.base + xn.pos); }
+        if es.quiet_tmpls != 0 { es.mark_pc.push(start as! i32); es.mark_pos.push((c.base + xn.pos) as! i32); }
         let bd = c.binds[b];
         var need_chk = bd.resource;
         if !need_chk && bd.tdz != TDZ_DONE && !c.trusted && c.scopes[mod_s].tdz_at >= 0 {

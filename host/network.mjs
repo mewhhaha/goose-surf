@@ -2620,7 +2620,7 @@ export class PageNetwork {
             headers:kind === 'eventsource' ? response.headers : last.headers, url:hop,
             redirected:last.redirected, crossed, hops, cors:last.cors, opaque:last.opaque,
             cookies:page.context.cookies.forScript(frame.site) });
-          if (stream && first?.length) part({ more:true, raw:'chunk', _rawBytes:first });
+          if (stream && first?.length) part({ more:true, raw:'chunk', buffer:stream === 'buffer' || undefined, _rawBytes:first });
         };
         if (!bufferBeforeStream && !orbPending) beginResponse(bytes);
         if (!bytes && !streams && !partial && !orbPending && response.stream?.body?.takeWhole) {
@@ -2658,7 +2658,7 @@ export class PageNetwork {
               }
               if (streams && !bufferBeforeStream) {
                 if (!quietSW && page._netState !== '') this._emitDataReceived(page, id, chunk.length, 0);
-                if (!opaqueFetch) part({ more: true, raw: 'chunk', _rawBytes: Buffer.from(chunk) });
+                if (!opaqueFetch) part({ more: true, raw: 'chunk', buffer: stream === 'buffer' || undefined, _rawBytes: Buffer.from(chunk) });
                 if (kind === 'eventsource') continue;
               }
               size += chunk.length;

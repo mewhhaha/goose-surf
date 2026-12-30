@@ -148,7 +148,7 @@
     const reg = remember(m.registration);
     if (m.type === 'message') {
       const source = workerFor(reg,m.source);
-      const message = () => deliver(serviceWorker(),unwire(m.data),{origin:G.origin,source},false,K.comparisonOrigin());
+      const message = () => deliver(serviceWorker(),unwire(m.data),{origin:usv(G.origin),source},false,K.comparisonOrigin());
       if (messagesEnabled || K.parsed) queueTask(message);
       else (queued ??= []).push(message);
     } else if (m.type === 'state') {

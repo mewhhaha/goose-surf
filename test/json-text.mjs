@@ -59,6 +59,37 @@ function texts() {
   return lines.concat(show(JSON.parse(`[${records}]`)), show(JSON.parse(String.raw`[{"x\",\"y":1,"z":2},{"x","y":1}]`.replace('"x","y"', '"x\\",\\"y"'))));
 }
 
+// JSON.stringify keeps in mind that no prototype has a toJSON, and must see one that comes later.
+function prototypes() {
+  const lines = [], values = {record: {a: 1}, list: [1, 2], none: [], empty: {}, inside: [{b: []}], text: 's', number: 5, texts: ['u', 7], wrapped: [Object('q'), Object(4)], order: {'1a': 1, 2: 2, '01': 3}};
+  const show = when => { for (const name in values) {
+    let result;
+    try { result = JSON.stringify(values[name]); } catch (error) { result = error.name; }
+    lines.push(`${when} ${name} ${result}`);
+  } };
+  const ways = {
+    set: p => { p.toJSON = function (key) { return typeof this + key; }; },
+    hidden: p => Object.defineProperty(p, 'toJSON', {value: () => 'hidden', configurable: true}),
+    getter: p => Object.defineProperty(p, 'toJSON', {get() { return () => 'got'; }, configurable: true}),
+    changed: p => { p.toJSON = 1; JSON.stringify([{}]); p.toJSON = () => 'changed'; },
+    swapped: p => { p.other = 1; JSON.stringify([{}]); delete p.other; p.toJSON = () => 'swapped'; },
+  };
+  show('before');
+  for (const type of [Object, Array, String, Number]) for (const way in ways) {
+    ways[way](type.prototype);
+    show(`${way} on ${type.name}`);
+    delete type.prototype.toJSON;
+    show(`${way} off ${type.name}`);
+  }
+  Object.setPrototypeOf(Array.prototype, {toJSON: () => 'between'});
+  show('between');
+  Object.setPrototypeOf(Array.prototype, Object.prototype);
+  show('after');
+  lines.push(JSON.stringify([{a: 1}, {toJSON() { Object.prototype.toJSON = () => 'meanwhile'; return {b: {}}; }}, {c: 2}]));
+  delete Object.prototype.toJSON;
+  return lines;
+}
+
 function numbers() {
   let seed = 3;
   const random = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff, Math.floor(seed / 0x80000000 * n));
@@ -80,7 +111,7 @@ try {
   const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
   const page = await browser.newPage();
   await page.setContent('<!doctype html><body>');
-  for (const cases of [texts, numbers]) {
+  for (const cases of [texts, prototypes, numbers]) {
     const got = await page.evaluate(cases), want = cases();
     const wrong = want.flatMap((expected, i) => got[i] === expected ? [] : [`${expected}\n  not ${got[i]}`]);
     assert.equal(wrong.length, 0, `${cases.name}: ${wrong.length} of ${want.length} differ\n${wrong.slice(0, 5).join('\n')}`);

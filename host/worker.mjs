@@ -1,6 +1,6 @@
 // All worker kinds use a separate engine without a document. Dedicated
 // workers also have a target of their own for the clients of their page.
-import { Engine, matchesTargetFilter, DebugSupport } from './engine.mjs';
+import { Engine, matchesTargetFilter, DebugSupport, sendAnswer } from './engine.mjs';
 import { newId } from './common.mjs';
 import { Sockets } from './socket.mjs';
 import { answer, scriptHash } from './encoding.mjs';
@@ -145,6 +145,7 @@ export class Worker {
   #event(m) {
     if (this.#closed) return;
     if (this.#service && m.post === 'service') { this.#service.event(m.data); return; }
+    if (m.post === 'workerSays') { this.#says(m.data); return; }
     if (m.event) {
       if (m.event === 'Runtime.consoleAPICalled' && m.params?.stackTrace) DebugSupport.fixStackTrace(m.params.stackTrace, CONTEXT);
       if (m.event === 'Runtime.exceptionThrown' && m.params?.exceptionDetails?.stackTrace) DebugSupport.fixStackTrace(m.params.exceptionDetails.stackTrace, CONTEXT);
@@ -160,7 +161,6 @@ export class Worker {
     else if (m.post === 'worker') this.workers.set(m.data.id, new Worker(this.#frame, { ...m.data, parent: this }));
     else if (m.post === 'workerMessage') this.workers.get(m.data.id)?.message(m.data);
     else if (m.post === 'workerGone') { this.workers.get(m.data.id)?.close(); this.workers.delete(m.data.id); }
-    else if (m.post === 'workerSays') this.#says(m.data);
     else if (m.post === 'blobURL') this.context.blobURL(this.#engine,this.#origin,m.data,this.#originKey);
     else if (m.post === 'port') this.context.ports.post(m.data, this.#engine);
     else if (m.post === 'broadcast') this.#frame.page.browser.broadcast(this, this.#engine, m.data);
@@ -207,7 +207,7 @@ export class Worker {
       : data.what === 'indexedDB' ? await this.context.indexedDB.ask(this.#engine, this.#origin, data)
       : this.#service && data.what === 'service' ? await this.#service.request(data)
       : await answer(this.#frame.page.network, this.#frame, data, this.#engine, this.#asker(data));
-    if (!this.#closed) this.#engine.fetched(data.id, { answer: r });
+    if (!this.#closed) sendAnswer(this.#engine, data.id, r);
   }
   // Whose request this is, where that isn't the frame's. What a module worker
   // imports before it runs, its creator asks for.

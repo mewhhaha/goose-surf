@@ -682,47 +682,44 @@ fn json_quote_utf8(es: const Es&, sid: i64, out: u8[>..]&) {
             for k in rlen { out[dst + k] = es.units[base + from_ + k] as! u8; }
         }
         if i >= slen { break; }
-        let c = es.units[base + i] as i64;
-        if c == 34 { out.push(92); out.push(34); i += 1; }
-        else if c == 92 { out.push(92); out.push(92); i += 1; }
-        else if c == 10 { out.push(92); out.push(110); i += 1; }
-        else if c == 13 { out.push(92); out.push(114); i += 1; }
-        else if c == 9 { out.push(92); out.push(116); i += 1; }
-        else if c == 8 { out.push(92); out.push(98); i += 1; }
-        else if c == 12 { out.push(92); out.push(102); i += 1; }
+        let c: i64 = es.units[base + i];
+        if c == 34 { out.append("\\\""); i += 1; }
+        else if c == 92 { out.append("\\\\"); i += 1; }
+        else if c == 10 { out.append("\\n"); i += 1; }
+        else if c == 13 { out.append("\\r"); i += 1; }
+        else if c == 9 { out.append("\\t"); i += 1; }
+        else if c == 8 { out.append("\\b"); i += 1; }
+        else if c == 12 { out.append("\\f"); i += 1; }
         else if c < 32 {
-            out.append("\\u00");
-            out.push(hex[(c >> 4) & 15]);
-            out.push(hex[c & 15]);
+            out.append(['\\', 'u', '0', '0', hex[(c >> 4) & 15], hex[c & 15]]);
             i += 1;
         } else if c < 0x800 {
-            out.push((0xC0 | (c >> 6)) as! u8);
-            out.push((0x80 | (c & 63)) as! u8);
+            out.append([(0xC0 | (c >> 6)) as! u8, (0x80 | (c & 63)) as! u8]);
             i += 1;
         } else if c >= 0xD800 && c < 0xDC00 && i + 1 < slen {
-            let c2 = es.units[base + i + 1] as i64;
+            let c2: i64 = es.units[base + i + 1];
             if c2 >= 0xDC00 && c2 < 0xE000 {
                 let cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00);
-                out.push((0xF0 | (cp >> 18)) as! u8);
-                out.push((0x80 | ((cp >> 12) & 63)) as! u8);
-                out.push((0x80 | ((cp >> 6) & 63)) as! u8);
-                out.push((0x80 | (cp & 63)) as! u8);
+                out.append([
+                    (0xF0 | (cp >> 18)) as! u8,
+                    (0x80 | ((cp >> 12) & 63)) as! u8,
+                    (0x80 | ((cp >> 6) & 63)) as! u8,
+                    (0x80 | (cp & 63)) as! u8,
+                ]);
                 i += 2;
             } else {
-                out.append("\\u");
-                out.push(hex[(c >> 12) & 15]); out.push(hex[(c >> 8) & 15]);
-                out.push(hex[(c >> 4) & 15]); out.push(hex[c & 15]);
+                out.append(['\\', 'u', hex[(c >> 12) & 15], hex[(c >> 8) & 15], hex[(c >> 4) & 15], hex[c & 15]]);
                 i += 1;
             }
         } else if c >= 0xD800 && c < 0xE000 {
-            out.append("\\u");
-            out.push(hex[(c >> 12) & 15]); out.push(hex[(c >> 8) & 15]);
-            out.push(hex[(c >> 4) & 15]); out.push(hex[c & 15]);
+            out.append(['\\', 'u', hex[(c >> 12) & 15], hex[(c >> 8) & 15], hex[(c >> 4) & 15], hex[c & 15]]);
             i += 1;
         } else {
-            out.push((0xE0 | (c >> 12)) as! u8);
-            out.push((0x80 | ((c >> 6) & 63)) as! u8);
-            out.push((0x80 | (c & 63)) as! u8);
+            out.append([
+                (0xE0 | (c >> 12)) as! u8,
+                (0x80 | ((c >> 6) & 63)) as! u8,
+                (0x80 | (c & 63)) as! u8,
+            ]);
             i += 1;
         }
     }
@@ -918,13 +915,13 @@ fn incoming_latin1(es: Es&) -> Val {
     copy_payload_u16(es.units[start..start + n]);
     return v_str(js_tail(es, start));
 }
-// The line of an event 21. The bytes behind it stay in raw_payload.
-fn incoming_line(es: Es&) -> Val {
-    let nl = position(cur_payload[..], '\n');
-    let start = es.units.len;
-    utf8_to_units(es.units, cur_payload[..nl]);
-    raw_payload.append(cur_payload[nl + 1..]);
-    return v_str(js_tail(es, start));
+// The bytes of the current event as a buffer that lasts as long as it is used.
+fn keep_raw(es: Es&) -> Val {
+    let o = obj_new(es, -1, OC_BUFFER);
+    es.objs[o].a = es.bytes.len;
+    es.objs[o].b = raw_payload.len;
+    es.bytes.append(raw_payload[..]);
+    return v_obj(o);
 }
 fn host_append_json_str(es: const Es&, sid: i64, out: u8[>..]&, quote: bool) -> bool {
     let s = es.strs[sid];
@@ -970,7 +967,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     let op = arg(es, ab, argc, 0).n as! i64;
     let channel = arg(es, ab, argc, 1).n as! i64;
     let data = arg(es, ab, argc, 2);
-    let large = if argc > 3 && (op == 8 || op == 13 || op == 18 || op == 35) && arg(es, ab, argc, 3).k == VK_STR { arg(es, ab, argc, 3) } else { data }; // raw-body ops put a short head in arg 2
+    let large = if argc > 3 && (op == 8 || op == 13 || op == 18 || op == 35 || op == 62 || op == 63) && arg(es, ab, argc, 3).k == VK_STR { arg(es, ab, argc, 3) } else { data }; // raw-body ops put a short head in arg 2
     if es.units.len > EVENT_UNITS_MAX && (op == 15 || large.k == VK_STR && es.strs[large.r].len >= 65536) {
         end_sender();
         throw_range(es, "The message needs too much memory");
@@ -1193,13 +1190,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         host_out_buf.append(",\"wallTime\":"); host_append_sec_val(es, v_ts, host_out_buf);
         host_out_buf.append(",\"initiator\":{\"type\":\"parser\"},\"redirectHasExtraInfo\":false,\"type\":\""); str_utf8(es, v_type.r, host_out_buf);
         host_out_buf.append("\",\"frameId\":\""); str_utf8(es, v_fid.r, host_out_buf);
-        host_out_buf.append("\",\"hasUserGesture\":false}}\n");
-        // Frame 2: Network.requestServedFromCache
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"hasUserGesture\":false}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.requestServedFromCache\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
-        host_out_buf.append("\"}}\n");
-        // Frame 3: Network.responseReceived
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\"}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"loaderId\":"); str_utf8(es, v_ldr.r, host_out_buf);
         host_out_buf.append(",\"timestamp\":"); host_append_sec_val(es, v_ts, host_out_buf);
@@ -1224,18 +1217,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         host_out_buf.append(",\"protocol\":\""); str_utf8(es, v_proto.r, host_out_buf);
         host_out_buf.append("\",\"alternateProtocolUsage\":\"unspecifiedReason\",\"securityState\":\""); str_utf8(es, v_sec.r, host_out_buf);
         host_out_buf.append("\"},\"hasExtraInfo\":false,\"frameId\":\""); str_utf8(es, v_fid.r, host_out_buf);
-        host_out_buf.append("\"}}\n");
-        // Frame 4: Network.dataReceived
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\"}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.dataReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"timestamp\":"); host_append_sec_val(es, v_ts, host_out_buf);
         host_out_buf.append(",\"dataLength\":");
         if v_blen.k == VK_NUM { format_int(host_out_buf, v_blen.n as! i64); } else { str_utf8(es, v_blen.r, host_out_buf); }
         host_out_buf.append(",\"encodedDataLength\":");
         if v_blen.k == VK_NUM { format_int(host_out_buf, v_blen.n as! i64); } else { str_utf8(es, v_blen.r, host_out_buf); }
-        host_out_buf.append("}}\n");
-        // Frame 5: Network.loadingFinished
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.loadingFinished\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"timestamp\":"); host_append_sec_val(es, v_ts, host_out_buf);
         host_out_buf.append(",\"encodedDataLength\":");
@@ -1329,9 +1318,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.requestWillBeSentExtraInfo\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"associatedCookies\":[],\"headers\":"); str_utf8(es, v_reqh.r, host_out_buf);
-        host_out_buf.append("}}\n");
-        // Frame 2: Network.responseReceivedExtraInfo
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.responseReceivedExtraInfo\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"blockedCookies\":[],\"headers\":"); host_out_buf.append(host_hdr_buf[..]);
         if !is_h2 {
@@ -1347,9 +1334,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             }
             host_out_buf.append("\\r\\n\"");
         }
-        host_out_buf.append(",\"resourceIPAddressSpace\":\"Local\",\"statusCode\":200}}\n");
-        // Frame 3: Network.responseReceived
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append(",\"resourceIPAddressSpace\":\"Local\",\"statusCode\":200}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"loaderId\":"); str_utf8(es, v_ldr.r, host_out_buf);
         host_out_buf.append(",\"timestamp\":"); host_append_sec_val(es, v_ts, host_out_buf);
@@ -1412,6 +1397,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             return v_int(res), true;
         }
     }
+    if op == 64 { return keep_raw(es), true; }
+    if op == 65 { // a buffer's bytes as text
+        let b = es.objs[data.r];
+        let start = es.units.len;
+        es.units.resize(start + b.b, 0);
+        for u, i in es.bytes[b.a..b.a + b.b] { es.units[start + i] = u; }
+        return v_str(js_tail(es, start)), true;
+    }
     if op == 34 && channel == 3 {
         if data.k != VK_NUM { return v_int(0), true; }
         return v_int(cache_body_from_raw(data.n as! i64)), true;
@@ -1423,11 +1416,18 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     host_out_buf.clear();
     if data.k == VK_STR {
-        if (op == 37 && (channel & 2) != 0) || op == 39 || op == 13 || op == 18 || (op == 8 || op == 35) && argc > 3 {
+        if (op == 37 && (channel & 2) != 0) || op == 39 || op == 13 || op == 18 || (op == 8 || op == 35 || op == 62 || op == 63) && argc > 3 {
             str_utf8(es, data.r, host_out_buf);
-            host_out_buf.push(10);
             let raw = arg(es, ab, argc, 3);
-            if raw.k == VK_STR {
+            if op == 8 && raw.k == VK_OBJ {
+                let b = es.objs[raw.r];
+                return v_int(ks_http1::send_request_json(host_out_buf[..], es.bytes[b.a..b.a + b.b], true)), true;
+            }
+            host_out_buf.push(10);
+            if raw.k == VK_OBJ {
+                let b = es.objs[raw.r];
+                host_out_buf.append(es.bytes[b.a..b.a + b.b]);
+            } else if raw.k == VK_STR {
                 let rs = es.strs[raw.r];
                 let base = host_out_buf.len;
                 host_out_buf.resize(base + rs.len, 0);
@@ -1648,15 +1648,16 @@ fn main() {
         while kind > 0 {
             // The heap check above predates this event. Finish large messages
             // separately so their temporary text is released before the next one.
-            collect = payload_size() >= LARGE_MIN || (ev_taken >= EVENTS_COLLECT && litter);
-            let msg = if kind == 21 { incoming_line(es) }
-                      else if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
+            collect = payload_size() + raw_payload.len >= LARGE_MIN || (ev_taken >= EVENTS_COLLECT && litter);
+            let msg = if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
                       else if kind == 2 || kind == 4 || kind == 6 { incoming_json(es, kind) }
                       else { incoming(es) };
             let result, success = call4(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg, v_int(raw_payload.len));
             if kind == 21 { ks_linux::discard(raw_payload[..]); raw_payload.clear(); }
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
+            // The answer to a page is made of these after a few promises.
+            if kind == 22 { ks_linux::discard(raw_payload[..]); raw_payload.clear(); }
             burst += 1;
             if collect || burst >= 32 { break; }
             kind = transport(31, 0, "");

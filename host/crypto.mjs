@@ -3,7 +3,7 @@
 import { webcrypto } from 'node:crypto';
 
 const isKey = v => v instanceof CryptoKey;
-// What a page sends: {b} bytes as text, {z} bytes as base64, {k} a key, plain values and dictionaries.
+// What a page sends: {b} bytes as text, {z} bytes as base64, {raw} those behind the message, {k} a key, plain values and dictionaries.
 const read = (keys, v) => {
   if (v === null || typeof v !== 'object') return v;
   if (Array.isArray(v)) return v.map(x => read(keys, x));
@@ -13,6 +13,8 @@ const read = (keys, v) => {
   if (v.j !== undefined) return v.j;
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, read(keys, x)]));
 };
+// As many bytes go back as they are.
+const MANY_BYTES = 256;
 const show = (keys, v) => {
   if (v === null || typeof v !== 'object') return v;
   if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return { b: Buffer.from(v.buffer ?? v, v.byteOffset ?? 0, v.byteLength).toString('latin1') };
@@ -145,13 +147,13 @@ export const cryptoCapabilities = (name, query) => {
   } catch { available = false; }
   return { methods: available ? [...METHODS].filter(op => typeof api[op] === 'function') : [] };
 };
-export const subtle = async (context, { method, args }) => {
+export const subtle = async (context, { method, args, bytes }) => {
   const keys = context.keys ??= new Map();
   try {
     if (!METHODS.has(method)) throw new TypeError('no such method');
     if (typeof webcrypto.subtle[method] !== 'function')
       return { error: 'NotSupportedError', message: 'Unsupported Web Crypto operation' };
-    const parsed = read(keys, args);
+    const parsed = args.map(v => v?.raw && bytes instanceof Buffer ? bytes : read(keys, v));
     if (method === 'digest' && parsed[0] && typeof parsed[0] === 'object') {
       const name = String(parsed[0].name || '').toUpperCase();
       if ((name === 'KT128' || name === 'KT256') && parsed[0].customization && parsed[0].customization.length > 512) {
@@ -160,6 +162,7 @@ export const subtle = async (context, { method, args }) => {
       }
     }
     const value = await webcrypto.subtle[method](...parsed);
+    if ((method === 'encrypt' || method === 'decrypt') && value.byteLength >= MANY_BYTES) return { value: { bytes: Buffer.from(value) } };
     return { value: method === 'exportKey' && !(value instanceof ArrayBuffer) ? { j: value } : show(keys, value) };
   } catch (e) {
     return { error: e instanceof DOMException ? e.name : e instanceof TypeError ? 'TypeError' : 'OperationError', message: String(e.message) };

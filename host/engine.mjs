@@ -14,7 +14,7 @@ const LINE_MAX = 536870888;
 const WEIGHT_MAX = 4e9;
 const EXPR_HANDLES = new Map();
 // What a page posts with bytes behind it, and the property that gets them.
-const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes'], ['fetch', 'body'], ['socketSend', 'bytes']]);
+const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes'], ['fetch', 'body'], ['socketSend', 'bytes'], ['ask', 'bytes']]);
 const RAW_MAX = 2 ** 27; // the line and its bytes, as in src/ks_host_io.goose
 
 const tooHeavy = line => {
@@ -277,12 +277,12 @@ export class Engine {
     if (bytes instanceof Buffer) this.pass(`{${JSON.stringify(name)}:${JSON.stringify(m)},"raw":"bytes","buffer":true}`, bytes);
     else this.fetched(-1, { [name]: m });
   }
-  // Like fetched(-1, ...) with an answer that is JSON already, and bytes for
+  // Like fetched(...) with an answer that is JSON already, and bytes for
   // the property that it names. There can be thousands of these.
-  pass(json, bytes, place = '') {
+  pass(json, bytes, id = -1, place = '') {
     if (this._exited) return;
     if (this._lazy) this._materialize(true);
-    this._send({ t: 'fetched', line: `{"t":"fetched",${place}"id":-1,"r":${json}}`, bytes });
+    this._send({ t: 'fetched', line: `{"t":"fetched",${place}"id":${id},"r":${json}}`, bytes });
   }
   answerDialog(accept, text) {
     this._dialogOpen = false;
@@ -596,11 +596,16 @@ class Seat {
     return this._engine._fetchedFast200Place(id, this._place, handle, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body);
   }
   message = Engine.prototype.message;
-  pass(json, bytes) { this._engine.pass(json, bytes, `"place":${this._place},`); }
+  pass(json, bytes, id) { this._engine.pass(json, bytes, id, `"place":${this._place},`); }
   answerDialog(accept, text) { this._engine.answerDialog(accept, text); }
   seat(place) { return this._engine.seat(place); }
   kill() { this._send({ t: 'leave', place: this._place }); }
 }
+// The answer to what a page asked. Bytes that are all of it go as they are.
+export const sendAnswer = (engine, id, r) => {
+  if (r?.value?.bytes instanceof Buffer) engine.pass('{"answer":{"value":{"bytes":true}},"raw":"bytes","buffer":true}', r.value.bytes, id);
+  else engine.fetched(id, { answer: r });
+};
 export const matchesTargetFilter = (filter, type) => {
   if (!Array.isArray(filter)) return true;
   for (const entry of filter) {

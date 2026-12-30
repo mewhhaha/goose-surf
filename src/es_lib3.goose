@@ -1189,6 +1189,10 @@ recursive fn proxy_can_hide(es: Es&, target: i64, current: Val) -> bool {
 }
 
 recursive fn proxy_get(es: Es&, p: i64, key: i64, receiver: Val) -> Val, bool {
+    // The trap of a token list only knows more about its items (liveHandler in web/1-core.js).
+    if es.objs[p].c == LIST_TOKENS && receiver.k == VK_OBJ && receiver.r == p && (key_is_sym(key) || str_index(es, key) < 0) {
+        return get_from(es, es.objs[p].a, key, receiver);
+    }
     if es.dom_watch >= 0 && receiver.k == VK_OBJ && receiver.r == p {
         let v, known = host_style_get(es, p, key);
         if known { return v, true; }
@@ -1641,6 +1645,18 @@ fn date_parts(t: f64) -> DateParts {
     if wd < 0 { wd += 7; }
     return DateParts { y: y, mo: m - 1, d: d, h: msday / 3600000, mi: (msday / 60000) % 60, s: (msday / 1000) % 60, ms: msday % 1000, wd: wd };
 }
+// What the getters 1010 to 1023 answer for a time.
+fn date_get(id: i64, t: f64) -> f64 {
+    if id <= 1011 || t != t { return t; }
+    if id == 1023 { return 0.0; }
+    let p = date_parts(t);
+    let part = match id {
+        1015 => p.y, 1016 => p.mo, 1017 => p.d, 1018 => p.wd,
+        1019 => p.h, 1020 => p.mi, 1021 => p.s, _ => p.ms,
+    };
+    return part as f64;
+}
+fn date_getter(id: i64) -> bool { return id == 1010 || id == 1011 || (id >= 1015 && id <= 1023); }
 fn pad_num(out: u8[>..]&, v: i64, w: i64) {
     var sc: u8[>..] = [];
     format(sc, abs(v));
@@ -1884,24 +1900,14 @@ recursive fn native_date(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     let t, ok = this_time(es, this);
     if !ok { return v_undef(), false; }
-    if id >= 1015 && id <= 1022 && t != t { return v_num(0.0 / 0.0), true; }
+    if date_getter(id) { return v_num(date_get(id, t)), true; }
     match id {
-        1010, 1011 => { return v_num(t), true; },
         1012 => { let s, ok2 = date_iso(es, t); return v_str(s), ok2; },
         1014 => { return v_str(date_string(es, t, 0)), true; },
         1040 => { return v_str(date_string(es, t, 1)), true; },
         1041 => { return v_str(date_string(es, t, 2)), true; },
         1045 => { return v_str(date_string(es, t, 3)), true; },
         1042, 1043, 1044 => { return v_str(date_string(es, t, 4)), true; },
-        1015 => { return v_int(date_parts(t).y), true; },
-        1016 => { return v_int(date_parts(t).mo), true; },
-        1017 => { return v_int(date_parts(t).d), true; },
-        1018 => { return v_int(date_parts(t).wd), true; },
-        1019 => { return v_int(date_parts(t).h), true; },
-        1020 => { return v_int(date_parts(t).mi), true; },
-        1021 => { return v_int(date_parts(t).s), true; },
-        1022 => { return v_int(date_parts(t).ms), true; },
-        1023 => { return v_int(0), true; },
         1030 => {
             let n, ok2 = to_number(es, a0);
             var nt2 = trunc_f(n);

@@ -83,7 +83,12 @@ Object.defineProperty(PerformanceResourceTiming.prototype, 'toJSON', { value: en
 const PerformanceNavigationTiming = entryClass('PerformanceNavigationTiming', ['unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd', 'type', 'redirectCount', 'criticalCHRestart', 'notRestoredReasons', 'confidence'], PerformanceResourceTiming);
 Object.defineProperty(PerformanceNavigationTiming.prototype, 'toJSON', { value: entryToJSON(PerformanceNavigationTiming), writable: true, enumerable: true, configurable: true });
 
-const perfResources = [], perfMarks = [], perfMeasures = [], perfOther = [];
+// Pages ask for marks and measures by name, so they are kept in a list for
+// each name, in the order in which they were made.
+const perfMarks = new Map(), perfMeasures = new Map();
+const perfResources = [], perfOther = [];
+const keepNamed = (map, e) => { const name = e[PERF].name, l = map.get(name); if (l) l.push(e); else map.set(name, [e]); };
+const addNamed = (out, map) => { for (const l of map.values()) for (let i = 0; i < l.length; i++) out.push(l[i]); return out; };
 let perfOrder = 0;
 // The broker delivers a complete resource, or headers and streamed chunks.
 // Publish once at completion, before a link's load event. Transport phases
@@ -224,8 +229,8 @@ K.entry = (cls, fields, hidden) => {
     d._seq = ++perfOrder;
     const et = d.entryType;
     if (et === 'resource') perfResources.push(e);
-    else if (et === 'mark') perfMarks.push(e);
-    else if (et === 'measure') perfMeasures.push(e);
+    else if (et === 'mark') keepNamed(perfMarks, e);
+    else if (et === 'measure') keepNamed(perfMeasures, e);
     else perfOther.push(e);
   }
   queueForObservers(e);
@@ -378,8 +383,8 @@ const allEntries = () => {
   const nav = G.document ? navigationEntry() : null;
   const combined = [];
   for (let i = 0; i < perfResources.length; i++) combined.push(perfResources[i]);
-  for (let i = 0; i < perfMarks.length; i++) combined.push(perfMarks[i]);
-  for (let i = 0; i < perfMeasures.length; i++) combined.push(perfMeasures[i]);
+  addNamed(combined, perfMarks);
+  addNamed(combined, perfMeasures);
   for (let i = 0; i < perfOther.length; i++) combined.push(perfOther[i]);
   return byStartSeq(combined, nav);
 };
@@ -393,10 +398,8 @@ const markTime = (m, what) => {
     if (!at) fail('InvalidAccessError', `${what}: '${m}' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.`);
     return at - K.origin;
   }
-  for (let i = perfMarks.length - 1; i >= 0; i--) {
-    const d = perfMarks[i][PERF];
-    if (d.name === m) return d.startTime;
-  }
+  const l = perfMarks.get(m);
+  if (l) return l[l.length - 1][PERF].startTime;
   fail('SyntaxError', `${what}: The mark '${m}' does not exist.`);
 };
 const PERFORMANCE = $.symbol('performance');
@@ -431,27 +434,11 @@ class Performance extends EventTarget {
   }
   clearMarks(name = undefined) {
     checkPerformance(this);
-    const target = name === undefined ? undefined : str(name);
-    if (!perfMarks.length) return;
-    if (target === undefined) { perfMarks.length = 0; return; }
-    let w = 0;
-    for (let i = 0; i < perfMarks.length; i++) {
-      const e = perfMarks[i];
-      if (e[PERF].name !== target) perfMarks[w++] = e;
-    }
-    perfMarks.length = w;
+    if (name === undefined) perfMarks.clear(); else perfMarks.delete(str(name));
   }
   clearMeasures(name = undefined) {
     checkPerformance(this);
-    const target = name === undefined ? undefined : str(name);
-    if (!perfMeasures.length) return;
-    if (target === undefined) { perfMeasures.length = 0; return; }
-    let w = 0;
-    for (let i = 0; i < perfMeasures.length; i++) {
-      const e = perfMeasures[i];
-      if (e[PERF].name !== target) perfMeasures[w++] = e;
-    }
-    perfMeasures.length = w;
+    if (name === undefined) perfMeasures.clear(); else perfMeasures.delete(str(name));
   }
   clearResourceTimings() { checkPerformance(this); resourceCount = 0; perfResources.length = 0; }
   setResourceTimingBufferSize(size) {
@@ -465,8 +452,8 @@ class Performance extends EventTarget {
     need(1, arguments, "'getEntriesByType' on 'Performance'");
     type = str(type);
     if (type === 'paint') K.watchPaints?.(type, true);
-    if (type === 'mark') return byStartSeq(perfMarks, null);
-    if (type === 'measure') return byStartSeq(perfMeasures, null);
+    if (type === 'mark') return byStartSeq(addNamed([], perfMarks), null);
+    if (type === 'measure') return byStartSeq(addNamed([], perfMeasures), null);
     if (type === 'resource') return byStartSeq(perfResources, null);
     if (type === 'navigation') return G.document ? [navigationEntry()] : [];
     return byStartSeq(picked(perfOther, undefined, type), null);
@@ -477,15 +464,13 @@ class Performance extends EventTarget {
     name = str(name);
     if (name.startsWith('first-')) K.watchPaints?.('paint', true);
     const t = type === undefined ? undefined : str(type);
-    if (t === 'mark') return byStartSeq(picked(perfMarks, name, undefined), null);
-    if (t === 'measure') return byStartSeq(picked(perfMeasures, name, undefined), null);
+    if (t === 'mark') return byStartSeq(perfMarks.get(name) || [], null);
+    if (t === 'measure') return byStartSeq(perfMeasures.get(name) || [], null);
     if (t === 'resource') return byStartSeq(picked(perfResources, name, undefined), null);
-    if (t === 'navigation') {
-      if (!G.document) return [];
-      const nav = navigationEntry();
-      return nav[PERF].name === name ? [nav] : [];
-    }
-    return picked(allEntries(), name, t);
+    const nav = G.document && (t === undefined || t === 'navigation') ? navigationEntry() : null;
+    let found = t === 'navigation' ? [] : picked(perfOther, name, t);
+    if (t === undefined) found = found.concat(picked(perfResources, name, undefined), perfMarks.get(name) || [], perfMeasures.get(name) || []);
+    return byStartSeq(found, nav && nav[PERF].name === name ? nav : null);
   }
   toJSON() { checkPerformance(this); return G.document ? { timeOrigin: this.timeOrigin, timing: this.timing, navigation: this.navigation } : { timeOrigin: this.timeOrigin }; }
 }
@@ -505,4 +490,4 @@ Object.defineProperty(G, 'performance', Object.getOwnPropertyDescriptor({
   get performance() { if (this !== undefined && this !== null && this !== G && !(G.Window && this instanceof G.Window)) throw new TypeError('Illegal invocation'); return perfObject; },
   set performance(v) { if (this !== undefined && this !== null && this !== G && !(G.Window && this instanceof G.Window)) throw new TypeError('Illegal invocation'); Object.defineProperty(this || G, 'performance', { value: v, writable: true, enumerable: true, configurable: true }); },
 }, 'performance'));
-if (K._prejit) K._prejit.push(madeEntry, queueForObservers, picked, markTime, byStart, byStartSeq, Performance.prototype.now, Performance.prototype.mark, Performance.prototype.measure, Performance.prototype.clearMarks, Performance.prototype.clearMeasures);
+if (K._prejit) K._prejit.push(madeEntry, queueForObservers, keepNamed, addNamed, picked, markTime, byStart, byStartSeq, Performance.prototype.now, Performance.prototype.mark, Performance.prototype.measure, Performance.prototype.clearMarks, Performance.prototype.clearMeasures);
