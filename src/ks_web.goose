@@ -1025,6 +1025,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "lastJob", 1703); web_fn(es, o, "taskState", 1730); web_fn(es, o, "idleFor", 1731); web_fn(es, o, "inputAgo", 1851);
     web_fn(es, o, "formVersion", 1732);
     web_fn(es, o, "radioGroup", 1733);
+    web_fn(es, o, "formNamed", 2160);
     web_fn(es, o, "isProxy", 1704);
     web_fn(es, o, "guardEval", 1705);
     web_fn(es, o, "guardAttrs", 1706);
@@ -2887,7 +2888,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852, 2160 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -5109,6 +5110,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_obj(l), true;
     }
     if id == 1732 { return v_num(es.form_ver as f64), true; }
+    if id == 2160 {
+        // formNamed(form, name, whether images count)
+        let f = node_of(es, a0);
+        if f < 0 || a1.k != VK_STR { return v_null(), true; }
+        return form_named(es, f, a1.r, truthy(es, arg(es, ab, argc, 2))), true;
+    }
     if id == 1733 {
         // radioGroup(n, whether only the checked ones)
         let n = node_of(es, a0);

@@ -918,6 +918,18 @@ const imagesNamed = (f, k) => {
   }
   return own.images.get(k) || [];
 };
+// Building those lists takes long, so the first few lookups after a change go
+// through the page once instead. True for more than one, null for none, and
+// undefined when only the lists can tell.
+const QUICK_LOOKUPS = 8;
+const soleNamed = (f, k, images) => {
+  const kept = cached($.root(f), 'form controls', () => ({ seen: -1 })), version = $.formVersion();
+  if (kept.seen === version) return undefined;
+  if (kept.asked !== version) { kept.asked = version; kept.lookups = 0; }
+  if (kept.lookups++ >= QUICK_LOOKUPS) return undefined;
+  const found = $.formNamed(f, k, images);
+  return found === null ? undefined : found || null;
+};
 class RadioNodeList extends NodeList {
   get value() { for (const c of itemsOf(this)) if (c.type === 'radio' && c.checked) return c.value; return ''; }
   set value(v) { v = str(v); for (const c of itemsOf(this)) if (c.type === 'radio' && c.value === v) { c.checked = true; return; } }
@@ -1028,7 +1040,7 @@ el('HTMLFormElement', 'form', 'name target acceptCharset:s:accept-charset noVali
   get elements() {
     return cached(this, 'elements', () => {
       const items = () => shownControls(this);
-      return liveList(HTMLFormControlsCollection.prototype, items, { get: k => { const l = k === '' ? [] : controlsNamed(this, k); return l.length > 1 ? radioList(this, k) : l[0] || null; }, all: () => namesIn(items()) });
+      return liveList(HTMLFormControlsCollection.prototype, items, { get: k => { const one = k === '' ? null : soleNamed(this, k, false); if (one !== undefined) return one === true ? radioList(this, k) : one; const l = controlsNamed(this, k); return l.length > 1 ? radioList(this, k) : l[0] || null; }, all: () => namesIn(items()) });
     });
   },
   get length() { return this.elements.length; },
@@ -1072,8 +1084,11 @@ K.named = (n, k) => {
   const i = indexKey(k);
   if ($.name(n) === 'select') return i >= 0 ? optionsOf(n)[i] : undefined;
   if (i >= 0) return shownControls(n)[i];
-  let l = controlsNamed(n, k);
-  if (!l.length) l = imagesNamed(n, k);
+  const one = soleNamed(n, k, true);
+  let l;
+  if (one === undefined) { l = controlsNamed(n, k); if (!l.length) l = imagesNamed(n, k); }
+  else if (one === true) return radioList(n, k);
+  else l = one ? [one] : [];
   const past = n[PAST] || hide(n, PAST, new Map());
   if (!l.length) { const c = past.get(k); if (c && formOf(c) === n) return c; past.delete(k); return undefined; }
   if (l.length > 1) return radioList(n, k);
