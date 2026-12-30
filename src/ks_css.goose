@@ -10081,6 +10081,17 @@ fn motion_swap(es: Es&, st: i64, head: i64) {
 fn cv_same(es: const Es&, a: CVal, b: CVal) -> bool {
     return a.k == b.k && a.a == b.a && a.b == b.b && (a.s == b.s || (a.k == CV_STR || a.k == CV_SIZE || a.k == CV_ANCHOR) && str_eq(es, a.s, b.s));
 }
+// Do the transition-* properties of two elements say the same, and mean the same longhands?
+fn same_transitions(es: Es&, a: i64, b: i64) -> bool {
+    style_now(es);
+    if a < 0 || b < 0 || es.nodes[a].style < 0 || es.nodes[b].style < 0 { return false; }
+    let x: i64 = es.nodes[a].style;
+    let y: i64 = es.nodes[b].style;
+    for p in [X_TRANSITION_PROPERTY, X_TRANSITION_DURATION, X_TRANSITION_DELAY, X_TRANSITION_TIMING_FUNCTION, X_TRANSITION_BEHAVIOR, X_DIRECTION, X_WRITING_MODE, X_TEXT_ORIENTATION] {
+        if !cv_same(es, sv(es, x, p), sv(es, y, p)) { return false; }
+    }
+    return true;
+}
 // Puts what moves on an element over its style in a first line too.
 fn style_moved(es: Es&, st: i64, n: i64) {
     let over = dict_or(es.css_over, n, -1);

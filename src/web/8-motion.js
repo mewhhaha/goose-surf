@@ -162,7 +162,7 @@ const activate = a => {
   st.dirty = true;
   dirtyEffects.add(a);
   if (st.timed) soonDirty = true;
-  soonEffects.add(a);
+  if (!soonDirty) soonEffects.add(a);
   if (!pendingEffects.has(a)) {
     $.stir();
     if (st.replaceState !== 'removed') live.add(a);
@@ -205,7 +205,11 @@ const sequenceOrder = (a,b) => {
 };
 const classOrder = { transition: 0, css: 1, script: 2 };
 const animationRank = s => s.gone ? 2 : classOrder[s.kind];
-const compositeOrder = (a, b) => animationRank(a[MOTION]) - animationRank(b[MOTION]) || sequenceOrder(a,b);
+const compositeOrder = (a, b) => {
+  const x = a[MOTION], y = b[MOTION];
+  if (x.kind === 'transition' && y.kind === 'transition' && !x.gone && !y.gone) return x.seq - y.seq;
+  return animationRank(x) - animationRank(y) || sequenceOrder(a,b);
+};
 // Ties across different elements do not matter to the sampled value,
 // so only walk the tree when exposing the order to script.
 let transitionGeneration = 0;
@@ -3052,13 +3056,26 @@ const applyPendingRate = st => {
   st.rate = st.nextRate;
   st.nextRate = undefined;
 };
+// Does a transition only wait to begin? It was sampled at its first moment, where
+// it still is when it begins, so that nothing about it is new then.
+const atItsStart = st => st.kind === 'transition' && st.hold === 0 && st.start === null && st.pending && !st.paused && !st.gone && !st.told &&
+  st.timeline === timeline && st.rate === 1 && st.nextRate === undefined && !st.autoAlign && !st.heldTarget && st.phase !== 'idle' && animEnd(st) > 0;
 const completePlayback = (onlyDriven = false) => {
   if (!onlyDriven) playbackQueued = false;
   if (K.renderHeld) return;
   if (!waitingPlayback.size) return;
+  let begun = 0;
   for (const a of [...waitingPlayback]) {
     const st = a[MOTION];
     if (onlyDriven && !st.driven) continue;
+    if (atItsStart(st) && !dirtyEffects.has(a)) {
+      st.start = motionNow();
+      st.hold = null;
+      becomeReady(a);
+      soonDirty = true;
+      begun++;
+      continue;
+    }
     const clock = animClock(st);
     if (clock === null && st.pending && st.driven) continue;
     waitingPlayback.delete(a);
@@ -3084,6 +3101,8 @@ const completePlayback = (onlyDriven = false) => {
     activate(a);
     animSettle(a, st);
   }
+  // With no others the last samples are those of this moment too.
+  if (begun === pendingEffects.size && lastNowClock === lastNowClock) lastNowClock = motionNow();
   checked = sampledVersion = -1; if (K.domWatch) K.domWatch[9] = -1;
   K.motion();
 };
@@ -3230,15 +3249,17 @@ const disownCssEffect = effect => {
   s.cssBody = null;
   s.cssEase = undefined;
 };
+// What every animation has until something else is said. Transitions, of which themes start
+// thousands at once, say only what is different: small objects are made and read faster.
+const newAnimation = {
+  seq: 0, effect: null, start: null, hold: null, rate: 1, paused: false, pending: false, kind: 'script', phase: 'idle', iteration: 0, told: false,
+  ready: null, readyDone: true, finished: null, timeline, driven: false,
+  id: '', replaceState: 'active', dirty: true, lastClock: NaN, lastLocal: NaN, lastText: undefined,
+};
 class Animation extends EventTarget {
   constructor(effect = null, line) {
     super();
-    const st = {
-      seq: ++animationSeq, effect: null, start: null, hold: null, rate: 1, paused: false, pending: false, kind: 'script', phase: 'idle', iteration: 0, told: false,
-      ready: null, readyDone: true, finished: null, timeline: line === undefined ? timeline : line,
-      driven: line instanceof ScrollTimeline,
-      id: '', replaceState: 'active', dirty: true, lastClock: NaN, lastLocal: NaN, lastText: undefined,
-    };
+    const st = { ...newAnimation, seq: ++animationSeq, timeline: line === undefined ? timeline : line, driven: line instanceof ScrollTimeline };
     hide(this, MOTION, st);
     this.effect = effect;
   }
@@ -4248,19 +4269,14 @@ const startTransition = (box, prop, was, now, cachedProps, changed) => {
     if (colour && !running && !/\(/.test(durRaw + delRaw)) (changed.alike ??= new Map()).set(prop, made);
   }
   const e = Object.create(KeyframeEffect.prototype);
-  hide(e, MOTION, { ...made.effect, target: n, pseudo });
-  const a = new CSSTransition(e), st = a[MOTION];
-  st.kind = 'transition';
-  st.name = prop;
-  st.to = now;
-  st.first = first ?? start;
-  st.factor = factor;
-  st.made = made;
-  st.born = animClock(st);
-  st.target = n;
-  st.box = box;
-  st.duration = made.duration;
-  st.generation = transitionGeneration;
+  // Made in one go, and not step by step by its constructor.
+  const a = Object.create(CSSTransition.prototype);
+  hide(e, MOTION, { __proto__: made.effect, target: n, pseudo, owner: a });
+  const st = {
+    __proto__: newAnimation, kind: 'transition', effect: e, made, box, name: prop, seq: ++animationSeq, to: now, first: first ?? start, factor, born: motionNow(),
+    target: n, duration: made.duration, generation: transitionGeneration,
+  };
+  hide(a, MOTION, st);
   if (!by) transitions.set(box, (by = new Map()));
   by.set(prop, a);
   // As play() does for a new one.
@@ -4661,12 +4677,15 @@ const startTransitions = list => {
   const changed = {};
   transitionGeneration++;
   // Many that find their place one by one, or leave it, take longer than a new order.
-  if (list.length > 32) composition = null;
+  if (list.length > 32) { composition = null; soonDirty = true; }
   let anchored = null, lastNode = null, lastProps = null;
   for (let i = 0; i < list.length; i += 4) {
     const el = list[i], prop = list[i + 1];
     if (nonTransitionable(prop)) continue;
-    if (el !== lastNode) { lastNode = el; lastProps = transitionProps(el); }
+    if (el !== lastNode) {
+      if (!lastNode || Array.isArray(el) || Array.isArray(lastNode) || !$.sameTransitions(el, lastNode)) lastProps = transitionProps(el);
+      lastNode = el;
+    }
     const was = list[i + 2], now = list[i + 3];
     if (anchorLength.test(prop) && (was + now).includes('anchor')) {
       const from = was.includes('anchor') && !Array.isArray(el) ? $.anchorShift(el, prop) : null;
