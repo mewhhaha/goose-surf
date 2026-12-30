@@ -364,6 +364,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/event-paths.mjs
           KS_HOST=out/ks-serve timeout 60s node test/event-paths.mjs
+      - &handler_attributes
+        name: Check which events an attribute hears on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/handler-attributes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/handler-attributes.mjs
       - &observed_building
         name: Check mutation records and building beside observers on both hosts
         env:
@@ -3197,6 +3204,7 @@ jobs:
       - *attribute_names
       - *kept_attributes
       - *event_paths
+      - *handler_attributes
       - *observed_building
       - *animation_frames
       - *animation_cancels
