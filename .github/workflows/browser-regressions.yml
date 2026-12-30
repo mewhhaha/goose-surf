@@ -1707,6 +1707,14 @@ jobs:
           KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: python3 tools/check-timing.py out/pr-wpt/timing
+      - &timeline_names
+        name: Check marks and measures asked for by name on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/timeline-names.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/timeline-names.mjs
       - &timer_clock
         name: Check when timers come and the beat of intervals on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3082,6 +3090,7 @@ jobs:
       - *memory_given_back
       - *kept_code
       - *timing
+      - *timeline_names
       - *timer_clock
       - *idle_input
       - *data_pictures
