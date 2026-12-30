@@ -1,0 +1,20 @@
+--- a/src/es_jit.goose
++++ b/src/es_jit.goose
+@@ -3729,7 +3729,7 @@
+             return PV_UNDEF, false;
+         }
+         max_cnt = 24;
+-    } else if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW {
++    } else if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW || cls == OC_DATE {
+         max_cnt = 24;
+     } else if cls == OC_ARGUMENTS {
+         max_cnt = 8;
+@@ -7404,7 +7404,7 @@
+         }
+         return PV_UNDEF, false;
+     }
+-    if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW {
++    if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW || cls == OC_DATE {
+         let p = own_prop(es, o, key);
+         if p >= 0 {
+             if (es.props[p].flags & PF_ACCESSOR) == 0 { return es.props[p].v, true; }

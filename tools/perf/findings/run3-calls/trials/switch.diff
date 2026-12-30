@@ -1,0 +1,53 @@
+--- a/src/es_jit.goose
++++ b/src/es_jit.goose
+@@ -1112,7 +1112,11 @@
+         if op == OP_DUP {
+             if sp < 1 { compile_fail = true; break; }
+             let top = st[sp - 1];
+-            if top.kind == SK_REG {
++            if top.kind == SK_REG && i + 3 < nins && ins[i + 2].op == OP_SEQ && ins[i + 3].op == OP_JT &&
++               !is_target[i + 1] && !is_target[i + 2] && !is_target[i + 3] && (off_to_idx[ins[i + 3].a0] as i64) > i &&
++               (ins[i + 1].op == OP_CONST || ins[i + 1].op == OP_STR) {
++                st[sp] = top;
++            } else if top.kind == SK_REG {
+                 let dst = nslots + sp;
+                 jit_emit(es, JOP_MOV, dst, top.val as i64, 0, 0, bc);
+                 st[sp] = JSlot { kind: SK_REG, val: dst as i32 };
+@@ -1627,6 +1631,28 @@
+                 patch_n += 1;
+                 sp -= 2; i += 2; continue;
+             }
++            if (op == OP_SEQ || op == OP_SNE) && i + 1 < nins && !is_target[i + 1] && ins[i + 1].op == OP_JT && (off_to_idx[ins[i + 1].a0] as i64) > i {
++                let tgt_i = off_to_idx[ins[i + 1].a0] as i64;
++                let ra = jit_read_slot(es, sa, nslots + sp - 2, bc);
++                var ej: i64 = -1;
++                if sb.kind == SK_U64 || sb.kind == SK_UNDEF || sb.kind == SK_F64 {
++                    let ci = jit_slot_as_u64_const(es, sb) as i64;
++                    if ci - const_mark < 256 {
++                        jit_flush_all(es, st[..], sp - 2, nslots, bc);
++                        ej = jit_emit(es, if op == OP_SEQ { JOP_SNE_RI_JF } else { JOP_SEQ_RI_JF }, ra, ci - const_mark, 1, 0, bc);
++                    }
++                }
++                if ej < 0 {
++                    let rb = jit_read_slot(es, sb, nslots + sp - 1, bc);
++                    jit_flush_all(es, st[..], sp - 2, nslots, bc);
++                    ej = jit_emit(es, if op == OP_SEQ { JOP_SNE_RR_JF } else { JOP_SEQ_RR_JF }, ra, rb, 0, 0, bc);
++                }
++                if patch_n >= 2048 { compile_fail = true; break; }
++                patch_jpc[patch_n] = ej as i32;
++                patch_tgt_idx[patch_n] = tgt_i as i32;
++                patch_n += 1;
++                sp -= 2; i += 2; continue;
++            }
+             let ra = jit_read_slot(es, sa, nslots + sp - 2, bc);
+             let rb = jit_read_slot(es, sb, nslots + sp - 1, bc);
+             let dst = nslots + sp - 2;
+@@ -2488,7 +2514,7 @@
+                 if nxt.op == JOP_JF && nxt.c == 0 && nxt.a == cur.a {
+                     es.jit_code[j] = JInst { op: JOP_GET_PROP_IC_JF, a: cur.b, b: ic_rel as i16, c: 0, aux: nxt.aux, bc: cur.bc };
+                     es.jit_code[j + 1].op = JOP_NOP;
+-                } else if nxt.op == JOP_SEQ_RI_JF && nxt.a == cur.a {
++                } else if nxt.op == JOP_SEQ_RI_JF && nxt.c == 0 && nxt.a == cur.a {
+                     es.jit_code[j] = JInst { op: JOP_PROP_SEQ_JF, a: cur.b, b: ic_rel as i16, c: nxt.b, aux: nxt.aux, bc: cur.bc };
+                     es.jit_code[j + 1].op = JOP_NOP;
+                 }

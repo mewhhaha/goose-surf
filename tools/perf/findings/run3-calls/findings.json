@@ -1,0 +1,163 @@
+[
+ {
+  "id": "property-cache-fill",
+  "title": "A property that the loop finds by walking the list is never remembered, so objects with many properties are searched again on every read",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-calls/libs.mjs acorn js-yaml markdown-it",
+  "case": "acorn parses 300 functions; js-yaml reads and writes a file",
+  "goose": 470,
+  "chromium": 16.1,
+  "unit": "ms",
+  "growth": "with the number of properties: the last of 36 costs 135 ns, one of 3 costs 11 ns (ops.mjs)",
+  "cause": "src/es_jit.goose:3675 (jit_get_prop_poly) and :4750 (jit_set_prop_poly) find the property and return it, but only jit_get_prop_fill (:7218) and jit_set_prop_fill (:7466) write the cache, and those run only when the loop fails. In acorn 3.83 of 4.68 million reads walk, 9.3 steps when the key is there and 36.7 when it is not; js-yaml 1.07 of 1.37 million. The filter for absent keys has 32 bits (es_core.goose:4580), so a large object nearly always passes it.",
+  "proof": "experiment (trials/props.diff): walks in acorn 3.83 million to 0.13 million",
+  "best": "acorn 1.52 times faster by itself, js-yaml 1.34, markdown-it 1.06 (at the noise). In builds with the other changes 1.62 and 1.30, 1.34 and 1.41, 1.14 and 1.10",
+  "common": "many pages: every library with a state object of more than a few properties",
+  "fix": "Fill the cache where the walk succeeds, and note \"this object, with this last property, has no such key\" where it fails. About 45 lines. The note must end when a key is added (the last property changes) or when places are reused (the collection count changes); check that no object can get the place of a dead one without that count changing.",
+  "files": [
+   "src/es_jit.goose",
+   "src/es_core.goose"
+  ],
+  "lead": "calls"
+ },
+ {
+  "id": "date-methods",
+  "title": "Methods of a Date are looked up again on every call",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-calls/libs.mjs dayjs",
+  "case": "dayjs adds, formats and compares dates",
+  "goose": 201,
+  "chromium": 10.7,
+  "unit": "ms",
+  "growth": "linear",
+  "cause": "src/es_jit.goose:3675 and :7218 list the kinds of object whose methods they cache. OC_DATE is missing, so each of the 100,000 lookups in the case leaves the loop.",
+  "proof": "experiment (trials/dates.diff)",
+  "best": "dayjs 1.10 and 1.25 times faster; with the other changes 1.08 to 1.19",
+  "common": "some pages: everything that formats dates",
+  "fix": "Add OC_DATE to the two lists: 2 lines. The calls of the methods themselves still leave the loop (96,000 in the case), a second step.",
+  "files": [
+   "src/es_jit.goose"
+  ],
+  "lead": "calls"
+ },
+ {
+  "id": "array-holes-and-ends",
+  "title": "Writing to a hole or just behind the end of an array leaves the loop",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-calls/libs.mjs fuse immutable",
+  "case": "fuse searches with its bit tables; immutable builds lists",
+  "goose": 569,
+  "chromium": 20.3,
+  "unit": "ms",
+  "growth": "linear",
+  "cause": "src/es_jit.goose:6320 writes only where an element is already. fuse leaves there 763,000 times (Array(n), then filled), immutable 244,000 times.",
+  "proof": "experiment (trials/elems.diff)",
+  "best": "fuse 1.19 times faster, immutable 1.09 (one comparison was 0.95 with a build that does not touch it, so that one is weak). Together with undefined-bits: fuse 1.39 in two comparisons, immutable 1.12",
+  "common": "some pages: tables made with Array(n), a[i] = x in a loop",
+  "fix": "Write there if the array may grow, there is room, and the array prototype is untouched: 8 lines. The same is missing in jit_run_mem (:3865), which runs loops without calls: the single operation in ops.mjs did not get faster. Risk: a setter for an index on Array.prototype or on a prototype of its own, sealed arrays, a read-only length. All are in edges.mjs and were right.",
+  "files": [
+   "src/es_jit.goose"
+  ],
+  "lead": "calls"
+ },
+ {
+  "id": "undefined-bits",
+  "title": "A bit operation on undefined, null or a boolean leaves the loop",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-calls/libs.mjs fuse",
+  "case": "fuse: bits read from a table that has no entry for most characters",
+  "goose": 569,
+  "chromium": 20.3,
+  "unit": "ms",
+  "growth": "linear",
+  "cause": "src/es_jit.goose, the arms 13 to 24 of jit_run_call (:5543) take numbers only. fuse leaves there 482,000 times.",
+  "proof": "experiment (trials/bits.diff)",
+  "best": "fuse 1.20 times faster by itself",
+  "common": "some pages: masks from a table, flags that were never set",
+  "fix": "Read undefined, null and false as 0 and true as 1: 11 lines. jit_run_num (:2953) needs the same for loops without calls. Little risk: the values are fixed by the language.",
+  "files": [
+   "src/es_jit.goose"
+  ],
+  "lead": "calls"
+ },
+ {
+  "id": "set-add-and-math-log",
+  "title": "Set.add of a value that is there, Math.log and Math.exp go the slow way round",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-calls/ops.mjs \"set.add, same value\" Math.log",
+  "case": "one call",
+  "goose": 207,
+  "chromium": 3,
+  "unit": "ns",
+  "growth": "constant per call; Math.log is 295 ns against less than 1",
+  "cause": "src/es_jit.goose:4975 (jit_run_call_native) knows Map.get, has and set, Set.has and several Math functions, but not these.",
+  "proof": "experiment (trials/natives.diff)",
+  "best": "Set.add 36 ns, Math.log 37 ns (Math.exp is in the change but was not timed). minisearch 1.07 times faster in two comparisons (it calls Math.log 40,000 times), at the edge of noise",
+  "common": "some pages: counting unique values, scores in a search",
+  "fix": "Two more branches: 8 lines. The other Math functions of one number can follow the same way. No risk seen: it calls the same function as the slow way.",
+  "files": [
+   "src/es_jit.goose"
+  ],
+  "lead": "calls"
+ },
+ {
+  "id": "map-iterators",
+  "title": "for...of over the keys or values of a Map or a Set leaves the loop at every step",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-calls/libs.mjs minisearch",
+  "case": "minisearch adds 2000 records and searches 20 times",
+  "goose": 415,
+  "chromium": 30.7,
+  "unit": "ms",
+  "growth": "linear",
+  "cause": "src/es_jit.goose:6866 steps through arrays only. minisearch leaves there 300,000 times, the most frequent reason in it.",
+  "proof": "experiment (trials/iters.diff)",
+  "best": "minisearch 1.14 times faster by itself, 1.20 and 1.27 with set-add-and-math-log and the rest",
+  "common": "many pages: Maps and Sets are ordinary now",
+  "fix": "Step through the entries in the loop, 17 lines. Entries ([k, v]) need a new array and stay outside. Risk: a Map changed or emptied while it is read, a replaced next. Both are in edges.mjs and were right.",
+  "files": [
+   "src/es_jit.goose"
+  ],
+  "lead": "calls"
+ },
+ {
+  "id": "price-of-leaving",
+  "title": "Every operation that leaves the loop costs about 0.1 microseconds more, whatever it does",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-calls/ops.mjs \"new, class with 3 fields set in the constructor\" \"object, then a new property\" \"set.add, same value\"",
+  "case": "new P(i, i, i) with three fields",
+  "goose": 406,
+  "chromium": 15,
+  "unit": "ns",
+  "growth": "with the number of operations that leave: fuse 1.74 million, minisearch 985,000, dayjs 614,000, postcss 530,000 in one run",
+  "cause": "src/es_jit.goose:11063 (jit_exec) looks up the function, its world and prototypes and hands over some 40 fields and 20 slices each time it enters the loop again. `new` starts a jit_exec of its own for the constructor and leaves once more for the new properties: 54% of its time is jit_exec itself, spread evenly, without one hot place.",
+  "proof": "profile and experiment: Set.add falls from 207 to 36 ns only by staying inside; fuse with 1.25 million fewer exits is 160 ms faster, 130 ns each. That a cheaper way back in would give this is a guess",
+  "best": "unknown. At 0.1 microseconds each it is about 100 of 350 ms in minisearch and 60 of 180 in dayjs, if all of it could go",
+  "common": "every page with scripts",
+  "fix": "Not tried. Either keep the prepared values when the operation cannot have changed them (no allocation, no call), or bring new objects and new properties into the loop while there is room. The second touches the rule that the loop never allocates, so collection must be looked at.",
+  "files": [
+   "src/es_jit.goose"
+  ],
+  "lead": "calls"
+ },
+ {
+  "id": "switch-and-or-chains",
+  "title": "A case of a switch takes four operations and a === b || takes three, where one exists",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-calls/ops.mjs \"switch, 12th case of characters\"",
+  "case": "the 12th case",
+  "goose": 184,
+  "chromium": 1,
+  "unit": "ns",
+  "growth": "linear in the number of cases before the right one",
+  "cause": "src/es_compile.goose (compile_switch) copies the value for every case, and src/es_jit.goose:1601 joins a comparison only with a jump if false, not with a jump if true.",
+  "proof": "experiment (trials/switch.diff): 61 ns; markdown-it runs 7.0 instead of 9.5 million operations",
+  "best": "js-yaml 1.10 and acorn 1.06 times faster, markdown-it 1.04, dayjs 0.94: hardly above noise in whole libraries",
+  "common": "many pages: parsers, reducers",
+  "fix": "Use the joined operations that exist, for jumps forward: 28 lines, no new operation. Small gain, so last.",
+  "files": [
+   "src/es_jit.goose"
+  ],
+  "lead": "calls"
+ }
+]

@@ -1,0 +1,18 @@
+--- a/src/es_jit.goose
++++ b/src/es_jit.goose
+@@ -6329,7 +6329,14 @@
+                         let el_len: i64 = objs[o].el_len;
+                         if idx >= 0 && idx < el_len && (idx as f64) == fn_idx && el_len <= (objs[o].el_cap as i64) {
+                             let eslot = (objs[o].el_start as i64) + idx;
+-                            if els[eslot] != PV_HOLE { els[eslot] = regs[rbase + c]; jpc += 1; continue; }
++                            if els[eslot] != PV_HOLE || (objs[o].extensible && ((objs[o].proto == cur_arr_proto && cur_arr_plain) || (objs[o].proto == (P_ARRAY as i32) && plain_arr_ok))) {
++                                els[eslot] = regs[rbase + c]; jpc += 1; continue;
++                            }
++                        } else if idx >= 0 && idx == el_len && (idx as f64) == fn_idx && el_len < (objs[o].el_cap as i64) && objs[o].extensible && objs[o].pv == PV_UNDEF &&
++                                  ((objs[o].proto == cur_arr_proto && cur_arr_plain) || (objs[o].proto == (P_ARRAY as i32) && plain_arr_ok)) {
++                            els[(objs[o].el_start as i64) + idx] = regs[rbase + c];
++                            objs[o].el_len = (idx + 1) as! u32;
++                            jpc += 1; continue;
+                         }
+                     } else if cls == OC_PLAIN {
+                         if jit_set_elem_plain(objs, props, strs, o, ku, regs[rbase + c]) { jpc += 1; continue; }
