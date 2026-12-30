@@ -893,7 +893,8 @@ struct BoxExt {
     fl_edges: i32 = -1,               // inline edges resolved with that font
     overflow_line: bool = false,      // scrolling can move an ellipsis
     ruby_start: i32 = 0, ruby_count: i32 = 0,
-    ruby_under: bool = false,         // annotation below a nested base
+    ruby_over: f32 = 0.0,             // nested annotation reach above the base baseline
+    ruby_below: f32 = 0.0,            // nested annotation reach below the base baseline
     mark_before: f32 = 0.0,           // emphasis outside the ruby annotation stack
     mark_after: f32 = 0.0,
     ruby_leading: f32 = 0.0,          // unused leading below the last line

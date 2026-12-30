@@ -1114,13 +1114,13 @@ fn emphasis_color(es: Es&, st: i64, fallback: i64) -> i64 {
 }
 // Each annotation on the marked side adds one more row between the
 // base text and its emphasis. The mark stays centered on the base.
-fn mark_offset(es: Es&, box: i64, under: bool) -> f64 {
+fn mark_offset(es: Es&, box: i64, under: bool, central: bool, vertical: bool) -> f64 {
     var b = box;
     var offset = 0.0;
     while b >= 0 {
         let q = es.boxes[b];
         if q.ruby == 3 { break; }
-        if q.ruby == 2 { offset += ruby_mark_offset(es, b, under); }
+        if q.ruby == 2 { offset += ruby_mark_offset(es, b, under, central, vertical); }
         b = q.parent;
     }
     return offset;
@@ -1187,13 +1187,15 @@ fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, co
     let face = style_face(es, st);
     let width = text_width(es, face, size, 0.0, mark, len);
     let shown_mark, _glyph, _used, _code = next_glyph(es, face, mark, mark + len, false);
+    let orient = if vertical { text_orientation(es, st) } else { -1 };
+    let wm = s_kw(es, st, X_WRITING_MODE);
+    let central = vertical && orient >= 0 && (wm == W_VERTICAL_RL || wm == W_VERTICAL_LR);
     let above = fs * es.faces[face].em;
-    let offset = if lay_has_ruby { mark_offset(es, box, side) } else { 0.0 };
+    let offset = if lay_has_ruby { mark_offset(es, box, side, central, vertical) } else { 0.0 };
     let base = if under { floor(y + fs - above + above * 0.5 + 0.45) + offset }
         else { y - ceil(above) - face_desc(es, face, size) - offset };
     let mid = x + (face_asc(es, face, fs) - face_desc(es, face, fs)) * 0.5;
     let mx = mid + (if left { -1.0 } else { 1.0 }) * (0.75 * fs + offset) - width * 0.5;
-    let orient = if vertical { text_orientation(es, st) } else { -1 };
     let spacing = s_len(es, st, X_LETTER_SPACING, 0.0);
     var pen = if vertical { y } else { x };
     var prev: i64 = -1;

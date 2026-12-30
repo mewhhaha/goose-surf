@@ -2445,7 +2445,15 @@ jobs:
               marks = {p for p in emphasis if baseline[p][column] == 'PASS'}
               marks.add('/css/css-text-decor/text-emphasis-color-001.xht')
               marks.add('/css/css-text-decor/text-emphasis-line-height-001z.html')
-              assert len(marks) == 130 and marks <= emphasis
+              marks.update({
+                  '/css/css-text-decor/text-emphasis-ruby-001.html',
+                  '/css/css-text-decor/text-emphasis-ruby-002.html',
+                  '/css/css-text-decor/text-emphasis-ruby-003.html',
+                  '/css/css-text-decor/text-emphasis-ruby-003a.html',
+                  '/css/css-text-decor/text-emphasis-ruby-004.html',
+                  '/css/css-text-decor/text-emphasis-ruby-004a.html',
+              })
+              assert len(marks) == 136 and marks <= emphasis
               print(host, 'emphasis passes', len(passes & emphasis), '/ 144')
               assert marks <= passes, sorted(marks - passes)
               previous = {p for p, r in baseline.items() if r[column] == 'PASS'}
@@ -2456,8 +2464,15 @@ jobs:
               required = previous | (lines - disagreements) | {'/css/css-text-decor/text-emphasis-color-001.xht'}
               assert len(required) == 369
               assert required <= passes, sorted(required - passes)
-              assert len(required | marks) == 370  # Both URL sets above must pass.
+              assert len(required | marks) == 376  # Both URL sets above must pass.
           PY
+      - &text_decoration_ruby_emphasis
+        name: Check text-decoration thickness, nested ruby and emphasis marks on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/text-decoration-ruby-emphasis.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/text-decoration-ruby-emphasis.mjs
       - &narrow_lookups
         name: Check selectors, offset parents and appends that look only at what they need
         env:
@@ -3541,6 +3556,7 @@ jobs:
       - *counters
       - *control_watchers
       - *decorations
+      - *text_decoration_ruby_emphasis
       - *sheet_rules
       - *rich_text_edits
       - *paste_blocks

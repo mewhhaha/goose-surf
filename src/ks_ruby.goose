@@ -823,7 +823,7 @@ fn ruby_side(es: Es&, host: i64, t: i64, idx: i64, prev_under: bool) -> bool {
 }
 // Paint and overhang use the same annotation stack, including
 // alternating rows. The base box is followed by its annotation rows.
-fn ruby_mark_offset(es: Es&, base: i64, under: bool) -> f64 {
+fn ruby_mark_offset(es: Es&, base: i64, under: bool, central: bool = false, vertical: bool = false) -> f64 {
     let host = es.boxes[es.boxes[base].parent].st;
     var t = es.boxes[base].next;
     var offset = 0.0;
@@ -831,7 +831,24 @@ fn ruby_mark_offset(es: Es&, base: i64, under: bool) -> f64 {
     var prev = false;
     while t >= 0 {
         prev = ruby_side(es, host, t, idx, prev);
-        if prev == under { offset += s_fs(es, ruby_text_style(es, t)); }
+        if prev == under {
+            let tst = ruby_text_style(es, t);
+            let tf = s_fs(es, tst);
+            let q = es.boxes[t];
+            let edges = if vertical {
+                lb_ml(es, q) + lb_bl(es, q) + lb_pl(es, q) + lb_mr(es, q) + lb_br(es, q) + lb_pr(es, q)
+            } else {
+                ruby_before(es, q) + ruby_after(es, q)
+            };
+            if central {
+                offset += tf + middle_rest(es, tst) + edges;
+            } else if under {
+                offset += tf + edges;
+            } else {
+                let tface = style_face(es, tst);
+                offset += ceil(face_desc(es, tface, tf) + tf * es.faces[tface].em + edges);
+            }
+        }
         idx += 1;
         t = es.boxes[t].next;
     }
@@ -897,12 +914,13 @@ fn ruby_level(es: Es&, i: i64, end: i64, b: i64, central: bool) -> i64, f64, f64
         let it = es.items[j];
         if (it.k != IT_ATOM && it.k != IT_RUBY_CONT) || es.boxes[it.box].ruby != 1 || es.boxes[it.box].parent != es.boxes[b].parent { break; }
         let base = es.boxes[it.box].first;
-        // A nested ruby has already expanded the base on the side
-        // occupied by its annotation. Stack the next level outside it.
+        // A nested ruby records how far its annotations reach from the
+        // base baseline regardless of line-height leading. Stack the
+        // next level outside that reach.
         let ex = es.boxes[base].ext;
         if ex >= 0 {
-            if es.b_ext[ex].ruby_rise > 0.0 { up = max(up, bx_b0(es, base)); }
-            if es.b_ext[ex].ruby_under { down = max(down, es.boxes[base].h - bx_b1(es, base)); }
+            if es.b_ext[ex].ruby_over > 0.0 { up = max(up, es.b_ext[ex].ruby_over as f64); }
+            if es.b_ext[ex].ruby_below > 0.0 { down = max(down, es.b_ext[ex].ruby_below as f64); }
         }
         let part = es.boxes[base].first;
         if part >= 0 && ruby_base_part(es, part) {
@@ -1244,7 +1262,10 @@ fn ruby_room(es: Es&, container: i64, p: i64, e: i64, a: f64, d: f64, xh: f64, a
         // Include the inner annotation even if the outer one is
         // placed on the other side of the base.
         let ex = es.boxes[x.first].ext;
-        if ex >= 0 && es.b_ext[ex].ruby_rise > 0.0 { over = min(over, ty + allow); }
+        if ex >= 0 {
+            if es.b_ext[ex].ruby_over > 0.0 { over = min(over, ty + lb_b0(es, x) - es.b_ext[ex].ruby_over + allow); }
+            if es.b_ext[ex].ruby_below > 0.0 { under = max(under, ty + lb_b1(es, x) + es.b_ext[ex].ruby_below); }
+        }
         // Alternating annotations can extend both edges. The final
         // row alone doesn't describe the occupied space on the line.
         var row = es.boxes[x.first].next;
