@@ -165,16 +165,20 @@ fresh pages per URL and first-attempt accounting.
 ### Shard ranges and bounded parallel workers
 
 `--run` accepts explicit shard numbers, inclusive `START..END` ranges,
-`--start N --count K` slices (clamped at shard 422), or `--all` for all 423
+`--start N --count K` slices (the last shard must be at most 422), or `--all` for all 423
 shards. Pass `--workers W` (`1..16`, default `1`) to execute supported URLs
 across bounded parallel worker processes. Each worker spawns its own ephemeral
 loopback WPT server (`tools/wpt-test262-server.py`), its own normal Surf CDP
 host (`host/ks-serve.mjs` or `out/ks-serve`) in an isolated `TMPDIR`, and a
-fresh browser page per URL. Results are recorded in exact canonical shard and
-URL order, so multi-worker receipts match single-worker receipts byte for byte.
+fresh browser page per URL. Results retain the requested shard order and the plan's
+URL order. Identical observations yield byte-identical receipts regardless
+of worker count. Contention can still affect real deadlines.
 Unsupported URLs stay `null` without booting extra workers, and a host crash or
 stuck page close recycles the worker host only before subsequent URLs (zero
-retries on the failed attempt).
+retries on the failed attempt). A 31-second deadline covers each attempt,
+including CDP calls. SIGINT, SIGTERM and startup failures stop the pool,
+reap child processes and remove worker directories. An interrupted batch
+has no complete receipt.
 
 ```sh
 # Execute two disjoint batches per host with 6 isolated workers
@@ -241,6 +245,17 @@ and `.sha256` digest. `publish-ledger` merges all batch receipts per host via
 `--merge`, runs `--audit`, imports the merged receipts into `tools/wpt-ledger.py`
 and `tools/wpt-conformance.py --current-tree --verify --ledger`, writes a
 progress table to the step summary, and uploads the merged ledger artifacts.
+Dispatch rejects out-of-range selections and matrices above 256 jobs.
+The workflow checks each receipt against its scheduled host, range and
+exit status. An exit of 1 with matching audited failures or exclusions
+still produces evidence. A missing batch prevents a successful publication.
+
+Each Actions receipt carries `runAttempt` from `GITHUB_RUN_ATTEMPT`.
+The URL attempt remains 1 even on a workflow rerun. Rerun observations
+count as retries in the unified ledger and cannot replace attempt 1.
+Artifact names include the workflow attempt, so rerun **all jobs** for
+a fresh build and matching batches. Local receipts without workflow
+metadata remain readable. Merge and audit reject mixed attempts.
 
 ### Measured throughput and 20-shard two-batch verification
 

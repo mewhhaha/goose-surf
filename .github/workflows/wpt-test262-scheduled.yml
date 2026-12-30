@@ -64,7 +64,7 @@ jobs:
       - name: Install build dependencies and PyYAML
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1 python3-yaml
+          sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1 python3-venv python3-yaml
       - name: Check out pinned WPT into gitignored out/wpt
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         env:
@@ -139,7 +139,9 @@ jobs:
           else:
               raise SystemExit(f'invalid hosts choice: {hosts_choice}')
 
-          end = min(total_shards, start + count)
+          end = start + count
+          if end > total_shards:
+              raise SystemExit('Requested range extends past shard 422')
           include = []
           batch_index = 0
           for lo in range(start, end, batch_size):
@@ -148,6 +150,8 @@ jobs:
               for host in hosts:
                   include.append({'host': host, 'batch': batch_id, 'range': f'{lo}..{hi}'})
               batch_index += 1
+          if len(include) > 256:
+              raise SystemExit('More than 256 matrix jobs. Increase batch_size or reduce shard_count.')
           print('workers=' + str(workers))
           print('matrix=' + json.dumps({'include': include}, separators=(',', ':')))
           PY
@@ -232,7 +236,20 @@ jobs:
           node tools/wpt-test262.mjs --run "$MANIFEST" out/test262-full.json \
             --workers "$WORKERS" "$BATCH_RANGE" > "$receipt" 2> "$errlog" || rc=$?
           cat "$errlog" >&2
+          # Exit 1 is expected for genuine failures and unsupported rows.
+          if (( rc > 1 )); then exit "$rc"; fi
           test -s "$receipt"
+          python3 - "$receipt" "$BATCH_HOST" "$BATCH_RANGE" "$GITHUB_RUN_ATTEMPT" "$rc" <<'PYTHON'
+          import json, sys
+          path, host, span, attempt, rc = sys.argv[1:]
+          with open(path) as f:
+              data = json.load(f)
+          lo, hi = map(int, span.split('..'))
+          if data['host'] != host or data['indexes'] != list(range(lo, hi + 1)) or data['runAttempt'] != int(attempt):
+              raise SystemExit('Receipt does not match the requested host, shards or workflow attempt')
+          if int(rc) != int(data['totals']['pass'] != len(data['rows'])):
+              raise SystemExit('Receipt disagrees with process exit code')
+          PYTHON
           sha=$(sha256sum "$receipt" | awk '{print $1}')
           printf '%s  %s\n' "$sha" "$(basename "$receipt")" > "${receipt}.sha256"
           node tools/wpt-test262.mjs --audit "$MANIFEST" out/test262-full.json \
@@ -242,6 +259,7 @@ jobs:
         with:
           name: test262-batch-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.host }}-${{ matrix.batch }}
           retention-days: 30
+          if-no-files-found: error
           path: out/batches/${{ matrix.host }}-${{ matrix.batch }}.*
 
   publish-ledger:
@@ -294,6 +312,7 @@ jobs:
           SURF_TREE: ${{ needs.prepare.outputs.tree }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_MATRIX: ${{ needs.prepare.outputs.matrix }}
           BATCH_RESULT: ${{ needs.run-batches.result }}
         run: |
           set -euo pipefail
@@ -304,6 +323,26 @@ jobs:
           export KITESURF_SRC="$PWD/out/kitesurf"
           export MANIFEST="$PWD/out/MANIFEST.json"
           mkdir -p out/merged
+
+          # A successful job must account for every scheduled batch, including
+          # both hosts. Never infer completeness from the files that arrived.
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          expected = {f"{job['host']}-{job['batch']}.json": job['range']
+                      for job in json.loads(os.environ['EXPECTED_MATRIX'])['include']}
+          found = set()
+          for path in Path('out/batches').glob('*.json'):
+              data = json.loads(path.read_bytes())
+              lo, hi = map(int, expected[path.name].split('..'))
+              if (data['indexes'] != list(range(lo, hi + 1)) or data['host'] != path.name.split('-')[0]
+                      or data['runAttempt'] != int(os.environ['RUN_ATTEMPT'])):
+                  raise SystemExit(f'Wrong host, shards or workflow attempt in {path}')
+              found.add(path.name)
+          if os.environ['BATCH_RESULT'] == 'success' and found != set(expected):
+              raise SystemExit(f'Missing batch receipts: {sorted(set(expected) - found)}')
+          PY
 
           audit_args=()
           ledger_args=()
@@ -363,6 +402,8 @@ jobs:
           print('## WPT Test262 Scheduled Sweep\n')
           print(f"- Commit: `{snap['commit']}` · Tree: `{snap['tree']}` · Run: `{snap['run']}` (attempt {snap['runAttempt']})")
           print(f"- WPT pin: `{conf['wpt']}` · Manifest SHA-256: `{conf['manifestSha256']}`\n")
+          if snap['runAttempt'] > 1:
+              print('Rerun results below count as retries only. First-attempt coverage remains incomplete.\n')
           print('| Host | Shards | Attempted | Pass | Fail | Timeout | Setup error | Unsupported | Unrun | Receipt SHA-256 |')
           print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---|')
           for host in ('node', 'native'):
@@ -384,4 +425,5 @@ jobs:
         with:
           name: test262-merged-ledger-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 30
+          if-no-files-found: error
           path: out/merged/**

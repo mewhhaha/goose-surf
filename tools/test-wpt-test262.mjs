@@ -1,6 +1,7 @@
 // Synthetic records only. No checkout, browser or JavaScript test execution required.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +11,7 @@ import {
   reconcile, variant, planShards, verifyShards, makeReceipt, ledger,
   parseShardSelection, parseRunOptions, mergeReceipts,
 } from './wpt-test262.mjs';
-import { classify, sourceURL, runPool, MAX_WORKERS } from './wpt-test262-adapter.mjs';
+import { classify, sourceURL, observe, runPool, runWorker, MAX_WORKERS } from './wpt-test262-adapter.mjs';
 import { ROOT } from '../test/manifest.mjs';
 
 const url = '/synthetic.test262.strict.html';
@@ -247,12 +248,15 @@ test('shard range and run option parsing supports ranges, --start/--count, --all
   assert.deepEqual(parseRunOptions(['0', '1'], 423), {indexes:[0, 1], workers:1});
   assert.deepEqual(parseRunOptions(['--workers', '4', '0..2'], 423), {indexes:[0, 1, 2], workers:4});
   assert.deepEqual(parseRunOptions(['--workers=4', '--start=0', '--count=3'], 423), {indexes:[0, 1, 2], workers:4});
-  assert.deepEqual(parseRunOptions(['--start', '420', '--count', '10'], 423), {indexes:[420, 421, 422], workers:1});
+  assert.deepEqual(parseRunOptions(['--start', '420', '--count', '3'], 423), {indexes:[420, 421, 422], workers:1});
   assert.deepEqual(parseRunOptions(['--all', '--workers', String(MAX_WORKERS)], 5), {
     indexes:[0, 1, 2, 3, 4], workers:MAX_WORKERS,
   });
 
   for (const bad of [
+    ['--start', '420', '--count', '10'], ['--start=0', '--count=424'], ['--count=', '--start=0'],
+    ['--start=0', '--start=1', '--count=2'], ['--start=1', '--count=2', '--count=3'],
+    ['--all', '--start=0', '--count=1'], ['--all='], ['0..'], ['..3'], ['9007199254740992'],
     [], ['0', '0'], ['0..2', '2..3'], ['3..1'], ['423'], ['0..423'], ['-1'], ['1.5'], ['abc'], [''],
     ['--start', '0'], ['--count', '5'], ['--start', '423', '--count', '1'], ['--start', '0', '--count', '0'],
     ['--start', '0', '--count', '2', '3'], ['--start', '0', '--count', '2', '--all'], ['--all', '0'],
@@ -318,6 +322,79 @@ test('parallel worker pool preserves exact row order, skips unsupported rows and
   }
 });
 
+test('hostile thrown values cannot fake a matching constructor or suppress the error', () => {
+  const parent = {};
+  const types = runInNewContext(`
+    const window = {}, handlers = {};
+    function addEventListener(name, fn) { handlers[name] = fn; }
+    (${observe})();
+    window.test262Setup = () => {};
+    window.test262Setup();
+    Array.prototype.push = () => { throw null };
+    const hostile = {get name() { throw null }, get constructor() { throw null }};
+    for (const error of [hostile, Object.create(null), null, undefined, 0, 'TypeError',
+      {constructor:{name:'TypeError'}}, new (class TypeError {})(), new TypeError()]) {
+      handlers.error({target:window, error});
+    }
+    handlers.unhandledrejection({reason:new Proxy({}, {getPrototypeOf() { throw null }})});
+    window.__surf262.errors.map(e => e.type)
+  `, {parent, top:parent});
+  const negative = {...classic, negative:{phase:'runtime', type:'TypeError'}};
+  assert.equal(types.length, 10);
+  for (const [i, type] of types.entries()) {
+    const event = trace(classic);
+    event.child.errors = [{type, setup:false}];
+    assert.equal(classify(classic, event).reason, 'unexpected-throw');
+    assert.equal(classify(negative, event).status === 'pass', i === 8);
+  }
+});
+
+test('each timeout, transport failure or failed close recycles only for the next URL', async () => {
+  const visits = [], stopped = [];
+  let started = 0;
+  async function startHost() {
+    const id = ++started;
+    return {
+      child:{exitCode:null, signalCode:null}, stop() { stopped.push(id); },
+      browser:{
+        isConnected:() => true, close:async () => {},
+        async newPage() {
+          return {
+            setDefaultTimeout() {}, on() {}, addInitScript() {},
+            context:() => ({newCDPSession:() => ({on() {}, send() {}})}),
+            goto(url) {
+              visits.push([id, url]);
+              if (id === 1) throw {get name() { throw null }, get message() { throw null }};
+              if (id === 2) throw new DOMException('timeout', 'TimeoutError');
+              return null;
+            },
+            close() { if (id === 3) throw Object.create(null); },
+          };
+        },
+      },
+    };
+  }
+  const inputs = ['a','b','c','d','e'].map(name => sample(name));
+  const events = await runPool(inputs, 1, (_, next, record, signal) =>
+    runWorker(next, record, signal, '', startHost));
+  assert.deepEqual(events.map(e => e.problem), ['transport','timeout','navigation','navigation','navigation']);
+  assert.deepEqual(visits, inputs.map((row, i) => [Math.min(i + 1, 4), row.url]));
+  assert.deepEqual(stopped, [1,2,3,4]);
+});
+
+test('pool abort waits for sibling cleanup and releases signal listeners', async () => {
+  const before = process.listenerCount('SIGINT');
+  let cleaned = false;
+  await assert.rejects(runPool([classic, strict], 2, async (id, next, record, signal) => {
+    if (id === 1) throw new Error('startup failed');
+    await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
+    await new Promise(resolve => setImmediate(resolve));
+    cleaned = true;
+  }), /startup failed/);
+  assert(cleaned);
+  assert.equal(process.listenerCount('SIGINT'), before);
+});
+
 test('mergeReceipts deterministically combines disjoint batches and rejects tampering, overlap or mixed builds', () => {
   const hashBytes = bytes => createHash('sha256').update(bytes).digest('hex');
   const strictPass = trace(strict, 'SyntaxError');
@@ -332,7 +409,7 @@ test('mergeReceipts deterministically combines disjoint batches and rejects tamp
   const makeBatch = (hostMode, indexes, {edit = () => {}, buildOverrides = {}, rawEdit = null} = {}) => {
     const identity = {...build, hostMode, tree:'d'.repeat(40), webSha256:'1'.repeat(64),
       frameSha256:'2'.repeat(64), ...buildOverrides};
-    const receipt = makeReceipt(plan, pin, identity, indexes, indexes.flatMap(i => shardEvents.get(i)));
+    const receipt = makeReceipt(plan, pin, identity, indexes, indexes.flatMap(i => structuredClone(shardEvents.get(i))));
     edit(receipt);
     let raw = JSON.stringify(receipt) + '\n';
     if (rawEdit) raw = rawEdit(raw);
@@ -386,18 +463,47 @@ test('mergeReceipts deterministically combines disjoint batches and rejects tamp
     r => r.rows[0].trace.retried = true,
     r => r.rows[0].trace.attempts = 2,
     r => r.rows[0].trace.child.started = false,
+    r => r.rows[0].trace.child.started = 1,
+    r => r.rows[0].trace.child.attempt = 2,
+    r => r.rows[0].trace.completion.tests[0].push(0),
+    r => r.rows[0].trace.completion.retried = true,
+    r => r.rows[0].trace.scripts.push({attempt:2}),
     r => r.rows[0].status = 'fail',
     r => r.planSha256 = '0'.repeat(64),
   ]) {
     assert.throws(() => mergeReceipts(plan, pin, [makeBatch('node', [0], {edit})]), String(edit));
   }
 
+  const rerun = makeBatch('node', [1], {edit:r => r.runAttempt = 2});
+  assert.equal(mergeReceipts(plan, pin, [rerun]).runAttempt, 2);
+  assert.throws(() => mergeReceipts(plan, pin, [nodeA, rerun]), /Mixed workflow attempts/);
+  assert.throws(() => ledger(plan, pin, [nodeA, rerun]), /Mixed workflow attempts/);
+  for (const edit of [r => r.runAttempt = 0, r => r.rows[0].trace.child.errors[0].setup = 0,
+    r => r.rows[0].trace.child.errors[0].attempt = 2, r => r.rows[0].trace.child.errors[0].type = 'TypeError']) {
+    assert.throws(() => mergeReceipts(plan, pin, [makeBatch('node', [1], {edit})]));
+  }
   const dupKeyBatch = makeBatch('node', [1], {rawEdit:raw => raw.replace('"attempt":1', '"attempt":2,"attempt":1')});
   assert.throws(() => mergeReceipts(plan, pin, [dupKeyBatch]), /Non-canonical or duplicate-key/);
 });
 
 test('scheduled Test262 CI workflow is non-blocking, pinned and wired to merge and unified ledger', () => {
   const text = readFileSync(join(ROOT, '.github/workflows/wpt-test262-scheduled.yml'), 'utf8');
+  for (const block of text.matchAll(/^        run: \|\n((?:          .*\n|\n)+)/gm))
+    assert.doesNotMatch(block[1], /\$\{\{/);
+  for (const line of text.split('\n').filter(line => /^          (name|pattern): test262-/.test(line)))
+    assert.match(line, /github.run_attempt/);
+  const matrix = text.split(`python3 - <<'PY' >> "$GITHUB_OUTPUT"\n`)[1]
+    .split('\n          PY')[0].replace(/^          /gm, '');
+  const generate = (overrides = {}) => execFileSync('python3', ['-I', '-c', matrix], {
+    env:{...process.env, INPUT_START:'0', INPUT_COUNT:'423', INPUT_BATCH:'36',
+      INPUT_HOSTS:'both', INPUT_WORKERS:'4', ...overrides}, encoding:'utf8', stdio:'pipe',
+  });
+  const {include} = JSON.parse(generate().split('matrix=')[1]);
+  for (const host of ['node', 'native'])
+    assert.deepEqual(parseShardSelection(include.filter(b => b.host === host).map(b => b.range), 423),
+      parseRunOptions(['--all'], 423).indexes);
+  for (const options of [{INPUT_START:'1'}, {INPUT_BATCH:'1'}, {INPUT_HOSTS:'other'}, {INPUT_WORKERS:'0'}])
+    assert.throws(() => generate(options));
   assert.match(text, /^on:\n[\s\S]*?\bschedule:\n[\s\S]*?\bworkflow_dispatch:/m);
   assert.doesNotMatch(text, /^\s+pull_request:/m);
   assert.doesNotMatch(text, /^\s+push:/m);
@@ -569,6 +675,19 @@ test('merged and split Test262 batch receipts ingest byte-identically into wpt-l
     writeFileSync(confPath, confBytes);
     execFileSync('python3', ['-B', 'tools/wpt-conformance.py',
       '--manifest', manifestPath, '--current-tree', '--ledger', mergedDir, '--verify', confPath], {cwd:dir});
+
+    const retry = writeReceipt('retry.json', makeReceipt(synthPlan, planSha256, hostBuild('node'), [0], [t0], 2));
+    const retryDir = join(dir, 'retry');
+    const ingest = () => execFileSync('python3', ['-B', 'tools/wpt-ledger.py', manifestPath, retryDir,
+      '--snapshot', snapPath, '--test262-plan', planPath, '--test262', retry.path], {cwd:dir, stdio:'pipe'});
+    assert.throws(ingest, /workflow attempt mismatch/);
+    const original = readFileSync(snapPath);
+    writeFileSync(snapPath, JSON.stringify({...JSON.parse(original), runAttempt:2}));
+    ingest();
+    const counts = JSON.parse(readFileSync(join(retryDir, 'summary.json'))).types.test262.hosts.node;
+    assert.deepEqual(counts.first, {incomplete:1, unrun:3});
+    assert.deepEqual(counts.retries, {pass:1});
+    writeFileSync(snapPath, original);
 
     // Omitting --test262-plan when shard index 2 is present must fail loudly.
     assert.throws(() => execFileSync('python3', ['-B', 'tools/wpt-ledger.py', manifestPath,

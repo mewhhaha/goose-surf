@@ -371,8 +371,8 @@ export function parseRunOptions(args, totalShards) {
     assert(!all && positionals.length === 0, '--start/--count cannot be combined with --all or positional shards');
     assert(start >= 0 && start < totalShards, `Shard start out of bounds: ${start}`);
     assert(count >= 1, '--count must be positive');
-    const end = Math.min(start + count, totalShards);
-    return {indexes:Array.from({length:end - start}, (_, i) => start + i), workers};
+    assert(count <= totalShards - start, 'Shard count out of bounds');
+    return {indexes:Array.from({length:count}, (_, i) => start + i), workers};
   }
   if (all) {
     assert(positionals.length === 0, '--all cannot be combined with positional shards');
@@ -400,7 +400,8 @@ function totals(cohort, rows) {
 
 // A receipt is a deterministic projection of first-attempt browser events.
 // Rebuild it on audit, including row order, provenance and all denominators.
-export function makeReceipt(plan, planSha256, build, indexes, events) {
+export function makeReceipt(plan, planSha256, build, indexes, events, runAttempt) {
+  if (runAttempt !== undefined) assert(Number.isSafeInteger(runAttempt) && runAttempt >= 1, 'Invalid workflow attempt');
   const selected = select(plan, indexes);
   assert.equal(events.length, selected.length);
   const host = build.hostMode;
@@ -408,34 +409,40 @@ export function makeReceipt(plan, planSha256, build, indexes, events) {
     const trace = events[i];
     return {wpt:plan.wpt, type, url, host, path, blob, mode, negative, trace, ...classify(selected[i], trace)};
   });
-  return {version:1, planSha256, manifestSha256:plan.manifestSha256, vendor:plan.vendor,
+  const receipt = {version:1, planSha256, manifestSha256:plan.manifestSha256, vendor:plan.vendor,
     host, build, indexes, attempt:1, totals:totals(plan.cohort, rows), rows};
+  if (runAttempt !== undefined) receipt.runAttempt = runAttempt;
+  return receipt;
 }
 
 function verifyReceiptInput(plan, planSha256, {bytes, sha256, build}) {
   assert.match(sha256, /^[a-f0-9]{64}$/, 'Invalid receipt SHA-256');
   assert.equal(digest(bytes), sha256, 'Changed receipt');
-  const text = Buffer.isBuffer(bytes) ? bytes.toString('utf8') : String(bytes);
+  let text = bytes;
+  if (typeof bytes !== 'string')
+    text = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes);
   const data = JSON.parse(text);
-  const expected = makeReceipt(plan, planSha256, build, data.indexes, data.rows.map(r => r.trace));
+  const expected = makeReceipt(plan, planSha256, build, data.indexes, data.rows.map(r => r.trace), data.runAttempt);
   assert.deepEqual(data, expected);
-  const canonical = text.endsWith('\n') ? text.slice(0, -1) : text;
-  assert.equal(canonical, JSON.stringify(expected), 'Non-canonical or duplicate-key receipt JSON');
+  const canonical = JSON.stringify(expected);
+  assert(text === canonical || text === canonical + '\n', 'Non-canonical or duplicate-key receipt JSON');
   return data;
 }
 
 // Deterministically merge disjoint single-host receipts for one pinned plan and build.
 export function mergeReceipts(plan, planSha256, inputs) {
   assert(Array.isArray(inputs) && inputs.length > 0, 'Expected at least one receipt to merge');
-  let targetHost = null, targetBuild = null;
+  let targetHost = null, targetBuild = null, runAttempt;
   const byShard = new Map(), seenUrls = new Set();
   for (const item of inputs) {
     const data = verifyReceiptInput(plan, planSha256, item);
     assert(['node','native'].includes(data.host), 'Invalid receipt host');
     if (targetHost === null) {
+      runAttempt = data.runAttempt;
       targetHost = data.host;
       targetBuild = item.build;
     } else {
+      assert.equal(data.runAttempt, runAttempt, 'Mixed workflow attempts');
       assert.equal(data.host, targetHost, 'Cannot merge receipts from different hosts');
       assert.deepEqual(item.build, targetBuild, 'Cannot merge receipts from different builds');
     }
@@ -458,7 +465,7 @@ export function mergeReceipts(plan, planSha256, inputs) {
   }
   const mergedIndexes = [...byShard.keys()].sort((a, b) => a - b);
   const mergedEvents = mergedIndexes.flatMap(index => byShard.get(index));
-  return makeReceipt(plan, planSha256, targetBuild, mergedIndexes, mergedEvents);
+  return makeReceipt(plan, planSha256, targetBuild, mergedIndexes, mergedEvents, runAttempt);
 }
 
 export function ledger(plan, planSha256, inputs) {
@@ -467,6 +474,7 @@ export function ledger(plan, planSha256, inputs) {
   const hosts = {}, snapshots = [];
   for (const item of inputs) {
     const data = verifyReceiptInput(plan, planSha256, item);
+    if (snapshots.length) assert.equal(data.runAttempt, snapshots[0].runAttempt, 'Mixed workflow attempts');
     const {host, rows} = data;
     assert(['node','native'].includes(host));
     for (const {url, status, reason, observedPhase, observedType} of rows) {
@@ -474,7 +482,7 @@ export function ledger(plan, planSha256, inputs) {
       assert(!row.receipts[host], 'Duplicate host/URL receipt');
       row.receipts[host] = {sha256:item.sha256, status, reason, observedPhase, observedType};
     }
-    snapshots.push({sha256:item.sha256, build:item.build, indexes:data.indexes});
+    snapshots.push({sha256:item.sha256, build:item.build, indexes:data.indexes, runAttempt:data.runAttempt});
   }
   const rows = [...byURL.values()];
   for (const host of ['node','native']) {
@@ -543,10 +551,15 @@ async function main([action, manifest, file, ...args]) {
     host = 'native';
   }
   const build = identity(host);
+  let runAttempt;
+  if (process.env.GITHUB_RUN_ATTEMPT !== undefined) {
+    runAttempt = parseNonNegativeInt(process.env.GITHUB_RUN_ATTEMPT, 'workflow attempt');
+    assert(runAttempt > 0, 'Invalid workflow attempt');
+  }
   const events = await execute(rows, process.env.KS_HOST, {workers});
   assert.deepEqual(identity(host), build);
   git(process.env.WPT_SRC, 'diff', '--quiet', 'HEAD', '--');
-  const result = makeReceipt(plan, sha256, build, indexes, events);
+  const result = makeReceipt(plan, sha256, build, indexes, events, runAttempt);
   const bytes = encode(result);
   process.stdout.write(bytes);
   console.error(JSON.stringify({host, sha256:digest(bytes), shards:indexes.length, workers, ...result.totals}));
