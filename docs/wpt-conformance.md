@@ -41,6 +41,8 @@ The denominator in each row is the named selection, including its failures and t
 | #204 all completed comparisons | 394/455 (86.59%) | 394/455 (86.59%) | — |
 | [#205 / #210 Test262 adapter](wpt-test262.md), `0ae20867` | 17/24 (70.83%) | 17/24 (70.83%) | — |
 | [#206 triage](wpt-206.md), `fbc7dd47` → `af00b5ea` | 43 → 46/175 | 43 → 46/175 | 42 → 42/175 |
+| [#491 Grid follow-up](grid-acceptance.md#first-attempt-wpt-206-ids-19-audit), #206 IDs 1–9, `6fc337be` | 0/9 | 0/9 | 0/9 |
+| #491 adjacent controls, same build | 5/5 | 5/5 | 4/5 |
 | #206 HTML worker IDL after [#400](https://github.com/mewhhaha/goose-surf/issues/400), assertions | 808/808 | 808/808 | 800/808 |
 
 - **#201 and #202.** Seven unmatched receipts per host get no credit. The matched rows include 175 failures, two timeouts and three errors on Node, and 170 failures, six timeouts and four errors on native. The [historical ledger](wpt-ledger-50996058917.json) preserves the producer's labels, including one reported pass with an unverified nested reference on each host. The earlier six incomplete comparisons in run 50845524923 supply no proof of a pass. The [relation table](wpt-conformance/references.tsv) transcribes [PR #207's focused results](https://github.com/mewhhaha/goose-surf/pull/207) in manifest order. Zero means identical or zero differing pixels. Both hosts checked all 12 relations. Chromium 159 stopped early twice. This audit checks the published numbers against the links, without re-rendering images. Nested chains and per-reference fuzzy ranges remain outside that runner.
