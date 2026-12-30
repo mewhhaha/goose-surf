@@ -854,15 +854,24 @@ fn cv_fill_runs(es: Es&, m: Img, q: i64, op: i64, alpha: f64, x0: i64, y0: i64, 
 }
 // cv_mix with operation 0 and no clip, to the last bit.
 inline fn cv_over(dst: u8[:], at: i64, r: f64, g: f64, b: f64, a: f64) {
-    let da = (dst[at + 3] as f64) / 255.0;
+    let da = if dst[at + 3] == 255 { 1.0 } else { (dst[at + 3] as f64) / 255.0 };
     let fb = 1.0 - a;
     let na = min(1.0, a + da * fb);
     if na < 0.001 { dst[at] = 0; dst[at + 1] = 0; dst[at + 2] = 0; dst[at + 3] = 0; return; }
     const for <C> in [0, 1, 2] {
-        let v = [r, g, b][C] + (dst[at + C] as f64) / 255.0 * da * fb;
-        dst[at + C] = clamp8(min(na, v) / na * 255.0) as! u8;
+        var v = [r, g, b][C];
+        if dst[at + C] != 0 { v += (dst[at + C] as f64) / 255.0 * da * fb; }
+        v = min(na, v);
+        if na != 1.0 { v = v / na; }
+        dst[at + C] = cv_byte(v * 255.0);
     }
-    dst[at + 3] = clamp8(na * 255.0) as! u8;
+    dst[at + 3] = cv_byte(na * 255.0);
+}
+// A whole number that isn't negative, without a checked conversion: it is in the
+// low bits of 2^52 + v.
+inline fn cv_index(v: f64) -> i64 { return (f64_bits(v + 4503599627370496.0) & 0xffffffff) as i64; }
+inline fn cv_byte(v: f64) -> u8 {
+    return (cv_index(floor(max(0.0, min(255.0, v + 0.5)))) & 255) as! u8;
 }
 // What cv_paint works out from an image paint, once for all pixels. Between
 // l, t and r, b no neighbour lies outside the image or its part.
@@ -889,59 +898,60 @@ fn cv_picture_run(es: Es&, p: const CvPicture&, q: i64, op: i64, k: f64, x0: i64
     let dst = es.ipix[to..to + (x1 - x0) * 4];
     let src = es.ipix[p.at..p.at + p.w * p.h * 4];
     let left = p.l as f64; let top = p.t as f64;
-    // One sample between four pixels, or four samples of one pixel each.
+    // One sample between four pixels, or four samples of one pixel each. Near
+    // the sides of the image cv_paint does it.
     let soft = p.smooth && p.grid == 1;
     let quick = soft || p.grid == 2;
-    let last = if soft { 1.0 } else { 0.0 };
-    let right = (p.r as f64) - last; let bottom = (p.b as f64) - last;
     let ax = 0.25 * p.m[0]; let ay = 0.25 * p.m[2]; let bx = 0.25 * p.m[1]; let by = 0.25 * p.m[3];
+    let ex = if soft { 0.51 } else { abs_f(ax) + abs_f(ay) + 0.01 }; let ey = if soft { 0.51 } else { abs_f(bx) + abs_f(by) + 0.01 };
+    let left = (p.l as f64) + ex; let top = (p.t as f64) + ey;
+    let right = (p.r as f64) - ex; let bottom = (p.b as f64) - ey;
     let whole = op == 0 && k >= 0.9999999999;
     var i: i64 = 0;
     for x in x0..x1 {
         let dx = (x as f64) + 0.5;
         let u = p.m[0] * dx + ux + p.m[4]; let v = p.m[1] * dx + vx + p.m[5];
         var r = 0.0; var g = 0.0; var b = 0.0; var a = 0.0;
-        var at: i64[4] = [0; 4];
-        var share: f64[4] = [1.0; 4];
-        var inside = quick;
-        if soft {
-            let fu = floor(u - 0.5); let fv = floor(v - 0.5);
-            inside = fu >= left && fu < right && fv >= top && fv < bottom;
-            if inside {
-                let wx = u - 0.5 - fu; let wy = v - 0.5 - fv;
-                share = [(1.0 - wx) * (1.0 - wy), wx * (1.0 - wy), (1.0 - wx) * wy, wx * wy];
-                let one = ((fv as! i64) * p.w + (fu as! i64)) * 4;
-                at = [one, one + 4, one + p.w * 4, one + p.w * 4 + 4];
-            }
-        } else if quick {
-            const for <S> in [0, 1, 2, 3] {
-                let su = if S % 2 == 0 { u - ax } else { u + ax }; let sv = if S % 2 == 0 { v - bx } else { v + bx };
-                let fu = floor((if S < 2 { su - ay } else { su + ay }) - 0.00001); let fv = floor((if S < 2 { sv - by } else { sv + by }) - 0.00001);
-                if fu >= left && fu < right && fv >= top && fv < bottom { at[S] = ((fv as! i64) * p.w + (fu as! i64)) * 4; } else { inside = false; }
-            }
-        }
-        if !inside {
+        if !quick || !(u > left && u < right && v > top && v < bottom) {
             let sr, sg, sb, sa = cv_paint(es, q, 0, 0, dx, dy, -1);
             r = sr; g = sg; b = sb; a = sa;
         } else {
-            let a8 = src[at[0] + 3];
-            if whole && (a8 == 255 || a8 == 0) {
-                // The same pixel four times gives that pixel, whatever the shares.
-                var same = true;
-                const for <S> in [1, 2, 3] {
-                    if src[at[S]] != src[at[0]] || src[at[S] + 1] != src[at[0] + 1] || src[at[S] + 2] != src[at[0] + 2] || src[at[S] + 3] != a8 { same = false; }
+            var fu = 0.0; var fv = 0.0;
+            var p0: i64 = 0; var p1: i64 = 0; var p2: i64 = 0; var p3: i64 = 0;
+            if soft {
+                fu = floor(u - 0.5); fv = floor(v - 0.5);
+                p0 = (cv_index(fv) * p.w + cv_index(fu)) * 4;
+                p1 = p0 + 4; p2 = p0 + p.w * 4; p3 = p2 + 4;
+            } else {
+                p0 = (cv_index(floor(v - bx - by - 0.00001)) * p.w + cv_index(floor(u - ax - ay - 0.00001))) * 4;
+                p1 = (cv_index(floor(v + bx - by - 0.00001)) * p.w + cv_index(floor(u + ax - ay - 0.00001))) * 4;
+                p2 = (cv_index(floor(v - bx + by - 0.00001)) * p.w + cv_index(floor(u - ax + ay - 0.00001))) * 4;
+                p3 = (cv_index(floor(v + bx + by - 0.00001)) * p.w + cv_index(floor(u + ax + ay - 0.00001))) * 4;
+            }
+            let c0 = binary::u32le(src, p0); let c1 = binary::u32le(src, p1); let c2 = binary::u32le(src, p2); let c3 = binary::u32le(src, p3);
+            // The same pixel four times gives that pixel, whatever the shares.
+            if whole && c0 == c1 && c0 == c2 && c0 == c3 {
+                if c0 >= 0xff000000 {
+                    dst[i] = (c0 & 255) as! u8; dst[i + 1] = ((c0 >> 8) & 255) as! u8; dst[i + 2] = ((c0 >> 16) & 255) as! u8; dst[i + 3] = 255;
+                    i += 4;
+                    continue;
                 }
-                if same {
-                    if a8 == 255 { dst[i] = src[at[0]]; dst[i + 1] = src[at[0] + 1]; dst[i + 2] = src[at[0] + 2]; dst[i + 3] = 255; }
-                    else if dst[i + 3] == 0 { dst[i] = 0; dst[i + 1] = 0; dst[i + 2] = 0; }
+                if c0 < 0x1000000 {
+                    if dst[i + 3] == 0 { dst[i] = 0; dst[i + 1] = 0; dst[i + 2] = 0; }
                     i += 4;
                     continue;
                 }
             }
+            var share: f64[4] = [1.0; 4];
+            if soft {
+                let wx = u - 0.5 - fu; let wy = v - 0.5 - fv;
+                share = [(1.0 - wx) * (1.0 - wy), wx * (1.0 - wy), (1.0 - wx) * wy, wx * wy];
+            }
             const for <S> in [0, 1, 2, 3] {
                 if share[S] >= 0.0001 {
-                    let pa = share[S] * (src[at[S] + 3] as f64) / 255.0;
-                    r += pa * (src[at[S]] as f64) / 255.0; g += pa * (src[at[S] + 1] as f64) / 255.0; b += pa * (src[at[S] + 2] as f64) / 255.0; a += pa;
+                    let c = [c0, c1, c2, c3][S];
+                    let pa = share[S] * ((c >> 24) as f64) / 255.0;
+                    r += pa * ((c & 255) as f64) / 255.0; g += pa * (((c >> 8) & 255) as f64) / 255.0; b += pa * (((c >> 16) & 255) as f64) / 255.0; a += pa;
                 }
             }
             if !soft { r *= 0.25; g *= 0.25; b *= 0.25; a *= 0.25; }
