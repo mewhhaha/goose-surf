@@ -1,0 +1,164 @@
+diff --git a/src/es_core.goose b/src/es_core.goose
+index 49ff1e5..6f98d29 100644
+--- a/src/es_core.goose
++++ b/src/es_core.goose
+@@ -1327,6 +1327,7 @@ struct JFn {
+     osr_len: i32 = 0,
+     ic_start: i32 = 0,
+     ic_len: i32 = 0,
++    leaf: bool = false,
+     short: bool = false, // interpreted when interpreted code calls it
+ }
+ struct JOsr {
+diff --git a/src/es_jit.goose b/src/es_jit.goose
+index 16c65b2..74b5351 100644
+--- a/src/es_jit.goose
++++ b/src/es_jit.goose
+@@ -486,6 +486,12 @@ fn jit_add_u64(es: Es&, u: u64) -> i32 {
+     es.jit_consts.push(u);
+     return idx as i32;
+ }
++fn dom_getter_name(es: const Es&, k: i64) -> bool {
++    if k < 0 { return false; }
++    return str_eq_ascii(es, k, "nodeName") || str_eq_ascii(es, k, "nodeType") || str_eq_ascii(es, k, "parentElement") || str_eq_ascii(es, k, "parentNode") ||
++        str_eq_ascii(es, k, "shadowRoot") || str_eq_ascii(es, k, "assignedSlot") || str_eq_ascii(es, k, "tagName") || str_eq_ascii(es, k, "firstChild") ||
++        str_eq_ascii(es, k, "nextSibling") || str_eq_ascii(es, k, "ownerDocument") || str_eq_ascii(es, k, "defaultView") || str_eq_ascii(es, k, "head") || str_eq_ascii(es, k, "nodeValue");
++}
+ fn jit_add_ic(es: Es&, key: i64) -> i32 {
+     let idx = es.jit_ic.len;
+     es.jit_ic.push(JIC { key: key as i32 });
+@@ -1033,6 +1039,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
+     let code_mark = es.jit_code.len;
+     let const_mark = es.jit_consts.len;
+     let f64_mark = es.jit_f64s.len;
++    if es.jit_ic.len < MEGA { es.jit_ic.resize(MEGA, JIC {}); }
+     let ic_mark = es.jit_ic.len;
+     let osr_mark = es.jit_osr.len;
+ 
+@@ -2483,7 +2490,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
+         }
+         if cur.op == JOP_GET_PROP_IC && (cur.a as i64) >= nslots && j + 1 < code_end && !jtgt[j + 1 - code_mark] {
+             let ic_rel = (cur.aux as i64) - ic_mark;
+-            if ic_rel >= 0 && ic_rel < 256 {
++            if ic_rel >= 0 && ic_rel < 256 && !dom_getter_name(es, es.jit_ic[cur.aux].key as i64) {
+                 let nxt = es.jit_code[j + 1];
+                 if nxt.op == JOP_JF && nxt.c == 0 && nxt.a == cur.a {
+                     es.jit_code[j] = JInst { op: JOP_GET_PROP_IC_JF, a: cur.b, b: ic_rel as i16, c: 0, aux: nxt.aux, bc: cur.bc };
+@@ -2733,6 +2740,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
+         osr_len: (es.jit_osr.len - osr_mark) as i32,
+         ic_start: ic_mark as i32,
+         ic_len: meta_ic as i32,
++        leaf: is_host_leaf && !has_own_env && !uses_other_pseudo,
+         short: short,
+     });
+     return fn_id;
+@@ -3672,6 +3680,19 @@ fn jit_truthy_fast(strs: const Str[:], u: u64) -> i64 {
+     return -1;
+ }
+ 
++const MEGA: i64 = 1024;
++fn mega_slot(proto: i64, key: i64) -> i64 { return (proto * 37 + key * 101 + (key >> 7)) & (MEGA - 1); }
++// The entry of the shared table for a node, or -1.
++fn jit_mega_at(objs: const Obj[:], ics: const JIC[:], ou: u64, key: i32, lver_iso: i64) -> i64 {
++    if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ || key < 0 { return -1; }
++    let o = ((ou as! u32) as! i32) as i64;
++    if objs[o].cls != OC_NODE { return -1; }
++    let at = mega_slot(objs[o].proto as i64, key as i64);
++    let m = ics[at];
++    let tag: i32 = if (lver_iso >> 32) == -2 { -2 } else { -1 };
++    if m.key != key || m.obj != objs[o].proto || m.ver != ((lver_iso as! u32) as! i32) || m.gc_gen != tag { return -1; }
++    return at;
++}
+ fn jit_get_prop_poly(
+     objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: const JIC[:],
+     ou: u64, ic_idx: i64, lver_iso: i64, cur_str_proto: i32
+@@ -6046,11 +6067,16 @@ fn jit_run_call(
+                 if !hit && ics[aux].kind == 16 {
+                     v, hit = jit_get_prop_ns(ics, env_vals, ou, aux, gc_gen, lver);
+                 }
++                var mg: i64 = -1;
++                if !hit {
++                    mg = jit_mega_at(objs, ics, ou, ics[aux].key, lver_iso);
++                    if mg >= 0 { v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, mg, lver_iso, cur_str_proto); }
++                }
+                 if hit { regs[rbase + a] = v; jpc += 1; continue; }
+                 if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
+                     let o = ((ou as! u32) as! i32) as i64;
+                     let cls = objs[o].cls;
+-                    let ic = ics[aux];
++                    let ic = ics[if mg >= 0 { mg } else { aux }];
+                     if ic.kind == 11 && ic.ver == lver && ic.obj >= 0 && ic.obj == objs[o].proto &&
+                        jit_getter_cls_ok(objs, props, o, ic, ctx.iso_realm, lver) {
+                         let gf: i64 = ic.prop;
+@@ -6077,7 +6103,7 @@ fn jit_run_call(
+                                         let g_outer = objs[gf].b;
+                                         let child_rbase = rbase + cur_nregs;
+                                         let gnregs: i64 = gfn.nregs;
+-                                        if (gflags & (JF_FAST_CALL | (TF_CTOR as u16))) == JF_FAST_CALL &&
++                                        if ((gflags & (JF_FAST_CALL | (TF_CTOR as u16))) == JF_FAST_CALL || gfn.leaf && ctx.iso_realm != -2) &&
+                                            g_outer >= -1 && cfp < max_cfp && child_rbase + gnregs <= regs.len {
+                                             frames_out[cfp] = JFrame {
+                                                 fn_id: fn_id as i32, jpc: (jpc + 1) as i32, rbase: rbase as i32,
+@@ -6126,6 +6152,11 @@ fn jit_run_call(
+                 if !hit && ics[ic_idx].kind == 16 {
+                     v, hit = jit_get_prop_ns(ics, env_vals, ou, ic_idx, gc_gen, lver);
+                 }
++                var mg: i64 = -1;
++                if !hit {
++                    mg = jit_mega_at(objs, ics, ou, ics[ic_idx].key, lver_iso);
++                    if mg >= 0 { v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, mg, lver_iso, cur_str_proto); }
++                }
+                 if hit {
+                     let tr = jit_truthy_fast(strs, v);
+                     if tr >= 0 { jpc = if tr != 0 { jpc + 1 } else { aux }; continue; }
+@@ -6153,6 +6184,11 @@ fn jit_run_call(
+                 if !hit && ics[ic_idx].kind == 16 {
+                     v, hit = jit_get_prop_ns(ics, env_vals, ou, ic_idx, gc_gen, lver);
+                 }
++                var mg: i64 = -1;
++                if !hit {
++                    mg = jit_mega_at(objs, ics, ou, ics[ic_idx].key, lver_iso);
++                    if mg >= 0 { v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, mg, lver_iso, cur_str_proto); }
++                }
+                 if hit {
+                     let eq = jit_u64_seq_fast(strs, v, consts[const_base + c]);
+                     if eq >= 0 { jpc = if eq != 0 { jpc + 1 } else { aux }; continue; }
+@@ -6228,6 +6264,11 @@ fn jit_run_call(
+                 if !hit && ics[aux].kind == 16 {
+                     v, hit = jit_get_prop_ns(ics, env_vals, ou, aux, gc_gen, lver);
+                 }
++                var mg: i64 = -1;
++                if !hit {
++                    mg = jit_mega_at(objs, ics, ou, ics[aux].key, lver_iso);
++                    if mg >= 0 { v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, mg, lver_iso, cur_str_proto); }
++                }
+                 if hit {
+                     regs[rbase + a] = v;
+                     regs[rbase + b] = ou;
+@@ -7146,6 +7187,26 @@ fn jit_proto_find(es: Es&, start_proto: i64, key: i64, is_pre: bool) -> i64, boo
+ }
+ 
+ fn jit_ic_cache_proto(es: Es&, ic_idx: i64, proto: i64, key: i64, lver: i32, allow_getter: bool, node_kind: i64, is_pre: bool) -> u64, bool {
++    let at = mega_slot(proto, key);
++    let tag = (-1 - node_kind) as! i32;
++    let m = es.jit_ic[at];
++    if m.key == key && m.obj == proto && m.ver == lver && m.gc_gen == tag && (allow_getter || m.kind == 9 || m.kind == 10) {
++        es.jit_ic[ic_idx] = m;
++        es.jit_ic[ic_idx].gc_gen = -1;
++        if m.kind == 10 { return PV_UNDEF, true; }
++        if m.kind == 11 || m.kind == 19 { return PV_UNDEF, false; }
++        return es.props[m.prop].v, true;
++    }
++    let v, hit = jit_ic_walk_proto(es, ic_idx, proto, key, lver, allow_getter, node_kind, is_pre);
++    let ic = es.jit_ic[ic_idx];
++    if ic.obj == proto && ic.ver == lver && ic.key == key && ic.kind >= 9 && ic.kind != 12 && ic.kind != 13 && ic.kind != 16 {
++        es.jit_ic[at] = ic;
++        es.jit_ic[at].gc_gen = tag;
++    }
++    return v, hit;
++}
++
++fn jit_ic_walk_proto(es: Es&, ic_idx: i64, proto: i64, key: i64, lver: i32, allow_getter: bool, node_kind: i64, is_pre: bool) -> u64, bool {
+     let pp, sure = jit_proto_find(es, proto, key, is_pre);
+     if !sure { return PV_UNDEF, false; }
+     if pp < 0 {
