@@ -292,6 +292,7 @@ const TF_GETTER: i64 = 1024;
 const TF_SETTER: i64 = 2048;
 const TF_SCRIPT: i64 = 4096;  // a whole script that a page runs, not a function
 const TF_CLOSED: i64 = 512;   // makes no closures: nothing outlives its environments
+const TF_SITES: i64 = 8192;   // a whole script or module with tagged templates
 
 struct Source { start: i64, len: i64, name: i64 }
 
@@ -318,6 +319,12 @@ struct ScriptMark {
     debug_scopes: i64, debug_binds: i64,
     literals: i64, tmpl: i64, code: i64, wide: i64, constants: i64,
     reductions: i64, marks: i64, src: i64, files: i64, refs: i64, entry: i64 = -1,
+    idle: i64 = 0, // collections since a function of it was alive, see gc_scripts
+    // Units with one hash form a chain, `next` is the one before. -2 is not in any.
+    hash: i64 = 0, next: i64 = -2,
+    // For a module, the first of the constants, from those of the unit, that
+    // hold what compile_module_source answers. -1 for others.
+    out: i64 = -1,
 }
 struct TemplateSite { pc: i64, obj: i64, realm: i64 = 0 }
 struct EvalBind { name: i32, hops: i32, slot: i32, kind: i32, imported: i32, tdz: bool = false, arg: i32 = -1, arg_slot: i32 = -1, arg_load: bool = false, never: bool = false }
@@ -325,29 +332,6 @@ struct EvalSite { start: i32, count: i32, max_hops: i32, strict: bool }
 // A script's text in Es.src, starting on `line` of its URL. l0 and ln
 // index the line breaks in Es.src_nl, populated on demand.
 struct Src { start: i64, end: i64, script_id: i64 = 0, host: i64 = 0, url: i64 = -1, line: i64 = 1, l0: i64 = -1, ln: i64 = 0 }
-struct ModCacheEntry {
-    hash: i64 = 0,
-    src_start: i64 = 0,
-    src_end: i64 = 0,
-    url: i64 = -1,
-    line: i64 = 1,
-    tmpl: i64 = -1,
-    file: i64 = -1,
-    orig_realm: i64 = 0,
-    out_start: i64 = 0,
-    out_len: i64 = 0,
-    next: i64 = -1,
-}
-struct ScriptCacheEntry {
-    hash: i64 = 0,
-    src_start: i64 = 0,
-    src_end: i64 = 0,
-    url: i64 = -1,
-    line: i64 = 1,
-    host: i64 = 0,
-    tmpl: i64 = -1,
-    next: i64 = -1,
-}
 // Interpreter frames grow on demand. Leave room for JS serializers
 // which use multiple calls per level before CDP applies its wire limit.
 const MAX_JS_FRAMES: i64 = 4096;
@@ -1449,7 +1433,7 @@ root struct Es {
     // The most that the large arrays have held since memory was last given back,
     // how much that was, and when it can be again, see tidy_arrays.
     held_peak: i64 = 0, tidied: i64 = 0, tidy_at: i64 = 0, tidy_wait: i64 = 0,
-    gc_retired: i64 = 0, gc_finish: bool = false,
+    gc_retired: i64 = 0, gc_finish: bool = false, gc_all_code: bool = false,
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,
@@ -1626,15 +1610,8 @@ root struct Es {
     compile_world: i64 = 0,
     world: i64 = 0,           // world of the CDP call under way
     mod_out: i64[>..] = [],   // see compile_module_source
-    mod_cache: ModCacheEntry[>..] = [],
-    mod_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
-    mod_cache_out: i64[>..] = [],
-    mod_realm_hosts: dictionary<i64, i64> = dictionary<i64, i64> {},
-    pin_tmpl: i64 = 0,
-    script_cache: ScriptCacheEntry[>..] = [],
-    script_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
-    script_cache_pack_gen: i64 = 1,
-    script_cache_cut_seq: i64 = 0,
+    code_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // hash -> the last of its units in scripts
+    mod_realm_hosts: dictionary<i64, i64> = dictionary<i64, i64> {}, // (realm, file) -> host, where it is not the file's own
     rejects: i64[>..] = [],   // promises rejected with nothing handling them yet
     job_head: i64 = 0,
     // VM
@@ -5270,53 +5247,13 @@ fn script_mark(es: const Es&, start: i64) -> ScriptMark {
     };
 }
 
-// Scalar generation counters tracking script GC cuts/packs for es.script_cache.
-var script_cache_g_pack_gen: i64 = 1;
-var script_cache_g_cut_seq: i64 = 0;
-var script_cache_g_cut_min: i64 = -1;
-
-fn script_cache_prune(es: Es&, min_tmpl: i64) {
-    if es.script_cache.len == 0 { return; }
-    var keep: i64 = 0;
-    for i in es.script_cache.len {
-        let e = es.script_cache[i];
-        if e.tmpl >= min_tmpl { continue; }
-        es.script_cache[keep] = e;
-        keep += 1;
-    }
-    if keep == es.script_cache.len { return; }
-    es.script_cache.resize(keep);
-    es.script_cache_at.clear();
-    for i in keep {
-        let h = es.script_cache[i].hash;
-        let prev = dict_or(es.script_cache_at, h, -1);
-        es.script_cache[i].next = prev;
-        es.script_cache_at.insert(h, i);
-    }
-}
-
-fn script_cache_sync(es: Es&) {
-    if es.script_cache_pack_gen != script_cache_g_pack_gen {
-        script_cache_prune(es, es.pin_tmpl);
-        es.script_cache_pack_gen = script_cache_g_pack_gen;
-        es.script_cache_cut_seq = script_cache_g_cut_seq;
-        script_cache_g_cut_min = -1;
-    } else if es.script_cache_cut_seq != script_cache_g_cut_seq {
-        let cut = script_cache_g_cut_min;
-        if cut >= 0 { script_cache_prune(es, cut); }
-        es.script_cache_cut_seq = script_cache_g_cut_seq;
-        script_cache_g_cut_min = -1;
-    }
-}
-
-// Bootstrap code, modules and persisted CDP scripts can have template IDs
+// Bootstrap code and persisted CDP scripts can have template IDs
 // stored outside the closure graph. Never move or reuse this prefix.
 fn pin_scripts(es: Es&) {
-    script_cache_sync(es);
     es.scripts.clear();
     es.script_refs.clear();
+    es.code_at.clear();
     es.gc_pack_at = 128;
-    es.pin_tmpl = es.tmpls.len;
 }
 
 // The *_at helpers may append to the table being written. Keep the lookup

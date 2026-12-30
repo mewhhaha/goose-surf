@@ -714,6 +714,11 @@ fn fast_units_to_utf8(out: u8[>..]&, u: const u16[:]) {
     }
     out.resize(at);
 }
+// Code that is in use already has the number of the first page that ran it.
+fn number_script(es: Es&, t: i64, serial: i64) {
+    let file = src_index_at(es, es.tmpls[t].src_start);
+    if file >= 0 && es.srcs[file].script_id == 0 { es.srcs[file].script_id = -serial; }
+}
 fn module_value(es: Es&, t: i64, world: i64) -> i64 {
     let out = array_new(es);
     let f = closure_in_world(es, t, -1, world);
@@ -4054,7 +4059,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if is_callable(es, notify) {
             let serial, ok = call3(es, notify, v_undef(), a0, a1, arg(es, ab, argc, 2));
             if !ok { return v_undef(), false; }
-            if serial.k == VK_NUM && es.srcs.len > file { es.srcs[file].script_id = -(serial.n as! i64); }
+            if serial.k == VK_NUM { number_script(es, t, serial.n as! i64); }
         }
         return v_obj(module_value(es, t, world)), true;
     }
@@ -4879,7 +4884,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if is_callable(es, notify) {
             let serial, ok = call3(es, notify, v_undef(), a0, a1, arg(es, ab, argc, 2));
             if !ok { return v_undef(), false; }
-            if serial.k == VK_NUM && es.srcs.len > file { es.srcs[file].script_id = -(serial.n as! i64); }
+            if serial.k == VK_NUM { number_script(es, whole, serial.n as! i64); }
         }
         return call0(es, v_obj(script), v_obj(realm_this(es, world)));
     }
