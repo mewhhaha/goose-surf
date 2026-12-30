@@ -424,6 +424,9 @@ fn gc_text(es: Es&) {
         for i in es.syms.len { gc_keep_text(es, es.syms[i].desc); }
         for i in es.sources.len { gc_keep_text(es, es.sources[i].name); }
         for i in es.srcs.len { gc_keep_text(es, es.srcs[i].url); }
+        // The host can resend a body by handle alone until a collision.
+        // Unlike wire_ids these entries are strong roots, even across frames.
+        for id in es.recv_body_str { gc_keep_text(es, id); }
         for id in es.script_literals { gc_keep_text(es, id); }
         for b in es.eval_binds { gc_keep_text(es, b.name); if b.imported >= 0 { gc_keep_text(es, b.imported); } }
         gc_keep_text(es, es.media_type);

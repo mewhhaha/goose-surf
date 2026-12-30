@@ -41,7 +41,11 @@ const server = createServer((q, r) => {
   const u = new URL(q.url, 'http://x'), k = +(/\d+/.exec(u.pathname)?.[0] ?? 0);
   const js = u.pathname.endsWith('js');
   r.setHeader('content-type', (js ? 'text/javascript' : 'text/html') + ';charset=utf-8');
-  if (u.pathname.endsWith('/dep.js')) r.end('export const folder = new URL(".", import.meta.url).pathname;');
+  if (u.pathname === '/repeat.mjs') {
+    r.setHeader('cache-control', 'max-age=600');
+    r.end("export default import.meta.url + 'é'; /*" + 'é'.repeat(8192) + '*/');
+  }
+  else if (u.pathname.endsWith('/dep.js')) r.end('export const folder = new URL(".", import.meta.url).pathname;');
   else if (u.pathname.startsWith('/big')) r.end(big(u.pathname, 6000) + (u.searchParams.has('tag') ? 'String.raw`a`;' : ''));
   else if (u.pathname.startsWith('/mod')) r.end(big(u.pathname, 6000) + Array.from({length: 100}, (_, i) => `export function f${i}(){}`).join('\n'));
   else r.end(js ? body(k, u.pathname.endsWith('.mjs')) : '<!doctype html><title>kept code</title><body>');
@@ -159,6 +163,22 @@ try {
     }
     assert(most > 8, 'functions were kept');
     console.log(`ok   ${rounds} random rounds`);
+    await page.close();
+  }
+  {
+    // The host can reuse identical UTF-8 bytes after the first frame and
+    // its script have been collected. Each import still has its own URL.
+    const {page, collect} = await open();
+    for (let i = 0; i < 4; i++) {
+      const url = origin + '/repeat.mjs?' + i;
+      assert.equal(await page.evaluate(async url => {
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const mod = await frame.contentWindow.eval('import(' + JSON.stringify(url) + ')');
+        frame.remove();
+        return mod.default;
+      }, url), url + 'é');
+      await collect();
+    }
     await page.close();
   }
   if (!real) {

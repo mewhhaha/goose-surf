@@ -821,7 +821,12 @@ fn body_cache_put_inner(src0: const u8[:], mode: i64, pin: bool, utf8_checked: b
     }
 
     var g = (body_cache[slot].gen + 1) & 0x3FFFF;
-    if g == 0 { g = 1; }
+    if g == 0 {
+        // The wire handle has only 18 generation bits. A page may still
+        // remember this slot from any generation of the preceding cycle.
+        for i in pages.len { pages[i].sent_body[slot & 511] = 0; }
+        g = 1;
+    }
     body_cache[slot].gen = g;
     let id = (g << 13) | slot;
 

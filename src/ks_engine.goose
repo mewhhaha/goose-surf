@@ -399,21 +399,9 @@ fn recv_body_store(es: Es&, bid: i64, body_id: i64) {
         es.recv_body_id.resize(512, 0);
         es.recv_body_str.resize(512, -1);
     }
-    if es.recv_body_pin < 0 {
-        // An OC_NATIVE object with a = -1 and pv = PV_UNDEF is unconditionally
-        // marked by gc_roots and has its es.els traced by gc_drain (gc_pv ->
-        // gc_keep_text), pinning every cached body string across GC and units
-        // compaction while letting evicted entries be collected normally.
-        let pin = obj_new(es, -1, OC_NATIVE);
-        es.objs[pin].owner_realm = -1;
-        el_reserve(es, pin, 512);
-        es.objs[pin].el_len = 512;
-        es.recv_body_pin = pin;
-    }
     let rslot = bid & 511;
     es.recv_body_id[rslot] = bid;
     es.recv_body_str[rslot] = body_id;
-    es.els[es.objs[es.recv_body_pin].el_start + rslot] = pv_tag(VK_STR, body_id as! i32);
 }
 
 // Fast O(1) top-level "place" pre-scan for non-enter host JSON commands so

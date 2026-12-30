@@ -1873,7 +1873,6 @@ root struct Es {
     wire_ids: i64[>..] = [], // recent long command strings
     recv_body_id: i64[>..] = [], // lockstep dedup handles for #B UTF-8 bodies
     recv_body_str: i64[>..] = [], // corresponding GC-rooted string IDs
-    recv_body_pin: i64 = -1, // OC_NATIVE holder whose es.els[0..512] roots recv_body_str across GC
     wire_text: u16[>..] = [], // transient input for the command parser
     inq: u8[>..] = [],          // input lines that arrived during a dialog
     handles: RemoteHandle[>..] = [],
