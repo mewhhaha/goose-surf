@@ -424,6 +424,9 @@ fn gc_text(es: Es&) {
         for i in es.syms.len { gc_keep_text(es, es.syms[i].desc); }
         for i in es.sources.len { gc_keep_text(es, es.sources[i].name); }
         for i in es.srcs.len { gc_keep_text(es, es.srcs[i].url); }
+        // The host can resend a body by handle alone until a collision.
+        // Unlike wire_ids these entries are strong roots, even across frames.
+        for id in es.recv_body_str { gc_keep_text(es, id); }
         for id in es.script_literals { gc_keep_text(es, id); }
         for b in es.eval_binds { gc_keep_text(es, b.name); if b.imported >= 0 { gc_keep_text(es, b.imported); } }
         gc_keep_text(es, es.media_type);
@@ -864,7 +867,7 @@ fn gc_roots(es: Es&) {
     for i in floor_end..es.objs.len {
         let cls = es.objs[i].cls;
         if cls <= OC_FUNC { continue; } // OC_PLAIN(0), OC_ARRAY(1), OC_FUNC(2), or dead(-1)
-        if cls == OC_ARGUMENTS || cls == OC_ITER || cls == OC_ERROR || cls == OC_DATE || cls == OC_STRING ||
+        if cls == OC_MODULE || cls == OC_ARGUMENTS || cls == OC_ITER || cls == OC_ERROR || cls == OC_DATE || cls == OC_STRING ||
             cls == OC_BOOLEAN || cls == OC_NUMBER || cls == OC_SYMBOL || cls == OC_RAW_JSON ||
             cls == OC_PROXY || cls == OC_BOUND || cls == OC_GENERATOR || cls == OC_WEAKREF || cls == OC_FINALIZATION ||
             cls == OC_NODE || cls == OC_BUFFER || cls == OC_HOST || cls == OC_DATAVIEW || cls == OC_PROMISE || cls == OC_REGEXP ||

@@ -1666,7 +1666,7 @@ const computedDataProto = {
       return get(el, p, pe);
     }
     let rv = $.renderVersion(2), dv = $.version();
-    if (!K.domWatch || K.domWatch[9] !== rv || (K.hasFrames && K.hasFrames())) {
+    if (!K.domWatch || K.domWatch[9] !== $.renderVersion(true) || (K.hasFrames && K.hasFrames() && $.root(el) !== K.document)) {
       K.motionCheck(el);
       rv = $.renderVersion(2); dv = $.version();
     }

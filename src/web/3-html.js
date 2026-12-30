@@ -467,7 +467,7 @@ class Document extends Node {
     const [uri, prefix, local] = extract(ns, n, true);
     const k = nsIndex(uri);
     const e = k === 0 ? makeElement(this, local, o) : plainElement(this, local, k, o);
-    if (prefix !== null) { treeState.prefixes = domWatch[6] = true; hide(e, PREFIX, prefix); }
+    if (prefix !== null) { treeState.prefixes = domWatch[6] = true; for (const dw of watches.doms) dw[6] = true; hide(e, PREFIX, prefix); }
     return e;
   }
   createDocumentFragment() { const w = documentRealm(this); if (w) return w.Document.prototype.createDocumentFragment.apply(this, arguments); return fragmentIn(this); }

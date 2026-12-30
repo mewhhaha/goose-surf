@@ -120,6 +120,7 @@ const OC_FINALIZATION: i64 = 24; // pv = callback, elements = triples of target,
 const OC_WASM_OBJ: i64 = 25;     // exported WebAssembly GC struct/array object
 const OC_RAW_JSON: i64 = 26;    // pv = validated primitive JSON text
 const OC_BUFFER: i64 = 22;   // a = start in es.bytes, b = length
+const OC_MODULE: i64 = 28; // sorted live bindings with module namespace descriptors
 const OC_DATAVIEW: i64 = 27; // b = buffer object, c = byte offset, d = length or -1, see es_typed
 
 struct Obj {
@@ -577,6 +578,8 @@ struct Realm {
     array_proto_ver: i64 = -1,
     obj_proto_ver: i64 = -1,
     desc_proto_ver: i64 = -1,
+    array_iter_ver: i64 = -1,
+    array_species_ver: i64 = -1,
     regexp_exec_ver: i64 = -1,
     regexp_exec_slot: i32 = -1,
     ctx: i64 = 1,          // id of its execution context
@@ -1490,6 +1493,8 @@ root struct Es {
     field_ic: FieldCache[>..] = [],
     proto_ver: i64 = 1,
     array_proto_ver: i64 = -1,
+    string_iter_ver: i64 = -1,
+    string_iter_ok: bool = false,
     regexp_proto_ver: i64 = -1,
     regexp_proto: i64 = -1,
     regexp_ctor_slot: i64 = -1,
@@ -1866,6 +1871,8 @@ root struct Es {
     // page
     out: u8[>..] = [],          // pending output lines
     wire_ids: i64[>..] = [], // recent long command strings
+    recv_body_id: i64[>..] = [], // lockstep dedup handles for #B UTF-8 bodies
+    recv_body_str: i64[>..] = [], // corresponding GC-rooted string IDs
     wire_text: u16[>..] = [], // transient input for the command parser
     inq: u8[>..] = [],          // input lines that arrived during a dialog
     handles: RemoteHandle[>..] = [],
@@ -4176,6 +4183,7 @@ fn seed_ensure_absent(es: Es&) {
     }
 }
 fn seed_map_alloc(es: Es&, r: i64) {
+    es.string_iter_ver = -1;
     seed_ensure_absent(es);
     let stride = es.seed_obj_dir_len + es.seed_env_dir_len;
     var base: i64 = 0;

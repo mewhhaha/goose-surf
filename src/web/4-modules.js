@@ -28,14 +28,108 @@ const mapped = (list, key) => {
   for (const [k, v] of list) if (k.endsWith('/') && key.startsWith(k)) return new URL(key.slice(k.length), v).href;
   return null;
 };
+let lastModOrigin = '';
+const modBaseOrigin = base => {
+  const lo = lastModOrigin;
+  if (lo && base.startsWith(lo) && (base.length === lo.length || base.charCodeAt(lo.length) === 47)) return lo;
+  const blen = base.length;
+  let s = -1, scheme = '';
+  if (blen >= 8 && base.charCodeAt(0) === 104) {
+    if (base.startsWith('http://')) { s = 7; scheme = 'http'; }
+    else if (base.startsWith('https://')) { s = 8; scheme = 'https'; }
+  }
+  if (s < 0) return '';
+  let i = s, lbl = 0;
+  while (i < blen) {
+    const ch = base.charCodeAt(i);
+    if (ch < 128 && (URL_CHAR_MASK[ch] & 1)) { lbl++; i++; }
+    else if (ch === 46) { if (lbl === 0) return ''; lbl = 0; i++; }
+    else break;
+  }
+  if (lbl === 0) return '';
+  const hEnd = i;
+  if (i < blen && base.charCodeAt(i) === 58) {
+    const pStart = ++i;
+    let pv = 0;
+    while (i < blen) {
+      const ch = base.charCodeAt(i);
+      if (ch >= 48 && ch <= 57) { pv = pv * 10 + (ch - 48); i++; }
+      else break;
+    }
+    const pd = i - pStart;
+    if (pd < 1 || pd > 5 || pv > 65535 || base.charCodeAt(pStart) === 48) return '';
+    if (pv === (scheme === 'http' ? 80 : 443)) return '';
+  }
+  if (i < blen && base.charCodeAt(i) !== 47) return '';
+  if (!fastHostOk(base.slice(s, hEnd))) return '';
+  const orig = i === blen ? base : base.slice(0, i);
+  lastModOrigin = orig;
+  return orig;
+};
+const fastCleanSpec = (spec, from) => {
+  const len = spec.length;
+  let i = from, prev = 47;
+  while (i < len) {
+    const ch = spec.charCodeAt(i);
+    if (ch < 128 && (URL_CHAR_MASK[ch] & 2)) {
+      if (ch === 46 && prev === 47) return false;
+      prev = ch; i++;
+    } else break;
+  }
+  if (i < len && spec.charCodeAt(i) === 63) {
+    i++;
+    while (i < len) {
+      const ch = spec.charCodeAt(i);
+      if (ch < 128 && (URL_CHAR_MASK[ch] & 4)) i++;
+      else break;
+    }
+  }
+  if (i < len && spec.charCodeAt(i) === 35) {
+    i++;
+    while (i < len) {
+      const ch = spec.charCodeAt(i);
+      if (ch < 128 && (URL_CHAR_MASK[ch] & 8)) i++;
+      else break;
+    }
+  }
+  return i === len;
+};
 const resolveModule = (spec, base) => {
   let url = null;
   if (typeof spec === 'string') {
-    const c0 = spec.charCodeAt(0);
-    const rel = c0 === 47 || (c0 === 46 && (spec.charCodeAt(1) === 47 || (spec.charCodeAt(1) === 46 && spec.charCodeAt(2) === 47)));
+    const len = spec.length;
+    const c0 = len > 0 ? spec.charCodeAt(0) : -1;
+    const c1 = len > 1 ? spec.charCodeAt(1) : -1;
+    const rel = c0 === 47 || (c0 === 46 && (c1 === 47 || (c1 === 46 && spec.charCodeAt(2) === 47)));
     if (rel && typeof base === 'string') {
-      const rec = parseWithBaseRaw(spec, base);
-      if (rec) url = hrefOf(rec);
+      if (c0 === 47 && (len === 1 || (c1 !== 47 && c1 !== 92))) {
+        const orig = modBaseOrigin(base);
+        if (orig && fastCleanSpec(spec, 1)) url = orig + spec;
+      } else if (c0 === 46 && c1 === 47) {
+        const orig = modBaseOrigin(base);
+        if (orig && fastCleanSpec(spec, 2)) {
+          const olen = orig.length, blen = base.length;
+          if (blen === olen) {
+            url = orig + '/' + spec.slice(2);
+          } else {
+            let bi = olen, bprev = 47, lastSlash = olen, ok = true;
+            while (bi < blen) {
+              const ch = base.charCodeAt(bi);
+              if (ch === 63 || ch === 35) break;
+              if (ch < 128 && (URL_CHAR_MASK[ch] & 2)) {
+                if (ch === 46 && bprev === 47) { ok = false; break; }
+                if (ch === 47) lastSlash = bi;
+                bprev = ch; bi++;
+              } else { ok = false; break; }
+            }
+            if (ok) url = base.slice(0, lastSlash + 1) + spec.slice(2);
+          }
+        }
+      }
+      if (url === null) {
+        const rec = parseWithBaseRaw(spec, base);
+        if (rec) url = hrefOf(rec);
+      }
     } else if (!rel) {
       const rec = parseURL(spec);
       if (rec) url = hrefOf(rec);
@@ -56,7 +150,7 @@ const resolveModule = (spec, base) => {
   return hit;
 };
 K.resolveImport = resolveModule;
-if (K._prejit) K._prejit.push(resolveModule, mapped);
+if (K._prejit) K._prejit.push(modBaseOrigin, fastCleanSpec, resolveModule, mapped);
 // A late debugger attachment can inspect recent scripts without
 // streaming page sources to the host during normal execution.
 let watchingScripts = false, sourceUnits = 0, scriptSerial = 0;
@@ -66,7 +160,14 @@ const rememberScript = (text, url, line, isModule = false) => {
   const entry = {text, url, line, isModule, serial: ++scriptSerial};
   recentScripts.push(entry);
   sourceUnits += text.length;
-  while (sourceUnits > 1048576 || recentScripts.length > 128) sourceUnits -= recentScripts.shift().text.length;
+  if (sourceUnits > 1048576 || recentScripts.length > 256) {
+    let drop = 0;
+    const len = recentScripts.length;
+    while (drop < len && (sourceUnits > 1048576 || len - drop > 128)) {
+      sourceUnits -= recentScripts[drop++].text.length;
+    }
+    if (drop > 0) recentScripts.splice(0, drop);
+  }
   if (watchingScripts) $.post('script', JSON.stringify(entry));
   return entry.serial;
 };
@@ -85,11 +186,47 @@ const scriptHost = (url, { credentials, policy, nonce }, muted = false) => {
 const PLAIN = { credentials: 'same-origin', policy: undefined };
 const runningScript = () => scriptHosts[$.scriptHost() >> 1] || { url: K.baseURL(), ...PLAIN };
 const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], byName: null, stars: null, origins: null, starMap: null, starDone: false, body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
-const isJsMime = e => /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/.test(e);
-const mimeEssence = headers => mimeOf({ list: lowerHeaders(headers || []) })?.essence || '';
-const moduleMimeOk = (headers, type) => {
+const isJsMime = e => e === 'text/javascript' || e === 'application/javascript' || /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/.test(e);
+const essenceOfCT = ct => {
+  if (ct === null) return '';
+  if (ct === 'text/javascript' || ct === 'text/javascript; charset=utf-8' || ct === 'text/javascript; charset=UTF-8' || ct === 'text/javascript;charset=utf-8') return 'text/javascript';
+  if (ct === 'application/javascript' || ct === 'application/javascript; charset=utf-8' || ct === 'application/javascript; charset=UTF-8' || ct === 'application/javascript;charset=utf-8') return 'application/javascript';
+  if (ct === 'application/wasm' || ct === 'application/json' || ct === 'text/css') return ct;
+  return mimeOf({ list: [['content-type', ct]] })?.essence || '';
+};
+const mimeEssence = headers => {
+  if (!headers) return '';
+  let ct = null;
+  for (let i = 0; i < headers.length; i++) {
+    const pair = headers[i], k = pair[0];
+    if (k.length === 12 && (k === 'content-type' || lc(k) === 'content-type')) {
+      ct = ct === null ? pair[1] : ct + ', ' + pair[1];
+    }
+  }
+  return essenceOfCT(ct);
+};
+const readModuleHeaders = headers => {
+  let ct = null, policy;
+  if (headers) {
+    for (let i = 0; i < headers.length; i++) {
+      const pair = headers[i], k = pair[0], kl = k.length;
+      if (kl === 12 && (k === 'content-type' || lc(k) === 'content-type')) {
+        ct = ct === null ? pair[1] : ct + ', ' + pair[1];
+      } else if (kl === 15 && (k === 'referrer-policy' || lc(k) === 'referrer-policy')) {
+        const v = pair[1];
+        if (v.indexOf(',') < 0) {
+          const t = v.trim();
+          if (referrerPolicy(t)) policy = lc(t);
+        } else {
+          for (const p of v.split(',')) { const t = p.trim(); if (referrerPolicy(t)) policy = lc(t); }
+        }
+      }
+    }
+  }
+  return [essenceOfCT(ct), policy];
+};
+const moduleMimeOk = (e, type) => {
   if (type === 'text') return true;
-  const e = mimeEssence(headers);
   if (!e) return false;
   if (type === '%source') return e === 'application/wasm';
   if (type === 'json') return e === 'application/json' || e === 'text/json' || e.endsWith('+json');
@@ -145,17 +282,25 @@ const fillWasmModule = (m, text) => {
       depOrder.push(modName);
     }
   }
-  const reqs = new Array(depOrder.length);
+  const reqs = new Array(depOrder.length * 2);
   const deps = new Array(depOrder.length);
   for (let i = 0; i < depOrder.length; i++) {
     const spec = depOrder[i];
-    reqs[i] = [spec, undefined];
+    reqs[i * 2] = spec;
+    reqs[i * 2 + 1] = undefined;
     deps[i] = fetchModule(resolveModule(spec, m.url), undefined, m);
   }
-  const imports = new Array(imps.length);
-  for (let i = 0; i < imps.length; i++) imports[i] = [depIdx.get(imps[i].module), imps[i].name];
-  const exports = new Array(exps.length);
-  for (let i = 0; i < exps.length; i++) exports[i] = [exps[i].name, -1, null];
+  const imports = new Array(imps.length * 2);
+  for (let i = 0; i < imps.length; i++) {
+    imports[i * 2] = depIdx.get(imps[i].module);
+    imports[i * 2 + 1] = imps[i].name;
+  }
+  const exports = new Array(exps.length * 3);
+  for (let i = 0; i < exps.length; i++) {
+    exports[i * 3] = exps[i].name;
+    exports[i * 3 + 1] = -1;
+    exports[i * 3 + 2] = null;
+  }
   m.reqs = reqs;
   m.imports = imports;
   m.exports = exports;
@@ -176,19 +321,19 @@ const fillModule = (m, text, type, essence) => {
       fillWasmModule(m, text);
       return;
     }
-    if (type === 'json') { m.at = [m.url, 1, 1]; const v = JSON.parse(text); m.exports = [['default', -1, null]]; m.make = makeConstModule(v); return; }
-    if (type === 'text') { m.exports = [['default', -1, null]]; m.make = makeConstModule(text); return; }
-    if (type === 'css') { const v = new G.CSSStyleSheet({ baseURL: m.url }); v.replaceSync(text); m.exports = [['default', -1, null]]; m.make = makeConstModule(v); return; }
+    if (type === 'json') { m.at = [m.url, 1, 1]; const v = JSON.parse(text); m.exports = ['default', -1, null]; m.make = makeConstModule(v); return; }
+    if (type === 'text') { m.exports = ['default', -1, null]; m.make = makeConstModule(text); return; }
+    if (type === 'css') { const v = new G.CSSStyleSheet({ baseURL: m.url }); v.replaceSync(text); m.exports = ['default', -1, null]; m.make = makeConstModule(v); return; }
     const res = $.module(text, m.url, m.line || 1, rememberModuleScript, 2 * (scriptHosts.push(m) - 1));
     m.make = res[0];
     const reqs = m.reqs = res[1];
     m.imports = res[2];
     m.exports = res[3];
     m.async = res[4];
-    const deps = new Array(reqs.length);
-    for (let i = 0; i < reqs.length; i++) {
-      const r = reqs[i];
-      deps[i] = fetchModule(resolveModule(r[0], m.url), r[1], m);
+    const nDeps = reqs.length >> 1;
+    const deps = new Array(nDeps);
+    for (let i = 0; i < nDeps; i++) {
+      deps[i] = fetchModule(resolveModule(reqs[i * 2], m.url), reqs[i * 2 + 1], m);
     }
     m.deps = deps;
   } catch (e) { m.failure = { e, at: m.at }; }
@@ -215,11 +360,11 @@ const fetchModule = (url, type, by = PLAIN, integrity = importMap.integrity.get(
   if (!checked && !(early ? outsideAllows(url) : allowed(null, rule, url, by.parsed, { nonce: by.nonce || '', integrity: integrity || '' }))) { m = newModule(url); m.failure = failure(); return m; }
   moduleMap.set(key, m = newModule(url, by));
   m.loaded = new Promise(done => loadURL({ ...moduleRequest(url, type, by, integrity), checked: true, rule, outside: !!early, creator: K.importsAhead, nonce: by.nonce || '', parsed: by.parsed }, r => {
-    const essence = mimeEssence(r.headers);
-    if (r.error || r.status >= 400 || !moduleMimeOk(r.headers, type)) { m.failure = failure(); moduleMap.delete(key); }
+    const hdr = readModuleHeaders(r.headers), essence = hdr[0];
+    if (r.error || r.status >= 400 || !moduleMimeOk(essence, type)) { m.failure = failure(); moduleMap.delete(key); }
     else {
       if (r.redirected && r.url) m.url = r.url;
-      m.policy = policyOf(r.headers) || m.policy;
+      if (hdr[1]) m.policy = hdr[1];
       fillModule(m, r.body || '', type, essence);
     }
     done();
@@ -238,27 +383,31 @@ const loadGraph = async m => {
     all.add(x);
     if (x.loaded) await x.loaded;
     if (x.failure?.fetch) throw x.failure;
-    await Promise.all(x.deps.map(walk));
+    const deps = x.deps;
+    if (deps.length === 1) await walk(deps[0]);
+    else if (deps.length > 1) await Promise.all(deps.map(walk));
   };
   await walk(m);
-  const order = [], seen = new Set(); // each after what it imports
+  const order = [], fresh = [], seen = new Set(); // each after what it imports
   const visit = x => {
     if (x.ready || seen.has(x)) return;
     seen.add(x);
     if (x.failure) throw x.failure;
-    x.deps.forEach(visit);
+    const deps = x.deps;
+    for (let i = 0; i < deps.length; i++) visit(deps[i]);
     order.push(x);
+    if (!x.linked) fresh.push(x);
   };
   visit(m);
-  const fresh = order.filter(x => !x.linked);
-  for (const x of fresh) {
+  for (let fi = 0; fi < fresh.length; fi++) {
+    const x = fresh[fi];
     x.linked = true;
     if (x.isWasm) {
       x.names = new Map();
       x.body = () => {
         const importObj = Object.create(null);
-        for (let i = 0; i < x.reqs.length; i++) {
-          const spec = x.reqs[i][0], dep = x.deps[i];
+        for (let i = 0; i < x.deps.length; i++) {
+          const spec = x.reqs[i * 2], dep = x.deps[i];
           importObj[spec] = dep.isWasm ? dep.wasmInst.exports : dep.ns;
         }
         x.wasmInst = new G.WebAssembly.Instance(x.wasmMod, importObj);
@@ -281,17 +430,39 @@ const loadGraph = async m => {
     const at = x.url, make = x.make, meta = Object.create(null);
     meta.url = at;
     meta.resolve = { resolve(s) { return resolveModule(str(s), at); } }.resolve;
-    const [body, ...getters] = make(meta, importer(() => x), sourceImporter(() => x), ...x.deps.map(d => d.ns));
-    x.body = body;
-    let g = 0;
-    x.names = new Map(); // what each export reads
-    for (const [name, dep, imported] of x.exports) if (name !== null) x.names.set(name, dep < 0 ? getters[g++] : imported === null ? () => x.deps[dep].ns : () => x.deps[dep].ns[imported]);
+    const getX = () => x, impFn = importer(getX), srcImpFn = sourceImporter(getX);
+    const deps = x.deps, dlen = deps.length;
+    let made;
+    if (dlen === 0) made = make(meta, impFn, srcImpFn);
+    else if (dlen === 1) made = make(meta, impFn, srcImpFn, deps[0].ns);
+    else if (dlen === 2) made = make(meta, impFn, srcImpFn, deps[0].ns, deps[1].ns);
+    else {
+      const args = new Array(dlen + 3);
+      args[0] = meta; args[1] = impFn; args[2] = srcImpFn;
+      for (let i = 0; i < dlen; i++) args[i + 3] = deps[i].ns;
+      made = make.apply(undefined, args);
+    }
+    x.body = made[0];
+    let g = 1;
+    const names = x.names = new Map(); // what each export reads
+    const exps = x.exports;
+    for (let i = 0; i < exps.length; i += 3) {
+      const name = exps[i];
+      if (name !== null) {
+        const dep = exps[i + 1], imported = exps[i + 2];
+        names.set(name, dep < 0 ? made[g++] : imported === null ? () => x.deps[dep].ns : () => x.deps[dep].ns[imported]);
+      }
+    }
   }
-  for (const x of fresh) {
+  for (let fi = 0; fi < fresh.length; fi++) {
+    const x = fresh[fi];
     // Flatten direct re-export chains to the originating leaf getter so the JIT can inline live env loads.
     let hasStar = false;
-    for (const [name, dep, imported] of x.exports) {
+    const exps = x.exports;
+    for (let i = 0; i < exps.length; i += 3) {
+      const name = exps[i];
       if (name === null) { hasStar = true; continue; }
+      const dep = exps[i + 1], imported = exps[i + 2];
       if (dep < 0 || imported === null) continue;
       const orig = exportOrigin(x.deps[dep], imported);
       if (!orig && !x.deps[dep].sourcePhase) x.names.delete(name); // see below
@@ -312,9 +483,12 @@ const loadGraph = async m => {
           if (prev === undefined) merged.set(name, orig);
           else if (prev !== CLASH && (orig === CLASH || prev[0] !== orig[0] || prev[1] !== orig[1])) merged.set(name, CLASH);
         };
-        for (const d of x.stars) {
-          for (const [name, dep, imported] of d.exports) {
+        for (let si = 0; si < x.stars.length; si++) {
+          const d = x.stars[si], de = d.exports;
+          for (let i = 0; i < de.length; i += 3) {
+            const name = de[i];
             if (name === null || name === 'default') continue;
+            const dep = de[i + 1], imported = de[i + 2];
             const orig = dep < 0 ? [d, name] : imported === null ? [d.deps[dep], null] : resolveExport(d.deps[dep], imported);
             addFrom(name, orig);
           }
@@ -337,15 +511,28 @@ const loadGraph = async m => {
     } else {
       x.starDone = true;
     }
-    for (const name of [...x.names.keys()].sort()) Object.defineProperty(x.ns, name, { get: x.names.get(name), enumerable: true });
+    $.defineModuleNS(x.ns, x.names);
   }
-  for (const x of fresh) Object.preventExtensions(x.ns);
-  for (const x of order) for (const [dep, name] of [...x.exports.filter(e => e[1] >= 0 && e[0] !== null).map(e => [e[1], e[2]]), ...x.imports]) {
-    if (name === null || name in x.deps[dep].ns) continue;
-    const from = `The requested module '${x.reqs[dep][0]}' `;
-    throw { e: new SyntaxError(from + (resolveExport(x.deps[dep], name) === CLASH ? `contains conflicting star exports for name '${name}'` : `does not provide an export named '${name}'`)) };
+  for (let oi = 0; oi < order.length; oi++) {
+    const x = order[oi];
+    const exps = x.exports;
+    for (let i = 0; i < exps.length; i += 3) {
+      const dep = exps[i + 1];
+      if (dep < 0 || exps[i] === null) continue;
+      const name = exps[i + 2];
+      if (name === null || name in x.deps[dep].ns) continue;
+      const from = `The requested module '${x.reqs[dep * 2]}' `;
+      throw { e: new SyntaxError(from + (resolveExport(x.deps[dep], name) === CLASH ? `contains conflicting star exports for name '${name}'` : `does not provide an export named '${name}'`)) };
+    }
+    const imps = x.imports;
+    for (let i = 0; i < imps.length; i += 2) {
+      const dep = imps[i], name = imps[i + 1];
+      if (name === null || name in x.deps[dep].ns) continue;
+      const from = `The requested module '${x.reqs[dep * 2]}' `;
+      throw { e: new SyntaxError(from + (resolveExport(x.deps[dep], name) === CLASH ? `contains conflicting star exports for name '${name}'` : `does not provide an export named '${name}'`)) };
+    }
   }
-  for (const x of order) x.ready = true;
+  for (let oi = 0; oi < order.length; oi++) order[oi].ready = true;
 };
 // Where a name that a module exports is from: [module, name], with null for
 // all of that module. null if there is none, and CLASH if two `export *`
@@ -358,10 +545,11 @@ const exportWalk = { on: false, cut: false, unsure: [] };
 const prepExports = m => {
   const byName = new Map();
   let stars = null, starSet = null;
-  for (let i = 0; i < m.exports.length; i++) {
-    const e = m.exports[i];
-    if (e[0] === null) {
-      const d = m.deps[e[1]];
+  const exps = m.exports;
+  for (let i = 0; i < exps.length; i += 3) {
+    const name = exps[i];
+    if (name === null) {
+      const d = m.deps[exps[i + 1]];
       if (d !== m) {
         if (!stars) stars = [d];
         else if (starSet) { if (!starSet.has(d)) { starSet.add(d); stars.push(d); } }
@@ -371,7 +559,7 @@ const prepExports = m => {
         }
       }
     } else {
-      byName.set(e[0], e);
+      byName.set(name, i);
     }
   }
   m.byName = byName;
@@ -380,8 +568,8 @@ const prepExports = m => {
 const resolveExport = (m, name) => {
   if (!m.byName) prepExports(m);
   const named = m.byName.get(name);
-  if (named) {
-    const [, dep, imported] = named;
+  if (named !== undefined) {
+    const dep = m.exports[named + 1], imported = m.exports[named + 2];
     if (dep < 0) return [m, name];
     if (imported === null) return [m.deps[dep], null];
   } else {
@@ -405,10 +593,10 @@ const resolveExport = (m, name) => {
   return found;
 };
 const findExport = (m, name, named) => {
-  if (named) return resolveExport(m.deps[named[1]], named[2]);
+  if (named !== undefined) return resolveExport(m.deps[m.exports[named + 1]], m.exports[named + 2]);
   let found = null;
-  for (const d of m.stars) {
-    const origin = resolveExport(d, name);
+  for (let i = 0; i < m.stars.length; i++) {
+    const origin = resolveExport(m.stars[i], name);
     if (origin === CLASH) return CLASH;
     if (origin && found && (origin[0] !== found[0] || origin[1] !== found[1])) return CLASH;
     found ||= origin;
@@ -418,11 +606,20 @@ const findExport = (m, name, named) => {
 const exportOrigin = (m, name) => { const r = resolveExport(m, name); return r === CLASH ? null : r; };
 // The names that `export *` may bring in.
 const starNames = (m, names = new Set(), seen = new Set([m])) => {
-  for (const [name, dep] of m.exports) if (name === null && !seen.has(m.deps[dep])) {
-    const d = m.deps[dep];
-    seen.add(d);
-    for (const [n] of d.exports) if (n !== null && n !== 'default') names.add(n);
-    starNames(d, names, seen);
+  const exps = m.exports;
+  for (let i = 0; i < exps.length; i += 3) {
+    if (exps[i] === null) {
+      const d = m.deps[exps[i + 1]];
+      if (!seen.has(d)) {
+        seen.add(d);
+        const de = d.exports;
+        for (let j = 0; j < de.length; j += 3) {
+          const n = de[j];
+          if (n !== null && n !== 'default') names.add(n);
+        }
+        starNames(d, names, seen);
+      }
+    }
   }
   return names;
 };
@@ -451,7 +648,7 @@ const evalModule = m => {
   } catch (e) { moduleFailed(m, e); }
 };
 const runModule = m => { try { return evalModule(m); } catch (e) { return Promise.reject(e); } };
-if (K._prejit) K._prejit.push(fillModule, fillWasmModule, evalModule, runModule, moduleFailed);
+if (K._prejit) K._prejit.push(prepExports, resolveExport, findExport, exportOrigin, isJsMime, essenceOfCT, mimeEssence, readModuleHeaders, moduleMimeOk, policyOf, newModule, moduleRequest, rememberScript, rememberModuleScript, fillModule, fillWasmModule, evalModule, runModule, moduleFailed);
 // import() for the code of a script.
 // What a module script's element runs at once writes nothing.
 const writeless = f => { const q = K.quiet; K.quiet = true; try { return f(); } finally { K.quiet = q; } };

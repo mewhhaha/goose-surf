@@ -102,6 +102,51 @@ try {
   assert.match(compiled['a value on the document'].join(), /U c2 9 shared,.*U c3 own shared/);
   assert.match(compiled['a proxy'].join(), /trap className/);
 
+  // The parent calls compiled code in a frame. A detached tree has no
+  // document ancestor from which to recover the correct Node prototype.
+  const child = (await open(false)).page;
+  await child.setContent(`<iframe srcdoc="<script>
+    function make() {
+      const div = document.createElement('div'), p = document.createElement('p');
+      p.appendChild(document.createTextNode('text'));
+      div.appendChild(p);
+      return p;
+    }
+  </script>"></iframe>`);
+  assert.equal(await child.evaluate(() => {
+    const w = frames[0];
+    for (let i = 0; i < 40; i++) {
+      const p = w.make();
+      if (!(p instanceof w.HTMLParagraphElement) || p.ownerDocument !== w.document ||
+          !(p.firstChild.ownerDocument.createRange() instanceof w.Range)) return i;
+    }
+    return 40;
+  }), 40);
+
+  assert.equal(await child.evaluate(() => {
+    const w = frames[0];
+    function check(keys, slice, array) {
+      return keys({x: 1}) instanceof w.Array && slice.call(array) instanceof w.Array;
+    }
+    for (let i = 0; i < 40; i++) {
+      if (!check(w.Object.keys, w.Array.prototype.slice, [1, 2])) return i;
+    }
+    return 40;
+  }), 40);
+
+  assert.equal(await child.evaluate(() => {
+    const w = frames[0];
+    const foreign = w.Array.prototype.values;
+    Object.getPrototypeOf(foreign.call([])).next = () => ({done: true});
+    const original = Array.prototype[Symbol.iterator];
+    function copy() { return [...[1, 2]].length; }
+    try {
+      for (let i = 0; i < 40; i++) copy();
+      Array.prototype[Symbol.iterator] = foreign;
+      return copy();
+    } finally { Array.prototype[Symbol.iterator] = original; }
+  }), 0);
+
   // Scripts of an extension or a test tool see the page's nodes without what the page put on them.
   let {page, client} = await open(false);
   await page.setContent('<!doctype html><body><p id=seen class=page></p>');

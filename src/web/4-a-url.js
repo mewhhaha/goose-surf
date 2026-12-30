@@ -662,7 +662,7 @@ const parseWithBaseRaw = (url, base) => {
     r._ro = true;
     let entry = parsedRelByBase.get(baseStr);
     if (!entry) {
-      if (parsedRelByBase.size >= 16) parsedRelByBase.clear();
+      if (parsedRelByBase.size >= 256) parsedRelByBase.clear();
       entry = [b, new Map()];
       parsedRelByBase.set(baseStr, entry);
     }

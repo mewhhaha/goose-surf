@@ -248,6 +248,7 @@ fn ensure_intrinsic_slots(es: Es&) {
 // The installer only defines native properties. No script runs until
 // the process-wide root IDs and the main global have been restored.
 recursive fn install_language(es: Es&, r: i64, g: i64) {
+    es.string_iter_ver = -1;
     let saved = intrinsic_roots();
     ensure_intrinsic_slots(es);
     let main = es.global;
@@ -785,6 +786,18 @@ recursive fn from_property_descriptor(es: Es&, o: i64, key: i64) -> Val, bool {
     let p = own(es, o, key);
     if p < 0 { return v_undef(), true; }
     let pr = es.props[p];
+    // Internal getters keep bindings live. Reflection exposes the binding's
+    // current value as a data property, never the implementation getter.
+    if cls == OC_MODULE && !key_is_sym(key) {
+        let v, ok = get_from(es, o, key, v_obj(o));
+        if !ok { return v_undef(), false; }
+        let desc = plain_obj(es);
+        add_prop(es, desc, A_VALUE, v, PF_DEFAULT);
+        add_prop(es, desc, A_WRITABLE, v_bool(true), PF_DEFAULT);
+        add_prop(es, desc, A_ENUMERABLE, v_bool(true), PF_DEFAULT);
+        add_prop(es, desc, A_CONFIGURABLE, v_bool(false), PF_DEFAULT);
+        return v_obj(desc), true;
+    }
     let d = plain_obj(es);
     if (pr.flags & PF_ACCESSOR) != 0 {
         var gv = v_undef();
@@ -804,6 +817,11 @@ recursive fn from_property_descriptor(es: Es&, o: i64, key: i64) -> Val, bool {
 }
 
 recursive fn owns(es: Es&, o: i64, key: i64) -> Val, bool {
+    if es.objs[o].cls == OC_MODULE && !key_is_sym(key) {
+        if own_prop(es, o, key) < 0 { return v_bool(false), true; }
+        let _, ok = get_from(es, o, key, v_obj(o));
+        return v_bool(true), ok;
+    }
     if es.objs[o].cls == OC_PROXY {
         let d, ok = proxy_get_own_descriptor(es, o, key);
         return v_bool(d.k == VK_OBJ), ok;
@@ -931,6 +949,14 @@ recursive fn apply_descriptor(es: Es&, o: i64, key: i64, d: Val[6]) -> bool, boo
     let has_w = d[3].k != VK_HOLE;
     let has_get = d[4].k != VK_HOLE;
     let has_set = d[5].k != VK_HOLE;
+    if es.objs[o].cls == OC_MODULE && !key_is_sym(key) {
+        if own_prop(es, o, key) < 0 { return false, true; }
+        let v, ok = get_from(es, o, key, v_obj(o));
+        if !ok { return false, false; }
+        return !has_get && !has_set && !(has_c && truthy(es, d[1])) &&
+            (!has_e || truthy(es, d[0])) && (!has_w || truthy(es, d[3])) &&
+            (!has_value || same_value(es, v, d[2])), true;
+    }
     // existing property flags
     var flags: i64 = 0;
     let cls = es.objs[o].cls;
@@ -1129,6 +1155,21 @@ fn freeze_obj(es: Es&, o: i64, freeze: bool) {
     }
     if freeze && es.objs[o].cls == OC_ARGUMENTS { for i in min(es.objs[o].el_len as i64, 31) { unshare_arg(es, o, i, el_get(es, o, i)); } }
     if freeze && has_elements(es, o) { es.objs[o].pv = pv_tag(VK_BOOL, 0); }
+}
+// A namespace is sealed. Each export descriptor reads its live binding,
+// which can still be uninitialized during a cycle. The first writable
+// export settles a freeze check, but sealing reads all the descriptors.
+recursive fn module_integrity(es: Es&, o: i64, freeze: bool) -> bool, bool {
+    var p = es.objs[o].first;
+    while p >= 0 {
+        let key = es.props[p].key;
+        if !key_is_sym(key) {
+            let _, ok = get_from(es, o, key, v_obj(o));
+            if !ok || freeze { return false, ok; }
+        }
+        p = es.props[p].next;
+    }
+    return true, true;
 }
 fn is_frozen(es: Es&, o: i64, check_write: bool) -> bool {
     if es.objs[o].extensible { return false; }
@@ -1370,7 +1411,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         101, 102, 103 => {
             let o, ok = to_object(es, a0);
             if !ok { return v_undef(), false; }
-            if es.objs[o].cls == OC_PLAIN && !es.kept_any && es.objs[o].seed_idx < 0 && !es.objs[o].indexed && (es.objs[o].count as i64) <= 64 {
+            if es.objs[o].cls == OC_PLAIN && !es.kept_any && es.objs[o].seed_idx < 0 {
                 var fast_ok = true;
                 var p: i64 = es.objs[o].first;
                 var n_enum: i64 = 0;
@@ -1427,14 +1468,19 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 }
             }
             let kmark = es.ktmp.len;
-            if !own_keys(es, o, true, false, true) { es.ktmp.resize(kmark); return v_undef(), false; }
+            // Only keys can filter in advance. A getter can change the
+            // enumerability of any later key, including deleting it.
+            if !own_keys(es, o, true, false, id == 101) { es.ktmp.resize(kmark); return v_undef(), false; }
             let kend = es.ktmp.len;
             let out = array_new(es);
             for kix in kmark..kend {
                 let k = es.ktmp[kix];
                 if id == 101 { el_push(es, out, v_str(k)); continue; }
+                let include, checked = check_enumerable(es, o, k);
+                if !checked { es.ktmp.resize(kmark); return v_undef(), false; }
+                if !include { continue; }
                 let v, ok2 = get_from(es, o, k, v_obj(o));
-                if !ok2 { return v_undef(), false; }
+                if !ok2 { es.ktmp.resize(kmark); return v_undef(), false; }
                 if id == 102 { el_push(es, out, v); }
                 else {
                     let pair = array_new(es);
@@ -1457,8 +1503,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 let tproto: i64 = es.objs[t].proto;
                 if !es.kept_any && es.objs[t].cls == OC_PLAIN && es.objs[t].seed_idx == -1 && es.objs[t].extensible &&
                    (tproto < 0 || plain_object_proto_for(es, tproto)) &&
-                   es.objs[so].cls == OC_PLAIN && es.objs[so].seed_idx < 0 &&
-                   !es.objs[so].indexed && (es.objs[so].count as i64) <= 64 {
+                   es.objs[so].cls == OC_PLAIN && es.objs[so].seed_idx < 0 {
                     let t_empty = es.objs[t].count == 0;
                     var fast_ok = true;
                     var has_sym = false;
@@ -1493,6 +1538,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                         p = es.props[p].next;
                     }
                     if fast_ok {
+                        proto_touch(es, t);
                         p = es.objs[so].first;
                         while p >= 0 {
                             let pr = es.props[p];
@@ -1533,13 +1579,22 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                     }
                 }
                 let kmark = es.ktmp.len;
-                if !own_keys(es, so, true, true, true) { es.ktmp.resize(kmark); return v_undef(), false; }
+                if !own_keys(es, so, true, true, false) { es.ktmp.resize(kmark); return v_undef(), false; }
                 let kend = es.ktmp.len;
                 for kix in kmark..kend {
                     let k = es.ktmp[kix];
+                    let include, checked = check_enumerable(es, so, k);
+                    if !checked { es.ktmp.resize(kmark); return v_undef(), false; }
+                    if !include { continue; }
                     let v, ok3 = get_from(es, so, k, v_obj(so));
-                    if !ok3 { return v_undef(), false; }
-                    if !set_on(es, t, k, v, v_obj(t)) { return v_undef(), false; }
+                    if !ok3 { es.ktmp.resize(kmark); return v_undef(), false; }
+                    es.set_failed = false;
+                    if !set_on(es, t, k, v, v_obj(t)) { es.ktmp.resize(kmark); return v_undef(), false; }
+                    if es.set_failed {
+                        es.set_failed = false;
+                        es.ktmp.resize(kmark);
+                        return v_undef(), throw_type(es, "Cannot assign to read only property");
+                    }
                 }
                 es.ktmp.resize(kmark);
             }
@@ -1691,12 +1746,22 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         112, 114 => {
             if a0.k == VK_OBJ {
                 if es.objs[a0.r].cls == OC_WASM_OBJ { return v_undef(), throw_type(es, "Cannot prevent extensions"); }
+                if es.objs[a0.r].cls == OC_MODULE {
+                    let accepted, ok = module_integrity(es, a0.r, id == 112);
+                    if !ok { return v_undef(), false; }
+                    if !accepted { return v_undef(), throw_type(es, "Cannot freeze module bindings"); }
+                    return a0, true;
+                }
                 freeze_obj(es, a0.r, id == 112);
             }
             return a0, true;
         },
         113, 115 => {
             if a0.k != VK_OBJ { return v_bool(true), true; }
+            if es.objs[a0.r].cls == OC_MODULE {
+                let result, ok = module_integrity(es, a0.r, id == 113);
+                return v_bool(result), ok;
+            }
             return v_bool(is_frozen(es, a0.r, id == 113)), true;
         },
         116 => {
@@ -1788,6 +1853,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 let e, ok4 = get(es, d, A_ENUMERABLE);
                 return v_bool(ok4 && truthy(es, e)), ok4;
             }
+            if es.objs[o].cls == OC_MODULE && !key_is_sym(key) { return owns(es, o, key); }
             if !has_own(es, o, key) { return v_bool(false), true; }
             return v_bool(own_enumerable(es, o, key)), true;
         },
@@ -1865,6 +1931,10 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             while o >= 0 {
                 let p = own(es, o, key);
                 if p >= 0 {
+                    if es.objs[o].cls == OC_MODULE {
+                        let _, checked = owns(es, o, key);
+                        return v_undef(), checked;
+                    }
                     let acc = prop_access(es.props[p]);
                     if (es.props[p].flags & PF_ACCESSOR) != 0 && es.accessors[acc].getter >= 0 { return v_obj(es.accessors[acc].getter), true; }
                     return v_undef(), true;
@@ -1877,6 +1947,11 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             let key, ok = to_key(es, a0);
             if !ok || this.k != VK_OBJ { return v_undef(), ok; }
             let fv = arg(es, ab, argc, 1);
+            if es.objs[this.r].cls == OC_MODULE {
+                let _, checked = owns(es, this.r, key);
+                if !checked { return v_undef(), false; }
+                return v_undef(), throw_type(es, "Cannot redefine module binding");
+            }
             if fv.k == VK_OBJ { put_accessor(es, this.r, key, fv.r, -1, PF_ENUM | PF_CONF); }
             return v_undef(), true;
         },
@@ -1999,28 +2074,59 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
         201 => {
             if !is_callable(es, this) { throw_type(es, "Function.prototype.call called on non-function"); return v_undef(), false; }
             let base = es.sp;
-            push(es, this);
-            push(es, arg(es, ab, argc, 0));
-            for i in 1..argc { push(es, es.stack[ab + i]); }
-            return call_at(es, base + 2, max(argc - 1, 0));
+            let n = max(argc - 1, 0);
+            if base + 2 + n > es.stack.len { es.stack.resize(base + 2 + n + 16, Val {}); }
+            es.stack[base] = this;
+            es.stack[base + 1] = arg(es, ab, argc, 0);
+            for i in 1..argc { es.stack[base + 1 + i] = es.stack[ab + i]; }
+            es.sp = base + 2 + n;
+            if es.objs[this.r].cls == OC_FUNC && (es.tmpls[es.objs[this.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0 {
+                return call_plain_func(es, this.r, base + 2, n);
+            }
+            return call_at(es, base + 2, n);
         },
         202 => {
             if !is_callable(es, this) { throw_type(es, "Function.prototype.apply was called on a non-function"); return v_undef(), false; }
             let arr = arg(es, ab, argc, 1);
             let base = es.sp;
-            push(es, this);
-            push(es, arg(es, ab, argc, 0));
             var n: i64 = 0;
             if !is_nullish(arr) {
                 if arr.k != VK_OBJ { throw_type(es, "CreateListFromArrayLike called on non-object"); return v_undef(), false; }
+                let ao = arr.r;
+                if es.objs[ao].cls == OC_ARRAY && es.objs[ao].count == 0 && es.objs[ao].seed_idx < 0 &&
+                   es.objs[ao].el_len <= es.objs[ao].el_cap && es.objs[ao].el_len <= 1048576 &&
+                   plain_array_proto_for(es, es.objs[ao].proto) {
+                    n = es.objs[ao].el_len;
+                    if base + 2 + n > es.stack.len { es.stack.resize(base + 2 + n + 16, Val {}); }
+                    es.stack[base] = this;
+                    es.stack[base + 1] = arg(es, ab, argc, 0);
+                    let sstart: i64 = es.objs[ao].el_start;
+                    for i in n {
+                        let eu = es.els[sstart + i];
+                        es.stack[base + 2 + i] = if eu == PV_HOLE { v_undef() } else { val_unpack(eu) };
+                    }
+                    es.sp = base + 2 + n;
+                    if es.objs[this.r].cls == OC_FUNC && (es.tmpls[es.objs[this.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0 {
+                        return call_plain_func(es, this.r, base + 2, n);
+                    }
+                    return call_at(es, base + 2, n);
+                }
+                push(es, this);
+                push(es, arg(es, ab, argc, 0));
                 let len, ok = len_of(es, arr);
-                if !ok { return v_undef(), false; }
+                if !ok { es.sp = base; return v_undef(), false; }
                 for i in len {
                     let v, ok2 = get_index(es, arr, i as f64);
-                    if !ok2 { return v_undef(), false; }
+                    if !ok2 { es.sp = base; return v_undef(), false; }
                     push(es, v);
                 }
                 n = len;
+            } else {
+                push(es, this);
+                push(es, arg(es, ab, argc, 0));
+            }
+            if es.objs[this.r].cls == OC_FUNC && (es.tmpls[es.objs[this.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0 {
+                return call_plain_func(es, this.r, base + 2, n);
             }
             return call_at(es, base + 2, n);
         },
@@ -2127,16 +2233,26 @@ fn intrinsic_array_species(es: Es&, obj: i64) -> bool {
         if or_ > 0 && or_ < es.realms.len && proto == intrinsic_in(es, or_, P_ARRAY) { r = or_; }
     }
     if r < 0 { return false; }
+    if !es.kept_any && r < es.realms.len && es.realms[r].array_species_ver == es.proto_ver { return true; }
     let arr_ctor = intrinsic_in(es, r, C_ARRAY);
     let cp = own_prop(es, proto, A_CONSTRUCTOR);
     if cp < 0 || (es.props[cp].flags & PF_ACCESSOR) != 0 || es.props[cp].v != val_pack(v_obj(arr_ctor)) { return false; }
-    if arr_ctor != js_intrinsic(es, C_ARRAY) {
-        return es.objs[arr_ctor].cls == OC_NATIVE && es.objs[arr_ctor].a == 300;
-    }
     let ap = own_prop(es, arr_ctor, key_sym(SYM_SPECIES));
-    if ap < 0 || (es.props[ap].flags & PF_ACCESSOR) == 0 { return false; }
-    let getter = es.accessors[prop_access(es.props[ap])].getter;
-    return getter >= 0 && es.objs[getter].cls == OC_NATIVE && es.objs[getter].a == 870;
+    let stock_species = ap >= 0 && (es.props[ap].flags & PF_ACCESSOR) != 0 &&
+        es.accessors[prop_access(es.props[ap])].getter >= 0 &&
+        es.objs[es.accessors[prop_access(es.props[ap])].getter].cls == OC_NATIVE &&
+        es.objs[es.accessors[prop_access(es.props[ap])].getter].a == 870;
+    let stock_ctor = es.objs[arr_ctor].cls == OC_NATIVE && es.objs[arr_ctor].a == 300;
+    if stock_species && stock_ctor {
+        if !es.kept_any && r < es.realms.len {
+            mark_proto(es, proto);
+            mark_proto(es, arr_ctor);
+            es.realms[r].array_species_ver = es.proto_ver;
+        }
+        return true;
+    }
+    if arr_ctor != js_intrinsic(es, C_ARRAY) { return stock_ctor; }
+    return stock_species;
 }
 
 // The second result identifies a fresh intrinsic Array. Only that case
@@ -4530,11 +4646,47 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             var acc = v_undef();
             var have = argc > 1;
             if have { acc = a1; }
+            let is_arr = !view && o.k == VK_OBJ && es.objs[o.r].cls == OC_ARRAY;
             let cb_plain_fn = a0.k == VK_OBJ && es.objs[a0.r].cls == OC_FUNC &&
                 (es.tmpls[es.objs[a0.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0;
             var leaf_fast = true;
             var pace = call_pace(es);
             while k < len {
+                if !view && have && leaf_fast && cb_plain_fn && is_arr && es.debug_bps.count == 0 && es.debug_step == 0 &&
+                   es.objs[o.r].el_len <= es.objs[o.r].el_cap && es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
+                   plain_array_proto_for(es, es.objs[o.r].proto) {
+                    let cbt = es.objs[a0.r].a;
+                    var tier: i64 = es.tmpl_tier[cbt];
+                    if tier >= 0 && tier < HOT_CALLS && len >= 16 && es.fp < MAX_JS_FRAMES {
+                        tier = lower_leaf(es, cbt);
+                        es.tmpl_tier[cbt] = tier as i16;
+                    }
+                    if tier >= HOT_CALLS && leaf_is_pure(es, tier - HOT_CALLS) {
+                        let leaf_id = tier - HOT_CALLS;
+                        let el_len: i64 = es.objs[o.r].el_len;
+                        let bound = if !rev { min(len, el_len) } else if el_len >= len { len } else { 0 };
+                        if k < bound {
+                            let base = es.sp;
+                            push(es, a0); push(es, v_undef()); push(es, acc); push(es, v_undef()); push(es, v_int(0)); push(es, o);
+                            while k < bound {
+                                let idx = if rev { len - 1 - k } else { k };
+                                let item = es.els[es.objs[o.r].el_start + idx];
+                                if item == PV_HOLE { k += 1; continue; }
+                                es.stack[base] = a0;
+                                es.stack[base + 2] = acc;
+                                es.stack[base + 3] = val_unpack(item);
+                                es.stack[base + 4] = v_int(idx);
+                                es.sp = base + 6;
+                                if !run_leaf(es, leaf_id, base + 2, 4) { leaf_fast = false; break; }
+                                acc = es.stack[base];
+                                k += 1;
+                            }
+                            es.sp = base;
+                            if leaf_fast && (k >= len || (!rev && k >= el_len)) { break; }
+                            if leaf_fast { continue; }
+                        }
+                    }
+                }
                 if view && have && leaf_fast && cb_plain_fn {
                     let tier: i64 = es.tmpl_tier[es.objs[a0.r].a];
                     if tier >= HOT_CALLS && leaf_is_pure(es, tier - HOT_CALLS) {
@@ -4577,7 +4729,16 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 k += 1;
                 var v = v_undef();
                 if view { v = typed_get(es, o.r, i); }
-                else {
+                else if is_arr && es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
+                        es.objs[o.r].el_len <= es.objs[o.r].el_cap && plain_array_proto_for(es, es.objs[o.r].proto) {
+                    if i >= es.objs[o.r].el_len {
+                        if !rev { break; }
+                        continue;
+                    }
+                    let eu = es.els[es.objs[o.r].el_start + i];
+                    if eu == PV_HOLE { continue; }
+                    v = val_unpack(eu);
+                } else {
                     // Callbacks can add or remove inherited properties at
                     // any time. A hole in the dense storage can be present.
                     let elem, read = array_item(es, o.r, i);

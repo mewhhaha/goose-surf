@@ -8136,7 +8136,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
     }
     if id == 1456 {
         if !(a1.k == VK_BOOL && !truthy(es, a1) && es.doc_sx == 0.0 && es.doc_sy == 0.0) &&
-           !(a1.k == VK_NUM && a1.n == 0.0 && es.shown == 0) {
+           !(a1.k == VK_NUM && a1.n == 0.0) {
             layout_update(es);
         }
         let o = array_new(es);

@@ -67,3 +67,81 @@ for (const f of Object.values(recursions)) T(() => {
   const deep = f(350);
   try { return [deep, f(-1)]; } catch (e) { return [deep, e.name, f(3)]; }
 });
+
+// Unwrapping a bound apply replaces materialized arguments with a short list.
+T(() => {
+  function pair(a, b) { return [this.x, a, b, arguments.length]; }
+  const run = Function.prototype.apply.bind(pair, {x: 7}, [8, 9]);
+  function invoke() { return run(); }
+  let result;
+  for (let i = 0; i < 50; i++) result = invoke();
+  return result;
+});
+
+// Super property references require a base, and class writes are strict.
+T(() => {
+  class Bare extends null {
+    getX() { return super.x; }
+    setX() { super.x = 1; }
+  }
+  class Parent { get x() { return 1; } }
+  class Child extends Parent { setX() { super.x = 2; } }
+  const bare = Object.create(Bare.prototype), child = new Child();
+  const caught = [];
+  for (const f of [() => bare.getX(), () => bare.setX(), () => child.setX()]) {
+    let n = 0;
+    for (let i = 0; i < 32; i++) {
+      try { f(); } catch (e) { if (e instanceof TypeError) n++; }
+    }
+    caught.push(n);
+  }
+  return caught;
+});
+
+// Enumeration snapshots keys, then checks each descriptor just before Get.
+T(() => {
+  const traces = [];
+  for (const collect of [Object.values, Object.entries, o => Object.assign({}, o)]) {
+    const trace = [];
+    const o = {get a() {
+      delete this.b;
+      Object.defineProperty(this, 'c', {enumerable: true});
+      return 1;
+    }, b: 2};
+    Object.defineProperty(o, 'c', {value: 3, configurable: true});
+    traces.push([collect(new Proxy(o, {
+      getOwnPropertyDescriptor(t, k) { trace.push('desc ' + k); return Reflect.getOwnPropertyDescriptor(t, k); },
+      get(t, k) { trace.push('get ' + k); return t[k]; }
+    })), trace]);
+  }
+  try { Object.assign(Object.freeze({x: 1}), {x: 2}); } catch (e) { traces.push(e.name); }
+  return traces;
+});
+
+// Callbacks can shrink an array, change an inherited hole, or throw while
+// reading one. A later call must still see the right closure and arguments.
+T(() => {
+  function run(n) {
+    const a = [1, 2, 3, 4], seen = [];
+    let caught;
+    const mapped = a.map(function (v, i, arr) {
+      seen.push(this.valueOf(), v, i, arguments.length);
+      if (!i) {
+        arr.length = 1;
+        Object.setPrototypeOf(arr, {2: n});
+      }
+      return v + n;
+    }, 7);
+    try {
+      [1, 2].forEach((v, i, arr) => {
+        Object.defineProperty(arr, 1, {get() { throw n; }});
+      });
+    } catch (e) { caught = e; }
+    let empty;
+    try { Array(8).reduce((a, b) => a + b); } catch (e) { empty = e.name; }
+    return [seen, mapped, caught, empty, [1,,3].reduceRight((a,b) => a - b)];
+  }
+  let result;
+  for (let i = 0; i < 40; i++) result = run(i);
+  return result;
+});

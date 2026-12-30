@@ -1180,6 +1180,16 @@ recursive fn set(es: Es&, base: Val, key: i64, v: Val) -> bool {
     return set_on(es, proto, key, v, base);
 }
 
+recursive fn set_super(es: Es&, home: Val, key: i64, v: Val, receiver: Val) -> bool {
+    if home.k != VK_OBJ { return throw_syntax(es, "'super' keyword unexpected here"); }
+    let proto = es.objs[home.r].proto;
+    if proto < 0 { return throw_type(es, "Cannot set super property of null"); }
+    es.set_failed = false;
+    if !set_on(es, proto, key, v, receiver) { return false; }
+    if es.set_failed { return set_failure(es, es.fp - 1); }
+    return true;
+}
+
 // A silent [[Set]] failure throws in strict code.
 recursive fn set_failure(es: Es&, fi: i64) -> bool {
     es.set_failed = false;
@@ -1300,6 +1310,10 @@ recursive fn define_own(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
 // Own enumerable/all keys in spec order. include: 1 strings, 2 symbols; enum_only.
 // Appends keys to es.ktmp. Callers take a mark before and resize back after use.
 recursive fn own_keys(es: Es&, obj: i64, strings: bool, symbols: bool, enum_only: bool) -> bool {
+    if enum_only && strings && es.objs[obj].cls == OC_MODULE {
+        let _, ok = module_integrity(es, obj, false);
+        if !ok { return false; }
+    }
     if es.objs[obj].cls == OC_PROXY {
         let start = es.ktmp.len;
         let ok = proxy_own_keys(es, obj, strings, symbols, enum_only);
@@ -1379,7 +1393,7 @@ recursive fn own_keys_prefix(es: Es&, obj: i64, strings: bool, symbols: bool, en
         while p >= 0 {
             let pr = es.props[p];
             if !key_is_sym(pr.key) && (!enum_only || (pr.flags & PF_ENUM) != 0) {
-                if str_index(es, pr.key) >= 0 { es.ktmp.push(pr.key); }
+                if cls != OC_MODULE && str_index(es, pr.key) >= 0 { es.ktmp.push(pr.key); }
             }
             p = pr.next;
         }
@@ -1397,7 +1411,7 @@ recursive fn own_keys_prefix(es: Es&, obj: i64, strings: bool, symbols: bool, en
         p = head;
         while p >= 0 {
             let pr = es.props[p];
-            if !key_is_sym(pr.key) && (!enum_only || (pr.flags & PF_ENUM) != 0) && str_index(es, pr.key) < 0 {
+            if !key_is_sym(pr.key) && (!enum_only || (pr.flags & PF_ENUM) != 0) && (cls == OC_MODULE || str_index(es, pr.key) < 0) {
                 es.ktmp.push(pr.key);
             }
             p = pr.next;
@@ -2541,7 +2555,7 @@ fn iter_result(es: Es&, v: Val, done: bool) -> Val {
 recursive fn get_iterator(es: Es&, v: Val) -> Val, Val, bool {
     if v.k == VK_OBJ && es.objs[v.r].cls == OC_ARRAY && array_iter_pristine(es, v.r) {
         let proto: i64 = es.objs[v.r].proto;
-        let r: i64 = if proto == P_ARRAY { 0 } else { es.objs[proto].owner_realm as i64 };
+        let r: i64 = if proto == P_ARRAY { 0 } else { es.objs[proto].owner_realm };
         let aip = intrinsic_in(es, r, P_ARRAY_ITER);
         let it = obj_new(es, aip, OC_ITER);
         es.objs[it].a = ITK_ARRAY_VALUES;
@@ -2572,37 +2586,55 @@ fn array_iter_pristine(es: Es&, a: i64) -> bool {
     let proto: i64 = es.objs[a].proto;
     if !plain_array_proto_for(es, proto) || indexed_properties(es, a) { return false; }
     if (es.objs[a].count > 0 || es.objs[a].seed_idx >= 0) && own_prop(es, a, key_sym(SYM_ITERATOR)) >= 0 { return false; }
-    let r: i64 = if proto == P_ARRAY { 0 } else { es.objs[proto].owner_realm as i64 };
+    let r: i64 = if proto == P_ARRAY { 0 } else { es.objs[proto].owner_realm };
+    if !es.kept_any && r >= 0 && r < es.realms.len && es.realms[r].array_iter_ver == es.proto_ver { return true; }
     let p = own_prop(es, proto, key_sym(SYM_ITERATOR));
     if p < 0 || (es.props[p].flags & PF_ACCESSOR) != 0 { return false; }
     let fv = es.props[p].v;
     if fv < PV_TAG || pv_k(fv) != VK_OBJ { return false; }
     let fobj: i64 = pv_r(fv);
     if es.objs[fobj].cls != OC_NATIVE || es.objs[fobj].a != 338 { return false; }
+    // A borrowed values() creates its iterator in the function's realm.
+    if callable_realm(es, v_obj(fobj)) != r { return false; }
     let aip = intrinsic_in(es, r, P_ARRAY_ITER);
     if aip < 0 { return false; }
     let np = own_prop(es, aip, A_NEXT);
     if np < 0 || (es.props[np].flags & PF_ACCESSOR) != 0 { return false; }
     let nv = es.props[np].v;
-    return nv >= PV_TAG && pv_k(nv) == VK_OBJ && es.objs[pv_r(nv)].cls == OC_NATIVE && es.objs[pv_r(nv)].a == 872;
+    let ok = nv >= PV_TAG && pv_k(nv) == VK_OBJ && es.objs[pv_r(nv)].cls == OC_NATIVE && es.objs[pv_r(nv)].a == 872;
+    if ok && !es.kept_any && r >= 0 && r < es.realms.len {
+        mark_proto(es, proto);
+        mark_proto(es, aip);
+        es.realms[r].array_iter_ver = es.proto_ver;
+    }
+    return ok;
 }
 fn string_iter_pristine(es: Es&) -> bool {
-    if P_STRING < 0 || P_STRING_ITER < 0 || es.realms.len == 0 || es.realms.len > 4 { return false; }
+    if P_STRING < 0 || P_STRING_ITER < 0 || es.realms.len == 0 { return false; }
+    if !es.kept_any && es.string_iter_ver == es.proto_ver { return es.string_iter_ok; }
+    var ok = true;
+    var cacheable = !es.kept_any;
     for r in es.realms.len {
         if r > 0 && es.realms[r].retired { continue; }
         let sp = intrinsic_in(es, r, P_STRING);
         let sip = intrinsic_in(es, r, P_STRING_ITER);
-        if sp < 0 || sip < 0 { return false; }
+        if sp < 0 || sip < 0 { ok = false; cacheable = false; break; }
+        if cacheable { mark_proto(es, sp); mark_proto(es, sip); }
         let ip = own_prop(es, sp, key_sym(SYM_ITERATOR));
-        if ip < 0 || (es.props[ip].flags & PF_ACCESSOR) != 0 { return false; }
+        if ip < 0 || (es.props[ip].flags & PF_ACCESSOR) != 0 { ok = false; break; }
         let fv = es.props[ip].v;
-        if fv < PV_TAG || pv_k(fv) != VK_OBJ || es.objs[pv_r(fv)].cls != OC_NATIVE || es.objs[pv_r(fv)].a != 439 { return false; }
+        if fv < PV_TAG || pv_k(fv) != VK_OBJ || es.objs[pv_r(fv)].cls != OC_NATIVE || es.objs[pv_r(fv)].a != 439 { ok = false; break; }
+        if callable_realm(es, val_unpack(fv)) != r { ok = false; break; }
         let np = own_prop(es, sip, A_NEXT);
-        if np < 0 || (es.props[np].flags & PF_ACCESSOR) != 0 { return false; }
+        if np < 0 || (es.props[np].flags & PF_ACCESSOR) != 0 { ok = false; break; }
         let nv = es.props[np].v;
-        if nv < PV_TAG || pv_k(nv) != VK_OBJ || es.objs[pv_r(nv)].cls != OC_NATIVE || es.objs[pv_r(nv)].a != 872 { return false; }
+        if nv < PV_TAG || pv_k(nv) != VK_OBJ || es.objs[pv_r(nv)].cls != OC_NATIVE || es.objs[pv_r(nv)].a != 872 { ok = false; break; }
     }
-    return true;
+    if cacheable {
+        es.string_iter_ver = es.proto_ver;
+        es.string_iter_ok = ok;
+    }
+    return ok;
 }
 fn array_spread_string(es: Es&, a: i64, s: i64) {
     let slen = es.strs[s].len;
@@ -3907,7 +3939,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
             else if home.k != VK_OBJ { ok = throw_syntax(es, "'super' keyword unexpected here"); }
             else {
                 let proto = es.objs[home.r].proto;
-                if proto < 0 { push(es, v_undef()); }
+                if proto < 0 { ok = throw_type(es, "Cannot read super property of null"); }
                 else {
                     let v, ok3 = get_from(es, proto, key, thisv);
                     if ok3 { push(es, v); } else { ok = false; }
@@ -3923,9 +3955,8 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
             let key, ok2 = to_key(es, k);
             if !ok2 { ok = false; }
             else {
-                let proto = es.objs[home.r].proto;
-                if proto >= 0 { ok = set_on(es, proto, key, v, thisv); }
-                push(es, v);
+                ok = set_super(es, home, key, v, thisv);
+                if ok { push(es, v); }
             }
         },
         OP_DEBUGGER => {
