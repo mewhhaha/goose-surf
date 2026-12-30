@@ -8075,7 +8075,8 @@ recursive fn jit_try_native_fast(
                 p = es.props[p].next as i64;
             }
             if ok_order {
-                let out = obj_new(es, intrinsic_in(es, world_realm(cur_world), P_ARRAY), OC_ARRAY);
+                let realm = if child_builtin(es.objs[f]) { world_realm(pv_r(es.objs[f].pv)) } else { 0 };
+                let out = obj_new(es, intrinsic_in(es, realm, P_ARRAY), OC_ARRAY);
                 if n_enum > 0 {
                     el_reserve(es, out, n_enum);
                     let out_s: i64 = es.objs[out].el_start;
@@ -9849,6 +9850,13 @@ fn jit_unwrap_call(
             break;
         }
         break;
+    }
+    // A later apply or bind can replace a materialized argument list
+    // with values held entirely in a0_u and a1_u.
+    if tmp_sp_saved >= 0 && arg_ptr < 0 {
+        jit_clear_regs(es, tmp_sp_saved, es.jit_sp);
+        es.jit_sp = tmp_sp_saved;
+        tmp_sp_saved = -1;
     }
 }
 
@@ -14180,7 +14188,8 @@ recursive fn jit_exec(
                 else if home.k != VK_OBJ { ok = throw_syntax(es, "'super' keyword unexpected here"); }
                 else {
                     let proto = es.objs[home.r].proto;
-                    if proto >= 0 {
+                    if proto < 0 { ok = throw_type(es, "Cannot read super property of null"); }
+                    else {
                         let v, ok3 = get_from(es, proto, key, thisv);
                         if ok3 { rv = v; } else { ok = false; }
                     }
@@ -14199,10 +14208,7 @@ recursive fn jit_exec(
                 var ok = true;
                 let key, ok2 = to_key(es, k);
                 if !ok2 { ok = false; }
-                else if home.k == VK_OBJ {
-                    let proto = es.objs[home.r].proto;
-                    if proto >= 0 { ok = set_on(es, proto, key, v, thisv); }
-                }
+                else { ok = set_super(es, home, key, v, thisv); }
                 jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                 cached_fn_id = -1;
                 if !ok { if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; } jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }

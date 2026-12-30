@@ -123,6 +123,17 @@ try {
     return 40;
   }), 40);
 
+  assert.equal(await child.evaluate(() => {
+    const w = frames[0];
+    function check(keys, slice, array) {
+      return keys({x: 1}) instanceof w.Array && slice.call(array) instanceof w.Array;
+    }
+    for (let i = 0; i < 40; i++) {
+      if (!check(w.Object.keys, w.Array.prototype.slice, [1, 2])) return i;
+    }
+    return 40;
+  }), 40);
+
   // Scripts of an extension or a test tool see the page's nodes without what the page put on them.
   let {page, client} = await open(false);
   await page.setContent('<!doctype html><body><p id=seen class=page></p>');

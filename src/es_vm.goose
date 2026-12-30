@@ -1180,6 +1180,16 @@ recursive fn set(es: Es&, base: Val, key: i64, v: Val) -> bool {
     return set_on(es, proto, key, v, base);
 }
 
+recursive fn set_super(es: Es&, home: Val, key: i64, v: Val, receiver: Val) -> bool {
+    if home.k != VK_OBJ { return throw_syntax(es, "'super' keyword unexpected here"); }
+    let proto = es.objs[home.r].proto;
+    if proto < 0 { return throw_type(es, "Cannot set super property of null"); }
+    es.set_failed = false;
+    if !set_on(es, proto, key, v, receiver) { return false; }
+    if es.set_failed { return set_failure(es, es.fp - 1); }
+    return true;
+}
+
 // A silent [[Set]] failure throws in strict code.
 recursive fn set_failure(es: Es&, fi: i64) -> bool {
     es.set_failed = false;
@@ -3922,7 +3932,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
             else if home.k != VK_OBJ { ok = throw_syntax(es, "'super' keyword unexpected here"); }
             else {
                 let proto = es.objs[home.r].proto;
-                if proto < 0 { push(es, v_undef()); }
+                if proto < 0 { ok = throw_type(es, "Cannot read super property of null"); }
                 else {
                     let v, ok3 = get_from(es, proto, key, thisv);
                     if ok3 { push(es, v); } else { ok = false; }
@@ -3938,9 +3948,8 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
             let key, ok2 = to_key(es, k);
             if !ok2 { ok = false; }
             else {
-                let proto = es.objs[home.r].proto;
-                if proto >= 0 { ok = set_on(es, proto, key, v, thisv); }
-                push(es, v);
+                ok = set_super(es, home, key, v, thisv);
+                if ok { push(es, v); }
             }
         },
         OP_DEBUGGER => {

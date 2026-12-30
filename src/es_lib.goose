@@ -1428,14 +1428,19 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 }
             }
             let kmark = es.ktmp.len;
-            if !own_keys(es, o, true, false, true) { es.ktmp.resize(kmark); return v_undef(), false; }
+            // Only keys can filter in advance. A getter can change the
+            // enumerability of any later key, including deleting it.
+            if !own_keys(es, o, true, false, id == 101) { es.ktmp.resize(kmark); return v_undef(), false; }
             let kend = es.ktmp.len;
             let out = array_new(es);
             for kix in kmark..kend {
                 let k = es.ktmp[kix];
                 if id == 101 { el_push(es, out, v_str(k)); continue; }
+                let include, checked = check_enumerable(es, o, k);
+                if !checked { es.ktmp.resize(kmark); return v_undef(), false; }
+                if !include { continue; }
                 let v, ok2 = get_from(es, o, k, v_obj(o));
-                if !ok2 { return v_undef(), false; }
+                if !ok2 { es.ktmp.resize(kmark); return v_undef(), false; }
                 if id == 102 { el_push(es, out, v); }
                 else {
                     let pair = array_new(es);
@@ -1534,13 +1539,22 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                     }
                 }
                 let kmark = es.ktmp.len;
-                if !own_keys(es, so, true, true, true) { es.ktmp.resize(kmark); return v_undef(), false; }
+                if !own_keys(es, so, true, true, false) { es.ktmp.resize(kmark); return v_undef(), false; }
                 let kend = es.ktmp.len;
                 for kix in kmark..kend {
                     let k = es.ktmp[kix];
+                    let include, checked = check_enumerable(es, so, k);
+                    if !checked { es.ktmp.resize(kmark); return v_undef(), false; }
+                    if !include { continue; }
                     let v, ok3 = get_from(es, so, k, v_obj(so));
-                    if !ok3 { return v_undef(), false; }
-                    if !set_on(es, t, k, v, v_obj(t)) { return v_undef(), false; }
+                    if !ok3 { es.ktmp.resize(kmark); return v_undef(), false; }
+                    es.set_failed = false;
+                    if !set_on(es, t, k, v, v_obj(t)) { es.ktmp.resize(kmark); return v_undef(), false; }
+                    if es.set_failed {
+                        es.set_failed = false;
+                        es.ktmp.resize(kmark);
+                        return v_undef(), throw_type(es, "Cannot assign to read only property");
+                    }
                 }
                 es.ktmp.resize(kmark);
             }
