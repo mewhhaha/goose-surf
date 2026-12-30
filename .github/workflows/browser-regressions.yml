@@ -420,6 +420,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/has-focus-restyles.mjs
           KS_HOST=out/ks-serve timeout 60s node test/has-focus-restyles.mjs
+      - &has_focus_empty
+        name: Check :has() with the focus and :empty on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/has-focus-empty.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/has-focus-empty.mjs
       - &selection_depth
         name: Select text that can't be selected in deep trees on both hosts
         env:
@@ -3212,6 +3219,7 @@ jobs:
       - *element_questions
       - *focus_scrolled
       - *has_focus_restyles
+      - *has_focus_empty
       - *selection_depth
       - *isolated_members
       - *hover_leaves
