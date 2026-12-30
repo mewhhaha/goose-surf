@@ -1,0 +1,145 @@
+[
+  {
+    "id": "playwright-dom-getters",
+    "title": "Playwright's searches are slow because reading a DOM property leaves the fast loop",
+    "kind": "time",
+    "repro": "node tools/perf/findings/run3-playwright/run.mjs role role-count text aria   (two builds by turns: --dirs out,out/other)",
+    "case": "20 getByRole().click() and 20 role searches without a click on 500 rows; 20 getByText(); one ariaSnapshot() of 2,000 rows",
+    "goose": 974,
+    "chromium": 113,
+    "unit": "ms (20 role searches)",
+    "growth": "Linear with the number of elements. About 75 exits from the fast loop per element and role search.",
+    "cause": "Three things together. (1) Playwright's script runs in an isolated world. There the native shortcut for simple DOM getters is off, and those getters are not marked JF_FAST_CALL either, so nodeName, parentElement, nodeType and the like always leave jit_run_call for jit_exec. (2) `if (e.x)` and `e.x === \"s\"` are fused into ops 60 and 61, which can't call a getter at all. (3) Each inline cache holds one kind of element, so mixed pages refill it: jit_get_prop_fill is 8 to 17% of the CPU.",
+    "proof": "experiment",
+    "best": "trial-1-getters.patch, about 70 lines, by turns with the base: role-count 974 → 852 (-13%; other rounds -12 and -17%), text 394 → 311 (-21%; -18 and -21%), aria 2808 → 2486 (-11%), role with click 1844 → 1728 (-6%, not certain). fill and trace: no gain. The parts alone bring nothing for role searches.",
+    "common": "many pages: every getByRole, getByText, getByLabel, ariaSnapshot; also Puppeteer's and other tools' scripts in isolated worlds",
+    "fix": "Mark simple host getters as callable in the fast loop when the world is isolated; don't fuse a compare with a DOM getter, or better let ops 60 and 61 push the getter's frame and return to the jump; a shared table of 1,024 cache entries (prototype + key) behind the single ones. The patch uses a fixed list of names for the second part; the fix shouldn't. Could break: getters with a wrong receiver, prototypes changed while a loop runs, cache entries that outlive a collection, very deep recursion.",
+    "files": [
+      "src/es_jit.goose",
+      "src/es_core.goose"
+    ],
+    "lead": "OPEN.md row 1"
+  },
+  {
+    "id": "playwright-tagname",
+    "title": "tagName and nodeName take several nested calls for an ordinary HTML element",
+    "kind": "time",
+    "repro": "node tools/perf/findings/run3-playwright/run.mjs role role-count aria",
+    "case": "as above, on top of playwright-dom-getters",
+    "goose": 1728,
+    "chromium": 950,
+    "unit": "ms (20 getByRole().click(), with the first fix)",
+    "growth": "Linear with the number of elements; 178,000 to 198,000 reads per run",
+    "cause": "src/web/2-dom.js:474 and 1421: the getters first go through the checks for prefixes and XML documents, and nodeName calls tagName. tagName costs about 0.75 µs a read in the profile.",
+    "proof": "experiment",
+    "best": "trial-2-tagname.patch (3 lines) on top of the first: role 1728 → 1537 (-11%), role-count 852 → 798 (-6%, inside the noise; -13% in an earlier, noisier round), aria 2486 → 2355 (-5%, noise), text no gain. Both patches together against the base: role -17%, role-count -18%, aria -16%.",
+    "common": "many pages",
+    "fix": "Answer from the table of upper-case names first, when the element is HTML, no prefix was ever seen and no XML document exists. Worth less than the first finding and not tried without it. Could break: names in XML documents and with prefixes.",
+    "files": [
+      "src/web/2-dom.js",
+      "src/web/1-core.js"
+    ],
+    "lead": "OPEN.md row 1"
+  },
+  {
+    "id": "playwright-callbacks",
+    "title": "Small callbacks and array and string built-ins leave the fast loop (getExplicitAriaRole)",
+    "kind": "time",
+    "repro": "CASE=role-count node tools/perf/js/jsprof.mjs tools/perf/findings/run3-playwright/blank.html --only-after --repeat 4 --drive tools/perf/findings/run3-playwright/drive.mjs",
+    "case": "20 role searches on 500 rows",
+    "goose": 361,
+    "chromium": null,
+    "unit": "ms of 1,315 (profiler build)",
+    "growth": "Linear: 96,960 calls, about 3.7 µs each",
+    "cause": "Playwright does `(e.getAttribute('role') || '').split(' ').map(r => r.trim()).find(r => valid.includes(r))` for every element. After the first fix the exits that remain are calls of trim, map, find, replace and split, about 200,000 new closures a run, Map.set and regular expressions.",
+    "proof": "profile",
+    "best": "Not tried as a whole. trim alone answered in the loop: no gain (826 → 818).",
+    "common": "many pages: ordinary page code uses the same pattern",
+    "fix": "Run map, find, some and the like as frames of the fast loop instead of nested calls, and create closures there. Large work with an uncertain gain; at most about 20 to 25% of a role search. Could break: exceptions and generators inside callbacks, stack depth.",
+    "files": [
+      "src/es_jit.goose"
+    ],
+    "lead": "OPEN.md row 1"
+  },
+  {
+    "id": "playwright-trace-snapshots",
+    "title": "A trace with snapshots spends its time in Playwright's visitNode; no small fix found",
+    "kind": "time",
+    "repro": "node tools/perf/findings/run3-playwright/run.mjs trace   and CASE=trace with jsprof.mjs as above",
+    "case": "10 clicks with tracing {snapshots: true}",
+    "goose": 1066,
+    "chromium": 495,
+    "unit": "ms",
+    "growth": "Linear: 61,590 nodes for 10 clicks, about 9.6 µs a node",
+    "cause": "visitNode is 591 of 816 ms, 387 of it its own instructions. It leaves the fast loop about 20 times per node: new closures, arrays and objects, array push, host getters in the page's world. Collection is 93 ms. The popover getter (src/web/6-top-layer.js:426) is 38 ms.",
+    "proof": "profile",
+    "best": "None of the trials helped: getters 1066 → 1059, both patches 1014 (-5%, noise), 4 times the room before a collection 1124 → 1044 (-7%) for 30 to 45 MiB more memory per page.",
+    "common": "some pages: `trace: on`, `on-first-retry`",
+    "fix": "The same work as playwright-callbacks (closures, small arrays and objects in the fast loop). popover: return null at once without the attribute, at most 4%, not tried.",
+    "files": [
+      "src/es_jit.goose",
+      "src/web/6-top-layer.js"
+    ],
+    "lead": "OPEN.md row 4"
+  },
+  {
+    "id": "playwright-aria-result",
+    "title": "ariaSnapshot: serialising the answer is about an eighth of the time",
+    "kind": "time",
+    "repro": "CASE=aria with jsprof.mjs as above",
+    "case": "ariaSnapshot() of 2,000 rows",
+    "goose": 485,
+    "chromium": null,
+    "unit": "ms of 3,881 (profiler build)",
+    "growth": "Linear with the size of the tree",
+    "cause": "Playwright's innerSerialize (361 ms with what it calls from itself) tests every value with about 176,000 isTypedArray calls (124 ms). The rest is spread out: getTextAlternativeInternal 302 ms of its own, 130,000 computed-style reads 307 ms, collection 180 ms.",
+    "proof": "profile",
+    "best": "Not tried.",
+    "common": "some pages",
+    "fix": "No separate fix; helped by findings 1 and 3. `instanceof` against several constructors in a row is the pattern to look at.",
+    "files": [
+      "src/es_jit.goose"
+    ],
+    "lead": "OPEN.md row 1"
+  },
+  {
+    "id": "isolated-global-computed-style",
+    "title": "getComputedStyle(e) as a plain call is 4 to 10 times slower in an isolated world",
+    "kind": "time",
+    "repro": "node tools/perf/findings/run3-playwright/calls.mjs",
+    "case": "one call of getComputedStyle(e); one read of getComputedStyle(e).display",
+    "goose": 2.3,
+    "chromium": null,
+    "unit": "µs a call (0.4 in the page's world)",
+    "growth": "per call",
+    "cause": "The shortcut for calls of a global host function (src/es_jit.goose:12769) needs the page's own world. With .display: 5.5 to 8.6 µs against 0.9.",
+    "proof": "experiment",
+    "best": "Not tried. The bench is rough: up to 2x between runs.",
+    "common": "some pages: scripts of other tools. Playwright itself calls `defaultView.getComputedStyle`, which is fast, so its cases don't gain.",
+    "fix": "Allow the shortcut in an isolated world when the name isn't overridden in that world. Could break: a world that sets its own getComputedStyle.",
+    "files": [
+      "src/es_jit.goose"
+    ],
+    "lead": "found on the way"
+  },
+  {
+    "id": "playwright-fill-text-content",
+    "title": "fill and textContent: the search again, and 10 to 15% garbage collection",
+    "kind": "time",
+    "repro": "node tools/perf/findings/run3-playwright/run.mjs fill text-content testid",
+    "case": "20 fills by label; textContent of 50 rows one by one",
+    "goose": 383,
+    "chromium": 191,
+    "unit": "ms (fill; textContent 275 / 119)",
+    "growth": "Linear with the elements on the page",
+    "cause": "fill: getElementLabels for 24,640 elements, 167 of 369 ms, and getAriaLabelledByElements 53. textContent: Playwright's own CSS evaluator, 179 of 251 ms. The host's JavaScript is only 12.5 ms of it.",
+    "proof": "profile",
+    "best": "Getter patch: fill 383 → 360 (-6%, noise).",
+    "common": "many pages",
+    "fix": "No cause of its own; see findings 1 and 3.",
+    "files": [
+      "src/es_jit.goose"
+    ],
+    "lead": "OPEN.md row 1"
+  }
+]

@@ -1,0 +1,34 @@
+diff --git a/src/web/1-core.js b/src/web/1-core.js
+index 19b0560..2d80a4f 100644
+--- a/src/web/1-core.js
++++ b/src/web/1-core.js
+@@ -8,7 +8,7 @@ const queueTask = $.queueTask;
+ const { Date, Map, Set, WeakMap, Promise, Proxy, Reflect, RegExp, String, Number, Array, Error, TypeError, Symbol, setTimeout, clearTimeout, queueMicrotask } = G;
+ // The VM shares intrinsic prototypes between same-origin realms.
+ if (!$.embedder()) for (const [k, f] of [['__defineSetter__', { __defineSetter__(key, set) { const o = Object(this); if (typeof set !== 'function') throw new TypeError('Object.prototype.__defineSetter__: Expecting function'); Object.defineProperty(o, key, { set, enumerable: true, configurable: true }); } }], ['__lookupSetter__', { __lookupSetter__(key) { for (let o = Object(this); o !== null; o = Object.getPrototypeOf(o)) { const d = Object.getOwnPropertyDescriptor(o, key); if (d) return d.set; } } }]]) Object.defineProperty(Object.prototype, k, { value: f[k], writable: true, configurable: true, enumerable: false });
+-const K = { _prejit: [] }; // hooks called by the host, and shared internals
++const K = { _prejit: [], docs: false, xmlDocs: false, realms: false }; // hooks called by the host, and shared internals
+ let listenerLimit = -1;
+ K.watchViolations = config => {
+   listenerLimit = config.handler ?? -1;
+diff --git a/src/web/2-dom.js b/src/web/2-dom.js
+index f6b30d4..110aa2e 100644
+--- a/src/web/2-dom.js
++++ b/src/web/2-dom.js
+@@ -471,7 +471,7 @@ class Node extends EventTarget {
+   get [HOME_DOC]() { return G.document; }
+   constructor() { illegal(); }
+   get nodeType() { return $.kind(this); }
+-  get nodeName() { const k = $.kind(this); return k === 1 ? this.tagName : k === 2 ? this.name : k === 4 ? '#cdata-section' : $.name(this); }
++  get nodeName() { const k = $.kind(this); if (k === 1) { if ($.ns(this) === 0 && !treeState.prefixes && !K.xmlDocs) { const r = UC_CACHE.get($.name(this)); if (r !== undefined) return r; } } return k === 1 ? this.tagName : k === 2 ? this.name : k === 4 ? '#cdata-section' : $.name(this); }
+   get baseURI() {
+     const d = docOf(this);
+     if (d === G.document) return K.baseURL();
+@@ -1419,6 +1419,7 @@ class Element extends Node {
+   get prefix() { checkElementReceiver(this); return (treeState.prefixes && this[PREFIX]) || null; }
+   get localName() { return $.name(this); }
+   get tagName() {
++    if ($.ns(this) === 0 && !treeState.prefixes && !K.xmlDocs) { const r = UC_CACHE.get($.name(this)); if (r !== undefined) return r; }
+     let n;
+     if (treeState.prefixes) n = qualified(this);
+     else n = $.name(this);
