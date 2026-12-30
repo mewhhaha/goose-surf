@@ -134,6 +134,19 @@ try {
     return 40;
   }), 40);
 
+  assert.equal(await child.evaluate(() => {
+    const w = frames[0];
+    const foreign = w.Array.prototype.values;
+    Object.getPrototypeOf(foreign.call([])).next = () => ({done: true});
+    const original = Array.prototype[Symbol.iterator];
+    function copy() { return [...[1, 2]].length; }
+    try {
+      for (let i = 0; i < 40; i++) copy();
+      Array.prototype[Symbol.iterator] = foreign;
+      return copy();
+    } finally { Array.prototype[Symbol.iterator] = original; }
+  }), 0);
+
   // Scripts of an extension or a test tool see the page's nodes without what the page put on them.
   let {page, client} = await open(false);
   await page.setContent('<!doctype html><body><p id=seen class=page></p>');

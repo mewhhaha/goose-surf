@@ -2590,6 +2590,8 @@ fn array_iter_pristine(es: Es&, a: i64) -> bool {
     if fv < PV_TAG || pv_k(fv) != VK_OBJ { return false; }
     let fobj: i64 = pv_r(fv);
     if es.objs[fobj].cls != OC_NATIVE || es.objs[fobj].a != 338 { return false; }
+    // A borrowed values() creates its iterator in the function's realm.
+    if callable_realm(es, v_obj(fobj)) != r { return false; }
     let aip = intrinsic_in(es, r, P_ARRAY_ITER);
     if aip < 0 { return false; }
     let np = own_prop(es, aip, A_NEXT);
@@ -2618,6 +2620,7 @@ fn string_iter_pristine(es: Es&) -> bool {
         if ip < 0 || (es.props[ip].flags & PF_ACCESSOR) != 0 { ok = false; break; }
         let fv = es.props[ip].v;
         if fv < PV_TAG || pv_k(fv) != VK_OBJ || es.objs[pv_r(fv)].cls != OC_NATIVE || es.objs[pv_r(fv)].a != 439 { ok = false; break; }
+        if callable_realm(es, val_unpack(fv)) != r { ok = false; break; }
         let np = own_prop(es, sip, A_NEXT);
         if np < 0 || (es.props[np].flags & PF_ACCESSOR) != 0 { ok = false; break; }
         let nv = es.props[np].v;
