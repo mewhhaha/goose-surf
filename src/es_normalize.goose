@@ -7,15 +7,16 @@ import es_normalize_tables;
 // The sentinel supplies the length of the last mapping.
 fn norm_mapping(cp: i64, compatible: bool) -> i64 {
     if cp < 0xA0 { return -1; }
+    ucd_ensure();
     var a: i64 = 0;
-    var b = UCD_DECOMP.len - 1;
+    var b = ucd_decomp.len - 1;
     while a < b {
         let i = (a + b) >> 1;
-        let key = (UCD_DECOMP[i] as i64) >> 14;
+        let key = (ucd_decomp[i] as i64) >> 14;
         if key < cp { a = i + 1; }
         else if key > cp { b = i; }
         else {
-            if !compatible && ((UCD_COMPAT[i >> 3] as i64) & (1 << (i & 7))) != 0 { return -1; }
+            if !compatible && ((ucd_compat[i >> 3] as i64) & (1 << (i & 7))) != 0 { return -1; }
             return i;
         }
     }
@@ -24,11 +25,12 @@ fn norm_mapping(cp: i64, compatible: bool) -> i64 {
 
 fn norm_class(cp: i64) -> i64 {
     if cp < 0x300 { return 0; }
+    ucd_ensure();
     var a: i64 = 0;
-    var b = UCD_CCC.len;
+    var b = ucd_ccc.len;
     while a < b {
         let i = (a + b) >> 1;
-        let row = UCD_CCC[i] as i64;
+        let row = ucd_ccc[i] as i64;
         if (row >> 8) < cp { a = i + 1; }
         else if (row >> 8) > cp { b = i; }
         else { return row & 255; }
@@ -47,10 +49,10 @@ recursive fn norm_expand(out: u32[>..]&, cp: i64, compatible: bool) {
     }
     let i = norm_mapping(cp, compatible);
     if i < 0 { out.push(((cp << 8) | norm_class(cp)) as u32); return; }
-    var j = (UCD_DECOMP[i] as i64) & 16383;
-    let end = (UCD_DECOMP[i + 1] as i64) & 16383;
+    var j = (ucd_decomp[i] as i64) & 16383;
+    let end = (ucd_decomp[i + 1] as i64) & 16383;
     while j < end {
-        let part, width = utf16_scalar(UCD_UNITS[..], j);
+        let part, width = utf16_scalar(ucd_units[..], j);
         norm_expand(out, part, compatible);
         j += width;
     }
@@ -110,14 +112,15 @@ fn norm_pair(starter: i64, next: i64) -> i64 {
     }
     // The reverse table indexes only mappings allowed in NFC, sorted
     // lexicographically by the two input scalars.
+    ucd_ensure();
     var a: i64 = 0;
-    var b = UCD_COMPOSE.len;
+    var b = ucd_compose.len;
     while a < b {
         let i = (a + b) >> 1;
-        let row = UCD_DECOMP[UCD_COMPOSE[i]] as i64;
+        let row = ucd_decomp[ucd_compose[i]] as i64;
         let start = row & 16383;
-        let l, width = utf16_scalar(UCD_UNITS[..], start);
-        let r, _w = utf16_scalar(UCD_UNITS[..], start + width);
+        let l, width = utf16_scalar(ucd_units[..], start);
+        let r, _w = utf16_scalar(ucd_units[..], start + width);
         if l < starter || (l == starter && r < next) { a = i + 1; }
         else if l > starter || r > next { b = i; }
         else { return row >> 14; }

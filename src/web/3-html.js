@@ -1440,7 +1440,7 @@ const runHolds = (root, n, editing) => {
   for (let e = n; e !== top;) {
     e = $.parent(e);
     if (!e) return false;
-    if (e === root) return true;
+    if (e === root) return top === root;
     if (!runOpens(e, runKind(e, true, editing))) return false;
   }
   return true;

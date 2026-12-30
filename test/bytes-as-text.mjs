@@ -93,7 +93,11 @@ function behaviour() {
 function large() {
   const bytes = new Uint8Array(6e6 + 1).map((_, i) => i * 31 ^ i >> 8);
   const text = bytes.toBase64(), hex = bytes.toHex(), to = new Uint8Array(bytes.length);
-  const same = l => l.length === bytes.length && l.every((v, i) => v === bytes[i]);
+  const same = l => {
+    if (l.length !== bytes.length) return false;
+    for (let i = 0; i < l.length; i++) if (l[i] !== bytes[i]) return false;
+    return true;
+  };
   return [text === btoa(new TextDecoder('x-user-defined').decode(bytes).replace(/[\uf780-\uf7ff]/g, c => String.fromCharCode(c.charCodeAt(0) & 255))),
     same(Uint8Array.fromBase64(text)), same(Uint8Array.fromHex(hex)), to.setFromBase64(text).read === text.length && same(to)];
 }

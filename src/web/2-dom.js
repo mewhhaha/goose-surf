@@ -28,7 +28,7 @@ const extract = (ns, qn, element) => {
 const treeState = K.treeState = embedder?.treeState || {
   // How much of the render version comes from animation samples that differ
   // only because time went by.
-  clockSteps: 0, anyCustom: 0, anyShadows: false,
+  clockSteps: 0, anyCustom: 0, anyShadows: false, faceReactions: false,
   ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), implementations: new WeakMap(),
 };
 const PREFIX = $.symbol('prefix');
@@ -308,7 +308,7 @@ const insertInto = (parent, node, before, quiet, moving) => {
   if ($.connected(parent)) inserted(list, batch, mv);
   else if (name && $.closest(parent, 'form')) detachedFormRadios(list);
   if (batch && !$.connected(parent)) {
-    if (faceReactions) {
+    if (treeState.faceReactions) {
       for (let i = 0; i < list.length; i++) {
         const els = customTree(list[i]);
         for (let j = 0; j < els.length; j++) ceFormState(batch, els[j]);
@@ -363,14 +363,14 @@ const removeNode = (node, quiet, batch, moving) => {
     watchRemoved(node, parent);
   }
   if (K.shadows) slotsAfterRemove(parent, node, slot);
-  if ((wasConnected && watchCustom()) || (faceReactions && nk === 1)) {
+  if ((wasConnected && watchCustom()) || (treeState.faceReactions && nk === 1)) {
     const reactions = batch || [];
     if (wasConnected) disconnectCustom(node, reactions, mv);
     else if (!mv) {
       const els = customTree(node);
       for (let i = 0; i < els.length; i++) ceFormState(reactions, els[i]);
     }
-    if (faceReactions) {
+    if (treeState.faceReactions) {
       if (!mv && isFormLegend(node)) ceFieldset(reactions, parent);
       ceRetargetSubtree(reactions, $.root(parent), node);
     }
@@ -398,14 +398,14 @@ const inserted = (list,batch,moving) => {
       if (batch) {
         if (el[UP]) {
           ceQueue(batch, el, moving && el[UP].connectedMoveCallback ? 'connectedMoveCallback' : 'connectedCallback');
-          if (faceReactions) ceFormState(batch, el);
+          if (treeState.faceReactions) ceFormState(batch, el);
         } else if (el[UP] === undefined && mayBeCustom(el)) ceQueue(batch, el, null);
       }
     }
   }
   if (radios) oneOfEach(radios);
   if (opened) oneOpen(opened);
-  if (batch && faceReactions) for (const node of list) {
+  if (batch && treeState.faceReactions) for (const node of list) {
     const parent = $.parent(node);
     if (!parent) continue;
     if (isFormLegend(node)) ceFieldset(batch, parent);
@@ -1330,8 +1330,8 @@ const setStringAttribute = (el, n, v) => {
   v = str(v);
   // Most names mean nothing to the prelude on most elements. Preserve
   // attribute node identity, observer records and upgrade callbacks.
-  const watchedId = faceReactions && n === 'id' && $.root(el)[CE_FORM_IDS]?.size;
-  if (!watchedId && !(K.attrGuard && n === 'style') && !(faceReactions && (n === 'form' || n === 'disabled')) && !(el[ARIA_REFS] && n.startsWith('aria-')) &&
+  const watchedId = treeState.faceReactions && n === 'id' && $.root(el)[CE_FORM_IDS]?.size;
+  if (!watchedId && !(K.attrGuard && n === 'style') && !(treeState.faceReactions && (n === 'form' || n === 'disabled')) && !(el[ARIA_REFS] && n.startsWith('aria-')) &&
       !treeState.editLog && !mayObserveAttr(el, n, null) && !el[ATTRS] && !el[UP] && !$.followed(el, n)) {
     $.setAttr(el, n, v);
     return;
@@ -1746,7 +1746,7 @@ const attrChanged = (el, n, old, v, ns, own) => {
   if (ns || $.followed(el, n)) attrChangedSpecial(el, t, n, old, v, ns);
   const def = el[UP];
   const observed = def && def.observed.includes(n);
-  const recalc = faceReactions && !ns && old !== v && (n === 'form' || n === 'disabled' || n === 'id');
+  const recalc = treeState.faceReactions && !ns && old !== v && (n === 'form' || n === 'disabled' || n === 'id');
   if (recalc) {
     const batch = [];
     if (observed) ceQueue(batch, el, 'attributeChangedCallback', [n, old, v, null]);
@@ -1967,7 +1967,6 @@ const CE_DISABLED = $.symbol('last custom element disabled state');
 // Mutating an ID can then recheck its subscribers, not the whole document.
 const CE_FORM_REG = $.symbol('custom element explicit form subscription');
 const CE_FORM_IDS = $.symbol('custom element explicit form IDs in tree');
-let faceReactions = false;
 const ceTrackFormId = el => {
   const id = $.connected(el) ? $.attr(el, 'form') : null;
   const root = id ? $.root(el) : null, old = el[CE_FORM_REG];
@@ -2027,7 +2026,7 @@ const disconnectCustom = (node, batch, moving) => {
   const reactions = batch || [];
   for (const el of customTree(node)) {
     if (!moving || !el[UP]?.connectedMoveCallback) ceQueue(reactions, el, 'disconnectedCallback');
-    if (!moving && faceReactions) ceFormState(reactions, el);
+    if (!moving && treeState.faceReactions) ceFormState(reactions, el);
   }
   if (!batch) ceFlush(reactions);
 };
@@ -2070,12 +2069,12 @@ const upgrade = (el, connected, registry = registryFor(el)) => {
     const batch = [];
     for (const args of attrs) ceQueue(batch, el, 'attributeChangedCallback', args);
     if (connected) ceQueue(batch, el, 'connectedCallback');
-    if (faceReactions) ceFormState(batch, el);
+    if (treeState.faceReactions) ceFormState(batch, el);
     ceFlush(batch);
   } else if (connected) {
     const batch = [];
     ceQueue(batch, el, 'connectedCallback');
-    if (faceReactions) ceFormState(batch, el);
+    if (treeState.faceReactions) ceFormState(batch, el);
     ceFlush(batch);
   }
 };
@@ -2120,7 +2119,10 @@ class CustomElementRegistry {
     } finally { data.running = false; }
     data.defs.set(name, def);
     treeState.anyCustom = (treeState.anyCustom || 0) + 1;
-    if (def.formAssociatedCallback || def.formDisabledCallback) faceReactions = domWatch[5] = true;
+    if (def.formAssociatedCallback || def.formDisabledCallback) {
+      treeState.faceReactions = true;
+      for (const dw of watches.doms) dw[5] = true;
+    }
     data.ctors.set(ctor, def);
     if (this === defaultRegistry) {
       // Only a successful constructor installs the custom prototype.

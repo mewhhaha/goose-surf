@@ -590,6 +590,11 @@ struct Realm {
     seed_dir: i32 = -1,    // base offset in es.seed_dirs for lazy realm materialization, or -1
     seed_slots: i32 = 0,   // slots lazily materialized for this realm
     seed_links: i32[SEED_LINKS] = [-1; SEED_LINKS], // shared parent data, see seed_links
+    array_proto_ver: i64 = -1,
+    obj_proto_ver: i64 = -1,
+    desc_proto_ver: i64 = -1,
+    regexp_exec_ver: i64 = -1,
+    regexp_exec_slot: i32 = -1,
     ctx: i64 = 1,          // id of its execution context
     slot: i64 = 0,
     parent: i64 = 0,       // the realm of the frame's element
@@ -1335,6 +1340,7 @@ struct JFn {
     osr_len: i32 = 0,
     ic_start: i32 = 0,
     ic_len: i32 = 0,
+    short: bool = false, // interpreted when interpreted code calls it
 }
 struct JOsr {
     bc_off: i32 = 0,
@@ -1478,6 +1484,7 @@ root struct Es {
     seed_index: dictionary<u64, i32> = dictionary<u64, i32> {},
     seed_proto_map: dictionary<i64, i64> = dictionary<i64, i64> {},
     seed_objs: Obj[>..] = [], seed_props: SeedProp[>..] = [],
+    seed_absent: u32[>..] = [],
     seed_vals: u64[>..] = [], seed_envs: Env[>..] = [],
     seed_entries: SeedEntry[>..] = [],
     seed_refs: i64[>..] = [], seed_pins: i64[>..] = [], seed_bigs: i64[>..] = [],
@@ -1503,6 +1510,10 @@ root struct Es {
     regexp_proto: i64 = -1,
     regexp_ctor_slot: i64 = -1,
     regexp_exec_slot: i64 = -1,
+    exec_atom: i32 = -1,
+    bound_empty_atom: i32 = -1,
+    obj_tag_atom: i32 = -1,
+    arr_tag_atom: i32 = -1,
     proto_ic: ProtoCache[>..] = [],
     global_ic: GlobalCache[>..] = [],
     proto_bits: u64[>..] = [],
@@ -4170,7 +4181,24 @@ fn seed_map_put_pv(es: Es&, tab: i64, pk_in: u64, pv: u64) {
 const SEED_LINKS: i64 = 12;
 const SEED_CHUNK: i64 = 64;
 
+fn seed_ensure_absent(es: Es&) {
+    let n = es.seed_objs.len;
+    if es.seed_absent.len == n { return; }
+    es.seed_absent.resize(n, NO_KEYS);
+    for j in n {
+        let so = es.seed_objs[j];
+        var mask = NO_KEYS;
+        let first: i64 = so.first;
+        let cnt: i64 = so.count;
+        for i in cnt {
+            mask = mask & ~key_bit(es.seed_props[first + i].key as i64);
+        }
+        es.seed_absent[j] = mask;
+        es.seed_objs[j].absent = mask;
+    }
+}
 fn seed_map_alloc(es: Es&, r: i64) {
+    seed_ensure_absent(es);
     let stride = es.seed_obj_dir_len + es.seed_env_dir_len;
     var base: i64 = 0;
     if es.free_seed_dir >= 0 {
@@ -4256,8 +4284,10 @@ recursive fn seed_obj_for(es: Es&, r: i64, ref: i64) -> i64 {
     if existing >= 0 { return existing; }
     let id = obj_new(es, -1, OC_PLAIN);
     seed_obj_set(es, r, j, id);
+    if es.seed_absent.len != es.seed_objs.len { seed_ensure_absent(es); }
     let so = es.seed_objs[j];
     var o = so;
+    o.absent = es.seed_absent[j];
     o.first = -1;
     o.last = -1;
     o.count = 0;
@@ -4597,6 +4627,7 @@ fn cached_field_miss(es: Es&, at: i64, o: i64, key: i64) -> i64 {
 fn cached_field(es: Es&, site: i64, obj: i64, key: i64) -> i64 {
     let at = site & (FIELD_SITES - 1);
     let o = if es.kept_any { kept_view(es, obj) } else { obj };
+    if (es.objs[o].absent & key_bit(key)) != 0 { return -1; }
     if es.field_ic.len > 0 {
         let ic = es.field_ic[at];
         if ic.object == o {
@@ -5003,8 +5034,8 @@ fn el_reserve(es: Es&, obj: i64, n: i64) {
     while cap < n { cap *= 2; }
     let el_start: i64 = es.objs[obj].el_start;
     let cur_els = els_len(es);
-    // Extend in place if at the end of the arena.
-    if el_start + el_cap == cur_els && el_cap > 0 {
+    // Extend in place if at the end of the arena (and above the pinned base).
+    if el_start >= es.gc_base_els && el_start + el_cap == cur_els && el_cap > 0 {
         let new_end = el_start + cap;
         if es.jit_live_els >= 0 && new_end <= es.els.len {
             for k in cur_els..new_end { es.els[k] = PV_HOLE; }

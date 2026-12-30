@@ -585,7 +585,7 @@ fn prop_digit(c: u8) -> i64 {
 }
 // Adds the code points of a Unicode property; `name` is as in es_unicode_props.
 fn add_property_ranges(name: const u8[:], r: i64[>..]&) -> bool {
-    let t = UNICODE_PROPS[..];
+    let t = unicode_props();
     var i: i64 = 0;
     while i < t.len {
         var found = false;
@@ -674,12 +674,12 @@ fn rp_property(rp: RParse&, neg: bool, r: i64[>..]&) {
     if !neg && (rp.flags & RE_VSETS) != 0 {
         let all = name[..] == "RGI_Emoji";
         let mark = rp.words.len;
-        if all || name[..] == "Basic_Emoji" { emoji_set(rp, r, DATA_Basic_Emoji[..]); }
-        if all || name[..] == "Emoji_Keycap_Sequence" { emoji_set(rp, r, DATA_Emoji_Keycap_Sequence[..]); }
-        if all || name[..] == "RGI_Emoji_Modifier_Sequence" { emoji_set(rp, r, DATA_RGI_Emoji_Modifier_Sequence[..]); }
-        if all || name[..] == "RGI_Emoji_Flag_Sequence" { emoji_set(rp, r, DATA_RGI_Emoji_Flag_Sequence[..]); }
-        if all || name[..] == "RGI_Emoji_Tag_Sequence" { emoji_set(rp, r, DATA_RGI_Emoji_Tag_Sequence[..]); }
-        if all || name[..] == "RGI_Emoji_ZWJ_Sequence" { emoji_set(rp, r, DATA_RGI_Emoji_ZWJ_Sequence[..]); }
+        if all || name[..] == "Basic_Emoji" { emoji_set(rp, r, data_basic_emoji()); }
+        if all || name[..] == "Emoji_Keycap_Sequence" { emoji_set(rp, r, data_emoji_keycap()); }
+        if all || name[..] == "RGI_Emoji_Modifier_Sequence" { emoji_set(rp, r, data_rgi_modifier()); }
+        if all || name[..] == "RGI_Emoji_Flag_Sequence" { emoji_set(rp, r, data_rgi_flag()); }
+        if all || name[..] == "RGI_Emoji_Tag_Sequence" { emoji_set(rp, r, data_rgi_tag()); }
+        if all || name[..] == "RGI_Emoji_ZWJ_Sequence" { emoji_set(rp, r, data_rgi_zwj()); }
         if rp.words.len != mark { return; }
     }
     var st: i64 = 0;
@@ -800,7 +800,7 @@ fn vs_fold(r: i64[>..]&) {
         while other != c { r.push(other); r.push(other); other = fold_next(other); }
         return;
     }
-    let table = FOLD_NEXT[..];
+    let table = fold_next();
     var range = 0;
     for i in table.len / 6 {
         let c = case_number(table, i * 6);
@@ -1373,7 +1373,7 @@ fn re_read(es: const Es&, pos: i64) -> i64, i64 {
 }
 // Unicode ignoreCase uses simple folds (never a multi-character expansion).
 fn fold_next(c: i64) -> i64 {
-    let t = FOLD_NEXT[..];
+    let t = fold_next();
     var lo: i64 = 0;
     var hi = t.len / 6;
     while lo < hi {

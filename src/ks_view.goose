@@ -100,7 +100,12 @@ fn view_change(es: Es&) -> bool {
     view_trade(es, back);
     let of = es.away_view;
     es.away_view = left;
-    if !keep { es.away_view.realm = -1; }
+    if !keep {
+        es.away_view.realm = -1;
+        es.anchor_uses.clear();
+        es.try_pending.clear();
+        es.svg_has_foreign = false;
+    }
     if !back { return false; }
     view_versions(es, of);
     es.layout_seq += 1;

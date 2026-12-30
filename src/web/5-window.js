@@ -29,7 +29,7 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // WATCH_RANGES and the like in ks_web.goose are the places in this list.
 // K.directStyles has the names of computed styles that the host reads itself.
 const domWatch = K.domWatch = [
-  observers, ranges, iterators, customs, false, false, false,
+  observers, ranges, iterators, customs, !!treeState.editLog, !!treeState.faceReactions, !!treeState.prefixes,
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
@@ -2686,7 +2686,7 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
   // The parser links native nodes without going through insertInto.
   // Refresh only IDs with observers, before the next parser script,
   // without requesting mutation records for every ordinary element.
-  const ids = faceReactions && document[CE_FORM_IDS];
+  const ids = treeState.faceReactions && document[CE_FORM_IDS];
   if (ids?.size) {
     const batch = [];
     for (const id of ids.keys()) ceRetarget(batch, document, id);
@@ -2811,7 +2811,7 @@ const addSource = text => {
   parser.rest = parser.later.shift();
 };
 // Is there nobody to tell when nodes go, but for observers? They get records.
-const quietTree = () => !K.shadows && !ranges.length && !iterators.length && !faceReactions && !treeState.editLog;
+const quietTree = () => !K.shadows && !ranges.length && !iterators.length && !treeState.faceReactions && !treeState.editLog;
 const tellParsed = records => {
   // What was put in a node that is gone by now is still told.
   if (records) for (let i=0; i<records.length; i+=5) if (records[i+1] && !records[i+4]) watchRemoved(records[i+1], records[i]);

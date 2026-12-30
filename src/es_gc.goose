@@ -1651,7 +1651,7 @@ fn gc_drain(es: Es&) {
         if o.el_cap > 0 {
             let start = (o.el_start as i64) - els_from;
             if start >= 0 { gc_keep_slots(es.gc_el_kept, start, start + gc_el_room(es, o.el_len as i64, o.el_cap as i64)); }
-            else if es.gc_pinned { es.gc_els_stay = max(es.gc_els_stay, (o.el_start as i64) + (o.el_cap as i64)); }
+            else { es.gc_els_stay = max(es.gc_els_stay, (o.el_start as i64) + (o.el_cap as i64)); }
         }
         let pf: i64 = o.first;
         if pf >= 0 {
@@ -2491,10 +2491,10 @@ fn gc_idle_due(es: const Es&) -> bool {
     let text_limit = if es.gc_host { max(4194304, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
     let unit_slack = if es.units.len >= 4194304 { 8388608 } else { 4194304 };
     let within = !es.gc_finish && es.inline_next > 0 && !gc_frames_due(es) && text_pending(es) < text_limit && (es.gc_host || es.units.len < es.gc_units_at + unit_slack) &&
-        es.bytes.len < es.gc_byte_next &&
+        es.bytes.len < es.gc_byte_next && es.big_limbs.len < es.gc_limb_next &&
         es.ipix.len < es.gc_pixel_next && es.scripts.len < es.gc_script_next && es.nodes.len < es.gc_node_next;
     if within && (used < es.gc_next || es.gc_bytes_min > 0 && gc_slot_bytes(es) < es.gc_bytes_min) { return false; }
-    if !es.gc_started && !es.gc_host && within { return false; }
+    if !es.gc_started && !es.gc_host && within && gc_slot_bytes(es) < 67108864 { return false; }
     return true;
 }
 fn gc_idle(es: Es&) {

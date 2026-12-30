@@ -461,7 +461,7 @@ export class Engine {
       this._tail = [];
       this._tailSize = 0;
       from = at + 1;
-      if (tooHeavy(line)) { this._crashed(); return; }
+      if (line.length > LINE_MAX || tooHeavy(line)) { this._crashed(); return; }
       if (line[0] === 35) { // "#B <length> <line>", then as many bytes
         const length = /^#B (\d{1,10}) /.exec(line.toString('latin1', 0, 16));
         if (!length || line.length + 1 + +length[1] > RAW_MAX) { this._crashed(); return; }

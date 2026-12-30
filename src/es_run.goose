@@ -1,17 +1,65 @@
 // Script evaluation, timers and the event loop.
 import es_vm;
+import binary;
+
+// Fast scan of the trailing 512 bytes for `//# sourceURL=...`.
+fn fast_source_url(es: Es&, start: i64, end: i64) -> i64 {
+    let n = end - start;
+    if n < 14 { return es.src_url; }
+    let lo = max(start + 2, end - 512);
+    var i = end - 12;
+    while i >= lo {
+        if es.src[i] == '#' && es.src[i + 11] == '=' && es.src[i - 1] == '/' && es.src[i - 2] == '/' &&
+           es.src[i + 1] == ' ' && es.src[i + 2] == 's' && es.src[i + 3] == 'o' && es.src[i + 4] == 'u' &&
+           es.src[i + 5] == 'r' && es.src[i + 6] == 'c' && es.src[i + 7] == 'e' && es.src[i + 8] == 'U' &&
+           es.src[i + 9] == 'R' && es.src[i + 10] == 'L' {
+            let a = i + 12;
+            var z = a;
+            while z < end && es.src[z] > 32 { z += 1; }
+            if z > a { return str_new(es, es.src[a..z]); }
+        }
+        i -= 1;
+    }
+    return es.src_url;
+}
+
+// Four-lane 64-bit hash to maximize ILP across multi-MB module bundles.
+fn fast_hash_u8(b: const u8[:], init: u64) -> u64 {
+    var h1 = init;
+    var h2 = init ^ 0x9E3779B185EBCA87;
+    var h3 = init ^ 0xBF58476D1CE4E5B9;
+    var h4 = init ^ 0x94D049BB133111EB;
+    var i: i64 = 0;
+    let n = b.len;
+    while i + 32 <= n {
+        let s = b[i..];
+        assert(s.len >= 32);
+        h1 = (h1 ^ binary::u64le(s, 0)) * 0x9E3779B185EBCA87;
+        h2 = (h2 ^ binary::u64le(s, 8)) * 0xBF58476D1CE4E5B9;
+        h3 = (h3 ^ binary::u64le(s, 16)) * 0x94D049BB133111EB;
+        h4 = (h4 ^ binary::u64le(s, 24)) * 0xD6E8FEB86659FD93;
+        i += 32;
+    }
+    h1 = (h1 ^ (h1 >> 31)) ^ (h2 ^ (h2 >> 33)) ^ (h3 ^ (h3 >> 29)) ^ (h4 ^ (h4 >> 35));
+    while i + 8 <= n {
+        h1 = (h1 ^ binary::u64le(b, i)) * 0x9E3779B185EBCA87;
+        h1 = h1 ^ (h1 >> 31);
+        i += 8;
+    }
+    for c in b[i..] { h1 = (h1 ^ c) * 1099511628211; }
+    return h1;
+}
 
 // Parse + compile source as a script. Returns template id or -1 (es.exc set to SyntaxError).
 // Source text must already be in es.src[start..end].
 fn compile_source(es: Es&, start: i64, end: i64, async_top: bool) -> i64 {
     let unit = script_mark(es, start);
-    ps_reset(shared_ps, es.gc_floor > 0 && !es.gc_host, start);
-    shared_ps.s.append(es.src[start..end]);
+    ps_reset_src(shared_ps, es.gc_floor > 0 && !es.gc_host, start, end);
     var flags: i64 = 0;
     if async_top { flags = FN_ASYNC; }
     let fi = parse_script(shared_ps, es, flags);
     es.scripts.push(unit);
-    es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: source_url(es, start, end), line: es.src_line });
+    es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: fast_source_url(es, start, end), line: es.src_line });
     es.src_url = -1;
     es.src_line = 1;
     if shared_ps.err {
@@ -59,7 +107,7 @@ fn script_cache_hash(es: Es&, bytes: const u8[:], url: i64, line: i64, host: i64
     h = (h ^ (line as! u64)) * 1099511628211;
     h = (h ^ (host as! u64)) * 1099511628211;
     if url >= 0 { h = (h ^ str_hash(es, url)) * 1099511628211; }
-    h = jit_hash_u8_fast(bytes, h);
+    h = fast_hash_u8(bytes, h);
     return h as! i64;
 }
 fn compile_repeated(es: Es&, start: i64, end: i64) -> i64 {
@@ -69,7 +117,7 @@ fn compile_repeated(es: Es&, start: i64, end: i64) -> i64 {
         let host = script_host(es, es.compile_world);
         es.src_host = if said < -1 { said } else { host };
         let line = es.src_line;
-        let url = source_url(es, start, end);
+        let url = fast_source_url(es, start, end);
         let chash = script_cache_hash(es, es.src[start..end], url, line, host);
         var already_cached = false;
         let head = es.script_cache_at.get(chash);
@@ -141,44 +189,50 @@ fn mod_cache_hash(es: Es&, bytes: const u8[:], url: i64, line: i64) -> i64 {
     h = (h ^ (bytes.len as u64)) * 1099511628211;
     h = (h ^ (line as! u64)) * 1099511628211;
     if url >= 0 { h = (h ^ str_hash(es, url)) * 1099511628211; }
-    h = jit_hash_u8_fast(bytes, h);
+    h = fast_hash_u8(bytes, h);
     return h as! i64;
+}
+inline fn mod_perm_atom(es: Es&, id: i64) -> i64 {
+    if id < 0 { return id; }
+    if es.strs[id].atom == id && !es.strs[id].managed { return id; }
+    return intern(es, id);
 }
 fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
     // Module records hold template IDs outside the ordinary closure graph.
     pin_scripts(es);
-    let url = source_url(es, start, end);
+    let url = fast_source_url(es, start, end);
     let line = es.src_line;
     let orig_realm = world_realm(es.compile_world);
     let can_cache = es.hosted && end == es.src.len && (es.realms[orig_realm].debug_mask & 8) == 0;
     var chash: i64 = 0;
     if can_cache {
         chash = mod_cache_hash(es, es.src[start..end], url, line);
-        let head = es.mod_cache_at.get(chash);
-        if head {
-            var idx: i64 = head;
-            while idx >= 0 {
-                let e = es.mod_cache[idx];
-                if e.src_end - e.src_start == end - start && e.line == line &&
-                   (e.url == url || (e.url >= 0 && url >= 0 && str_eq(es, e.url, url))) &&
-                   es.src[e.src_start..e.src_end] == es.src[start..end] {
-                    let host = script_host(es, es.compile_world);
-                    if orig_realm != e.orig_realm || host != es.srcs[e.file].host {
-                        es.mod_realm_hosts.insert((orig_realm << 32) | e.file, host);
+        if es.mod_cache.len > 0 {
+            let head = es.mod_cache_at.get(chash);
+            if head {
+                var idx: i64 = head;
+                while idx >= 0 {
+                    let e = es.mod_cache[idx];
+                    if e.src_end - e.src_start == end - start && e.line == line &&
+                       (e.url == url || (e.url >= 0 && url >= 0 && str_eq(es, e.url, url))) &&
+                       es.src[e.src_start..e.src_end] == es.src[start..end] {
+                        let host = script_host(es, es.compile_world);
+                        if orig_realm != e.orig_realm || host != es.srcs[e.file].host {
+                            es.mod_realm_hosts.insert((orig_realm << 32) | e.file, host);
+                        }
+                        es.mod_out.clear();
+                        es.mod_out.append(es.mod_cache_out[e.out_start..e.out_start + e.out_len]);
+                        es.src.resize(start);
+                        es.src_url = -1;
+                        es.src_line = 1;
+                        return e.tmpl;
                     }
-                    es.mod_out.clear();
-                    es.mod_out.append(es.mod_cache_out[e.out_start..e.out_start + e.out_len]);
-                    es.src.resize(start);
-                    es.src_url = -1;
-                    es.src_line = 1;
-                    return e.tmpl;
+                    idx = e.next;
                 }
-                idx = e.next;
             }
         }
     }
-    ps_reset(shared_ps, false, start);
-    shared_ps.s.append(es.src[start..end]);
+    ps_reset_src(shared_ps, false, start, end);
     let fi = parse_script(shared_ps, es, FN_ASYNC | FN_MODULE | FN_STRICT);
     let file_idx = es.srcs.len;
     es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: url, line: line });
@@ -210,14 +264,14 @@ fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
     }
     es.mod_out.clear();
     es.mod_out.push(shared_ps.reqs.len / 2);
-    for r in shared_ps.reqs { es.mod_out.push(if r >= 0 { intern(es, r) } else { r }); }
+    for r in shared_ps.reqs { es.mod_out.push(mod_perm_atom(es, r)); }
     es.mod_out.push(shared_ps.imps.len);
-    for m in shared_ps.imps { es.mod_out.push(m.dep); es.mod_out.push(if m.name >= 0 { intern(es, m.name) } else { m.name }); }
+    for m in shared_ps.imps { es.mod_out.push(m.dep); es.mod_out.push(mod_perm_atom(es, m.name)); }
     es.mod_out.push(shared_ps.exps.len);
     for x in shared_ps.exps {
-        es.mod_out.push(if x.name >= 0 { intern(es, x.name) } else { x.name });
+        es.mod_out.push(mod_perm_atom(es, x.name));
         es.mod_out.push(x.dep);
-        es.mod_out.push(if x.imported >= 0 { intern(es, x.imported) } else { x.imported });
+        es.mod_out.push(mod_perm_atom(es, x.imported));
     }
     if shared_ps.tla { es.mod_out.push(1); } else { es.mod_out.push(0); }
     let has_ts = shared_cs.has_template_site;
@@ -228,7 +282,7 @@ fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
         es.mod_cache_out.append(es.mod_out[..]);
         let prev = dict_or(es.mod_cache_at, chash, -1);
         let eid = es.mod_cache.len;
-        let eurl = if url >= 0 { intern(es, url) } else { -1 };
+        let eurl = mod_perm_atom(es, url);
         es.mod_cache.push(ModCacheEntry {
             hash: chash, src_start: start, src_end: end, url: eurl, line: line,
             tmpl: t, file: file_idx, orig_realm: orig_realm,

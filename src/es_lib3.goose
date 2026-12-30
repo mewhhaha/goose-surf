@@ -8,32 +8,40 @@ import es_typed;
 fn map_find(es: Es&, tab: i64, key: Val) -> i64 {
     let nb = es.map_buckets.len;
     if nb == 0 { return -1; }
-    let pk = val_pack(key);
+    var pk = val_pack(key);
+    if pk == 0x8000000000000000 { pk = 0; }
     let slot = (map_slot(tab, map_key_hash_pv(es, pk)) & ((nb - 1) as u64)) as! i64;
+    let is_str = key.k == VK_STR;
+    let is_big = key.k == VK_BIG;
     var e: i64 = es.map_buckets[slot];
     while e >= 0 {
         if es.mapents[e].live && es.mapents[e].tab == tab {
             let ek = es.mapents[e].key;
-            if ek == pk || same_value_zero(es, val_unpack(ek), key) { return e; }
+            if ek == pk { return e; }
+            if is_str && ek >= PV_TAG && ((ek >> 32) & 0xFFFF) == VK_STR && str_eq(es, pv_r(ek), key.r) { return e; }
+            if is_big && ek >= PV_TAG && ((ek >> 32) & 0xFFFF) == VK_BIG && same_value_zero(es, val_unpack(ek), key) { return e; }
         }
         e = es.mapents[e].chain;
     }
     return -1;
 }
 fn map_put(es: Es&, tab: i64, key: Val, v: Val) {
-    var k = key;
-    if k.k == VK_NUM && k.n == 0.0 { k = v_num(0.0); }
-    let pk = val_pack(k);
+    var pk = val_pack(key);
+    if pk == 0x8000000000000000 { pk = 0; }
     let pv = val_pack(v);
     let h = map_slot(tab, map_key_hash_pv(es, pk));
     let nb = es.map_buckets.len;
     if nb > 0 {
         let slot0 = (h & ((nb - 1) as u64)) as! i64;
+        let is_str = key.k == VK_STR;
+        let is_big = key.k == VK_BIG;
         var e: i64 = es.map_buckets[slot0];
         while e >= 0 {
             if es.mapents[e].live && es.mapents[e].tab == tab {
                 let ek = es.mapents[e].key;
-                if ek == pk || same_value_zero(es, val_unpack(ek), k) {
+                if ek == pk ||
+                    (is_str && ek >= PV_TAG && ((ek >> 32) & 0xFFFF) == VK_STR && str_eq(es, pv_r(ek), key.r)) ||
+                    (is_big && ek >= PV_TAG && ((ek >> 32) & 0xFFFF) == VK_BIG && same_value_zero(es, val_unpack(ek), key)) {
                     es.mapents[e].v = pv;
                     return;
                 }
@@ -352,6 +360,17 @@ recursive fn native_collection(es: Es&, id: i64, f: i64, this: Val, ab: i64, arg
         if !is_callable(es, adder) { return v_undef(), throw_type(es, "Collection adder is not callable"); }
         let adder_id = if id == 800 || id == 840 { id + 2 } else { id + 1 };
         let pristine = es.objs[adder.r].cls == OC_NATIVE && es.objs[adder.r].a == adder_id;
+        if id == 820 && pristine && a0.k == VK_OBJ && es.objs[a0.r].cls == OC_ARRAY &&
+            es.objs[a0.r].el_len <= es.objs[a0.r].el_cap && array_iter_pristine(es, a0.r) {
+            let slen = es.objs[a0.r].el_len as i64;
+            let sstart = es.objs[a0.r].el_start as i64;
+            for i in slen {
+                let eu = es.els[sstart + i];
+                let ev = if eu == PV_HOLE { v_undef() } else { val_unpack(eu) };
+                map_put(es, tab, ev, ev);
+            }
+            return v_obj(o), true;
+        }
         let it, nx, ok2 = get_iterator(es, a0);
         if !ok2 { return v_undef(), false; }
         var pace = call_pace(es);
@@ -426,12 +445,29 @@ recursive fn native_collection(es: Es&, id: i64, f: i64, this: Val, ab: i64, arg
             let t, ok = this_coll(es, this, cls, "forEach");
             if !ok { return v_undef(), false; }
             if !is_callable(es, a0) { throw_type(es, "forEach callback is not a function"); return v_undef(), false; }
+            let cb_plain_fn = a0.k == VK_OBJ && es.objs[a0.r].cls == OC_FUNC &&
+                (es.tmpls[es.objs[a0.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0;
             var pace = call_pace(es);
             var e: i64 = es.maptabs[t].first;
             while e >= 0 {
                 if es.mapents[e].live {
                     let ent = es.mapents[e];
-                    let r, ok2 = call3(es, a0, a1, val_unpack(ent.v), val_unpack(ent.key), this);
+                    var ok2 = true;
+                    if cb_plain_fn {
+                        let base = es.sp;
+                        if base + 5 > es.stack.len { es.stack.resize(base + 16, Val {}); }
+                        es.stack[base] = a0;
+                        es.stack[base + 1] = a1;
+                        es.stack[base + 2] = val_unpack(ent.v);
+                        es.stack[base + 3] = val_unpack(ent.key);
+                        es.stack[base + 4] = this;
+                        es.sp = base + 5;
+                        let _, okc = call_plain_func(es, a0.r, base + 2, 3);
+                        ok2 = okc;
+                    } else {
+                        let _, okc = call3(es, a0, a1, val_unpack(ent.v), val_unpack(ent.key), this);
+                        ok2 = okc;
+                    }
                     if !ok2 { return v_undef(), false; }
                     // An entry added since then could move away from `e`.
                     if pace.limit == 0 || e < pace.before.mapents { between_calls(es, pace); }
@@ -958,10 +994,99 @@ recursive fn reflect_call(es: Es&, id: i64, a0: Val, a1: Val, a2: Val, ab: i64, 
             return v_bool(removed), done;
         },
         1104 => {
-            let key, ok = to_key(es, a1);
-            if !ok { return v_undef(), false; }
-            var recv = a0;
-            if argc > 2 { recv = a2; }
+            var key: i64 = 0;
+            if a1.k == VK_STR { key = intern(es, a1.r); }
+            else if a1.k == VK_SYM { key = key_sym(a1.r); }
+            else {
+                let k, ok = to_key(es, a1);
+                if !ok { return v_undef(), false; }
+                key = k;
+            }
+            let recv = if argc > 2 { a2 } else { a0 };
+            let target = if es.kept_any { kept_view(es, a0.r) } else { a0.r };
+            let cls = es.objs[target].cls;
+            if cls == OC_PLAIN {
+                let p = own_prop(es, target, key);
+                if p >= 0 {
+                    let pr = es.props[p];
+                    if (pr.flags & PF_ACCESSOR) == 0 { return val_unpack(pr.v), true; }
+                    let getter = es.accessors[prop_access(pr)].getter;
+                    if getter < 0 { return v_undef(), true; }
+                    return call0(es, v_obj(getter), recv);
+                }
+                let proto: i64 = es.objs[target].proto;
+                if proto < 0 { return v_undef(), true; }
+                let tp = if es.kept_any { kept_view(es, proto) } else { proto };
+                if es.objs[tp].cls == OC_PLAIN && es.objs[tp].proto < 0 {
+                    let pp = own_prop(es, tp, key);
+                    if pp < 0 { return v_undef(), true; }
+                    let pr = es.props[pp];
+                    if (pr.flags & PF_ACCESSOR) == 0 { return val_unpack(pr.v), true; }
+                    let getter = es.accessors[prop_access(pr)].getter;
+                    if getter < 0 { return v_undef(), true; }
+                    return call0(es, v_obj(getter), recv);
+                }
+                let pp = cached_proto_prop(es, proto * 31 + key, proto, key);
+                if pp == -1 { return v_undef(), true; }
+                if pp >= 0 {
+                    let pr = es.props[pp];
+                    if (pr.flags & PF_ACCESSOR) == 0 { return val_unpack(pr.v), true; }
+                    let getter = es.accessors[prop_access(pr)].getter;
+                    if getter < 0 { return v_undef(), true; }
+                    return call0(es, v_obj(getter), recv);
+                }
+            } else if cls == OC_ARRAY {
+                if !key_is_sym(key) {
+                    if key == A_LENGTH { return v_int(es.objs[target].el_len), true; }
+                    let idx = str_index(es, key);
+                    if idx >= 0 {
+                        let v = el_get(es, target, idx);
+                        if v.k != VK_HOLE { return v, true; }
+                        if es.objs[target].count == 0 && es.objs[target].seed_idx < 0 &&
+                            plain_array_proto_for(es, es.objs[target].proto as i64) { return v_undef(), true; }
+                        return get_from(es, a0.r, key, recv);
+                    }
+                }
+                let p = own_prop(es, target, key);
+                if p >= 0 {
+                    let pr = es.props[p];
+                    if (pr.flags & PF_ACCESSOR) == 0 { return val_unpack(pr.v), true; }
+                    let getter = es.accessors[prop_access(pr)].getter;
+                    if getter < 0 { return v_undef(), true; }
+                    return call0(es, v_obj(getter), recv);
+                }
+                let proto: i64 = es.objs[target].proto;
+                if proto < 0 { return v_undef(), true; }
+                let tp = if es.kept_any { kept_view(es, proto) } else { proto };
+                if es.objs[tp].cls == OC_PLAIN && es.objs[tp].proto < 0 {
+                    let pp = own_prop(es, tp, key);
+                    if pp < 0 { return v_undef(), true; }
+                    let pr = es.props[pp];
+                    if (pr.flags & PF_ACCESSOR) == 0 { return val_unpack(pr.v), true; }
+                    let getter = es.accessors[prop_access(pr)].getter;
+                    if getter < 0 { return v_undef(), true; }
+                    return call0(es, v_obj(getter), recv);
+                }
+                let pp = cached_proto_prop(es, proto * 31 + key, proto, key);
+                if pp == -1 { return v_undef(), true; }
+                if pp >= 0 {
+                    let pr = es.props[pp];
+                    if (pr.flags & PF_ACCESSOR) == 0 { return val_unpack(pr.v), true; }
+                    let getter = es.accessors[prop_access(pr)].getter;
+                    if getter < 0 { return v_undef(), true; }
+                    return call0(es, v_obj(getter), recv);
+                }
+            } else if cls == OC_NODE {
+                let pp = inherited_node_prop(es, a0.r, key);
+                if pp == -1 { return v_undef(), true; }
+                if pp >= 0 {
+                    let pr = es.props[pp];
+                    if (pr.flags & PF_ACCESSOR) == 0 { return val_unpack(pr.v), true; }
+                    let getter = es.accessors[prop_access(pr)].getter;
+                    if getter < 0 { return v_undef(), true; }
+                    return call0(es, v_obj(getter), recv);
+                }
+            }
             return get_from(es, a0.r, key, recv);
         },
         1105 => {

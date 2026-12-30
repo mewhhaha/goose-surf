@@ -96,8 +96,8 @@ fn hyphen_points(text: const u16[:], opt: Hyphens, points: i64[>..]&) {
         word[n + 1] = '.';
         weights.resize(0);
         weights.resize(n + 3, 0);
-        if opt.lang == 1 { hyphen_weights(word[..], weights[..], HYPH_EN, HYPH_EN_INDEX[..], 27); }
-        else { hyphen_weights(word[..], weights[..], HYPH_DE, HYPH_DE_INDEX[..], 43); }
+        if opt.lang == 1 { hyphen_weights(word[..], weights[..], hyph_en(), HYPH_EN_INDEX[..], 27); }
+        else { hyphen_weights(word[..], weights[..], hyph_de(), HYPH_DE_INDEX[..], 43); }
         for i in opt.left..n - opt.right + 1 {
             if weights[i + 1] & 1 != 0 { points.push(start + i); }
         }

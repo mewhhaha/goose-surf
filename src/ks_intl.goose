@@ -31,10 +31,33 @@ fn head(s: const u8[:], sep: u8 = '-') -> const u8[:] {
 
 fn lookup(table: const u8[:], key: const u8[:], fallback: const u8[:] = "") -> const u8[:] {
     if contains(key,'|') || contains(key,'=') { return fallback; }
-    let prefix = str("|", key, "=");
+    if key.len <= 126 {
+        var buf: u8[128] = [0; 128];
+        buf[0] = '|';
+        buf[1..1 + key.len].copy_from(key);
+        buf[1 + key.len] = '=';
+        let at = find(table, buf[..key.len + 2]);
+        if at < 0 { return fallback; }
+        return head(table[at + key.len + 2..], '|');
+    }
+    var prefix: u8[>..] = [];
+    prefix.push('|'); prefix.append(key); prefix.push('=');
     let at = find(table, prefix[..]);
     if at < 0 { return fallback; }
     return head(table[at + prefix.len..], '|');
+}
+
+fn lookup2(table: const u8[:], a: const u8[:], b: const u8[:], fallback: const u8[:] = "") -> const u8[:] {
+    let n = a.len + b.len;
+    if n <= 126 {
+        var buf: u8[128] = [0; 128];
+        buf[..a.len].copy_from(a);
+        buf[a.len..n].copy_from(b);
+        return lookup(table, buf[..n], fallback);
+    }
+    var buf: u8[>..] = [];
+    buf.append(a); buf.append(b);
+    return lookup(table, buf[..], fallback);
 }
 
 fn has(list: const u8[:], s: const u8[:]) -> bool {
@@ -546,7 +569,8 @@ fn head_private(tag: const u8[:]) -> const u8[:] {
 fn canonical(input: const u8[:], out: u8[>..]&) -> bool {
     if input == "i-klingon" { out.append("tlh"); return true; }
     if input.len < 2 || input.len > 255 { return false; }
-    var raw = str(input);
+    var raw: u8[>..] = [];
+    raw.append(input);
     to_lower(raw[..]);
     let tags = split(raw[..], '-');
     for t in tags {
@@ -1118,8 +1142,13 @@ fn date_pattern(tag: const u8[:], o: json::Node?, pat: u8[>..]&) {
     let ds = field(o,"dateStyle");
     let ts = field(o,"timeStyle");
     if ds.len+ts.len > 0 {
-        let id = str(ds[..min(1,ds.len)],".",ts[..min(1,ts.len)]);
-        pat.append(lookup(styles(),str(loc,id[..])[..],lookup(styles(),str("en",id[..])[..])));
+        var id: u8[3] = [0; 3];
+        var idn = 0;
+        if ds.len > 0 { id[idn] = ds[0]; idn += 1; }
+        id[idn] = '.'; idn += 1;
+        if ts.len > 0 { id[idn] = ts[0]; idn += 1; }
+        let ids = id[..idn];
+        pat.append(lookup2(styles(), loc, ids, lookup2(styles(), "en", ids)));
         return;
     }
     let sk = field(o,"skeleton");
@@ -1127,15 +1156,18 @@ fn date_pattern(tag: const u8[:], o: json::Node?, pat: u8[>..]&) {
     var ordered: u8[>..] = [];
     fields(sk, ordered);
     let s = ordered[..];
-    let special = localized(more_patterns(),loc,str(":",s)[..]);
+    var skey: u8[>..] = [];
+    skey.push(':'); skey.append(s);
+    let special = localized(more_patterns(),loc,skey[..]);
     if special.len > 0 && keyword(tag,"ca") != "iso8601" { pat.append(special); return; }
     var cut = 0;
     while cut < s.len && contains("GyYuUrQqMLwWEecdDFg",s[cut]) { cut += 1; }
     let date = s[..cut];
     if date.len > 0 {
-        let key = str(":",date);
-        let match_loc = lookup(patterns(),str(loc,key[..])[..]);
-        let en = lookup(patterns(),str("en",key[..])[..]);
+        var kbuf: u8[>..] = [];
+        kbuf.push(':'); kbuf.append(date);
+        let match_loc = lookup2(patterns(), loc, kbuf[..]);
+        let en = lookup2(patterns(), "en", kbuf[..]);
         let iso = lookup(iso_patterns(),date);
         if iso.len > 0 && keyword(tag,"ca") == "iso8601" { pat.append(iso); }
         else if match_loc.len > 0 { pat.append(match_loc); }
@@ -1170,10 +1202,11 @@ fn date_pattern(tag: const u8[:], o: json::Node?, pat: u8[>..]&) {
         var style: const u8[:] = "yMd";
         if find(date,"MMMM") >= 0 { style = "yMMMMd"; }
         else if find(date,"MMM") >= 0 { style = "yMMMd"; }
-        pat.append(lookup(date_glue(),str(loc,style)[..],", "));
+        pat.append(lookup2(date_glue(), loc, style, ", "));
     }
-    let tkey = str(":",s[cut..]);
-    let time_pattern = lookup(patterns(),str(loc,tkey[..])[..],lookup(patterns(),str("en",tkey[..])[..]));
+    var tkbuf: u8[>..] = [];
+    tkbuf.push(':'); tkbuf.append(s[cut..]);
+    let time_pattern = lookup2(patterns(), loc, tkbuf[..], lookup2(patterns(), "en", tkbuf[..]));
     if time_pattern.len > 0 { pat.append(time_pattern); return; }
     var hour: u8 = 0;
     var width = 0;
@@ -1222,14 +1255,14 @@ fn date_pattern(tag: const u8[:], o: json::Node?, pat: u8[>..]&) {
 fn calendar_name(loc: const u8[:], c: u8, width: i64, index: i64) -> const u8[:] {
     var key: u8[>..] = [];
     repeat_char(key,c,width);
-    let list = lookup(date_names(),str(loc,key[..])[..],lookup(date_names(),str(head(loc),key[..])[..]));
+    let list = lookup2(date_names(), loc, key[..], lookup2(date_names(), head(loc), key[..]));
     if list.len > 0 { return nth(list,index); }
     if c == 'L' {
         for i in key.len { key[i] = 'M'; }
-        let months = lookup(date_names(),str(loc,key[..])[..],lookup(date_names(),str(head(loc),key[..])[..]));
+        let months = lookup2(date_names(), loc, key[..], lookup2(date_names(), head(loc), key[..]));
         if months.len > 0 { return nth(months,index); }
     }
-    return nth(lookup(date_names(),str("en",key[..])[..]),index);
+    return nth(lookup2(date_names(), "en", key[..]), index);
 }
 
 fn render_date(tag: const u8[:], tz: const u8[:], pattern: const u8[:], input: const u8[:], p: Parts&) -> bool {
@@ -1276,7 +1309,7 @@ fn render_date(tag: const u8[:], tz: const u8[:], pattern: const u8[:], input: c
         } else if c == 'd' { name = "day"; n = d; }
         else if contains("Eec",c) {
             let day = (days%7+11)%7;
-            let names = lookup(week_names(),str(loc,pattern[start..i])[..]);
+            let names = lookup2(week_names(), loc, pattern[start..i]);
             if names.len > 0 { part(p,"weekday",nth(names,day)); }
             else { part(p,"weekday",calendar_name(loc,'E',clamp(w,3,5),day)); }
             continue;
@@ -1338,13 +1371,14 @@ fn dates(op: const u8[:], tag: const u8[:], o: json::Node?, a: const u8[:], b: c
     if op == "dateRange" && a != b {
         if keyword(tag,"ca") == "iso8601" {
             let sk = field(o,"skeleton");
-            let greg = lookup(patterns(),str("en:",sk)[..]);
+            let greg = lookup2(patterns(), "en:", sk);
             if sk == "yMMdd" { pattern.clear(); pattern.append("M/d/y"); }
             else if greg.len > 0 { pattern.clear(); pattern.append(greg); }
         }
         let date,clock,combined = split_once(pattern[..]," 'at' ");
         if combined {
-            let joined = str(date,", ",clock);
+            var joined: u8[>..] = [];
+            joined.append(date); joined.append(", "); joined.append(clock);
             pattern.clear(); pattern.append(joined[..]);
         }
         if starts_with(pattern[..],"H:") { insert_at(pattern,0,'H'); }
@@ -1359,8 +1393,9 @@ fn dates(op: const u8[:], tag: const u8[:], o: json::Node?, a: const u8[:], b: c
         let ay,am,_ = civil(ad);
         let by,bm,_ = civil(bd);
         if ad != bd && !contains(pattern[..],'d') && (contains(pattern[..],'h') || contains(pattern[..],'H') || contains(pattern[..],'k') || contains(pattern[..],'K')) {
-            let short_date = lookup(patterns(),str(date_locale(tag),":yMd")[..],"M/d/y");
-            let combined = str(short_date,", ",pattern[..]);
+            let short_date = lookup2(patterns(), date_locale(tag), ":yMd", "M/d/y");
+            var combined: u8[>..] = [];
+            combined.append(short_date); combined.append(", "); combined.append(pattern[..]);
             pattern.clear(); pattern.append(combined[..]);
         } else if pattern[..] == "d" && ay != by { pattern.clear(); pattern.append("M/d/y"); }
         else if pattern[..] == "d" && am != bm { pattern.clear(); pattern.append("M/d"); }
@@ -1414,7 +1449,9 @@ fn precision(o: json::Node?, sk: const u8[:], currency: const u8[:], percent: bo
         if starts_with(token,"precision-increment/") {
             let inc = head(token[20..],'/');
             let whole,frac,_ = split_once(inc,'.');
-            let n,_ = parse_int(str(whole,frac)[..]);
+            var ibuf: u8[>..] = [];
+            ibuf.append(whole); ibuf.append(frac);
+            let n,_ = parse_int(ibuf[..]);
             p.increment = clamp(n,1,5000);
             p.minimum = frac.len; p.places = frac.len;
             continue;
@@ -1600,13 +1637,13 @@ fn plural(tag: const u8[:], ordinal: bool, x: const Decimal&) -> const u8[:] {
 }
 
 fn localized(data: const u8[:], locale: const u8[:], key: const u8[:], fallback: const u8[:] = "") -> const u8[:] {
-    let v = lookup(data,str(locale,key)[..]);
+    let v = lookup2(data, locale, key);
     if v.len > 0 { return v; }
     if head(locale) != locale {
-        let lang = lookup(data,str(head(locale),key)[..]);
+        let lang = lookup2(data, head(locale), key);
         if lang.len > 0 { return lang; }
     }
-    return lookup(data,str("en",key)[..],fallback);
+    return lookup2(data, "en", key, fallback);
 }
 fn affix(p: Parts&, kind: const u8[:], s: const u8[:]) {
     var start = 0;
@@ -1687,10 +1724,10 @@ fn number(tag: const u8[:], o: json::Node?, input: const u8[:], p: Parts&, selec
         else { part(p,"category",plural(tag,field(o,"type") == "ordinal",x)); }
         return true;
     }
-    var grouping = str(field(o,"useGrouping","auto"));
-    if has(sk,"group-off") { grouping = str("false"); }
-    else if has(sk,"group-on-aligned") { grouping = str("always"); }
-    else if has(sk,"group-min2") || compact { grouping = str("min2"); }
+    var grouping: const u8[:] = field(o,"useGrouping","auto");
+    if has(sk,"group-off") { grouping = "false"; }
+    else if has(sk,"group-on-aligned") { grouping = "always"; }
+    else if has(sk,"group-min2") || compact { grouping = "min2"; }
     let sign = stem(sk,"sign-",field(o,"signDisplay"));
     let except_zero = ends_with(sign,"except-zero") || sign == "exceptZero";
     let hidden = sign == "never" || ((except_zero || ends_with(sign,"negative")) && (x.zero || input == "NaN"));
@@ -1708,7 +1745,10 @@ fn number(tag: const u8[:], o: json::Node?, input: const u8[:], p: Parts&, selec
     var cat = 2;
     if !special && plural(tag,false,x) == "one" { cat = 1; }
     var style: const u8[:] = "unit";
-    var pattern = str("#");
+    var pattern: u8[>..] = [];
+    pattern.push('#');
+    var kbuf: u8[>..] = [];
+    var fbuf: u8[>..] = [];
     let width = stem(sk,"unit-width-");
     if currency.len > 0 {
         style = "currency";
@@ -1718,39 +1758,46 @@ fn number(tag: const u8[:], o: json::Node?, input: const u8[:], p: Parts&, selec
         else if width == "iso-code" || disp == "code" { id = "i"; }
         else if width == "narrow" || disp == "narrowSymbol" { id = "n"; }
         if id != "f" { cat = 2; }
-        let key = str(currency,id,cat);
-        pattern = str(localized(money_formats(),loc,key[..],str(currency," #")[..]));
+        format(kbuf,currency,id,cat);
+        fbuf.append(currency); fbuf.append(" #");
+        pattern.clear();
+        pattern.append(localized(money_formats(),loc,kbuf[..],fbuf[..]));
         if arabic && head(loc) == "en" && id != "f" {
             let symbol = head(pattern[..],'#');
             let sym,_,_ = split_once(symbol," ");
-            let adjusted = str("# ",sym);
-            pattern.clear(); pattern.append(adjusted[..]);
+            fbuf.clear(); fbuf.append("# "); fbuf.append(sym);
+            pattern.clear(); pattern.append(fbuf[..]);
         }
     } else if unit.len > 0 {
         var id: const u8[:] = "s";
         if width == "full-name" || field(o,"unitDisplay") == "long" { id = "f"; }
         if width == "narrow" || field(o,"unitDisplay") == "narrow" { id = "n"; }
-        let key = str(":",unit,":",id,cat);
-        pattern = str(localized(unit_formats(),loc,key[..],str("# ",unit)[..]));
+        format(kbuf,":",unit,":",id,cat);
+        fbuf.append("# "); fbuf.append(unit);
+        pattern.clear();
+        pattern.append(localized(unit_formats(),loc,kbuf[..],fbuf[..]));
         if unit == "percent" && id != "f" { style = "percentSign"; }
     } else if percent {
         style = "percentSign";
-        pattern = str(localized(percent_formats(),loc,"","#%"));
-        if arabic { pattern = str("#٪"); }
+        pattern.clear();
+        if arabic { pattern.append("#٪"); }
+        else { pattern.append(localized(percent_formats(),loc,"","#%")); }
     }
     let prefix,suffix,_ = split_once(pattern[..],'#');
     affix(p,style,prefix);
     if input == "NaN" { part(p,"integer","NaN"); }
     else if special { part(p,"integer","∞"); }
     else {
-        number_body(x,p,tag,plan.whole,grouping[..],zero);
+        number_body(x,p,tag,plan.whole,grouping,zero);
         if notation == "scientific" || notation == "engineering" {
             part(p,"exponentSeparator",localized(scientific_symbols(),loc,"","E"));
             if x.exponent < 0 { part(p,"exponentMinusSign","-"); }
-            numeric_part(p,"exponentInteger",str(abs(x.exponent))[..],zero);
+            kbuf.clear(); format(kbuf,abs(x.exponent));
+            numeric_part(p,"exponentInteger",kbuf[..],zero);
         }
         if compact && x.exponent > 0 {
-            let fmt = localized(compact_forms(),loc,str(compact_width,x.exponent,"_",cat)[..]);
+            kbuf.clear(); format(kbuf,compact_width,x.exponent,"_",cat);
+            let fmt = localized(compact_forms(),loc,kbuf[..]);
             let _,tail,_ = split_once(fmt,'#');
             affix(p,"compact",tail);
         }
@@ -1934,6 +1981,15 @@ fn collate(a: const Weight[:], b: const Weight[:], numeric: bool, accents: bool,
     return clamp(tertiary,-1,1);
 }
 
+fn pick_collation(usage: const u8[:], lang: const u8[:], available: const u8[:], co: const u8[:], want: const u8[:]) -> const u8[:] {
+    if usage != "search" {
+        if has(available, want) { return want; }
+        if has(available, co) { return co; }
+        if lang == "zh" { return head(available, ' '); }
+    }
+    return "default";
+}
+
 fn collation(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?, b: const u8[:], out: u8[>..]&) -> bool {
     let base = supported(base_tag(tag),ucol_locales());
     let lang = head(base);
@@ -1954,17 +2010,12 @@ fn collation(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?
     }
     let available = lookup(getCollations_list(),base,lookup(getCollations_list(),lang,"emoji eor"));
     let want = field(o,"collation");
-    var name = str("default");
-    if usage != "search" {
-        if lang == "zh" { name = str(head(available,' ')); }
-        if has(available,co) { name = str(co); }
-        if has(available,want) { name = str(want); }
-    }
+    let name = pick_collation(usage, lang, available, co, want);
     if op == "collatorOptions" {
-        var locale = str(base);
-        if locale.len == 0 { locale.append("en-US"); }
+        var locale: u8[>..] = [];
+        if base.len == 0 { locale.append("en-US"); } else { locale.append(base); }
         var ext: u8[>..] = [];
-        if (name[..] == co || (co.len == 0 && name[..] == want)) && has(available,name[..]) { format(ext,"-co-",name[..]); }
+        if (name == co || (co.len == 0 && name == want)) && has(available,name) { format(ext,"-co-",name); }
         if first == kf { format(ext,"-kf-",kf); }
         if num == kn && has("true false",kn) {
             ext.append("-kn");
@@ -1976,13 +2027,13 @@ fn collation(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?
         prop(out,"usage",usage);
         prop(out,"sensitivity",sensitivity);
         out.append(",\"ignorePunctuation\":"); json::format_bool(out,ignore);
-        prop(out,"collation",name[..]);
+        prop(out,"collation",name);
         out.append(",\"numeric\":"); json::format_bool(out,numeric);
         prop(out,"caseFirst",first); out.push('}');
         return true;
     }
     var key = lang;
-    if lang == "de" && name[..] != "phonebk" { key = ""; }
+    if lang == "de" && name != "phonebk" { key = ""; }
     let table = lookup(locale_weights(),key);
     if !ascii_default_ready {
         patch_ascii(default_weights(),ascii_default_weights[..]);
@@ -2053,7 +2104,7 @@ fn list_format(tag: const u8[:], o: json::Node?, arg: json::Node?, out: u8[>..]&
     let style = field(o,"style","long");
     let typ = field(o,"type","conjunction");
     if style.len == 0 || typ.len == 0 { return false; }
-    let key = str(typ[..1],style[..1]);
+    var key: u8[2] = [typ[0], style[0]];
     let glue = localized(lists(),base_tag(tag),key[..]);
     var p = Parts {};
     for i in items.len {
@@ -2074,15 +2125,18 @@ fn relative(tag: const u8[:], o: json::Node?, input: const u8[:], unit: const u8
     let style = field(o,"style","long");
     if style.len == 0 { return false; }
     let parts = field(o,"parts") == "true";
-    let key = str(style[..1],unit);
+    var key: u8[>..] = [];
+    key.push(style[0]); key.append(unit);
     let loc = base_tag(tag);
     var x = Decimal {};
     if !decimal(input,Precision {},"half-even","standard",false,x) { return false; }
     var p = Parts {};
+    var kbuf: u8[>..] = [];
     if field(o,"numeric") == "auto" && x.dot == x.digits.len && x.dot == 1 && x.digits[0] <= '2' {
         var v = (x.digits[0] as i64)-48;
         if x.negative { v = -v; }
-        let phrase = localized(auto_time(),loc,str(key[..],v)[..]);
+        format(kbuf,key[..],v);
+        let phrase = localized(auto_time(),loc,kbuf[..]);
         if phrase.len > 0 {
             part(p,"literal",phrase);
             result(p,parts,out,unit);
@@ -2094,8 +2148,11 @@ fn relative(tag: const u8[:], o: json::Node?, input: const u8[:], unit: const u8
     if x.negative { idx = -idx; }
     var sign: const u8[:] = "+";
     if x.negative { sign = "-"; }
-    let phrase_key = str(head(loc),key[..],sign,plural(tag,false,x));
-    let fmt = lookup(relative_categories(),phrase_key[..],localized(relatives(),loc,str(key[..],idx)[..]));
+    kbuf.clear();
+    format(kbuf,head(loc),key[..],sign,plural(tag,false,x));
+    var fkey: u8[>..] = [];
+    format(fkey,key[..],idx);
+    let fmt = lookup(relative_categories(),kbuf[..],localized(relatives(),loc,fkey[..]));
     let prefix,suffix,has_num = split_once(fmt,'#');
     part(p,"literal",prefix);
     if has_num { number_body(x,p,tag,1,"auto",digit_base(tag)); }
@@ -2109,17 +2166,23 @@ fn display_name(tag: const u8[:], o: json::Node?, code: const u8[:], out: u8[>..
     let style = field(o,"style","long");
     let loc = head(tag);
     if typ == "dateTimeField" && !has("era year quarter month weekOfYear weekday day dayPeriod hour minute second timeZoneName",code) { return false; }
-    let key = str(typ,code);
-    var label = str(localized(display_names(),loc,key[..]));
+    var key: u8[>..] = [];
+    key.append(typ); key.append(code);
+    var label: u8[>..] = [];
+    label.append(localized(display_names(),loc,key[..]));
     if style.len > 0 && style != "long" {
-        let short = localized(display_names(),loc,str(key[..],style[..1])[..]);
+        key.push(style[0]);
+        let short = localized(display_names(),loc,key[..]);
         if short.len > 0 { label.clear(); label.append(short); }
     }
     if typ == "language" && contains(code,'-') && (label.len == 0 || field(o,"languageDisplay") != "dialect") {
-        let lang = localized(display_names(),loc,str("language",head(code))[..]);
-        let region = localized(display_names(),loc,str("region",region_of(code))[..]);
+        key.clear(); key.append("language"); key.append(head(code));
+        let lang = localized(display_names(),loc,key[..]);
+        key.clear(); key.append("region"); key.append(region_of(code));
+        let region = localized(display_names(),loc,key[..]);
         let tail = nth(code,1,'-');
-        let script = localized(display_names(),loc,str("script",tail)[..]);
+        key.clear(); key.append("script"); key.append(tail);
+        let script = localized(display_names(),loc,key[..]);
         if lang.len > 0 && region.len+script.len > 0 {
             label.clear();
             format(label,lang," (",script);

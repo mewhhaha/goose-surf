@@ -255,7 +255,12 @@ recursive fn install_language(es: Es&, r: i64, g: i64) {
     init_intrinsics(es, g);
     es.installing_realm = 0;
     let local = intrinsic_roots();
-    for obj, i in local { es.realms[r].intrinsics[i] = obj as i32; }
+    for obj, i in local {
+        es.realms[r].intrinsics[i] = obj as i32;
+        if obj >= 0 && (es.objs[obj].cls == OC_PLAIN || es.objs[obj].cls == OC_ARRAY) {
+            es.objs[obj].owner_realm = r as i32;
+        }
+    }
     restore_intrinsics(saved);
     es.global = main;
 }
@@ -1098,13 +1103,29 @@ fn freeze_obj(es: Es&, o: i64, freeze: bool) {
     if es.objs[o].seed_idx >= 0 { seed_materialize_all_props(es, o); }
     if es.objs[o].callable { materialize(es, o); }
     es.objs[o].extensible = false;
-    var p = es.objs[o].first;
-    while p >= 0 {
-        if unseen_key(es, es.props[p].key) { p = es.props[p].next; continue; }
-        var fl = es.props[p].flags & ~PF_CONF;
-        if freeze && (fl & PF_ACCESSOR) == 0 { fl = fl & ~PF_WRITE; }
-        es.props[p].flags = fl as u8;
-        p = es.props[p].next;
+    let first: i64 = es.objs[o].first;
+    if first >= 0 {
+        let last: i64 = es.objs[o].last;
+        let cnt: i64 = es.objs[o].count;
+        if last - first + 1 == cnt {
+            for p in first..last + 1 {
+                let k = es.props[p].key;
+                if k < 0 && unseen_key(es, k as i64) { continue; }
+                var fl = es.props[p].flags & ~(PF_CONF as u8);
+                if freeze && (fl & (PF_ACCESSOR as u8)) == 0 { fl = fl & ~(PF_WRITE as u8); }
+                es.props[p].flags = fl;
+            }
+        } else {
+            var p = first;
+            while p >= 0 {
+                let k = es.props[p].key;
+                if k < 0 && unseen_key(es, k as i64) { p = es.props[p].next; continue; }
+                var fl = es.props[p].flags & ~(PF_CONF as u8);
+                if freeze && (fl & (PF_ACCESSOR as u8)) == 0 { fl = fl & ~(PF_WRITE as u8); }
+                es.props[p].flags = fl;
+                p = es.props[p].next;
+            }
+        }
     }
     if freeze && es.objs[o].cls == OC_ARGUMENTS { for i in min(es.objs[o].el_len as i64, 31) { unshare_arg(es, o, i, el_get(es, o, i)); } }
     if freeze && has_elements(es, o) { es.objs[o].pv = pv_tag(VK_BOOL, 0); }
@@ -1124,11 +1145,131 @@ fn is_frozen(es: Es&, o: i64, check_write: bool) -> bool {
     return true;
 }
 
+// Multi-realm check that RegExp.prototype.exec is the unmodified built-in 951.
+fn regexp_exec_stock_for(es: Es&, proto: i64) -> bool {
+    var r: i64 = -1;
+    if proto == P_REGEXP { r = 0; }
+    else if proto >= 0 {
+        let or_: i64 = es.objs[proto].owner_realm;
+        if or_ > 0 && or_ < es.realms.len && proto == intrinsic_in(es, or_, P_REGEXP) { r = or_; }
+    }
+    if r < 0 { return false; }
+    if es.realms[r].regexp_exec_ver != es.proto_ver {
+        if es.objs[proto].seed_idx >= 0 { seed_materialize_all_props(es, proto); }
+        if es.exec_atom < 0 { es.exec_atom = atom(es, "exec") as i32; }
+        let ep = own_prop(es, proto, es.exec_atom as i64);
+        if ep < 0 || (es.props[ep].flags & PF_ACCESSOR) != 0 { return false; }
+        mark_proto(es, proto);
+        es.realms[r].regexp_exec_ver = es.proto_ver;
+        es.realms[r].regexp_exec_slot = ep as i32;
+    }
+    let ev = es.props[es.realms[r].regexp_exec_slot].v;
+    if ev < PV_TAG || pv_k(ev) != VK_OBJ { return false; }
+    let eo: i64 = pv_r(ev);
+    return es.objs[eo].cls == OC_NATIVE && es.objs[eo].a == 951;
+}
+
+// Fast multi-realm RegExp.prototype.test(str): avoids match array allocation and exec dispatch.
+fn regexp_test_fast(es: Es&, rx: i64, s: i64) -> Val, bool, bool {
+    if es.kept_any || es.objs[rx].count != 1 || es.objs[rx].seed_idx >= 0 { return v_undef(), true, false; }
+    let fp: i64 = es.objs[rx].first;
+    if fp < 0 || es.props[fp].key != A_LAST_INDEX || (es.props[fp].flags & PF_ACCESSOR) != 0 || es.props[fp].v >= PV_TAG {
+        return v_undef(), true, false;
+    }
+    if !regexp_exec_stock_for(es, es.objs[rx].proto as i64) { return v_undef(), true, false; }
+    let bits = es.objs[rx].b;
+    if (bits & (RE_GLOBAL | RE_STICKY)) == 0 {
+        let m = re_exec_at(es, re_prog(es, rx), s, 0, false);
+        if m == RE_NO_ROOM { return v_undef(), true, false; }
+        return v_bool(m >= 0), true, true;
+    }
+    if (es.props[fp].flags & PF_WRITE) == 0 { return v_undef(), true, false; }
+    let li_f = to_integer_f(binary::f64_of_bits(es.props[fp].v));
+    let li: i64 = if li_f <= 0.0 { 0 } else if li_f > 9007199254740991.0 { 9007199254740991 } else { li_f as! i64 };
+    if li > es.strs[s].len {
+        es.props[fp].v = val_pack_num(0.0);
+        return v_bool(false), true, true;
+    }
+    let m = re_exec_at(es, re_prog(es, rx), s, li, (bits & RE_STICKY) != 0);
+    if m == RE_NO_ROOM { return v_undef(), true, false; }
+    if m < 0 {
+        es.props[fp].v = val_pack_num(0.0);
+        return v_bool(false), true, true;
+    }
+    es.props[fp].v = val_pack_num(es.re_caps[1] as f64);
+    return v_bool(true), true, true;
+}
+
 // ---------------------------------------------------------------------------
 // Native dispatcher
 
 recursive fn native_call(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
-    if es.realms.len < 2 || id >= 1400 || f < 0 || pv_k(es.objs[f].pv) != VK_NULL {
+    // Host/DOM natives are the most frequent native_call target: dispatch in 1 branch.
+    if id >= 1400 { return native_host(es, id, f, this, ab, argc, construct, nt); }
+    // Ultra-hot non-allocating, non-throwing multi-realm fast paths.
+    if id == 952 && argc >= 1 && this.k == VK_OBJ && es.objs[this.r].cls == OC_REGEXP && es.stack[ab].k == VK_STR {
+        let r, ok, handled = regexp_test_fast(es, this.r, es.stack[ab].r);
+        if handled { return r, ok; }
+    } else if id == 112 && argc >= 1 {
+        let a0 = es.stack[ab];
+        if a0.k != VK_OBJ { return a0, true; }
+        let cls = es.objs[a0.r].cls;
+        if (cls == OC_PLAIN || cls == OC_ARRAY) && es.objs[a0.r].seed_idx < 0 {
+            freeze_obj(es, a0.r, true);
+            return a0, true;
+        }
+    } else if (id == 801 || id == 802 || id == 803) && this.k == VK_OBJ && es.objs[this.r].cls == OC_MAP {
+        let tab = es.objs[this.r].a;
+        let k = if argc > 0 { es.stack[ab] } else { v_undef() };
+        if id == 802 {
+            let v = if argc > 1 { es.stack[ab + 1] } else { v_undef() };
+            map_put(es, tab, k, v);
+            return this, true;
+        }
+        let e = map_find(es, tab, k);
+        if id == 803 { return v_bool(e >= 0), true; }
+        return if e < 0 { v_undef() } else { val_unpack(es.mapents[e].v) }, true;
+    } else if (id == 821 || id == 822) && this.k == VK_OBJ && es.objs[this.r].cls == OC_SET {
+        let tab = es.objs[this.r].a;
+        let k = if argc > 0 { es.stack[ab] } else { v_undef() };
+        if id == 821 {
+            map_put(es, tab, k, k);
+            return this, true;
+        }
+        return v_bool(map_find(es, tab, k) >= 0), true;
+    } else if id == 1104 && argc >= 2 && es.page_trap != es.fp {
+        let a0 = es.stack[ab];
+        let a1 = es.stack[ab + 1];
+        if a0.k == VK_OBJ && (a1.k == VK_STR || a1.k == VK_SYM) {
+            let target = if es.kept_any { kept_view(es, a0.r) } else { a0.r };
+            let cls = es.objs[target].cls;
+            let key = if a1.k == VK_STR { intern(es, a1.r) } else { key_sym(a1.r) };
+            if cls == OC_PLAIN {
+                let p = own_prop(es, target, key);
+                if p >= 0 {
+                    if (es.props[p].flags & PF_ACCESSOR) == 0 { return val_unpack(es.props[p].v), true; }
+                } else {
+                    let proto: i64 = es.objs[target].proto;
+                    if proto < 0 { return v_undef(), true; }
+                    let tp = if es.kept_any { kept_view(es, proto) } else { proto };
+                    if es.objs[tp].cls == OC_PLAIN && es.objs[tp].proto < 0 {
+                        let pp = own_prop(es, tp, key);
+                        if pp < 0 { return v_undef(), true; }
+                        if (es.props[pp].flags & PF_ACCESSOR) == 0 { return val_unpack(es.props[pp].v), true; }
+                    } else {
+                        let pp = cached_proto_prop(es, proto * 31 + key, proto, key);
+                        if pp == -1 { return v_undef(), true; }
+                        if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { return val_unpack(es.props[pp].v), true; }
+                    }
+                }
+            } else if cls == OC_NODE {
+                let pp = inherited_node_prop(es, a0.r, key);
+                if pp == -1 { return v_undef(), true; }
+                if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { return val_unpack(es.props[pp].v), true; }
+            }
+        }
+    }
+    if es.realms.len < 2 || f < 0 || pv_k(es.objs[f].pv) != VK_NULL {
         return native_dispatch(es, id, f, this, ab, argc, construct, nt);
     }
     let old_r = es.builtin_realm;
@@ -1229,8 +1370,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         101, 102, 103 => {
             let o, ok = to_object(es, a0);
             if !ok { return v_undef(), false; }
-            if es.objs[o].cls == OC_PLAIN && es.objs[o].seed_idx == -1 && !es.objs[o].indexed && (es.objs[o].count as i64) <= 64 {
-                let cnt: i64 = es.objs[o].count;
+            if es.objs[o].cls == OC_PLAIN && !es.kept_any && es.objs[o].seed_idx < 0 && !es.objs[o].indexed && (es.objs[o].count as i64) <= 64 {
                 var fast_ok = true;
                 var p: i64 = es.objs[o].first;
                 var n_enum: i64 = 0;
@@ -1240,7 +1380,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                     let k: i64 = es.props[p].key;
                     if key_is_sym(k) { p = es.props[p].next; continue; }
                     if (fl & PF_ENUM) != 0 {
-                        if (fl & PF_ACCESSOR) != 0 { fast_ok = false; break; }
+                        if id != 101 && (fl & PF_ACCESSOR) != 0 { fast_ok = false; break; }
                         let ks = es.strs[k];
                         if ks.len > 0 {
                             let c0 = es.units[ks.start];
@@ -1314,6 +1454,84 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 if is_nullish(src) { continue; }
                 let so, ok2 = to_object(es, src);
                 if !ok2 { return v_undef(), false; }
+                let tproto: i64 = es.objs[t].proto;
+                if !es.kept_any && es.objs[t].cls == OC_PLAIN && es.objs[t].seed_idx == -1 && es.objs[t].extensible &&
+                   (tproto < 0 || plain_object_proto_for(es, tproto)) &&
+                   es.objs[so].cls == OC_PLAIN && es.objs[so].seed_idx < 0 &&
+                   !es.objs[so].indexed && (es.objs[so].count as i64) <= 64 {
+                    let t_empty = es.objs[t].count == 0;
+                    var fast_ok = true;
+                    var has_sym = false;
+                    var p: i64 = es.objs[so].first;
+                    while p >= 0 {
+                        let fl = es.props[p].flags;
+                        if (fl & (PF_DELETED | PF_ENUM)) == PF_ENUM {
+                            if (fl & PF_ACCESSOR) != 0 { fast_ok = false; break; }
+                            let k: i64 = es.props[p].key;
+                            if key_is_sym(k) {
+                                if !unseen_key(es, k) {
+                                    has_sym = true;
+                                    if tproto >= 0 && own_prop(es, tproto, k) >= 0 { fast_ok = false; break; }
+                                    if !t_empty {
+                                        let tp = own_prop(es, t, k);
+                                        if tp >= 0 && (es.props[tp].flags & (PF_ACCESSOR | PF_WRITE)) != PF_WRITE { fast_ok = false; break; }
+                                    }
+                                }
+                            } else {
+                                let ks = es.strs[k];
+                                if ks.len > 0 {
+                                    let c0 = es.units[ks.start];
+                                    if c0 >= '0' && c0 <= '9' && str_index(es, k) >= 0 { fast_ok = false; break; }
+                                }
+                                if tproto >= 0 && own_prop(es, tproto, k) >= 0 { fast_ok = false; break; }
+                                if !t_empty {
+                                    let tp = own_prop(es, t, k);
+                                    if tp >= 0 && (es.props[tp].flags & (PF_ACCESSOR | PF_WRITE)) != PF_WRITE { fast_ok = false; break; }
+                                }
+                            }
+                        }
+                        p = es.props[p].next;
+                    }
+                    if fast_ok {
+                        p = es.objs[so].first;
+                        while p >= 0 {
+                            let pr = es.props[p];
+                            if (pr.flags & (PF_DELETED | PF_ENUM)) == PF_ENUM {
+                                let k: i64 = pr.key;
+                                if !key_is_sym(k) {
+                                    if t_empty {
+                                        add_prop(es, t, k, val_unpack(pr.v), PF_DEFAULT);
+                                    } else {
+                                        let tp = own_prop(es, t, k);
+                                        if tp >= 0 { es.props[tp].v = pr.v; }
+                                        else { add_prop(es, t, k, val_unpack(pr.v), PF_DEFAULT); }
+                                    }
+                                }
+                            }
+                            p = pr.next;
+                        }
+                        if has_sym {
+                            p = es.objs[so].first;
+                            while p >= 0 {
+                                let pr = es.props[p];
+                                if (pr.flags & (PF_DELETED | PF_ENUM)) == PF_ENUM {
+                                    let k: i64 = pr.key;
+                                    if key_is_sym(k) && !unseen_key(es, k) {
+                                        if t_empty {
+                                            add_prop(es, t, k, val_unpack(pr.v), PF_DEFAULT);
+                                        } else {
+                                            let tp = own_prop(es, t, k);
+                                            if tp >= 0 { es.props[tp].v = pr.v; }
+                                            else { add_prop(es, t, k, val_unpack(pr.v), PF_DEFAULT); }
+                                        }
+                                    }
+                                }
+                                p = pr.next;
+                            }
+                        }
+                        continue;
+                    }
+                }
                 let kmark = es.ktmp.len;
                 if !own_keys(es, so, true, true, true) { es.ktmp.resize(kmark); return v_undef(), false; }
                 let kend = es.ktmp.len;
@@ -1340,9 +1558,82 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         },
         106 => {
             if a0.k != VK_OBJ { throw_type(es, "Object.defineProperty called on non-object"); return v_undef(), false; }
-            let key, ok = to_key(es, arg(es, ab, argc, 1));
+            let a1 = arg(es, ab, argc, 1);
+            let a2 = arg(es, ab, argc, 2);
+            if es.objs[a0.r].cls == OC_PLAIN && es.objs[a0.r].seed_idx == -1 &&
+               (a1.k == VK_STR || a1.k == VK_SYM) && a2.k == VK_OBJ && !es.kept_any {
+                let desc = a2.r;
+                if es.objs[desc].cls == OC_PLAIN &&
+                   (es.objs[desc].proto < 0 || plain_desc_proto_for(es, es.objs[desc].proto as i64)) {
+                    if es.objs[desc].seed_idx >= 0 && es.objs[desc].seed_idx != SEED_KEPT {
+                        seed_materialize_all_props(es, desc);
+                    }
+                    if es.objs[desc].seed_idx < 0 && es.objs[desc].count <= 6 {
+                        var has_e = false; var ev = false;
+                        var has_c = false; var cv = false;
+                        var has_v = false; var val_u: u64 = PV_UNDEF;
+                        var has_w = false; var wv = false;
+                        var has_g = false; var gv = v_undef();
+                        var has_s = false; var sv = v_undef();
+                        var fast_ok = true;
+                        var dp: i64 = es.objs[desc].first;
+                        while dp >= 0 {
+                            let pr = es.props[dp];
+                            if (pr.flags & PF_ACCESSOR) != 0 { fast_ok = false; break; }
+                            let dk: i64 = pr.key;
+                            if dk == A_ENUMERABLE { has_e = true; ev = truthy(es, val_unpack(pr.v)); }
+                            else if dk == A_CONFIGURABLE { has_c = true; cv = truthy(es, val_unpack(pr.v)); }
+                            else if dk == A_VALUE { has_v = true; val_u = pr.v; }
+                            else if dk == A_WRITABLE { has_w = true; wv = truthy(es, val_unpack(pr.v)); }
+                            else if dk == A_GET { has_g = true; gv = val_unpack(pr.v); }
+                            else if dk == A_SET { has_s = true; sv = val_unpack(pr.v); }
+                            dp = pr.next;
+                        }
+                        if fast_ok {
+                            if has_g && gv.k != VK_UNDEF && !is_callable(es, gv) {
+                                return v_undef(), throw_type(es, "Accessor must be a function");
+                            }
+                            if has_s && sv.k != VK_UNDEF && !is_callable(es, sv) {
+                                return v_undef(), throw_type(es, "Accessor must be a function");
+                            }
+                            if (has_g || has_s) && (has_v || has_w) {
+                                return v_undef(), throw_type(es, "Invalid property descriptor");
+                            }
+                            let key = if a1.k == VK_STR { intern(es, a1.r) } else { key_sym(a1.r) };
+                            let p = own_prop(es, a0.r, key);
+                            if p < 0 {
+                                if es.objs[a0.r].extensible {
+                                    var flags: i64 = 0;
+                                    if has_e && ev { flags = flags | PF_ENUM; }
+                                    if has_c && cv { flags = flags | PF_CONF; }
+                                    if !has_g && !has_s {
+                                        if has_w && wv { flags = flags | PF_WRITE; }
+                                        add_prop(es, a0.r, key, if has_v { val_unpack(val_u) } else { v_undef() }, flags);
+                                        return a0, true;
+                                    }
+                                    let gf: i64 = if has_g && gv.k == VK_OBJ { gv.r } else { -1 };
+                                    let sf: i64 = if has_s && sv.k == VK_OBJ { sv.r } else { -1 };
+                                    let np = add_prop(es, a0.r, key, v_undef(), flags | PF_ACCESSOR);
+                                    set_access(es, np, gf, sf);
+                                    return a0, true;
+                                }
+                            } else if (es.props[p].flags & PF_CONF) != 0 && !has_g && !has_s && (es.props[p].flags & PF_ACCESSOR) == 0 {
+                                proto_touch(es, a0.r);
+                                var flags: i64 = (es.props[p].flags as i64) & (PF_ENUM | PF_WRITE | PF_CONF);
+                                if has_e { if ev { flags = flags | PF_ENUM; } else { flags = flags & ~PF_ENUM; } }
+                                if has_c { if cv { flags = flags | PF_CONF; } else { flags = flags & ~PF_CONF; } }
+                                if has_w { if wv { flags = flags | PF_WRITE; } else { flags = flags & ~PF_WRITE; } }
+                                if has_v { es.props[p].v = val_u; }
+                                es.props[p].flags = flags as u8;
+                                return a0, true;
+                            }
+                        }
+                    }
+                }
+            }
+            let key, ok = to_key(es, a1);
             if !ok { return v_undef(), false; }
-            if !define_from_descriptor(es, a0.r, key, arg(es, ab, argc, 2)) { return v_undef(), false; }
+            if !define_from_descriptor(es, a0.r, key, a2) { return v_undef(), false; }
             return a0, true;
         },
         107 => {
@@ -1508,6 +1799,34 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         133 => {
             if this.k == VK_UNDEF { return v_str(atom(es, "[object Undefined]")), true; }
             if this.k == VK_NULL { return v_str(atom(es, "[object Null]")), true; }
+            if this.k == VK_OBJ {
+                let target = if es.kept_any { kept_view(es, this.r) } else { this.r };
+                let cls = es.objs[target].cls;
+                if cls == OC_PLAIN || cls == OC_ARRAY {
+                    let sym_tag = key_sym(SYM_TO_STRING_TAG);
+                    if own_prop(es, target, sym_tag) < 0 {
+                        let proto: i64 = es.objs[target].proto;
+                        var no_tag = proto < 0;
+                        if !no_tag {
+                            let tp = if es.kept_any { kept_view(es, proto) } else { proto };
+                            if cls == OC_PLAIN && es.objs[tp].cls == OC_PLAIN && es.objs[tp].proto < 0 {
+                                no_tag = own_prop(es, tp, sym_tag) < 0;
+                            } else if cls == OC_ARRAY && plain_array_proto_for(es, tp) {
+                                let op = es.objs[tp].proto as i64;
+                                no_tag = own_prop(es, tp, sym_tag) < 0 && (op < 0 || own_prop(es, op, sym_tag) < 0);
+                            }
+                        }
+                        if no_tag {
+                            if cls == OC_ARRAY {
+                                if es.arr_tag_atom < 0 { es.arr_tag_atom = atom(es, "[object Array]") as i32; }
+                                return v_str(es.arr_tag_atom as i64), true;
+                            }
+                            if es.obj_tag_atom < 0 { es.obj_tag_atom = atom(es, "[object Object]") as i32; }
+                            return v_str(es.obj_tag_atom as i64), true;
+                        }
+                    }
+                }
+            }
             let o, ok = to_object(es, this);
             if !ok { return v_undef(), false; }
             // IsArray unwraps proxies before the observable @@toStringTag lookup.
@@ -1707,22 +2026,65 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
         },
         203 => {
             if !is_callable(es, this) { throw_type(es, "Bind must be called on a function"); return v_undef(), false; }
-            let b = obj_new(es, es.objs[this.r].proto, OC_BOUND);
-            es.objs[b].a = this.r;
+            let tf = this.r;
+            let b = obj_new(es, es.objs[tf].proto, OC_BOUND);
+            es.objs[b].a = tf;
             es.objs[b].callable = true;
-            es.objs[b].ctor = es.objs[this.r].ctor;
-            el_push(es, b, arg(es, ab, argc, 0));
-            for i in 1..argc { el_push(es, b, es.stack[ab + i]); }
+            es.objs[b].ctor = es.objs[tf].ctor;
+            let n_el = max(argc, 1);
+            el_reserve(es, b, n_el);
+            let bs: i64 = es.objs[b].el_start;
+            es.els[bs] = if argc > 0 { val_pack(es.stack[ab]) } else { PV_UNDEF };
+            for i in 1..argc { es.els[bs + i] = val_pack(es.stack[ab + i]); }
+            es.objs[b].el_len = n_el as u32;
             es.objs[b].pv = pv_tag(1, 0);
-            let lv, ok = get(es, this, A_LENGTH);
+            let tcls = es.objs[tf].cls;
+            let sub = (max(argc - 1, 0)) as f64;
             var len = 0.0;
-            if ok && lv.k == VK_NUM { len = lv.n - ((max(argc - 1, 0)) as f64); if len < 0.0 { len = 0.0; } }
+            var nm: i64 = -1;
+            var have_fast = false;
+            if tcls == OC_FUNC && !fn_mat(es.objs[tf].pv) && es.objs[tf].count == 0 && es.objs[tf].seed_idx < 0 {
+                let t = es.objs[tf].a;
+                len = (es.tmpls[t].nparams as f64) - sub;
+                if len < 0.0 { len = 0.0; }
+                let pending = fn_pending(es.objs[tf].pv);
+                nm = es.tmpls[t].name;
+                if pending > 0 { nm = accessor_name(es, pending - 1, 1); }
+                else if pending < 0 { nm = accessor_name(es, -pending - 1, 2); }
+                if nm < 0 { nm = A_EMPTY; }
+                have_fast = true;
+            } else if !es.kept_any && (tcls == OC_NATIVE || (tcls == OC_FUNC && fn_mat(es.objs[tf].pv))) {
+                let lp = own_prop(es, tf, A_LENGTH);
+                let np = own_prop(es, tf, A_NAME);
+                if lp >= 0 && np >= 0 && ((es.props[lp].flags | es.props[np].flags) & PF_ACCESSOR) == 0 {
+                    let lvu = es.props[lp].v;
+                    if lvu < PV_TAG {
+                        len = binary::f64_of_bits(lvu) - sub;
+                        if len < 0.0 { len = 0.0; }
+                    }
+                    let nvu = es.props[np].v;
+                    nm = if nvu >= PV_TAG && pv_k(nvu) == VK_STR { pv_r(nvu) as i64 } else { A_EMPTY };
+                    have_fast = true;
+                }
+            }
+            if !have_fast {
+                let lv, ok = get(es, this, A_LENGTH);
+                if ok && lv.k == VK_NUM { len = lv.n - sub; if len < 0.0 { len = 0.0; } }
+                let nv, ok2 = get(es, this, A_NAME);
+                nm = if ok2 && nv.k == VK_STR { nv.r as i64 } else { A_EMPTY };
+            }
             add_prop(es, b, A_LENGTH, v_num(len), PF_CONF);
-            let nv, ok2 = get(es, this, A_NAME);
-            es.ubuf.clear();
-            push_ascii(es.ubuf, "bound ");
-            if ok2 && nv.k == VK_STR { for u in str_units(es, nv.r) { es.ubuf.push(u); } }
-            add_prop(es, b, A_NAME, v_str(atom_units(es, es.ubuf[..])), PF_CONF);
+            var bname: i64 = 0;
+            if nm == A_EMPTY || es.strs[nm].len == 0 {
+                if es.bound_empty_atom < 0 { es.bound_empty_atom = atom(es, "bound ") as i32; }
+                bname = es.bound_empty_atom as i64;
+            } else {
+                es.ubuf.clear();
+                push_ascii(es.ubuf, "bound ");
+                for u in str_units(es, nm) { es.ubuf.push(u); }
+                bname = atom_units(es, es.ubuf[..]);
+            }
+            add_prop(es, b, A_NAME, v_str(bname), PF_CONF);
             return v_obj(b), true;
         },
         204 => {
@@ -1756,10 +2118,22 @@ fn array_receiver(es: Es&, value: Val) -> bool, bool {
 // Do not invoke the intrinsic species getter on the usual path. A
 // replacement constructor or accessor must still observe every lookup.
 fn intrinsic_array_species(es: Es&, obj: i64) -> bool {
-    if es.objs[obj].proto != P_ARRAY || es.objs[obj].count != 0 || es.objs[obj].seed_idx >= 0 { return false; }
-    let cp = own(es, P_ARRAY, A_CONSTRUCTOR);
-    if cp < 0 || (es.props[cp].flags & PF_ACCESSOR) != 0 || es.props[cp].v != val_pack(v_obj(C_ARRAY)) { return false; }
-    let ap = own(es, C_ARRAY, key_sym(SYM_SPECIES));
+    if es.objs[obj].count != 0 || es.objs[obj].seed_idx >= 0 { return false; }
+    let proto: i64 = es.objs[obj].proto;
+    var r: i64 = -1;
+    if proto == P_ARRAY { r = 0; }
+    else if proto >= 0 {
+        let or_: i64 = es.objs[proto].owner_realm;
+        if or_ > 0 && or_ < es.realms.len && proto == intrinsic_in(es, or_, P_ARRAY) { r = or_; }
+    }
+    if r < 0 { return false; }
+    let arr_ctor = intrinsic_in(es, r, C_ARRAY);
+    let cp = own_prop(es, proto, A_CONSTRUCTOR);
+    if cp < 0 || (es.props[cp].flags & PF_ACCESSOR) != 0 || es.props[cp].v != val_pack(v_obj(arr_ctor)) { return false; }
+    if arr_ctor != js_intrinsic(es, C_ARRAY) {
+        return es.objs[arr_ctor].cls == OC_NATIVE && es.objs[arr_ctor].a == 300;
+    }
+    let ap = own_prop(es, arr_ctor, key_sym(SYM_SPECIES));
     if ap < 0 || (es.props[ap].flags & PF_ACCESSOR) == 0 { return false; }
     let getter = es.accessors[prop_access(es.props[ap])].getter;
     return getter >= 0 && es.objs[getter].cls == OC_NATIVE && es.objs[getter].a == 870;
@@ -1844,7 +2218,7 @@ recursive fn array_item(es: Es&, obj: i64, at: i64) -> Val, bool {
     if has_elements(es, obj) {
         let v = el_get(es, obj, at);
         if v.k != VK_HOLE { return v, true; }
-        if es.objs[obj].count == 0 && es.objs[obj].seed_idx < 0 && es.objs[obj].proto == P_ARRAY && plain_array_prototypes(es) { return v, true; }
+        if es.objs[obj].count == 0 && es.objs[obj].seed_idx < 0 && plain_array_proto_for(es, es.objs[obj].proto as i64) { return v, true; }
     }
     return splice_read(es, obj, at);
 }
@@ -2252,12 +2626,12 @@ fn repeat_text(es: Es&, s: i64, count: f64) -> Val, bool {
 recursive fn join_array(es: Es&, o: Val, sep: i64, len: i64, locale: bool, locales: Val, options: Val) -> Val, bool {
     if len > 1 && o.k == VK_OBJ && es.objs[o.r].cls == OC_ARRAY && el_uniform(es, o.r) &&
         es.els[es.objs[o.r].el_start] == PV_HOLE && es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
-        es.objs[o.r].proto == P_ARRAY && plain_array_prototypes(es) {
+        plain_array_proto_for(es, es.objs[o.r].proto as i64) {
         return repeat_text(es, sep, (len - 1) as f64);
     }
     let mark = es.ktmp.len;
     var dense = !locale && o.k == VK_OBJ && es.objs[o.r].cls == OC_ARRAY && es.objs[o.r].el_len <= es.objs[o.r].el_cap &&
-        es.objs[o.r].count == 0 && es.objs[o.r].proto == P_ARRAY && plain_array_prototypes(es);
+        es.objs[o.r].count == 0 && plain_array_proto_for(es, es.objs[o.r].proto as i64);
     for i in len {
         var v = v_undef();
         if dense && i < es.objs[o.r].el_len {
@@ -2856,54 +3230,105 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             if !is_callable(es, im) { return v_undef(), throw_type(es, "Symbol.iterator is not callable"); }
             let out, fresh, made = array_factory(es, this, -1);
             if !made { return v_undef(), false; }
-            // Fast path for unmapped Array.from(array / live DOM collection) with pristine built-in iterator.
-            if fresh && mapper.k == VK_UNDEF && a0.k == VK_OBJ &&
-                im.k == VK_OBJ && es.objs[im.r].cls == OC_NATIVE && es.objs[im.r].a == 338 {
-                let nextp = own_prop(es, P_ARRAY_ITER, A_NEXT);
-                if nextp >= 0 && es.props[nextp].v == pv_tag(VK_OBJ, NATIVE_ITER_NEXT_OBJ as i32) {
-                    var src = -1;
-                    if es.objs[a0.r].cls == OC_ARRAY && es.objs[a0.r].el_len <= es.objs[a0.r].el_cap && es.objs[a0.r].count == 0 {
-                        src = a0.r;
-                    } else if es.objs[a0.r].cls == OC_PROXY {
-                        src = scan_items(es, a0.r);
-                        if src < 0 {
-                            let _, ok_l = get(es, a0, A_LENGTH);
-                            if !ok_l { return v_undef(), false; }
-                            src = scan_items(es, a0.r);
+            // Fast paths for unmapped Array.from(array / live DOM collection / Set / string / typedArray) with pristine built-in iterator.
+            if fresh && mapper.k == VK_UNDEF && im.k == VK_OBJ && es.objs[im.r].cls == OC_NATIVE {
+                let im_id = es.objs[im.r].a;
+                let iter_r: i64 = if child_builtin(es.objs[im.r]) { world_realm(pv_r(es.objs[im.r].pv)) } else { 0 };
+                if a0.k == VK_OBJ && im_id == 338 {
+                    let aip = intrinsic_in(es, iter_r, P_ARRAY_ITER);
+                    let nextp = own_prop(es, aip, A_NEXT);
+                    if nextp >= 0 && (es.props[nextp].flags & PF_ACCESSOR) == 0 {
+                        let nv = es.props[nextp].v;
+                        if nv >= PV_TAG && pv_k(nv) == VK_OBJ && es.objs[pv_r(nv)].cls == OC_NATIVE && es.objs[pv_r(nv)].a == 872 {
+                            var src = -1;
+                            if es.objs[a0.r].cls == OC_ARRAY && es.objs[a0.r].el_len <= es.objs[a0.r].el_cap &&
+                                es.objs[a0.r].count == 0 && es.objs[a0.r].seed_idx < 0 {
+                                src = a0.r;
+                            } else if es.objs[a0.r].cls == OC_PROXY {
+                                src = scan_items(es, a0.r);
+                                if src < 0 {
+                                    let _, ok_l = get(es, a0, A_LENGTH);
+                                    if !ok_l { return v_undef(), false; }
+                                    src = scan_items(es, a0.r);
+                                }
+                            }
+                            if src >= 0 && es.objs[src].el_len <= es.objs[src].el_cap {
+                                let slen = es.objs[src].el_len as i64;
+                                let sstart = es.objs[src].el_start as i64;
+                                var has_hole = false;
+                                for k in slen { if es.els[sstart + k] == PV_HOLE { has_hole = true; break; } }
+                                if !has_hole || (src == a0.r && plain_array_proto_for(es, es.objs[src].proto as i64)) {
+                                    if slen > 0 {
+                                        el_reserve(es, out, slen);
+                                        let dstart = es.objs[out].el_start as i64;
+                                        if !has_hole {
+                                            es.els[dstart..dstart + slen].copy_from(es.els[sstart..sstart + slen]);
+                                        } else {
+                                            for k in slen {
+                                                let u = es.els[sstart + k];
+                                                es.els[dstart + k] = if u == PV_HOLE { PV_UNDEF } else { u };
+                                            }
+                                        }
+                                        es.objs[out].el_len = slen as u32;
+                                    }
+                                    return v_obj(out), true;
+                                }
+                            }
                         }
                     }
-                    if src >= 0 && es.objs[src].el_len <= es.objs[src].el_cap {
-                        let slen = es.objs[src].el_len as i64;
-                        let sstart = es.objs[src].el_start as i64;
-                        var has_hole = false;
-                        for k in slen { if es.els[sstart + k] == PV_HOLE { has_hole = true; break; } }
-                        if !has_hole {
-                            if slen > 0 {
-                                el_reserve(es, out, slen);
+                } else if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_SET && im_id == 827 {
+                    let sip = intrinsic_in(es, iter_r, P_SET_ITER);
+                    let nextp = own_prop(es, sip, A_NEXT);
+                    if nextp >= 0 && (es.props[nextp].flags & PF_ACCESSOR) == 0 {
+                        let nv = es.props[nextp].v;
+                        if nv >= PV_TAG && pv_k(nv) == VK_OBJ && es.objs[pv_r(nv)].cls == OC_NATIVE && es.objs[pv_r(nv)].a == 872 {
+                            let tab = es.objs[a0.r].a;
+                            let sz = es.maptabs[tab].size;
+                            if sz > 0 {
+                                el_reserve(es, out, sz);
                                 let dstart = es.objs[out].el_start as i64;
-                                for k in slen { es.els[dstart + k] = es.els[sstart + k]; }
-                                es.objs[out].el_len = slen as u32;
+                                var w: i64 = 0;
+                                var e: i64 = es.maptabs[tab].first;
+                                while e >= 0 {
+                                    if es.mapents[e].live {
+                                        es.els[dstart + w] = es.mapents[e].key;
+                                        w += 1;
+                                    }
+                                    e = es.mapents[e].next;
+                                }
+                                es.objs[out].el_len = w as u32;
                             }
                             return v_obj(out), true;
                         }
                     }
-                }
-            }
-            // Fast path for unmapped Array.from(typedArray) with pristine built-in iterator.
-            if fresh && mapper.k == VK_UNDEF && a0.k == VK_OBJ && es.objs[a0.r].cls == OC_HOST &&
-                im.k == VK_OBJ && es.objs[im.r].cls == OC_NATIVE && es.objs[im.r].a == 338 + TYPED_METHOD_OFFSET &&
-                !typed_lost(es, a0.r) {
-                let nextp = own_prop(es, P_ARRAY_ITER, A_NEXT);
-                let src_base, src_len, src_kind, src_size = typed_span(es, a0.r);
-                if nextp >= 0 && es.props[nextp].v == pv_tag(VK_OBJ, NATIVE_ITER_NEXT_OBJ as i32) &&
-                    src_kind != TK_I64 && src_kind != TK_U64 && src_len <= 10000000 {
-                    el_reserve(es, out, src_len);
-                    let out_start: i64 = es.objs[out].el_start;
-                    for i in src_len {
-                        es.els[out_start + i] = val_pack_num(typed_read_num(es, src_base + i * src_size, src_kind));
+                } else if a0.k == VK_STR && im_id == 439 {
+                    let sip = intrinsic_in(es, iter_r, P_STRING_ITER);
+                    let nextp = own_prop(es, sip, A_NEXT);
+                    if nextp >= 0 && (es.props[nextp].flags & PF_ACCESSOR) == 0 {
+                        let nv = es.props[nextp].v;
+                        if nv >= PV_TAG && pv_k(nv) == VK_OBJ && es.objs[pv_r(nv)].cls == OC_NATIVE && es.objs[pv_r(nv)].a == 872 {
+                            array_spread_string(es, out, a0.r);
+                            return v_obj(out), true;
+                        }
                     }
-                    es.objs[out].el_len = src_len as u32;
-                    return v_obj(out), true;
+                } else if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_HOST &&
+                    im_id == 338 + TYPED_METHOD_OFFSET && !typed_lost(es, a0.r) {
+                    let aip = intrinsic_in(es, iter_r, P_ARRAY_ITER);
+                    let nextp = own_prop(es, aip, A_NEXT);
+                    if nextp >= 0 && (es.props[nextp].flags & PF_ACCESSOR) == 0 {
+                        let nv = es.props[nextp].v;
+                        let src_base, src_len, src_kind, src_size = typed_span(es, a0.r);
+                        if nv >= PV_TAG && pv_k(nv) == VK_OBJ && es.objs[pv_r(nv)].cls == OC_NATIVE && es.objs[pv_r(nv)].a == 872 &&
+                            src_kind != TK_I64 && src_kind != TK_U64 && src_len <= 10000000 {
+                            el_reserve(es, out, src_len);
+                            let out_start: i64 = es.objs[out].el_start;
+                            for i in src_len {
+                                es.els[out_start + i] = val_pack_num(typed_read_num(es, src_base + i * src_size, src_kind));
+                            }
+                            es.objs[out].el_len = src_len as u32;
+                            return v_obj(out), true;
+                        }
+                    }
                 }
             }
             let it, nx, ok2 = iterator_from_method(es, a0, im);
@@ -2941,7 +3366,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
         // interning numeric keys. Re-verify the snapshot if a callback can mutate it.
         var plain_empty = a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PLAIN && es.objs[a0.r].seed_idx < 0 &&
             es.objs[a0.r].count <= 16 &&
-            (es.objs[a0.r].proto < 0 || (es.objs[a0.r].proto == P_OBJECT && plain_array_prototypes(es))) &&
+            (es.objs[a0.r].proto < 0 || plain_object_proto_for(es, es.objs[a0.r].proto as i64)) &&
             !indexed_properties(es, a0.r);
         let a0_last: i64 = if plain_empty { es.objs[a0.r].last } else { -1 };
         let a0_count: i64 = if plain_empty { es.objs[a0.r].count } else { -1 };
@@ -3042,7 +3467,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
         o = v_obj(obj);
     }
     let fast = o.k == VK_OBJ && es.objs[o.r].cls == OC_ARRAY && es.objs[o.r].extensible &&
-        pv_r(es.objs[o.r].pv) == 0 && es.objs[o.r].proto == P_ARRAY && plain_array_prototypes(es) &&
+        pv_r(es.objs[o.r].pv) == 0 && plain_array_proto_for(es, es.objs[o.r].proto as i64) &&
         (es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 || !indexed_properties(es, o.r));
     match id {
         310 => {
@@ -3170,7 +3595,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             let out, fresh, made = array_species_create(es, o, cnt);
             if !made { return v_undef(), false; }
             if fresh && fast && cnt > 0 && es.objs[o.r].el_len <= es.objs[o.r].el_cap && end <= es.objs[o.r].el_len &&
-                !indexed_properties(es, o.r) && es.objs[o.r].proto == P_ARRAY && plain_array_prototypes(es) {
+                !indexed_properties(es, o.r) && plain_array_proto_for(es, es.objs[o.r].proto as i64) {
                 el_reserve(es, out, cnt);
                 let ds: i64 = es.objs[out].el_start;
                 let ss: i64 = es.objs[o.r].el_start;
@@ -3209,7 +3634,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 let result, fresh, made = array_species_create(es, o, del);
                 if !made { return v_undef(), false; }
                 if !fast || !fresh || es.objs[o.r].el_len != len || !es.objs[o.r].extensible ||
-                    es.objs[o.r].proto != P_ARRAY || indexed_properties(es, o.r) || !plain_array_prototypes(es) ||
+                    !plain_array_proto_for(es, es.objs[o.r].proto as i64) || indexed_properties(es, o.r) ||
                     pv_r(es.objs[o.r].pv) != 0 || pv_k(es.objs[o.r].pv) == VK_BOOL {
                     return splice_generic(es, o, len, start, del, items, ab, result, fresh);
                 }
@@ -3265,9 +3690,20 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                     let len, got = len_of(es, item);
                     if !got { return v_undef(), false; }
                     if next + len > 9007199254740991 { return v_undef(), throw_type(es, "Invalid array-like length"); }
-                    for j in len {
-                        let value, read = array_item(es, item.r, j);
-                        if !read || !array_result_write(es, out, fresh, next + j, value) { return v_undef(), false; }
+                    if fresh && len > 0 && item.k == VK_OBJ && es.objs[item.r].cls == OC_ARRAY &&
+                       es.objs[item.r].count == 0 && es.objs[item.r].seed_idx < 0 &&
+                       es.objs[item.r].el_len <= es.objs[item.r].el_cap && len == (es.objs[item.r].el_len as i64) &&
+                       next + len <= 4294967295 && plain_array_proto_for(es, es.objs[item.r].proto as i64) {
+                        el_reserve(es, out, next + len);
+                        let ds = (es.objs[out].el_start as i64) + next;
+                        let ss: i64 = es.objs[item.r].el_start;
+                        es.els[ds..ds + len].copy_from(es.els[ss..ss + len]);
+                        es.objs[out].el_len = (next + len) as u32;
+                    } else {
+                        for j in len {
+                            let value, read = array_item(es, item.r, j);
+                            if !read || !array_result_write(es, out, fresh, next + j, value) { return v_undef(), false; }
+                        }
                     }
                     next += len;
                 } else {
@@ -3374,6 +3810,39 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                         return v_int(-1), true;
                     }
                 }
+                if !view && a0.k != VK_BIG && o.k == VK_OBJ && es.objs[o.r].cls == OC_ARRAY && es.objs[o.r].count == 0 &&
+                   es.objs[o.r].seed_idx < 0 && es.objs[o.r].el_len <= es.objs[o.r].el_cap &&
+                   plain_array_proto_for(es, es.objs[o.r].proto as i64) {
+                    let sstart: i64 = es.objs[o.r].el_start;
+                    let bound = min(i, (es.objs[o.r].el_len as i64) - 1);
+                    if a0.k == VK_NUM {
+                        let target = a0.n;
+                        if target != target { return v_int(-1), true; }
+                        var j = bound;
+                        while j >= 0 {
+                            let eu = es.els[sstart + j];
+                            if eu < PV_TAG && f64_from(eu) == target { return v_int(j), true; }
+                            j -= 1;
+                        }
+                        return v_int(-1), true;
+                    }
+                    let tu = val_pack(a0);
+                    if a0.k == VK_STR {
+                        var j = bound;
+                        while j >= 0 {
+                            let eu = es.els[sstart + j];
+                            if eu == tu || (eu >= PV_TAG && ((eu >> 32) & 0xFFFF) == VK_STR && str_eq(es, pv_r(eu), a0.r)) { return v_int(j), true; }
+                            j -= 1;
+                        }
+                        return v_int(-1), true;
+                    }
+                    var j = bound;
+                    while j >= 0 {
+                        if es.els[sstart + j] == tu { return v_int(j), true; }
+                        j -= 1;
+                    }
+                    return v_int(-1), true;
+                }
                 while i >= 0 {
                     if view {
                         if strict_eq(es, typed_get(es, o.r, i), a0) { return v_int(i), true; }
@@ -3417,6 +3886,65 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                     return v_int(-1), true;
                 }
             }
+            if !view && a0.k != VK_BIG && o.k == VK_OBJ && es.objs[o.r].cls == OC_ARRAY && es.objs[o.r].count == 0 &&
+               es.objs[o.r].seed_idx < 0 && es.objs[o.r].el_len <= es.objs[o.r].el_cap &&
+               plain_array_proto_for(es, es.objs[o.r].proto as i64) {
+                let sstart: i64 = es.objs[o.r].el_start;
+                let el_len: i64 = es.objs[o.r].el_len;
+                let bound = min(len, el_len);
+                if a0.k == VK_NUM {
+                    let target = a0.n;
+                    if target != target {
+                        if id == 319 { return v_int(-1), true; }
+                        while i < bound {
+                            if es.els[sstart + i] == PV_NAN { return v_bool(true), true; }
+                            i += 1;
+                        }
+                        return v_bool(false), true;
+                    }
+                    while i < bound {
+                        let eu = es.els[sstart + i];
+                        if eu < PV_TAG && f64_from(eu) == target {
+                            if id == 321 { return v_bool(true), true; }
+                            return v_int(i), true;
+                        }
+                        i += 1;
+                    }
+                    if id == 321 { return v_bool(false), true; }
+                    return v_int(-1), true;
+                }
+                let tu = val_pack(a0);
+                if a0.k == VK_STR {
+                    while i < bound {
+                        let eu = es.els[sstart + i];
+                        if eu == tu || (eu >= PV_TAG && ((eu >> 32) & 0xFFFF) == VK_STR && str_eq(es, pv_r(eu), a0.r)) {
+                            if id == 321 { return v_bool(true), true; }
+                            return v_int(i), true;
+                        }
+                        i += 1;
+                    }
+                    if id == 321 { return v_bool(false), true; }
+                    return v_int(-1), true;
+                }
+                if a0.k == VK_UNDEF && id == 321 {
+                    if i < len && bound < len { return v_bool(true), true; }
+                    while i < bound {
+                        let eu = es.els[sstart + i];
+                        if eu == PV_UNDEF || eu == PV_HOLE { return v_bool(true), true; }
+                        i += 1;
+                    }
+                    return v_bool(false), true;
+                }
+                while i < bound {
+                    if es.els[sstart + i] == tu {
+                        if id == 321 { return v_bool(true), true; }
+                        return v_int(i), true;
+                    }
+                    i += 1;
+                }
+                if id == 321 { return v_bool(false), true; }
+                return v_int(-1), true;
+            }
             // indexOf skips indices lost during conversion. includes
             // reads those positions as undefined.
             let stop = if view && id == 319 { min(len, typed_len(es, o.r)) } else { len };
@@ -3447,14 +3975,58 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             let rev = id == 324 || id == 325;
             let cb_plain_fn = a0.k == VK_OBJ && es.objs[a0.r].cls == OC_FUNC &&
                 (es.tmpls[es.objs[a0.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0;
+            let is_arr = !view && o.k == VK_OBJ && es.objs[o.r].cls == OC_ARRAY;
             var pace = call_pace(es);
-            for k in len {
+            var k: i64 = 0;
+            if !rev && cb_plain_fn && is_arr && es.debug_bps.count == 0 && es.debug_step == 0 &&
+               es.objs[o.r].el_len <= es.objs[o.r].el_cap && es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
+               plain_array_proto_for(es, es.objs[o.r].proto as i64) {
+                let cbt = es.objs[a0.r].a;
+                var tier: i64 = es.tmpl_tier[cbt];
+                if tier >= 0 && tier < HOT_CALLS && len >= 16 && es.fp < MAX_JS_FRAMES {
+                    tier = lower_leaf(es, cbt);
+                    es.tmpl_tier[cbt] = tier as i16;
+                }
+                if tier >= HOT_CALLS && leaf_is_pure(es, tier - HOT_CALLS) {
+                    let leaf_id = tier - HOT_CALLS;
+                    let bound = min(len, es.objs[o.r].el_len as i64);
+                    let base = es.sp;
+                    push(es, a0); push(es, a1); push(es, v_undef()); push(es, v_int(0)); push(es, o);
+                    var leaf_ok = true;
+                    while k < bound {
+                        let item = es.els[(es.objs[o.r].el_start as i64) + k];
+                        let iv = if item == PV_HOLE { v_undef() } else { val_unpack(item) };
+                        es.stack[base] = a0;
+                        es.stack[base + 2] = iv;
+                        es.stack[base + 3] = v_int(k);
+                        es.sp = base + 5;
+                        if !run_leaf(es, leaf_id, base + 2, 3) { leaf_ok = false; break; }
+                        if truthy(es, es.stack[base]) {
+                            es.sp = base;
+                            if id == 322 { return iv, true; }
+                            return v_int(k), true;
+                        }
+                        k += 1;
+                    }
+                    es.sp = base;
+                    if leaf_ok && k >= len {
+                        if id == 322 { return v_undef(), true; }
+                        return v_int(-1), true;
+                    }
+                }
+            }
+            while k < len {
                 if k > 0 { between_calls(es, pace); }
-                var i = k;
-                if rev { i = len - 1 - k; }
+                let i = if rev { len - 1 - k } else { k };
                 var v = v_undef();
                 if view { v = typed_get(es, o.r, i); }
-                else {
+                else if is_arr && es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
+                        es.objs[o.r].el_len <= es.objs[o.r].el_cap && plain_array_proto_for(es, es.objs[o.r].proto as i64) {
+                    if i < (es.objs[o.r].el_len as i64) {
+                        let eu = es.els[(es.objs[o.r].el_start as i64) + i];
+                        if eu != PV_HOLE { v = val_unpack(eu); }
+                    }
+                } else {
                     let gv, ok2 = get_index(es, o, i as f64);
                     if !ok2 { return v_undef(), false; }
                     v = gv;
@@ -3463,9 +4035,15 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 var ok3 = true;
                 if cb_plain_fn {
                     let base = es.sp;
-                    push(es, a0); push(es, a1); push(es, v); push(es, v_int(i)); push(es, o);
-                    if try_leaf(es, es.objs[a0.r].a, base + 2, 3) { r = pop(es); }
-                    else { let rv, okc = call_at(es, base + 2, 3); r = rv; ok3 = okc; }
+                    if base + 5 > es.stack.len { es.stack.resize(base + 16, Val {}); }
+                    es.stack[base] = a0;
+                    es.stack[base + 1] = a1;
+                    es.stack[base + 2] = v;
+                    es.stack[base + 3] = v_int(i);
+                    es.stack[base + 4] = o;
+                    es.sp = base + 5;
+                    let rv, okc = call_plain_func(es, a0.r, base + 2, 3);
+                    r = rv; ok3 = okc;
                 } else {
                     let rv, okc = call3(es, a0, a1, v, v_int(i), o);
                     r = rv; ok3 = okc;
@@ -3475,6 +4053,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                     if id == 322 || id == 324 { return v, true; }
                     return v_int(i), true;
                 }
+                k += 1;
             }
             if id == 322 || id == 324 { return v_undef(), true; }
             return v_int(-1), true;
@@ -3522,7 +4101,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 if !view && leaf_fast && cb_plain_fn && is_arr && es.debug_bps.count == 0 && es.debug_step == 0 &&
                    es.objs[o.r].cls == OC_ARRAY && es.objs[o.r].el_len <= es.objs[o.r].el_cap &&
                    es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
-                   es.objs[o.r].proto == P_ARRAY && plain_array_prototypes(es) {
+                   plain_array_proto_for(es, es.objs[o.r].proto as i64) {
                     let cbt = es.objs[a0.r].a;
                     var tier: i64 = es.tmpl_tier[cbt];
                     if tier >= 0 && tier < HOT_CALLS && len >= 16 && es.fp < MAX_JS_FRAMES {
@@ -3857,35 +4436,45 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                     }
                 }
                 var v = v_undef();
-                if is_arr {
-                    v = el_get(es, o.r, i);
-                    if v.k == VK_HOLE && es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
-                        es.objs[o.r].proto == P_ARRAY && plain_array_prototypes(es) { i += 1; continue; }
-                }
                 if view { v = typed_get(es, o.r, i); }
-                else if !is_arr || v.k == VK_HOLE {
-                    if o.k == VK_OBJ {
-                        let gv, read = splice_read(es, o.r, i);
-                        if !read { return v_undef(), false; }
-                        if gv.k == VK_HOLE { i += 1; continue; }
-                        v = gv;
-                    } else {
-                        let gv, read = get_index(es, o, i as f64);
-                        if !read { return v_undef(), false; }
-                        v = gv;
+                else if is_arr && es.objs[o.r].cls == OC_ARRAY && es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
+                        es.objs[o.r].el_len <= es.objs[o.r].el_cap && plain_array_proto_for(es, es.objs[o.r].proto as i64) {
+                    if i >= (es.objs[o.r].el_len as i64) { break; }
+                    let eu = es.els[(es.objs[o.r].el_start as i64) + i];
+                    if eu == PV_HOLE { i += 1; continue; }
+                    v = val_unpack(eu);
+                } else {
+                    if is_arr {
+                        v = el_get(es, o.r, i);
+                        if v.k == VK_HOLE && es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
+                            plain_array_proto_for(es, es.objs[o.r].proto as i64) { i += 1; continue; }
+                    }
+                    if !is_arr || v.k == VK_HOLE {
+                        if o.k == VK_OBJ {
+                            let gv, read = splice_read(es, o.r, i);
+                            if !read { return v_undef(), false; }
+                            if gv.k == VK_HOLE { i += 1; continue; }
+                            v = gv;
+                        } else {
+                            let gv, read = get_index(es, o, i as f64);
+                            if !read { return v_undef(), false; }
+                            v = gv;
+                        }
                     }
                 }
                 var r = v_undef();
                 var ok3 = true;
                 if cb_plain_fn {
                     let base = es.sp;
-                    push(es, a0); push(es, a1); push(es, v); push(es, v_int(i)); push(es, o);
-                    if try_leaf(es, es.objs[a0.r].a, base + 2, 3) {
-                        r = pop(es);
-                    } else {
-                        let rv, okc = call_at(es, base + 2, 3);
-                        r = rv; ok3 = okc;
-                    }
+                    if base + 5 > es.stack.len { es.stack.resize(base + 16, Val {}); }
+                    es.stack[base] = a0;
+                    es.stack[base + 1] = a1;
+                    es.stack[base + 2] = v;
+                    es.stack[base + 3] = v_int(i);
+                    es.stack[base + 4] = o;
+                    es.sp = base + 5;
+                    let rv, okc = call_plain_func(es, a0.r, base + 2, 3);
+                    r = rv; ok3 = okc;
                 } else {
                     let rv, okc = call3(es, a0, a1, v, v_int(i), o);
                     r = rv; ok3 = okc;
@@ -3893,8 +4482,19 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 if !ok3 { return v_undef(), false; }
                 if id == 326 {
                     if truthy(es, r) {
-                        if !array_result_write(es, out, fresh, kept, v) { return v_undef(), false; }
-                        kept += 1;
+                        if fresh && kept < 4294967295 {
+                            let cap: i64 = es.objs[out].el_cap;
+                            if kept >= cap {
+                                es.objs[out].el_len = kept as u32;
+                                el_reserve(es, out, max(cap * 2, 16));
+                            }
+                            es.els[(es.objs[out].el_start as i64) + kept] = val_pack(v);
+                            kept += 1;
+                            es.objs[out].el_len = kept as u32;
+                        } else {
+                            if !array_result_write(es, out, fresh, kept, v) { return v_undef(), false; }
+                            kept += 1;
+                        }
                     }
                 }
                 else if id == 327 {
@@ -3987,10 +4587,20 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 }
                 if !have { acc = v; have = true; continue; }
                 let base = es.sp;
-                push(es, a0); push(es, v_undef()); push(es, acc); push(es, v); push(es, v_int(i)); push(es, o);
-                if cb_plain_fn && try_leaf(es, es.objs[a0.r].a, base + 2, 4) {
-                    acc = pop(es);
+                if cb_plain_fn {
+                    if base + 6 > es.stack.len { es.stack.resize(base + 16, Val {}); }
+                    es.stack[base] = a0;
+                    es.stack[base + 1] = v_undef();
+                    es.stack[base + 2] = acc;
+                    es.stack[base + 3] = v;
+                    es.stack[base + 4] = v_int(i);
+                    es.stack[base + 5] = o;
+                    es.sp = base + 6;
+                    let r, ok3 = call_plain_func(es, a0.r, base + 2, 4);
+                    if !ok3 { return v_undef(), false; }
+                    acc = r;
                 } else {
+                    push(es, a0); push(es, v_undef()); push(es, acc); push(es, v); push(es, v_int(i)); push(es, o);
                     let r, ok3 = call_at(es, base + 2, 4);
                     if !ok3 { return v_undef(), false; }
                     acc = r;

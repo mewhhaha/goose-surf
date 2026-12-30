@@ -258,7 +258,7 @@ let INSERT_BITS: i64[24] = [0,0,0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,7,8,9,10,12,14,24]
 let COPY_BASE: i64[24] = [2,3,4,5,6,7,8,9,10,12,14,18,22,30,38,54,70,102,134,198,326,582,1094,2118];
 let COPY_BITS: i64[24] = [0,0,0,0,0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,7,8,9,10,24];
 
-inline fn command(r: Reader&) -> bool {
+fn command(r: Reader&) -> bool {
     let id = r.groups[1].base + r.groups[1].current;
     let code = symbol(r.bits, tables.items[r.trees[id]]);
     let cell = CELLS[code >> 6];
@@ -275,7 +275,7 @@ inline fn command(r: Reader&) -> bool {
     return true;
 }
 
-inline fn prev_at(r: const Reader&, dst: const u8[:], at: i64) -> u8, u8 {
+fn prev_at(r: const Reader&, dst: const u8[:], at: i64) -> u8, u8 {
     if at >= 2 { return dst[at - 1], dst[at - 2]; }
     if at == 1 { return dst[0], r.prev1; }
     return r.prev1, r.prev2;
@@ -380,7 +380,7 @@ fn emit_copy(r: Reader&, dst: u8[:], at: i64&, dist: i64, n: i64) {
     r.room -= n;
 }
 
-inline fn distance(r: Reader&, at: i64) -> bool {
+fn distance(r: Reader&, at: i64) -> bool {
     var code: i64 = 0;
     if !r.implicit {
         let ctx = min(3, r.length - 2);
@@ -469,7 +469,6 @@ fn decode_fast(r: Reader&, in_bytes: const u8[:], bit_pos: i64&, dst: u8[:], at:
     let cmd_tid = r.groups[1].base + r.groups[1].current;
     let cmd_tree .= tables.items[r.trees[cmd_tid]];
     let lit_single_tree = r.groups[0].trees == 1;
-    let dist_single_tree = r.groups[2].trees == 1;
     let lit_map_base = r.groups[0].current * 64;
     let lmap = r.maps[lit_map_base..lit_map_base + 64];
     let lit_tid0 = lmap[0] as i64;
@@ -480,7 +479,6 @@ fn decode_fast(r: Reader&, in_bytes: const u8[:], bit_pos: i64&, dst: u8[:], at:
     let dist_base = r.groups[2].base;
     let dist_map_off = r.dist_map_base + r.groups[2].current * 4;
     let dmap = r.maps[dist_map_off..dist_map_off + 4];
-    let dist_tid0 = dist_base + (dmap[0] as i64);
     assert(lmap.len == 64 && lut_a.len == 256 && lut_b.len == 256 && dmap.len == 4);
     let post = r.post;
     let direct = r.direct;
@@ -497,245 +495,6 @@ fn decode_fast(r: Reader&, in_bytes: const u8[:], bit_pos: i64&, dst: u8[:], at:
     var rec1 = r.recent[1];
     var rec2 = r.recent[2];
     var rec3 = r.recent[3];
-
-    // Ultra-tight specialized fast path when all 3 alphabets use a single
-    // non-degenerate Huffman tree (standard for JSON/text/binary Brotli streams):
-    // keeps phase/insert/length/implicit in registers and hoists all 3 LUTs.
-    if r.phase == COMMAND && lit_single_tree && dist_single_tree
-        && cmd_tree.single < 0 && tables.items[r.trees[lit_tid0]].single < 0 && tables.items[r.trees[dist_tid0]].single < 0 {
-        let cmd_tab = cmd_tree.table[..512];
-        let lit_tree .= tables.items[r.trees[lit_tid0]];
-        let lit_tab = lit_tree.table[..512];
-        let dist_tree .= tables.items[r.trees[dist_tid0]];
-        let dist_tab = dist_tree.table[..512];
-        assert(cmd_tab.len == 512 && lit_tab.len == 512 && dist_tab.len == 512);
-        let in_lim = ilen - 16;
-        while remaining > 0 && at < dlen && cmd_left > 0 && bp <= in_lim {
-            if bc < 32 {
-                bb |= binary::u64le(in_bytes, bp) << (bc as u64);
-                bp += (63 - bc) >> 3;
-                bc |= 56;
-            }
-            var ce = cmd_tab[(bb & 511) as i64];
-            var code: i64 = 0;
-            if (ce & LUT_SUB_BIT) == 0 {
-                if ce == 0 { return false; }
-                let cl = (ce & 15) as i64;
-                bb >>= (cl as u64); bc -= cl;
-                code = (ce >> 4) as i64;
-            } else {
-                code = fast_sym_nosingle(cmd_tree, bb, bc);
-                if code < 0 { return false; }
-            }
-            let cell = CELLS[code >> 6];
-            let ins = (cell & 24) + ((code >> 3) & 7);
-            let copy = ((cell & 3) << 3) + (code & 7);
-            let ib = INSERT_BITS[ins];
-            var ins_len = INSERT_BASE[ins];
-            if ib != 0 {
-                if bc < ib {
-                    bb |= binary::u64le(in_bytes, bp) << (bc as u64);
-                    bp += (63 - bc) >> 3; bc |= 56;
-                }
-                ins_len += (bb & (((1 as u64) << (ib as u64)) - 1)) as! i64;
-                bb >>= (ib as u64); bc -= ib;
-            }
-            let cb = COPY_BITS[copy];
-            var copy_len = COPY_BASE[copy];
-            if cb != 0 {
-                if bc < cb {
-                    bb |= binary::u64le(in_bytes, bp) << (bc as u64);
-                    bp += (63 - bc) >> 3; bc |= 56;
-                }
-                copy_len += (bb & (((1 as u64) << (cb as u64)) - 1)) as! i64;
-                bb >>= (cb as u64); bc -= cb;
-            }
-            if ins_len > remaining { return false; }
-            cmd_left -= 1;
-            let implicit = code < 128;
-
-            if ins_len > 0 {
-                let want = min(ins_len, min(dlen - at, lit_left));
-                if want == 0 {
-                    r.insert = ins_len; r.length = copy_len; r.implicit = implicit; r.phase = INSERT;
-                    break;
-                }
-                let start_at = at;
-                var done: i64 = 0;
-                while done < want {
-                    if bc < 16 {
-                        if bp + 8 > ilen { break; }
-                        bb |= binary::u64le(in_bytes, bp) << (bc as u64);
-                        bp += (63 - bc) >> 3; bc |= 56;
-                    }
-                    let le = lit_tab[(bb & 511) as i64];
-                    if (le & LUT_SUB_BIT) == 0 {
-                        if le == 0 { return false; }
-                        let ll = (le & 15) as i64;
-                        bb >>= (ll as u64); bc -= ll;
-                        dst[start_at + done] = (le >> 4) as! u8;
-                    } else {
-                        let lsym = fast_sym_nosingle(lit_tree, bb, bc);
-                        if lsym < 0 { return false; }
-                        dst[start_at + done] = lsym as! u8;
-                    }
-                    done += 1;
-                }
-                at = start_at + done;
-                remaining -= done;
-                room -= done;
-                lit_left -= done;
-                if done < ins_len {
-                    r.insert = ins_len - done; r.length = copy_len; r.implicit = implicit; r.phase = INSERT;
-                    break;
-                }
-            }
-            if remaining == 0 { r.phase = INSERT; r.insert = 0; break; }
-            if (!implicit && dist_left == 0) || bp > in_lim {
-                r.insert = 0; r.length = copy_len; r.implicit = implicit; r.phase = DISTANCE;
-                break;
-            }
-            var dcode: i64 = 0;
-            if !implicit {
-                if bc < 32 {
-                    bb |= binary::u64le(in_bytes, bp) << (bc as u64);
-                    bp += (63 - bc) >> 3; bc |= 56;
-                }
-                let de = dist_tab[(bb & 511) as i64];
-                if (de & LUT_SUB_BIT) == 0 {
-                    if de == 0 { return false; }
-                    let dl = (de & 15) as i64;
-                    bb >>= (dl as u64); bc -= dl;
-                    dcode = (de >> 4) as i64;
-                } else {
-                    dcode = fast_sym_nosingle(dist_tree, bb, bc);
-                    if dcode < 0 { return false; }
-                }
-            }
-            var dist: i64 = 0;
-            if dcode < 4 {
-                dist = if dcode == 0 { rec0 } else if dcode == 1 { rec1 } else if dcode == 2 { rec2 } else { rec3 };
-            } else if dcode < 16 {
-                let ci = dcode - 4;
-                dist = (if DIST_REC_IDX[ci] == 0 { rec0 } else { rec1 }) + DIST_REC_DELTA[ci];
-            } else if dcode < 16 + direct {
-                dist = dcode - 15;
-            } else {
-                let index = dcode - 16 - direct;
-                let high = index >> post;
-                let low = index & post_mask;
-                let nb = (high >> 1) + 1;
-                if bc < nb {
-                    bb |= binary::u64le(in_bytes, bp) << (bc as u64);
-                    bp += (63 - bc) >> 3; bc |= 56;
-                }
-                let base = ((2 + (high & 1)) << nb) - 4;
-                let extra = (bb & (((1 as u64) << (nb as u64)) - 1)) as! i64;
-                bb >>= (nb as u64); bc -= nb;
-                dist = ((base + extra) << post) + low + direct + 1;
-            }
-            if dist <= 0 { return false; }
-            if !implicit { dist_left -= 1; }
-            let max_hist = min(win, hlen + at);
-            if dist > max_hist {
-                r.transformed.clear();
-                if !word(copy_len, dist - max_hist - 1, r.transformed) || r.transformed.len > remaining { return false; }
-                let wlen = r.transformed.len;
-                let take = min(dlen - at, wlen);
-                if take > 0 {
-                    dst[at..at + take].move_from(r.transformed[..take]);
-                    at += take; remaining -= take; room -= take;
-                }
-                if take < wlen { r.at = take; r.phase = WORD; break; }
-                continue;
-            }
-            if copy_len > remaining { return false; }
-            if dcode != 0 {
-                rec3 = rec2; rec2 = rec1; rec1 = rec0; rec0 = dist;
-            }
-            let n = min(dlen - at, copy_len);
-            if n > 0 {
-                if dist <= at {
-                    if dist >= n {
-                        let sbase = at - dist;
-                        if n == 8 {
-                            dst[at..at + 8].move_from(dst[sbase..sbase + 8]);
-                        } else if n > 8 && n <= 16 {
-                            dst[at..at + 8].move_from(dst[sbase..sbase + 8]);
-                            dst[at + n - 8..at + n].move_from(dst[sbase + n - 8..sbase + n]);
-                        } else if n == 4 {
-                            dst[at..at + 4].move_from(dst[sbase..sbase + 4]);
-                        } else if n > 4 && n < 8 {
-                            dst[at..at + 4].move_from(dst[sbase..sbase + 4]);
-                            dst[at + n - 4..at + n].move_from(dst[sbase + n - 4..sbase + n]);
-                        } else if n < 4 {
-                            var k: i64 = 0;
-                            while k < n { dst[at + k] = dst[sbase + k]; k += 1; }
-                        } else if n <= 32 {
-                            dst[at..at + 16].move_from(dst[sbase..sbase + 16]);
-                            dst[at + n - 16..at + n].move_from(dst[sbase + n - 16..sbase + n]);
-                        } else {
-                            dst[at..at + n].move_from(dst[sbase..sbase + n]);
-                        }
-                    } else if dist == 1 {
-                        let b = dst[at - 1];
-                        if n <= 16 {
-                            var k: i64 = 0;
-                            while k < n { dst[at + k] = b; k += 1; }
-                        } else {
-                            dst[at] = b; dst[at + 1] = b; dst[at + 2] = b; dst[at + 3] = b;
-                            dst[at + 4] = b; dst[at + 5] = b; dst[at + 6] = b; dst[at + 7] = b;
-                            dst[at + 8..at + 16].move_from(dst[at..at + 8]);
-                            var have: i64 = 16;
-                            if n >= 32 {
-                                dst[at + 16..at + 32].move_from(dst[at..at + 16]);
-                                have = 32;
-                                while have + 32 <= n {
-                                    dst[at + have..at + have + 32].move_from(dst[at..at + 32]);
-                                    have += 32;
-                                }
-                            }
-                            if have < n {
-                                if n - have <= 16 {
-                                    dst[at + n - 16..at + n].move_from(dst[at..at + 16]);
-                                } else {
-                                    dst[at + n - 32..at + n].move_from(dst[at..at + 32]);
-                                }
-                            }
-                        }
-                    } else {
-                        dst[at..at + dist].move_from(dst[at - dist..at]);
-                        var have = dist;
-                        while have < n {
-                            let step = min(have, n - have);
-                            dst[at + have..at + have + step].move_from(dst[at..at + step]);
-                            have += step;
-                        }
-                    }
-                    at += n; remaining -= n; room -= n;
-                } else {
-                    r.remaining = remaining; r.room = room;
-                    emit_copy(r, dst, at, dist, n);
-                    remaining = r.remaining; room = r.room;
-                }
-            }
-            if n < copy_len {
-                r.length = copy_len - n; r.distance = dist; r.phase = COPY;
-                break;
-            }
-        }
-        r.remaining = remaining;
-        r.room = room;
-        r.groups[1].left = cmd_left;
-        r.groups[0].left = lit_left;
-        r.groups[2].left = dist_left;
-        r.recent[0] = rec0;
-        r.recent[1] = rec1;
-        r.recent[2] = rec2;
-        r.recent[3] = rec3;
-        bit_pos = bp * 8 - bc;
-        return true;
-    }
 
     while remaining > 0 && at < dlen {
         if r.phase == COMMAND {
