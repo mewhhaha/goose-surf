@@ -4289,14 +4289,30 @@ function listTargets(newRange) {
     });
 }
 
-// A selection ending at the start of the next paragraph has no content
-// in that paragraph. Stop at its outer edge before extending to lines.
+// A selection ending at offset 0 of a block or list item's leading inline
+// boundary has no content inside that element.
+function rangeEndAtStartOf(range, el) {
+    if (range.collapsed || range.endOffset) return false;
+    var end = range.endContainer;
+    while (end && end != el && !end.previousSibling && isEditable(end)
+    && (isInlineNode(end) || isHtmlElement(end, ["li", "ol", "ul"]))) {
+        end = end.parentNode;
+    }
+    return end == el && !isAncestorContainer(el, range.startContainer);
+}
+
+function rangeEntersNode(range, node) {
+    return range.intersectsNode(node) && !rangeEndAtStartOf(range, node);
+}
+
+// A selection ending at the start of the next paragraph or list item has no
+// content in that block. Stop at its outer edge before extending to lines.
 function listRange(range) {
     var extended = blockExtend(range);
     if (!range.collapsed && !range.endOffset) {
         var end = range.endContainer;
         while (end && !end.previousSibling && isInlineNode(end) && isEditable(end)) end = end.parentNode;
-        if (isHtmlElement(end, ["div", "p"]) && isEditable(end) && isBlockNode(end)
+        if (isHtmlElement(end, ["div", "p", "li"]) && isEditable(end) && isBlockNode(end)
         && !isAncestorContainer(end, range.startContainer)) extended.setEndBefore(end);
     }
     return extended;
@@ -4308,12 +4324,16 @@ function getSelectionListState(forToggle) {
         return "none";
     }
 
-    // A caret in a leaf item takes its state from the nearest list,
-    // even when a containing block would also be fully selected.
+    // A collapsed caret inside a list item takes its state from that item's
+    // list without letting an unselected child sublist hide it. Stop before
+    // crossing an enclosing ol or ul.
     if (getActiveRange().collapsed) {
-        var item = listItemAt(getActiveRange().startContainer);
-        if (item && isHtmlElement(item.parentNode, ["ol", "ul"]) && !item.querySelector("ol, ul")) {
-            return item.parentNode.localName;
+        var node = getActiveRange().startContainer;
+        while (isEditable(node) && !isHtmlElement(node, ["li", "ol", "ul"])) {
+            node = node.parentNode;
+        }
+        if (isHtmlElement(node, "li") && isHtmlElement(node.parentNode, ["ol", "ul"])) {
+            return node.parentNode.localName;
         }
     }
 
@@ -4379,12 +4399,24 @@ function getSelectionListState(forToggle) {
     // child of a ul, return "mixed"."
     if (hasOl && hasUl) {
         // An unselected sublist of the other type prevents a uniform
-        // list state, but does not make the selection indeterminate.
+        // list state for a same-item range without making it indeterminate.
+        // If the selection enters only sublists of the item's own type, keep
+        // that list state instead of counting untouched sibling sublists.
         var range = getActiveRange();
         var item = listItemAt(range.startContainer);
-        if (item && item == listItemAt(range.endContainer) && isHtmlElement(item.parentNode, ["ol", "ul"])) {
-            // A second click still toggles the containing list off.
-            return forToggle ? item.parentNode.localName : "none";
+        if (item && isHtmlElement(item.parentNode, ["ol", "ul"])) {
+            var endItem = listItemAt(range.endContainer);
+            if (item == endItem) {
+                // A second click still toggles the containing list off.
+                return forToggle ? item.parentNode.localName : "none";
+            }
+            if (isAncestorContainer(item, range.endContainer)) {
+                var otherTag = item.parentNode.localName == "ol" ? "ul" : "ol";
+                var enteredOther = [].some.call(item.querySelectorAll(otherTag), function(sub) {
+                    return rangeEntersNode(range, sub);
+                });
+                if (!enteredOther) return item.parentNode.localName;
+            }
         }
         return "mixed";
     }
@@ -6460,28 +6492,33 @@ function toggleLists(tagName) {
         getAllContainedNodes(newRange, function(node) {
             return isEditable(node)
                 && isHtmlElement(node, otherTagName)
-                && (!keepChildren || range.intersectsNode(node));
+                && (!keepChildren || rangeEntersNode(range, node));
         }).forEach(function(list) {
             // A selection entering a sublist may stop partway through it.
             // Convert only the leading items reached by the selection.
             if (keepChildren && isAncestorContainer(list, range.endContainer)) {
                 var prefix = [];
-                for (var child = list.firstChild; child && range.intersectsNode(child); child = child.nextSibling) {
+                for (var child = list.firstChild; child && rangeEntersNode(range, child); child = child.nextSibling) {
                     prefix.push(child);
                 }
                 if (!prefix.length) return;
-                // Chromium converts the final item in place once every
-                // preceding item has moved to the new list.
-                if (!child) prefix.pop();
-                if (prefix.length) {
-                    var values = recordValues(prefix);
-                    var converted = list.ownerDocument.createElement(tagName);
-                    list.parentNode.insertBefore(converted, list);
-                    for (var i = 0; i < prefix.length; i++) movePreservingRanges(prefix[i], converted, -1);
-                    restoreValues(values);
+                // Convert a completely selected trailing sublist cleanly as a
+                // single list when nothing follows it; preserve Chromium's
+                // in-place final item split when trailing items or text remain.
+                if (!child && !parentItem.nextSibling && !list.nextSibling) {
+                    // Fall through to merge with an adjacent list or rename.
+                } else {
+                    if (!child) prefix.pop();
+                    if (prefix.length) {
+                        var values = recordValues(prefix);
+                        var converted = list.ownerDocument.createElement(tagName);
+                        list.parentNode.insertBefore(converted, list);
+                        for (var i = 0; i < prefix.length; i++) movePreservingRanges(prefix[i], converted, -1);
+                        restoreValues(values);
+                    }
+                    if (!child) setTagName(list, tagName);
+                    return;
                 }
-                if (!child) setTagName(list, tagName);
-                return;
             }
             // "If list's previousSibling or nextSibling is an editable HTML
             // element with local name tag name:"

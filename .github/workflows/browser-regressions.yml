@@ -2059,7 +2059,7 @@ jobs:
           checks+=(slotLifecycle manualSlotTransfer shadowGeometry shadowRelatedTargets shadowRoundTrip shadowScrollRestore shadowKeys shadowTabOrder shadowWheelHits shadowWheelOrigin shadowReflection shadowReflectionPages shadow locators)
           checks+=(caretLines liveTextSelection composedRemoval selectionVisibility inlineMovement backwardDrag selectionColors)
           checks+=(richComposition compositionHistory editEvents fillFocus handledFill contenteditable)
-          checks+=(editingTreeSteps editingListJoin editingBlockJoins editingSelectionChange keyboard editableAndUndo formattingSteps)
+          checks+=(editingTreeSteps editingListJoin editingListCommandState editingBlockJoins editingSelectionChange keyboard editableAndUndo formattingSteps)
           rc=0
           for host in node native chromium; do
             export KS_HOST=

@@ -244,3 +244,217 @@ export async function editingBlockJoins({page}) {
     '<div>abc<b style="color: red;">x</b></div>',
   ].map(html => [true,html]));
 }
+
+// Regression checks for #500: ordered/unordered list insertion, toggling,
+// nesting, splitting, merging, selection restoration, and command state.
+export async function editingListCommandState({page,reference}) {
+  await editor(page);
+  const rows = await page.evaluate(() => {
+    const host = document.getElementById('editor'), sel = getSelection();
+    const state = () => [
+      document.queryCommandIndeterm('insertOrderedList'),
+      document.queryCommandState('insertOrderedList'),
+      document.queryCommandValue('insertOrderedList'),
+      document.queryCommandIndeterm('insertUnorderedList'),
+      document.queryCommandState('insertUnorderedList'),
+      document.queryCommandValue('insertUnorderedList'),
+    ];
+    const setRange = (n1,o1,n2,o2) => {
+      const r = document.createRange();
+      r.setStart(n1,o1); r.setEnd(n2,o2);
+      sel.removeAllRanges(); sel.addRange(r);
+    };
+    const out = {};
+
+    // 1. Collapsed carets before and after a nested opposite-type sublist
+    // must report the outer item's active list state consistently with toggle.
+    out.collapsedNested = [];
+    for (const [outer,inner,cmd,other] of [
+      ['ol','ul','insertOrderedList','insertUnorderedList'],
+      ['ul','ol','insertUnorderedList','insertOrderedList'],
+    ]) {
+      host.innerHTML = `<${outer}><li>foo<${inner}><li>bar</li></${inner}>baz</li></${outer}>`;
+      host.focus();
+      const li = host.querySelector('li');
+      setRange(li.firstChild,1,li.firstChild,1);
+      const beforeStart = state();
+      setRange(li.lastChild,1,li.lastChild,1);
+      const beforeEnd = state();
+      const innerLi = host.querySelector(inner + ' > li');
+      setRange(innerLi.firstChild,1,innerLi.firstChild,1);
+      const insideInner = state();
+      setRange(host.querySelector(inner),0,host.querySelector(inner),0);
+      const onInnerList = state();
+      // Switching outer list type from a collapsed caret in the parent item
+      // keeps the nested list intact and updates state.
+      setRange(li.firstChild,1,li.firstChild,1);
+      const switched = document.execCommand(other);
+      const afterSwitch = [switched,host.innerHTML,state(),sel.isCollapsed,sel.anchorOffset];
+      // Toggling the outer list off from a collapsed caret in foo unwraps it.
+      host.innerHTML = `<${outer}><li>foo<${inner}><li>bar</li></${inner}></li></${outer}>`;
+      host.focus();
+      const li2 = host.querySelector('li');
+      setRange(li2.firstChild,1,li2.firstChild,1);
+      const toggledOff = document.execCommand(cmd);
+      const afterToggle = [toggledOff,host.innerHTML,state(),sel.isCollapsed,sel.anchorOffset];
+      out.collapsedNested.push({outer,beforeStart,beforeEnd,insideInner,onInnerList,afterSwitch,afterToggle});
+    }
+
+    // 2. Non-collapsed selections ending at offset 0 of a subsequent <li> do
+    // not enter or convert that untouched list item.
+    out.endAtZero = [];
+    for (const [from,to,cmd] of [['ul','ol','insertOrderedList'],['ol','ul','insertUnorderedList']]) {
+      host.innerHTML = `<${from}><li>one</li><li>two</li></${from}>`;
+      host.focus();
+      const lis = host.querySelectorAll('li');
+      setRange(lis[0].firstChild,0,lis[1].firstChild,0);
+      const ok = document.execCommand(cmd);
+      out.endAtZero.push({kind:'flat',from,to,ok,html:host.innerHTML,sel:sel.toString(),state:state()});
+
+      host.innerHTML = `<${to}><li>one</li></${to}><${from}><li>two</li></${from}>`;
+      host.focus();
+      const clis = host.querySelectorAll('li');
+      setRange(clis[0].firstChild,0,clis[1].firstChild,0);
+      const before = state();
+      const off = document.execCommand(cmd);
+      out.endAtZero.push({kind:'cross',from,to,before,off,html:host.innerHTML,sel:sel.toString(),state:state()});
+
+      host.innerHTML = `<${from}><li>top<${from}><li>one</li><li>two</li></${from}></li></${from}>`;
+      host.focus();
+      const nlis = host.querySelectorAll('li');
+      setRange(nlis[0].firstChild,0,nlis[1].firstChild,0);
+      document.execCommand(cmd);
+      out.endAtZero.push({kind:'sublist-first',from,to,html:host.innerHTML,sel:sel.toString()});
+
+      host.innerHTML = `<${from}><li>top<${from}><li>one</li><li>two</li></${from}></li></${from}>`;
+      host.focus();
+      const nlis2 = host.querySelectorAll('li');
+      setRange(nlis2[0].firstChild,0,nlis2[2].firstChild,0);
+      document.execCommand(cmd);
+      out.endAtZero.push({kind:'sublist-second',from,to,html:host.innerHTML,sel:sel.toString(),state:state()});
+    }
+
+    // 3. Converting a completely selected trailing multi-item sublist keeps
+    // it as a single list and merges with an adjacent sibling of the new type.
+    out.fullTrailing = [];
+    for (const [from,to,cmd] of [['ul','ol','insertOrderedList'],['ol','ul','insertUnorderedList']]) {
+      host.innerHTML = `<${from}><li>top<${from}><li>one</li><li>two</li></${from}></li></${from}>`;
+      host.focus();
+      const lis = host.querySelectorAll('li');
+      setRange(lis[0].firstChild,0,lis[2].firstChild,3);
+      document.execCommand(cmd);
+      out.fullTrailing.push({kind:'single',from,to,html:host.innerHTML,sel:sel.toString(),state:state()});
+
+      host.innerHTML = `<${from}><li>top<${to}><li>zero</li></${to}><${from}><li>one</li><li>two</li></${from}></li></${from}>`;
+      host.focus();
+      const mlis = host.querySelectorAll('li');
+      setRange(mlis[0].firstChild,0,mlis[3].firstChild,3);
+      document.execCommand(cmd);
+      out.fullTrailing.push({kind:'merge-sibling',from,to,html:host.innerHTML,sel:sel.toString(),state:state()});
+    }
+
+    // 4. An unselected preceding opposite-type sublist does not mark a
+    // same-type outer+nested selection as mixed.
+    out.precedingUnselected = [];
+    for (const [from,to,cmd] of [['ul','ol','insertOrderedList'],['ol','ul','insertUnorderedList']]) {
+      host.innerHTML = `<${from}><li><${from}><li>one</li></${from}>foo<${from}><li>two</li></${from}></li></${from}>`;
+      host.focus();
+      const outerLi = host.querySelector('li');
+      setRange(outerLi.childNodes[1],0,outerLi.childNodes[2].querySelector('li').firstChild,3);
+      document.execCommand(cmd);
+      out.precedingUnselected.push({from,to,html:host.innerHTML,sel:sel.toString(),state:state()});
+    }
+
+    // 5. Adjacent list merge and middle-item split preserve selection and state.
+    document.execCommand('defaultParagraphSeparator',false,'div');
+    host.innerHTML = '<ol><li>foo</li></ol><p>bar</p><ol><li>baz</li></ol>';
+    host.focus();
+    setRange(host.querySelector('p').firstChild,0,host.querySelector('p').firstChild,3);
+    const mergeBefore = state();
+    document.execCommand('insertOrderedList');
+    const mergeAfter = [host.innerHTML,sel.toString(),state()];
+    document.execCommand('insertOrderedList');
+    const splitAfter = [host.innerHTML,sel.toString(),state()];
+    out.mergeSplit = {mergeBefore,mergeAfter,splitAfter};
+
+    return out;
+  });
+  console.log('edit list command state',JSON.stringify(rows));
+
+  const olOn = [false,true,'true',false,false,'false'];
+  const ulOn = [false,false,'false',false,true,'true'];
+  const none = [false,false,'false',false,false,'false'];
+
+  for (const row of rows.collapsedNested) {
+    const outerOn = row.outer === 'ol' ? olOn : ulOn;
+    const innerOn = row.outer === 'ol' ? ulOn : olOn;
+    const inner = row.outer === 'ol' ? 'ul' : 'ol';
+    assert.deepEqual(row.beforeStart,outerOn,'collapsed before nested ' + row.outer);
+    assert.deepEqual(row.beforeEnd,outerOn,'collapsed after nested ' + row.outer);
+    assert.deepEqual(row.insideInner,reference ? [false,true,'true',false,true,'true'] : innerOn,'collapsed inside nested ' + inner);
+    if (!reference) assert.deepEqual(row.onInnerList,none,'caret directly on nested list element');
+    assert.equal(row.afterSwitch[0],true);
+    assert.equal(row.afterSwitch[1],`<${inner}><li>foo<${inner}><li>bar</li></${inner}>baz</li></${inner}>`);
+    assert.deepEqual(row.afterSwitch[2],innerOn);
+    assert.deepEqual(row.afterSwitch.slice(3),[true,1]);
+    assert.equal(row.afterToggle[0],true);
+    if (!reference) {
+      assert.equal(row.afterToggle[1],`<div>foo</div><${row.outer}><${inner}><li>bar</li></${inner}></${row.outer}>`);
+      assert.deepEqual(row.afterToggle.slice(3),[true,1]);
+    }
+    assert.deepEqual(row.afterToggle[2],none);
+  }
+
+  for (const row of rows.endAtZero) {
+    const toOn = row.to === 'ol' ? olOn : ulOn;
+    if (row.kind === 'flat') {
+      assert.equal(row.ok,true);
+      assert.equal(row.html,`<${row.to}><li>one</li></${row.to}><${row.from}><li>two</li></${row.from}>`);
+      assert.equal(row.sel,'one');
+      assert.deepEqual(row.state,toOn);
+    } else if (row.kind === 'cross') {
+      if (!reference) assert.deepEqual(row.before,toOn);
+      assert.equal(row.off,true);
+      assert.equal(row.html,reference ? `one<br><${row.from}><li>two</li></${row.from}>`
+        : `<div>one</div><${row.from}><li>two</li></${row.from}>`);
+      assert.equal(row.sel,'one');
+      assert.deepEqual(row.state,none);
+    } else if (row.kind === 'sublist-first') {
+      assert.equal(row.html,`<${row.to}><li>top<${row.from}><li>one</li><li>two</li></${row.from}></li></${row.to}>`);
+      assert.equal(row.sel,'top');
+    } else if (row.kind === 'sublist-second') {
+      assert.equal(row.html,`<${row.to}><li>top<${row.to}><li>one</li></${row.to}><${row.from}><li>two</li></${row.from}></li></${row.to}>`);
+      assert.equal(row.sel,'top\none');
+      if (!reference) assert.deepEqual(row.state,toOn);
+    }
+  }
+
+  for (const row of rows.fullTrailing) {
+    const toOn = row.to === 'ol' ? olOn : ulOn;
+    if (row.kind === 'single') {
+      assert.equal(row.html,`<${row.to}><li>top<${row.to}><li>one</li><li>two</li></${row.to}></li></${row.to}>`);
+      assert.equal(row.sel,'top\none\ntwo');
+      if (!reference) assert.deepEqual(row.state,toOn);
+    } else if (row.kind === 'merge-sibling') {
+      assert.equal(row.html,`<${row.to}><li>top<${row.to}><li>zero</li><li>one</li><li>two</li></${row.to}></li></${row.to}>`);
+      assert.equal(row.sel,'top\nzero\none\ntwo');
+      if (!reference) assert.deepEqual(row.state,toOn);
+    }
+  }
+
+  if (!reference) {
+    for (const row of rows.precedingUnselected) {
+      const toOn = row.to === 'ol' ? olOn : ulOn;
+      assert.equal(row.html,`<${row.to}><li><${row.from}><li>one</li></${row.from}>foo<${row.to}><li>two</li></${row.to}></li></${row.to}>`);
+      assert.equal(row.sel,'foo\ntwo');
+      assert.deepEqual(row.state,toOn);
+    }
+  }
+
+  assert.deepEqual(rows.mergeSplit.mergeBefore,none);
+  assert.deepEqual(rows.mergeSplit.mergeAfter,['<ol><li>foo</li><li>bar</li><li>baz</li></ol>','bar',olOn]);
+  assert.deepEqual(rows.mergeSplit.splitAfter,[
+    reference ? '<ol><li>foo</li></ol>bar<br><ol><li>baz</li></ol>' : '<ol><li>foo</li></ol><div>bar</div><ol><li>baz</li></ol>',
+    'bar', none,
+  ]);
+}
