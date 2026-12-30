@@ -4215,6 +4215,7 @@ recursive fn forget_pieces(es: Es&, b: i64) {
 recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) -> f64 {
     let st = es.boxes[b].st;
     count_columns(es, b, 0);
+    keep_apart(es, b);
     es.set_empty = true;
     let row_said, wrap_said = column_rows(es, st);
     // In the columns of another set, its rows end where those do. The first

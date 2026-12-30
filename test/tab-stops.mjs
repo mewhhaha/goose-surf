@@ -34,8 +34,8 @@ const cases = [
 const written = page => page.replace(/\{(\w+)/g, (_, name) => `<div popover=manual id=${name}`).replace(/(<div popover=manual id=\w+(?: \w+=\w+)*) ?(?=<)/g, '$1>')
   .replaceAll('}', '</div>').replace(/<(b\d|o\w)(?: id=(\w+))?([^>]*)>/g, (_, name, id, rest) => `<button id=${id || name}${rest}>x</button>`);
 
-// A page made of the seed. Of two that differ only in `whole` one has a group
-// without items at its end, for which the order of the whole page is worked out.
+// A page made of the seed. Of two that differ only in `whole` one has a box with
+// a reading flow and nothing in it at its end, for which the order of the whole page is worked out.
 function random([seed, whole]) {
   let s = seed * 7919 + 13, id = 0, popovers = 0;
   const R = n => { s = (s * 1103515245 + 12345) & 0x7fffffff; return (s >> 8) % n; };
@@ -54,7 +54,7 @@ function random([seed, whole]) {
     const p = ++popovers;
     return `<div popover=${pick(['manual', 'auto', 'hint'])} id=p${p}${R(3) ? '' : ` tabindex=${R(3)}`}>${kids(d)}</div>`;
   };
-  document.body.innerHTML = Array.from({length: 5 + R(5)}, () => make(0)).join('') + `<div${whole ? ' focusgroup=toolbar' : ''}></div>`;
+  document.body.innerHTML = Array.from({length: 5 + R(5)}, () => make(0)).join('') + `<div${whole ? ' style="display:flex;reading-flow:flex-visual"' : ''}></div>`;
   for (let p = popovers; p > 0; p--) {
     const by = document.querySelectorAll(`[popovertarget=p${p}]`);
     if (R(4)) try { document.getElementById('p' + p).showPopover(by.length ? {source: by[R(by.length)]} : {}); } catch {}

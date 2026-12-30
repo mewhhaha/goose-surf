@@ -123,6 +123,7 @@ export class Frame {
   srcAttr = undefined;
   toolsAllowed = undefined;
   watchSwap = undefined;
+  watchLeave = false;
   windowName = undefined;
   _fastReqCache = null;
   _fastReqSite = '';
@@ -417,6 +418,22 @@ export class Frame {
     this.workers.clear();
     for (const c of [...this.children.values()]) this.#remove(c, reason);
   }
+  // Would this document or one in it hear that it goes away?
+  hearsLeave() { return this.watchLeave || [...this.children.values()].some(c => c.hearsLeave()); }
+  // Tells the documents here that another takes their place, while their
+  // requests can still go out as theirs. One that is busy isn't waited for.
+  async tellLeave(dropped = false, nested = false) {
+    if (this._closed) return;
+    const tasks = [...this.children.values()].map(c => c.tellLeave(dropped, true));
+    if (this.engine && !this.engine.isLazy && (!nested || this.#localRoot || !(this.engine instanceof Seat))) {
+      let timer;
+      tasks.push(Promise.race([
+        this.hook('tellLeave', dropped).catch(() => {}),
+        new Promise(done => { timer = setTimeout(done, 1000); }),
+      ]).finally(() => clearTimeout(timer)));
+    }
+    await Promise.all(tasks);
+  }
   async unloadTree(nested = false) {
     if (this._closed) return;
     const tasks = [];
@@ -590,6 +607,7 @@ export class Frame {
       case 'navigate': this.#scripted(data.url, data); break;
       case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
       case 'watchSwap': this.watchSwap = true; break;
+      case 'watchLeave': this.watchLeave = true; break;
       case 'swapped': this.#swapped?.(data.text); break;
       case 'windowName': this.windowName = data.name; break;
       case 'referrerPolicy': this.referrerPolicy = data.policy; break;
@@ -1123,13 +1141,23 @@ export class Frame {
     let crossed = false, imageResponse, html = '', status = 200, endpoints = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, originAgentCluster;
     const u = new URL(url);
     if (this.repeatsAncestor(u.href)) return this.#skipEmbedding(loaderId);
+    let toldLeave = false; // once for this navigation
+    const swaps = () => this.engine && (this.watchSwap || !toldLeave && this.hearsLeave());
     const swap = async () => {
-      const taken = await this.#swap({url:final, crossed, csp, replace, history, smooth:!browserInitiated || history !== null});
+      const swapped = this.watchSwap;
+      const taken = swapped ? await this.#swap({url:final, crossed, csp, replace, history, smooth:!browserInitiated || history !== null}) : null;
+      if (n === this._navigation && !this._closed) {
+        toldLeave = true;
+        await this.tellLeave();
+      }
       if (n === this._navigation && !this._closed) { this.#handover = {navigation:n, taken}; return true; }
       // The document stays, or yet another takes its place.
       if (!this._closed && this.engine) {
-        this.watchSwap = true;
-        this.hook('pageSwap', {dropped:true}).catch(() => {});
+        if (swapped) {
+          this.watchSwap = true;
+          this.hook('pageSwap', {dropped:true}).catch(() => {});
+        }
+        if (toldLeave) this.tellLeave(true);
       }
       return false;
     };
@@ -1249,7 +1277,7 @@ export class Frame {
             return;
           }
           // The parts that come meanwhile wait too.
-          if (swapping || this.watchSwap && this.engine) {
+          if (swapping || swaps()) {
             swapping ??= swap().then(() => { swapping = null; if (chunks.length) flush(r, false); });
             return;
           }
@@ -1341,7 +1369,7 @@ export class Frame {
     if (mime.startsWith('image/') && !isXML(mime)) html = `<!doctype html><html><body ${csp?.length ? 'marginwidth="0" marginheight="0"' : 'style="margin:0"'}><img src="${escapeHTML(final)}"></body></html>`;
     else if (isMedia(mime)) html = `<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><video controls autoplay name="media"><source src="${escapeHTML(final)}" type="${mime}"></video></body></html>`;
     else if (!/html/.test(mime) && !isXML(mime)) html = `<html><head></head><body><pre style="word-wrap: break-word; white-space: pre-wrap;">${escapeHTML(html)}</pre></body></html>`;
-    if (this.watchSwap && this.engine && !await swap()) return { loaderId, errorText: 'net::ERR_ABORTED' };
+    if (swaps() && !await swap()) return { loaderId, errorText: 'net::ERR_ABORTED' };
     begin(false);
     this._imageResponse = imageResponse;
     return { loaderId };
@@ -1448,6 +1476,8 @@ export class Frame {
     // What people filled in stays with the entry, for when they come back.
     if (left && !wasInitial && this.engine && !this.engine.isLazy)
       this.hook('controlsToKeep').then(controls => { if (controls) left.scroll = {...left.scroll, controls}; }).catch(() => {});
+    // The window of a first empty document stays, with its listeners.
+    if (!wasInitial) this.watchLeave = false;
     this.navigationPhases = this.memoryBaseline = null;
     page.dropDialog(this);
     page.clearTools(this);

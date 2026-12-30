@@ -1,5 +1,7 @@
 // Shared by the browser and the small scene player. Each supplies its
 // own storage for the input, output and reusable Huffman tables.
+import binary;
+
 struct BitIn { pos: i64, end: i64, acc: i64 = 0, n: i64 = 0, bad: bool = false, short: bool = false }
 // A canonical Huffman table takes HUF numbers of es.huf: how many codes there
 // are of each length, then the symbols in order.
@@ -46,6 +48,92 @@ fn bi_code<T>(es: const T&, b: BitIn&, t: i64) -> i64 {
     }
     b.bad = true;
     return 0;
+}
+// For each next `size` bits the symbol that they start with, times 16, and how
+// many of them it takes. Zero where that is more than `size`, or nothing.
+fn huf_look(huf: const i64[:], look: u32[:], size: i64) {
+    var code: i64 = 0; var k: i64 = 16;
+    for l in 1..size + 1 {
+        for i in huf[l] {
+            var at: i64 = 0; // the code's bits come highest first
+            for j in l { at |= ((code >> j) & 1) << (l - 1 - j); }
+            while at < look.len { look[at] = (huf[k] * 16 + l) as! u32; at += 1 << l; }
+            code += 1; k += 1;
+        }
+        code = code << 1;
+    }
+}
+// The same for the next bits of acc, one by one.
+fn huf_long(huf: const i64[:], acc: u64) -> i64 {
+    var code: i64 = 0; var first: i64 = 0; var index: i64 = 0;
+    for l in 1..16 {
+        code |= ((acc >> ((l - 1) as! u64)) & 1) as! i64;
+        let count = huf[l];
+        if code - count < first { return huf[16 + index + (code - first)] * 16 + l; }
+        index += count;
+        first = (first + count) << 1;
+        code = code << 1;
+    }
+    return 0;
+}
+// Unpacks what it can of a block with the tables 0 and 1, and stops before the
+// first symbol that isn't an ordinary one: the end of the block, damaged data,
+// and what is near the end of the input or of the room up to cap.
+fn inflate_quick<T>(es: T&, b: BitIn&, start: i64, cap: i64, len_base: const i64[:], len_bits: const i64[:], dist_base: const i64[:]) {
+    var lit: u32[1024] = [0; 1024];
+    var far: u32[256] = [0; 256];
+    huf_look(es.huf[0..HUF], lit[..], 10);
+    huf_look(es.huf[HUF..HUF * 2], far[..], 8);
+    let empty: u8[4096] = [0; 4096];
+    let src = es.isrc[0..b.end];
+    var pos = b.pos; var acc = b.acc as! u64; var n = b.n;
+    var at = es.idat.len;
+    var full = at;
+    while pos + 8 <= src.len {
+        if n < 48 {
+            acc |= binary::u64le(src, pos) << (n as! u64);
+            pos += (63 - n) >> 3;
+            n |= 56;
+        }
+        if full - at < 258 {
+            if at + 4354 > cap { break; }
+            es.idat.append(empty[..]);
+            full = es.idat.len;
+        }
+        let out_ = es.idat[..];
+        var e = lit[(acc & 1023) as! i64] as i64;
+        if e == 0 { e = huf_long(es.huf[0..HUF], acc); }
+        let s = e >> 4;
+        if s < 256 {
+            if e == 0 { break; }
+            out_[at] = s as! u8;
+            at += 1;
+            acc = acc >> ((e & 15) as! u64); n -= e & 15;
+            continue;
+        }
+        if s == 256 || s > 285 { break; }
+        var rest = acc >> ((e & 15) as! u64);
+        var used = e & 15;
+        let more = len_bits[s - 257];
+        let long = len_base[s - 257] + (rest & ((1 << (more as! u64)) - 1)) as! i64;
+        rest = rest >> (more as! u64); used += more;
+        e = far[(rest & 255) as! i64] as i64;
+        if e == 0 { e = huf_long(es.huf[HUF..HUF * 2], rest); }
+        let ds = e >> 4;
+        if e == 0 || ds > 29 { break; }
+        rest = rest >> ((e & 15) as! u64); used += e & 15;
+        let wide = max(0, ds / 2 - 1);
+        let d = dist_base[ds] + (rest & ((1 << (wide as! u64)) - 1)) as! i64;
+        if d > at - start { break; }
+        acc = rest >> (wide as! u64); n -= used + wide;
+        if d >= long && long >= 12 { out_[at..at + long].copy_from(out_[at - d..at - d + long]); }
+        else { for i in long { out_[at + i] = out_[at - d + i]; } }
+        at += long;
+    }
+    es.idat.resize(at, 0);
+    // The other loop never holds a whole byte.
+    pos -= n >> 3; n = n & 7;
+    b.pos = pos; b.n = n; b.acc = (acc & ((1 << (n as! u64)) - 1)) as! i64;
 }
 // The deflate stream at es.isrc[from..end], appended to es.idat.
 fn inflate<T>(es: T&, from: i64, end: i64) -> bool {
@@ -125,6 +213,8 @@ fn inflate_until<T>(es: T&, from: i64, end: i64, cap: i64) -> i64 {
                 huf_build(es, 1);
                 if !valid_lengths(es, 0) || !valid_lengths(es, 1) { return -2; }
             }
+            // The tables pay off in all but the smallest blocks.
+            if b.end - b.pos >= 512 { inflate_quick(es, b, start, cap, len_base[..], len_bits[..], dist_base[..]); }
             loop {
                 let s = bi_code(es, b, 0);
                 if b.bad { if b.short { return -1; } return -2; }

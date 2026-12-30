@@ -294,6 +294,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/long-captures.mjs
           KS_HOST=out/ks-serve timeout 60s node test/long-captures.mjs
+      - &opacity_repaints
+        name: Check pages with opacity that are painted again in part on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/opacity-repaints.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/opacity-repaints.mjs
       - &unchanged_pictures
         name: Check that every change gives a new picture on both hosts
         env:
@@ -322,6 +330,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-file-text.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-file-text.mjs
+      - &svg_file_encodings
+        name: Check the encodings of SVG files on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/svg-file-encodings.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/svg-file-encodings.mjs
+      - &svg_image_steps
+        name: Check SVG pictures that move on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/svg-image-steps.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/svg-image-steps.mjs
       - &svg_file_names
         name: Check SVG images with other characters and prefixes on both hosts
         env:
@@ -329,6 +351,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-file-names.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-file-names.mjs
+      - &svg_boxes_frames
+        name: Check boxes in SVG beside a frame on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/svg-boxes-frames.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/svg-boxes-frames.mjs
       - &kept_drawings
         name: Check the kept pixels of SVG files on both hosts
         env:
@@ -371,6 +400,27 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/event-paths.mjs
           KS_HOST=out/ks-serve timeout 60s node test/event-paths.mjs
+      - &handler_attributes
+        name: Check which events an attribute hears on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/handler-attributes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/handler-attributes.mjs
+      - &leaving_requests
+        name: Check what a document sends as it goes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/leaving-requests.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/leaving-requests.mjs
+      - &window_find
+        name: Check window.find() on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/window-find.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/window-find.mjs
       - &observed_building
         name: Check mutation records and building beside observers on both hosts
         env:
@@ -420,6 +470,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/has-focus-restyles.mjs
           KS_HOST=out/ks-serve timeout 60s node test/has-focus-restyles.mjs
+      - &has_focus_empty
+        name: Check :has() with the focus and :empty on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/has-focus-empty.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/has-focus-empty.mjs
       - &selection_depth
         name: Select text that can't be selected in deep trees on both hosts
         env:
@@ -1832,6 +1889,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/style-writes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/style-writes.mjs
+      - &changed_only
+        name: Check what is kept beside a changed style, text or transition on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/changed-only.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/changed-only.mjs
       - &paper
         name: Compare column breaks, page fragments and both PDF transfer modes
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -1994,6 +2059,30 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/form-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/form-lookups.mjs
+      - &form_image_names
+        name: Check the images that forms have by name on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/form-image-names.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/form-image-names.mjs
+      - &small_dom_calls
+        name: Compare token lists, dataset and small innerHTML with a model of them on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/small-dom-calls.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/small-dom-calls.mjs
+      - &shadow_replaced
+        name: Check who reacts when elements with shadow trees are replaced on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/shadow-replaced.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/shadow-replaced.mjs
       - &radio_groups
         name: Check one of many radio buttons
         env:
@@ -2134,6 +2223,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/kept-layout.mjs
           KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
+      - &kept_features
+        name: Check that boxes stay beside what has to be laid out again and in tables
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 120s node test/kept-features.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/kept-features.mjs
       - &sticky_scrolling
         name: Check sticky boxes while something scrolls on both hosts
         env:
@@ -2788,6 +2884,22 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/canvas-shortcuts.mjs
           KS_HOST=out/ks-serve timeout 90s node test/canvas-shortcuts.mjs
+      - &png_unpacking
+        name: Check that PNG data of all kinds is unpacked right on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/png-unpacking.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/png-unpacking.mjs
+      - &canvas_runs
+        name: Check thin lines, paths and turned images on canvases on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/canvas-runs.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/canvas-runs.mjs
       - &enlarged_canvas
         name: Check canvases on screens of a higher density on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2812,6 +2924,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/canvas-extremes.mjs
           KS_HOST=out/ks-serve timeout 90s node test/canvas-extremes.mjs
+      - &effect_extremes
+        name: Filter, shadow and clip with extreme numbers on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/effect-extremes.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/effect-extremes.mjs
       - &playwright_source
         name: Check out the scorecard Playwright tests
         if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' && steps.build.outcome == 'success' }}
@@ -2891,6 +3011,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/tab-stops.mjs
           KS_HOST=out/ks-serve timeout 90s node test/tab-stops.mjs
+      - &tab_groups
+        name: Compare where Tab goes around focus groups with the order of the whole page on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/tab-groups.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/tab-groups.mjs
       - &tab_and_selection_edge_cases
         name: Check popover shadow-opener Tab fallback, tabindex radix and outside-body selection on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3141,6 +3269,7 @@ jobs:
       - *paint_only_changes
       - *kept_scrolled
       - *kept_layout
+      - *kept_features
       - *sticky_scrolling
       - *skipped_sections
       - *percent_margins
@@ -3209,17 +3338,24 @@ jobs:
       - *adopter_lifetime
       - *scene_stream
       - *long_captures
+      - *opacity_repaints
       - *unchanged_pictures
       - *transparent_captures
       - *svg_layers
       - *svg_file_text
+      - *svg_file_encodings
+      - *svg_image_steps
       - *svg_file_names
+      - *svg_boxes_frames
       - *kept_drawings
       - *repeated_svg
       - *attribute_places
       - *attribute_names
       - *kept_attributes
       - *event_paths
+      - *handler_attributes
+      - *leaving_requests
+      - *window_find
       - *observed_building
       - *animation_frames
       - *animation_cancels
@@ -3227,6 +3363,7 @@ jobs:
       - *element_questions
       - *focus_scrolled
       - *has_focus_restyles
+      - *has_focus_empty
       - *selection_depth
       - *isolated_members
       - *hover_leaves
@@ -3263,20 +3400,28 @@ jobs:
       - *crypto_raw_bytes
       - *curve_keys
       - *style_writes
+      - *changed_only
       - *playwright_source
       - *jpeg_images
       - *playwright_fill
       - *form_lookups
+      - *form_image_names
+      - *small_dom_calls
+      - *shadow_replaced
       - *radio_groups
       - *frame_switch
       - *values_from_parts
       - *playwright_frames
       - *tab_stops
+      - *tab_groups
       - *tab_and_selection_edge_cases
       - *canvas_shortcuts
+      - *png_unpacking
+      - *canvas_runs
       - *enlarged_canvas
       - *canvas_drawing
       - *canvas_extremes
+      - *effect_extremes
       - *report_attempt
       - *send_report
 

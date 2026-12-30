@@ -894,10 +894,10 @@ const byNames = list => {
 const byForms = list => { const forms = new Map(); for (const c of list) addTo(forms, formOf(c), c); return forms; };
 // A form's controls, in tree order, kept until the tree or an attribute that says
 // which they are changes: all of them, those in its elements, and these by id and name.
-const controlsOf = f => {
-  const root = $.root(f), kept = cached(root, 'form controls', () => ({ seen: -1 })), version = $.formVersion();
+const formLists = f => cached($.root(f), 'form controls', () => ({ seen: -1 }));
+const controlsOf = (f, kept = formLists(f), version = $.formVersion()) => {
   if (kept.seen !== version) {
-    kept.lists = byForms(listedIn(root)); kept.images = null; kept.forms = new Map(); kept.seen = version;
+    kept.lists = byForms(listedIn($.root(f))); kept.images = null; kept.forms = new Map(); kept.seen = version;
   }
   let own = kept.forms.get(f);
   if (!own) {
@@ -907,16 +907,26 @@ const controlsOf = f => {
   return own;
 };
 const shownControls = f => controlsOf(f).shown;
-const controlsNamed = (f, k) => { const own = controlsOf(f); return (own.names ||= byNames(own.shown)).get(k) || []; };
+const controlsNamed = (f, k, kept, version) => { const own = controlsOf(f, kept, version); return (own.names ||= byNames(own.shown)).get(k) || []; };
 // Images only count when no control has the name.
 const imagesNamed = (f, k) => {
   const own = controlsOf(f);
   if (!own.images) {
-    const root = $.root(f), kept = cached(root, 'form controls');
-    kept.images ||= byForms($.query(root, 'img', true).filter(c => $.ns(c) === 0));
+    const kept = formLists(f);
+    kept.images ||= byForms($.query($.root(f), 'img', true).filter(c => $.ns(c) === 0));
     own.images = byNames(kept.images.get(f) || []);
   }
   return own.images.get(k) || [];
+};
+// Building those lists takes long, so the first few lookups after a change go
+// through the page once instead. True for more than one, null for none, and
+// undefined when only the lists can tell.
+const QUICK_LOOKUPS = 8;
+const soleNamed = (f, k, images, kept, version) => {
+  if (kept.asked !== version) { kept.asked = version; kept.lookups = 0; }
+  if (kept.lookups++ >= QUICK_LOOKUPS) return undefined;
+  const found = $.formNamed(f, k, images);
+  return found === null ? undefined : found || null;
 };
 class RadioNodeList extends NodeList {
   get value() { for (const c of itemsOf(this)) if (c.type === 'radio' && c.checked) return c.value; return ''; }
@@ -1028,7 +1038,7 @@ el('HTMLFormElement', 'form', 'name target acceptCharset:s:accept-charset noVali
   get elements() {
     return cached(this, 'elements', () => {
       const items = () => shownControls(this);
-      return liveList(HTMLFormControlsCollection.prototype, items, { get: k => { const l = k === '' ? [] : controlsNamed(this, k); return l.length > 1 ? radioList(this, k) : l[0] || null; }, all: () => namesIn(items()) });
+      return liveList(HTMLFormControlsCollection.prototype, items, { get: k => { if (k === '') return null; const kept = formLists(this), version = $.formVersion(), one = kept.seen === version ? undefined : soleNamed(this, k, false, kept, version); if (one !== undefined) return one === true ? radioList(this, k) : one; const l = controlsNamed(this, k, kept, version); return l.length > 1 ? radioList(this, k) : l[0] || null; }, all: () => namesIn(items()) });
     });
   },
   get length() { return this.elements.length; },
@@ -1072,8 +1082,11 @@ K.named = (n, k) => {
   const i = indexKey(k);
   if ($.name(n) === 'select') return i >= 0 ? optionsOf(n)[i] : undefined;
   if (i >= 0) return shownControls(n)[i];
-  let l = controlsNamed(n, k);
-  if (!l.length) l = imagesNamed(n, k);
+  const kept = formLists(n), version = $.formVersion(), one = kept.seen === version ? undefined : soleNamed(n, k, true, kept, version);
+  let l;
+  if (one === undefined) { l = controlsNamed(n, k, kept, version); if (!l.length) l = imagesNamed(n, k); }
+  else if (one === true) return radioList(n, k);
+  else l = one ? [one] : [];
   const past = n[PAST] || hide(n, PAST, new Map());
   if (!l.length) { const c = past.get(k); if (c && formOf(c) === n) return c; past.delete(k); return undefined; }
   if (l.length > 1) return radioList(n, k);
