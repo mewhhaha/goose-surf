@@ -944,10 +944,7 @@ const planTargetForm = (target, cancel, script) => {
     release = k.planFrameForm(target, cancel, script);
     return !!release;
   })) return release;
-  const w = openedAs(target);
-  if (w) {
-    try { return keeperOf(w)?.planForm(cancel, script); } catch {}
-  }
+  if (openedAs(target)) return popupKeeper(named.get(target))?.planForm(cancel, script);
 };
 // Navigates the window a form or link names.
 K.navigateTarget = (url,o,source,user,entries) => {

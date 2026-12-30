@@ -758,3 +758,35 @@ export const ancestorFrameTargets = ({ page }) => withSites(async (near, far) =>
   const request = await sent;
   assert.deepEqual([request.method(), request.postData(), new URL(request.headers().referer).origin], ['POST','q=yes',far]);
 });
+
+export const namedFormWindows = ({ page }) => withSites(async (near, far) => {
+  await page.goto(near + '/host');
+  const context = page.context(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const opened = context.waitForEvent('page');
+  await page.evaluate(url => { window.other = open(url, 'result'); }, far + '/initial');
+  const popup = await opened;
+  try {
+    await popup.waitForURL(far + '/initial');
+    const sent = page.context().waitForEvent('request', r => r.url() === far + '/posted');
+    await page.evaluate(url => {
+      document.body.innerHTML = '<form method=post target=result><input name=q value=yes></form>';
+      document.forms[0].action = url;
+      document.forms[0].submit();
+    }, far + '/posted');
+    await popup.waitForURL(far + '/posted');
+    const request = await sent;
+    assert.deepEqual([request.method(), request.postData()], ['POST','q=yes']);
+    await page.evaluate(() => other.close());
+    await page.waitForFunction(() => other.closed);
+    const reopened = context.waitForEvent('page');
+    await page.evaluate(() => {
+      document.forms[0].action = '/new';
+      document.forms[0].submit();
+    });
+    const next = await reopened;
+    try { await next.waitForURL(near + '/new'); }
+    finally { await next.close(); }
+    assert.deepEqual(errors, []);
+  } finally { if (!popup.isClosed()) await popup.close(); }
+});

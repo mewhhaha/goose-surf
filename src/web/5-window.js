@@ -612,6 +612,12 @@ const popupPlacer = () => {
   while (k.frameParent && !k.left && k.frameParent.originHere() === K.originHere()) k = k.frameParent;
   return k.placesPopups() ? k : null;
 };
+// A remote WindowProxy rejects even a private symbol lookup. Only
+// windows still registered in a local slot can have a keeper here.
+const popupKeeper = id => {
+  for (const p of popupPlaces.values()) if (p.id === id) return keeperOf(windows.get(id));
+  return null;
+};
 const dropPopup = (slot, w) => {
   keeperOf(w)?.leave?.(true);
   $.realmGone(slot); // its things move out of the window, which stays in use
@@ -641,7 +647,7 @@ K.windowEvent = m => {
     delete popupOwners[m.place]; delete popupWindows[m.place];
   }
   if (m.type === 'closing') {
-    const k = m.from && keeperOf(windows.get(m.from));
+    const k = m.from && popupKeeper(m.from);
     if (k) k.closing = true; else K.gone.add(m.from);
   } else if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
   else if (m.type === 'fragment' && m.url.split('#')[0] === K.url.split('#')[0]) hashTo(m.url,m.replace,null,false,true);
@@ -695,25 +701,32 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
   }
   if (K.inFrame && K.sandbox && (t === '_top' || t === '_parent') &&
       (!mayNavigateTop(K) || t === '_parent' && G.parent !== G.top)) return null;
-  if (t === '_top' || t === '_parent') {
-    const id = t.slice(1), w = G[id];
+  // Local targets own the navigate event. Remote targets receive the
+  // request through the host, never a DOM node or a script to evaluate.
+  const target = (w, id, k) => {
     if (K.left || !w || w.closed) return null;
-    const k = localAncestor(t);
     if (k) k.navigateTarget(url, sent, by, user, entries);
-    else if (by) {
-      // Use the same access checks as a remote Location write, including
-      // for POST. A remote target cannot receive the source DOM node.
+    else {
       if (url.startsWith('javascript:')) return null;
       checkRemoteNavigation(id, url);
+      plannedForms.delete(t);
       $.post('window', JSON.stringify({ to:id, type:'navigate', url, ...sent, policy, userActivation:K.userActive() }));
-    } else w.location = url;
+    }
     return w;
+  };
+  if (t === '_top' || t === '_parent') {
+    const id = t.slice(1);
+    return target(G[id], id, localAncestor(t));
   }
   const near = windowNear(t);
   if (near === K) { if (url !== 'about:blank') goTo(url,false,null,false,true); return G; }
   if (near) { if (url !== 'about:blank') near.navigateTarget(url, null, null, false, null); return near.window(); }
   const known = openedAs(t);
-  if (known) { if (url !== 'about:blank' || by) { const k = keeperOf(known); if (k) k.navigateTarget(url, sent, by, user, entries); else if (sent?.method === 'POST') $.post('window', JSON.stringify({ to: named.get(t), type: 'navigate', url, ...sent, policy })); else known.location = url; } return known; }
+  if (known) {
+    if (url === 'about:blank' && !by) return known;
+    const id = named.get(t);
+    return target(known, id, popupKeeper(id));
+  }
   let holder = K;
   if (!K.sandbox) while (holder && (holder.left || !holder.frameNamed(t))) holder = holder.frameParent;
   if (holder?.frameNamed(t, url, sent, by, user, entries)) return holder.frameWindow(holder.frameNamed(t));
