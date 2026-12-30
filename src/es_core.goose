@@ -748,7 +748,8 @@ struct WebFont { family: i64, lo: f64, hi: f64, slant: i64, face: i64, realm: i6
     wide_lo: f64 = 100.0, wide_hi: f64 = 100.0, lean_lo: f64 = 0.0, lean_hi: f64 = 0.0, // widths in percent and angles in degrees
     auto: i64 = 0,                  // 1: weight, 2: width, 4: style are left to the file
     asc: f64 = -1.0, desc: f64 = -1.0, gap: f64 = -1.0, scale: f64 = 1.0, // overrides, in ems
-    axes: i64 = -1, feats: i64 = -1 } // its variation settings and features, as text
+    axes: i64 = -1, feats: i64 = -1, // its variation settings and features, as text
+    optional: bool = false } // `font-display`: the page may do without it
 // What a style asks of a family.
 struct FontAsk { weight: f64 = 400.0, slant: i64 = 0, lean: f64 = 0.0, width: f64 = 100.0, synthesis: i64 = 3 }
 // A face made for one of those.

@@ -227,12 +227,13 @@ fn web_font_limits(es: Es&, limits: Val, axes: Val, feats: Val) {
     let i = es.web_fonts.len - 1;
     es.cv_num.clear();
     let at, n = cv_read(es, limits);
-    if n < 9 { return; }
+    if n < 10 { return; }
     es.web_fonts[i].wide_lo = es.cv_num[at]; es.web_fonts[i].wide_hi = es.cv_num[at + 1];
     es.web_fonts[i].lean_lo = es.cv_num[at + 2]; es.web_fonts[i].lean_hi = es.cv_num[at + 3];
     es.web_fonts[i].auto = es.cv_num[at + 4] as! i64;
     es.web_fonts[i].asc = es.cv_num[at + 5]; es.web_fonts[i].desc = es.cv_num[at + 6]; es.web_fonts[i].gap = es.cv_num[at + 7];
     es.web_fonts[i].scale = es.cv_num[at + 8];
+    es.web_fonts[i].optional = es.cv_num[at + 9] != 0.0;
     if axes.k == VK_STR && es.strs[axes.r].len > 0 { es.web_fonts[i].axes = intern(es, axes.r); }
     if feats.k == VK_STR && es.strs[feats.r].len > 0 { es.web_fonts[i].feats = intern(es, feats.r); }
 }

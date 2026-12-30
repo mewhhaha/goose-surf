@@ -258,7 +258,7 @@ const fontLimits = f => {
   const lean = slant === 0 ? [0, 0] : slant === 1 || !turns.length ? [14, 14] : ordered(turns[0], turns[1]);
   const share = v => { const m = /^([\d.]+)%/.exec(v.trim()); return m ? m[1] / 100 : -1; };
   const scale = share(f.sizeAdjust);
-  return [...ordered(wide[0], wide[1]), ...lean, f.auto || 0, share(f.ascentOverride), share(f.descentOverride), share(f.lineGapOverride), scale < 0 ? 1 : scale];
+  return [...ordered(wide[0], wide[1]), ...lean, f.auto || 0, share(f.ascentOverride), share(f.descentOverride), share(f.lineGapOverride), scale < 0 ? 1 : scale, lc(f.display.trim()) === 'optional' ? 1 : 0];
 };
 const settingsText = v => (/["']/.test(v) ? v : '');
 const fontFace = f => [lc(f.family), ...fontWeights(f.weight), fontSlant(f.style), $.unicodeRange(f.unicodeRange, true), fontLimits(f), settingsText(f.variationSettings), settingsText(f.featureSettings)];

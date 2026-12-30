@@ -46,9 +46,10 @@ fn can_make_space(es: Es&, face: i64, cp: i64) -> bool {
 }
 // Asks for the file of a face, unless an earlier one of the list is on its way:
 // if that has the character, this one isn't needed. It's asked for after all
-// when the text is laid out again with a file that turned out to lack it.
+// when the text is laid out again with a file that turned out to lack it. An
+// optional font goes unused when it comes late, so it doesn't hold back others.
 fn want_file(es: Es&, face: i64, asked: bool&) {
-    if !asked { es.web_fonts[-2 - face].wanted = true; asked = true; }
+    if !asked { es.web_fonts[-2 - face].wanted = true; asked = !es.web_fonts[-2 - face].optional; }
 }
 // The face that shows a character.
 fn face_for(es: Es&, face: i64, cp: i64) -> i64 {

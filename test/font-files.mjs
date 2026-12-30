@@ -30,6 +30,9 @@ const pages = {
   otherRange: [page(face('A', 'mono', 'U+30-7f') + face('A', 'sans', 'U+2016'), 'A', rare), ['sans'], 'sans'],
   added: [page(face('A', 'mono', 'U+0-7f') + face('A', 'sans', 'U+2010-201f'), 'A', 'Q'), ['mono'], 'mono',
     `document.querySelector('span').textContent='${rare}'`, ['mono', 'sans'], 'sans'],
+  // An optional font goes unused when it comes late: the next is wanted as well.
+  optional: [page(face('A', 'mono').replace('}', ';font-display:optional}') + face('B', 'sans') + face('C', 'serif'), 'A,B,C', 'Q'), ['mono', 'sans'], 'mono'],
+  swap: [page(face('A', 'mono').replace('}', ';font-display:swap}') + face('B', 'sans'), 'A,B', 'Q'), ['mono'], 'mono'],
   // The letter in the box is as wide as a zero.
   units: [page(face('A', 'sans', all) + face('A', 'mono', all), 'A', 'Q', '<div style="font:50px A;width:2ch"></div>'), ['mono'], 'mono'],
 };
@@ -46,7 +49,7 @@ const server = createServer((request, reply) => {
 await once(server, 'listening');
 const base = `http://127.0.0.1:${server.address().port}/`;
 
-async function check(browser) {
+async function check(browser, other = false) {
   const results = {};
   const widthOf = 'document.querySelector("span").getBoundingClientRect().width';
   // Two frames after the fonts are there no more of them can come to be wanted.
@@ -63,7 +66,8 @@ async function check(browser) {
     asked = [];
     await p.goto(base + name); await settled(p);
     assert.deepEqual(asked, files, `${name}: files`);
-    assert.equal(await p.evaluate(widthOf), await alone(like), `${name}: width`);
+    // Chromium leaves an optional font that comes late unused.
+    assert.equal(await p.evaluate(widthOf), await alone(name === 'optional' && other ? 'sans' : like), `${name}: width`);
     if (change) {
       asked = [...files];
       await p.evaluate(change); await settled(p);
@@ -153,7 +157,7 @@ try {
   await lastPlane(browser);
   if (process.env.CHROMIUM) {
     const other = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] });
-    await check(other);
+    await check(other, true);
     await other.close();
   }
   console.log('ok font files', native ? 'native' : 'node');
