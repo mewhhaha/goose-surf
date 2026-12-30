@@ -1385,10 +1385,14 @@ fn fold_next(c: i64) -> i64 {
     }
     return c;
 }
+// Canonicalize without Unicode mode: a letter's upper case, unless that is
+// longer than one unit or takes a non-ASCII letter into ASCII.
+fn re_upper(c: i64) -> i64 {
+    let u = upper_unit(c);
+    return if c >= 128 && u < 128 { c } else { u };
+}
 fn re_equiv(a: i64, b: i64, unicode: bool) -> bool {
-    // Legacy Canonicalize never folds a non-ASCII unit into ASCII.
-    if !unicode && (a < 128) != (b < 128) { return false; }
-    if !unicode || (a < 128 && b < 128) { return lower_unit(a) == lower_unit(b); }
+    if !unicode || (a < 128 && b < 128) { return re_upper(a) == re_upper(b); }
     var cp = a;
     loop {
         if cp == b { return true; }
@@ -1420,17 +1424,12 @@ fn re_class_search(es: const Es&, nd: i64, c: i64) -> bool {
     var hit = re_in_ranges(es, st, n, c);
     if !hit && (es.re_code[nd + 4] & RE_ICASE) != 0 {
         let unicode = (es.re_code[nd + 4] & (RE_UNICODE | RE_VSETS)) != 0;
-        if unicode && (c >= 128 || c == 'k' || c == 'K' || c == 's' || c == 'S') {
-            var cp = fold_next(c);
-            while cp != c {
-                if re_in_ranges(es, st, n, cp) { hit = true; break; }
-                cp = fold_next(cp);
-            }
-        } else {
-            let l = lower_unit(c);
-            let u = upper_unit(c);
-            hit = (l != c && (c < 128 || l >= 128) && re_in_ranges(es, st, n, l)) ||
-                (u != c && (c < 128 || u >= 128) && re_in_ranges(es, st, n, u));
+        // Letters with the same upper case are always in one fold cycle, but
+        // a cycle can also hold letters that only Unicode mode takes for equal.
+        var cp = fold_next(c);
+        while cp != c {
+            if (unicode || re_upper(cp) == re_upper(c)) && re_in_ranges(es, st, n, cp) { hit = true; break; }
+            cp = fold_next(cp);
         }
     }
     if es.re_code[nd + 3] != 0 { return !hit; }
@@ -1568,11 +1567,21 @@ fn re_backref(es: const Es&, nd: i64, pos: i64) -> i64 {
     let len = e - s;
     let start = if es.re_back { pos - len } else { pos };
     if start < 0 || start + len > es.re_s_len { return -1; }
+    let unicode = (es.re_flags & (RE_UNICODE | RE_VSETS)) != 0;
     for i in len {
-        let a = re_unit(es, s + i);
-        let b = re_unit(es, start + i);
+        var a = re_unit(es, s + i);
+        var b = re_unit(es, start + i);
         if a != b {
-            if (es.re_code[nd + 4] & RE_ICASE) == 0 || !re_equiv(a, b, (es.re_flags & (RE_UNICODE | RE_VSETS)) != 0) { return -1; }
+            if (es.re_code[nd + 4] & RE_ICASE) == 0 { return -1; }
+            // The two halves of a character fold as one. The case never changes the first half.
+            if unicode && i > 0 && a >= 0xDC00 && a < 0xE000 && b >= 0xDC00 && b < 0xE000 {
+                let lead = re_unit(es, start + i - 1);
+                if lead >= 0xD800 && lead < 0xDC00 {
+                    a += (lead - 0xD800) * 0x400 + 0x2400;
+                    b += (lead - 0xD800) * 0x400 + 0x2400;
+                }
+            }
+            if !re_equiv(a, b, unicode) { return -1; }
         }
     }
     return if es.re_back { start } else { pos + len };

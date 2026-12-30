@@ -3693,13 +3693,13 @@ fn units_to_num(u: const u16[:]) -> f64 {
         var radix: i64 = 16;
         if b[1] == 'o' || b[1] == 'O' { radix = 8; }
         if b[1] == 'b' || b[1] == 'B' { radix = 2; }
-        var v: f64 = 0.0;
+        var sum = DigitSum {};
         for i in 2..b.len {
             let d = digit_val(b[i]);
             if d < 0 || d >= radix { return 0.0 / 0.0; }
-            v = v * (radix as f64) + (d as f64);
+            sum_digit(sum, radix, d);
         }
-        return v;
+        return sum_value(sum);
     }
     var s = 0;
     var neg = false;
@@ -3721,6 +3721,17 @@ fn units_to_num(u: const u16[:]) -> f64 {
     if i != b.len { return 0.0 / 0.0; }
     return parse_decimal(b[s..], neg);
 }
+// The number that digits in a radix of 2, 4, 8, 16 or 32 stand for. Rounding at
+// every digit would round twice, so digits past the 56th bit only leave a mark
+// in the last bit and one rounding happens at the end.
+struct DigitSum { m: i64 = 0, scale: f64 = 1.0 }
+inline fn sum_digit(s: DigitSum&, radix: i64, d: i64) {
+    if s.m < (1 << 56) { s.m = s.m * radix + d; return; }
+    if d != 0 { s.m |= 1; }
+    s.scale *= radix as f64;
+}
+inline fn sum_value(s: const DigitSum&) -> f64 { return (s.m as f64) * s.scale; }
+
 fn parse_decimal(b: const u8[:], neg: bool) -> f64 {
     var t: u8[>..] = [];
     // runtime parser rejects forms like ".5" or "5." ; normalize

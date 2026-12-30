@@ -2254,6 +2254,38 @@ fn uri_unreserved(c: i64, component: bool) -> bool {
     return false;
 }
 
+// The digits of s from i on, too many for an integer. As in V8, a radix that is
+// neither ten nor a power of two is rounded once for each group of digits.
+fn many_digits(es: const Es&, s: i64, start: i64, radix: i64) -> f64 {
+    let len = es.strs[s].len;
+    var i = start;
+    while i < len && unit_at(es, s, i) == 48 { i += 1; }
+    if radix == 10 {
+        var buf: u8[>..] = [];
+        while i < len && is_digit_u(unit_at(es, s, i)) { buf.push(unit_at(es, s, i) as! u8); i += 1; }
+        return parse_decimal(buf[..], false);
+    }
+    var sum = DigitSum {};
+    let binary = (radix & (radix - 1)) == 0;
+    var r = 0.0;
+    var part: i64 = 0;
+    var factor: i64 = 1;
+    while i < len {
+        let d = digit_val(unit_at(es, s, i));
+        if d < 0 || d >= radix { break; }
+        i += 1;
+        if binary { sum_digit(sum, radix, d); continue; }
+        if factor * radix > 0xFFFFFFFF / 36 {
+            r = r * (factor as f64) + (part as f64);
+            part = 0;
+            factor = 1;
+        }
+        part = part * radix + d;
+        factor *= radix;
+    }
+    return if binary { sum_value(sum) } else { r * (factor as f64) + (part as f64) };
+}
+
 recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64) -> Val, bool {
     let a0 = arg(es, ab, argc, 0);
     match id {
@@ -2270,16 +2302,18 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             if radix == 0 { radix = 10; if i + 1 < len && unit_at(es, s, i) == 48 && (unit_at(es, s, i + 1) | 32) == 120 { radix = 16; i += 2; } }
             else if radix == 16 { if i + 1 < len && unit_at(es, s, i) == 48 && (unit_at(es, s, i + 1) | 32) == 120 { i += 2; } }
             if radix < 2 || radix > 36 { return v_num(0.0 / 0.0), true; }
-            var r = 0.0;
-            var any = false;
-            while i < len {
+            // Any digit still fits an integer below 2 ** 53 here.
+            let first = i;
+            var whole: i64 = 0;
+            while i < len && whole < 1 << 47 {
                 let d = digit_val(unit_at(es, s, i));
                 if d < 0 || d >= radix { break; }
-                r = r * (radix as f64) + (d as f64);
-                any = true;
+                whole = whole * (radix as i64) + d;
                 i += 1;
             }
-            if !any { return v_num(0.0 / 0.0), true; }
+            if i == first { return v_num(0.0 / 0.0), true; }
+            var r = whole as f64;
+            if whole >= 1 << 47 { r = many_digits(es, s, first, radix as i64); }
             if neg { r = -r; }
             return v_num(r), true;
         },

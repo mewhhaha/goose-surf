@@ -1025,24 +1025,24 @@ fn lex_number(p: Ps&, es: Es&) {
                 return;
             }
         }
-        var v: f64 = 0.0;
         if c == '0' && p.pos + 1 < slen {
             let d = src[p.pos + 1] | 32;
             var radix: i64 = 0;
             if d == 'x' { radix = 16; } else if d == 'o' { radix = 8; } else if d == 'b' { radix = 2; }
             if radix > 0 {
+                var sum = DigitSum {};
                 p.pos += 2;
                 while p.pos < slen {
                     let ch = src[p.pos];
                     if ch == '_' { p.pos += 1; continue; }
                     let h = digit_val(ch);
                     if h < 0 || h >= radix { break; }
-                    v = v * (radix as f64) + (h as f64);
+                    sum_digit(sum, radix, h);
                     p.pos += 1;
                 }
                 if p.pos < slen && src[p.pos] == 'n' { lex_big(p, es, start); p.pos += 1; }
                 p.tok.t = T_NUM as! u8;
-                p.tok.n = v;
+                p.tok.n = sum_value(sum);
                 return;
             }
             // legacy octal 0777
@@ -1051,11 +1051,12 @@ fn lex_number(p: Ps&, es: Es&) {
                 var q = p.pos + 1;
                 while q < slen && src[q] >= '0' && src[q] <= '9' { if src[q] >= '8' { octal = false; } q += 1; }
                 if octal {
+                    var sum = DigitSum {};
                     q = p.pos + 1;
-                    while q < slen && src[q] >= '0' && src[q] <= '7' { v = v * 8.0 + ((src[q] - '0') as f64); q += 1; }
+                    while q < slen && src[q] >= '0' && src[q] <= '7' { sum_digit(sum, 8, (src[q] - '0') as i64); q += 1; }
                     p.pos = q;
                     p.tok.t = T_NUM as! u8;
-                    p.tok.n = v;
+                    p.tok.n = sum_value(sum);
                     return;
                 }
             }
@@ -1899,7 +1900,7 @@ recursive fn parse_assign(p: Ps&, es: Es&) -> i64 {
                 let tmp_1 = parse_assign(p, es);
                 p.nodes[id].a = tmp_1 as i32;
             } else if !p.tok.nl && !is_p(p, P_RPAREN) && !is_p(p, P_RBRACK) && !is_p(p, P_RBRACE) && !is_p(p, P_COMMA)
-                && !is_p(p, P_SEMI) && !is_p(p, P_COLON) && p.tok.t != T_EOF && !is_kw_code(p, KW_IN) && !(p.tok.t == T_TEMPLATE) {
+                && !is_p(p, P_SEMI) && !is_p(p, P_COLON) && p.tok.t != T_EOF && !is_kw_code(p, KW_IN) {
                 let tmp_2 = parse_assign(p, es);
                 p.nodes[id].a = tmp_2 as i32;
             }
