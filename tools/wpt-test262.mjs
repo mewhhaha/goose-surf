@@ -1,6 +1,6 @@
 // Pinned Test262 inventory and offline pilot. Execution is opt-in via --run.
 import assert from 'node:assert/strict';
-import {classify, execute} from './wpt-test262-adapter.mjs';
+import {classify, execute, MAX_WORKERS} from './wpt-test262-adapter.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -295,6 +295,92 @@ function identity(host) {
     frameSha256:digest(readFileSync(join(ROOT, 'host/frame.mjs')))};
 }
 
+function parseNonNegativeInt(token, label) {
+  assert(typeof token === 'string' && /^\d+$/.test(token), `Invalid ${label}: ${token}`);
+  const value = Number(token);
+  assert(Number.isSafeInteger(value), `Invalid ${label}: ${token}`);
+  return value;
+}
+
+export function parseShardSelection(tokens, totalShards) {
+  assert(Number.isSafeInteger(totalShards) && totalShards > 0, 'Invalid shard count');
+  assert(Array.isArray(tokens) && tokens.length > 0, 'Expected at least one shard selector');
+  const indexes = [], seen = new Set();
+  const push = index => {
+    assert(index >= 0 && index < totalShards, `Unknown shard: ${index}`);
+    assert(!seen.has(index), `Duplicate shard index: ${index}`);
+    seen.add(index);
+    indexes.push(index);
+  };
+  for (const token of tokens) {
+    assert(typeof token === 'string' && token.length > 0, 'Invalid shard selector');
+    const range = token.match(/^(\d+)\.\.(\d+)$/);
+    if (range) {
+      const start = parseNonNegativeInt(range[1], 'shard range start');
+      const end = parseNonNegativeInt(range[2], 'shard range end');
+      assert(start <= end, `Invalid shard range: ${token}`);
+      assert(end < totalShards, `Shard range out of bounds: ${token}`);
+      for (let i = start; i <= end; i++) push(i);
+    } else {
+      push(parseNonNegativeInt(token, 'shard index'));
+    }
+  }
+  return indexes;
+}
+
+export function parseRunOptions(args, totalShards) {
+  assert(Number.isSafeInteger(totalShards) && totalShards > 0, 'Invalid shard count');
+  let workers = 1, hasWorkers = false, start = null, count = null, all = false;
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--all') {
+      assert(!all, 'Duplicate --all option');
+      all = true;
+      continue;
+    }
+    const opt = arg.match(/^--(workers|start|count)(?:=(.*))?$/);
+    if (opt) {
+      const name = opt[1];
+      let raw = opt[2];
+      if (raw === undefined) {
+        assert(i + 1 < args.length, `Missing value for --${name}`);
+        raw = args[++i];
+      }
+      const value = parseNonNegativeInt(raw, `--${name}`);
+      if (name === 'workers') {
+        assert(!hasWorkers, 'Duplicate --workers option');
+        assert(value >= 1 && value <= MAX_WORKERS, `workers must be between 1 and ${MAX_WORKERS}`);
+        workers = value;
+        hasWorkers = true;
+      } else if (name === 'start') {
+        assert(start === null, 'Duplicate --start option');
+        start = value;
+      } else {
+        assert(count === null, 'Duplicate --count option');
+        count = value;
+      }
+      continue;
+    }
+    assert(!arg.startsWith('--'), `Unknown option: ${arg}`);
+    positionals.push(arg);
+  }
+  const hasRange = start !== null || count !== null;
+  if (hasRange) {
+    assert(start !== null && count !== null, '--start and --count must be specified together');
+    assert(!all && positionals.length === 0, '--start/--count cannot be combined with --all or positional shards');
+    assert(start >= 0 && start < totalShards, `Shard start out of bounds: ${start}`);
+    assert(count >= 1, '--count must be positive');
+    const end = Math.min(start + count, totalShards);
+    return {indexes:Array.from({length:end - start}, (_, i) => start + i), workers};
+  }
+  if (all) {
+    assert(positionals.length === 0, '--all cannot be combined with positional shards');
+    return {indexes:Array.from({length:totalShards}, (_, i) => i), workers};
+  }
+  return {indexes:parseShardSelection(positionals, totalShards), workers};
+}
+
 function select(plan, indexes) {
   assert(indexes.length && new Set(indexes).size === indexes.length, 'Expected distinct shard numbers');
   const lookup = new Map(plan.rows.map(r => [r.url, r]));
@@ -326,29 +412,85 @@ export function makeReceipt(plan, planSha256, build, indexes, events) {
     host, build, indexes, attempt:1, totals:totals(plan.cohort, rows), rows};
 }
 
+function verifyReceiptInput(plan, planSha256, {bytes, sha256, build}) {
+  assert.match(sha256, /^[a-f0-9]{64}$/, 'Invalid receipt SHA-256');
+  assert.equal(digest(bytes), sha256, 'Changed receipt');
+  const text = Buffer.isBuffer(bytes) ? bytes.toString('utf8') : String(bytes);
+  const data = JSON.parse(text);
+  const expected = makeReceipt(plan, planSha256, build, data.indexes, data.rows.map(r => r.trace));
+  assert.deepEqual(data, expected);
+  const canonical = text.endsWith('\n') ? text.slice(0, -1) : text;
+  assert.equal(canonical, JSON.stringify(expected), 'Non-canonical or duplicate-key receipt JSON');
+  return data;
+}
+
+// Deterministically merge disjoint single-host receipts for one pinned plan and build.
+export function mergeReceipts(plan, planSha256, inputs) {
+  assert(Array.isArray(inputs) && inputs.length > 0, 'Expected at least one receipt to merge');
+  let targetHost = null, targetBuild = null;
+  const byShard = new Map(), seenUrls = new Set();
+  for (const item of inputs) {
+    const data = verifyReceiptInput(plan, planSha256, item);
+    assert(['node','native'].includes(data.host), 'Invalid receipt host');
+    if (targetHost === null) {
+      targetHost = data.host;
+      targetBuild = item.build;
+    } else {
+      assert.equal(data.host, targetHost, 'Cannot merge receipts from different hosts');
+      assert.deepEqual(item.build, targetBuild, 'Cannot merge receipts from different builds');
+    }
+    let offset = 0;
+    for (const index of data.indexes) {
+      assert(!byShard.has(index), 'Overlapping shard: ' + index);
+      const shardUrls = plan.shards[index].urls;
+      const shardRows = data.rows.slice(offset, offset + shardUrls.length);
+      assert.equal(shardRows.length, shardUrls.length, 'Missing URLs in shard: ' + index);
+      const shardEvents = shardRows.map((row, j) => {
+        assert.equal(row.url, shardUrls[j], 'Row URL mismatch in shard: ' + index);
+        assert(!seenUrls.has(row.url), 'Overlapping URL: ' + row.url);
+        seenUrls.add(row.url);
+        return row.trace;
+      });
+      byShard.set(index, shardEvents);
+      offset += shardUrls.length;
+    }
+    assert.equal(offset, data.rows.length, 'Unexpected trailing rows');
+  }
+  const mergedIndexes = [...byShard.keys()].sort((a, b) => a - b);
+  const mergedEvents = mergedIndexes.flatMap(index => byShard.get(index));
+  return makeReceipt(plan, planSha256, targetBuild, mergedIndexes, mergedEvents);
+}
+
 export function ledger(plan, planSha256, inputs) {
   const byURL = new Map(plan.rows.map(({type, url, blob, unsupported}) =>
     [url, {wpt:plan.wpt, type, url, blob, unsupported, receipts:{}}]));
   const hosts = {}, snapshots = [];
-  for (const {bytes, sha256, build} of inputs) {
-    assert.equal(digest(bytes), sha256, 'Changed receipt');
-    const data = JSON.parse(bytes);
-    const expected = makeReceipt(plan, planSha256, build, data.indexes, data.rows.map(r => r.trace));
-    assert.deepEqual(data, expected);
+  for (const item of inputs) {
+    const data = verifyReceiptInput(plan, planSha256, item);
     const {host, rows} = data;
     assert(['node','native'].includes(host));
     for (const {url, status, reason, observedPhase, observedType} of rows) {
       const row = byURL.get(url);
       assert(!row.receipts[host], 'Duplicate host/URL receipt');
-      row.receipts[host] = {sha256, status, reason, observedPhase, observedType};
+      row.receipts[host] = {sha256:item.sha256, status, reason, observedPhase, observedType};
     }
-    snapshots.push({sha256, build, indexes:data.indexes});
+    snapshots.push({sha256:item.sha256, build:item.build, indexes:data.indexes});
   }
   const rows = [...byURL.values()];
   for (const host of ['node','native']) {
     hosts[host] = totals(plan.cohort, rows.map(row => row.receipts[host]).filter(Boolean));
   }
   return {version:1, planSha256, hosts, snapshots, rows};
+}
+
+function readReceiptPairs(args) {
+  assert(args.length && args.length % 2 === 0, 'Expected RECEIPT SHA256 pairs');
+  const inputs = [];
+  for (let i = 0; i < args.length; i += 2) {
+    const bytes = readFileSync(args[i]);
+    inputs.push({bytes, sha256:args[i+1], build:identity(JSON.parse(bytes).host)});
+  }
+  return inputs;
 }
 
 async function main([action, manifest, file, ...args]) {
@@ -365,7 +507,7 @@ async function main([action, manifest, file, ...args]) {
     console.log(JSON.stringify(output, null, 2));
     return;
   }
-  assert(['--full','--verify','--run','--audit'].includes(action), 'Unknown action');
+  assert(['--full','--verify','--run','--merge','--audit'].includes(action), 'Unknown action');
   const plan = full(manifest);
   const canonical = encode(plan);
   if (action === '--full') {
@@ -382,16 +524,18 @@ async function main([action, manifest, file, ...args]) {
     return;
   }
   if (action === '--audit') {
-    assert(args.length && args.length % 2 === 0, 'Expected RECEIPT SHA256 pairs');
-    const inputs = [];
-    for (let i = 0; i < args.length; i += 2) {
-      const bytes = readFileSync(args[i]);
-      inputs.push({bytes, sha256:args[i+1], build:identity(JSON.parse(bytes).host)});
-    }
-    process.stdout.write(encode(ledger(plan, sha256, inputs)));
+    process.stdout.write(encode(ledger(plan, sha256, readReceiptPairs(args))));
     return;
   }
-  const indexes = args.map(Number);
+  if (action === '--merge') {
+    const merged = mergeReceipts(plan, sha256, readReceiptPairs(args));
+    const bytes = encode(merged);
+    process.stdout.write(bytes);
+    console.error(JSON.stringify({host:merged.host, sha256:digest(bytes),
+      shards:merged.indexes.length, ...merged.totals}));
+    return;
+  }
+  const {indexes, workers} = parseRunOptions(args, plan.shards.length);
   const rows = select(plan, indexes);
   let host = 'node';
   if (process.env.KS_HOST) {
@@ -399,13 +543,13 @@ async function main([action, manifest, file, ...args]) {
     host = 'native';
   }
   const build = identity(host);
-  const events = await execute(rows, process.env.KS_HOST);
+  const events = await execute(rows, process.env.KS_HOST, {workers});
   assert.deepEqual(identity(host), build);
   git(process.env.WPT_SRC, 'diff', '--quiet', 'HEAD', '--');
   const result = makeReceipt(plan, sha256, build, indexes, events);
   const bytes = encode(result);
   process.stdout.write(bytes);
-  console.error(JSON.stringify({host, sha256:digest(bytes), ...result.totals}));
+  console.error(JSON.stringify({host, sha256:digest(bytes), shards:indexes.length, workers, ...result.totals}));
   if (result.totals.pass !== rows.length) process.exitCode = 1;
 }
 
