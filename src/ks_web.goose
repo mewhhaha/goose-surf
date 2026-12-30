@@ -1031,6 +1031,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "setSlotMode", 1627);
     web_fn(es, o, "setSlotNodes", 1628);
     web_fn(es, o, "immutableProto", 1629);
+    web_fn(es, o, "htmlDda", 2411);
     web_fn(es, o, "docLang", 1630);
     web_fn(es, o, "dropTimers", 1571);
     web_fn(es, o, "selection", 1568);
@@ -3831,6 +3832,13 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 } else { cur = nxt; }
                 steps += 1;
             }
+        }
+        return v_undef(), true;
+    }
+    if id == 2411 {
+        if a0.k == VK_OBJ {
+            es.objs[a0.r].html_dda = true;
+            es.has_html_dda = true;
         }
         return v_undef(), true;
     }

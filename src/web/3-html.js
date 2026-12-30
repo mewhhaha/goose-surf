@@ -24,7 +24,7 @@ $.proto(-6, HTMLUnknownElement.prototype);
 for (const t of 'abbr acronym address article aside b bdi bdo big center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr basefont'.split(' ')) $.proto(t, HTMLElement.prototype);
 el('HTMLHtmlElement', 'html', 'version');
 el('HTMLHeadElement', 'head');
-el('HTMLTitleElement', 'title', '', { get text() { return $.text(this); }, set text(v) { this.textContent = v; } });
+el('HTMLTitleElement', 'title', '', { get text() { checkHtmlTag(this, 'title'); return $.text(this); }, set text(v) { checkHtmlTag(this, 'title'); this.textContent = v; } });
 el('HTMLBaseElement', 'base', 'href:u target');
 el('HTMLMetaElement', 'meta', 'name content httpEquiv:s:http-equiv media');
 el('HTMLBodyElement', 'body', 'bgColor:s:bgcolor');
@@ -46,7 +46,7 @@ el('HTMLDataElement', 'data', 'value');
 el('HTMLPictureElement', 'picture');
 el('HTMLSourceElement', 'source', 'src:u srcset:v sizes media type width:n height:n');
 el('HTMLTrackElement', 'track', 'src:u kind label srclang');
-el('HTMLMapElement', 'map', 'name');
+el('HTMLMapElement', 'map', 'name', { get areas() { checkHtmlTag(this, 'map'); return liveOf(this, 'areas', () => $.query(this, 'area', true).filter(e => $.ns(e) === 0)); } });
 const linkText = (n, name) => {
   if (!$.isNode(n) || $.kind(n) !== 1 || $.name(n) !== name) throw new TypeError('Illegal invocation');
   const v = $.attr(n, 'href');
@@ -54,15 +54,17 @@ const linkText = (n, name) => {
 };
 el('HTMLAreaElement', 'area', 'alt href:u target', { toString() { return linkText(this, 'area'); } });
 el('HTMLObjectElement', 'object', 'data:u type', {
-  get contentDocument() { return K.frameDocument(this); },
-  get contentWindow() { return K.frameWindow(this); },
+  get contentDocument() { checkHtmlTag(this, 'object'); return K.frameDocument(this); },
+  get contentWindow() { checkHtmlTag(this, 'object'); return K.frameWindow(this); },
   getSVGDocument() {
+    checkHtmlTag(this, 'object');
     const d = K.frameDocument(this);
     return d && d.contentType === 'image/svg+xml' ? d : null;
   },
 });
 el('HTMLEmbedElement', 'embed', 'src:u type', {
   getSVGDocument() {
+    checkHtmlTag(this, 'embed');
     const d = K.frameDocument(this);
     return d && d.contentType === 'image/svg+xml' ? d : null;
   },
@@ -73,11 +75,12 @@ el('HTMLCanvasElement', 'canvas');
 const numberConstants = (cls, names, from) => {
   for (const [i,k] of names.entries()) for (const o of [cls,cls.prototype]) Object.defineProperty(o,k,{value:i+from,enumerable:true});
 };
+const checkMediaEl = el => checkHtmlTags(el, /^(?:audio|video)$/);
 const HTMLMediaElement = el('HTMLMediaElement', '', 'src:u autoplay:b controls:b loop:b preload', {
-  play() { try { return K.playMedia(this); } catch (e) { return Promise.reject(e); } },
-  pause() { K.pauseMedia(this); },
-  load() { K.loadMedia(this); },
-  canPlayType(type) { need(1,arguments,"'canPlayType' on 'HTMLMediaElement'"); return mediaCanPlay(str(type)); },
+  play() { try { checkMediaEl(this); return K.playMedia(this); } catch (e) { return Promise.reject(e); } },
+  pause() { checkMediaEl(this); K.pauseMedia(this); },
+  load() { checkMediaEl(this); K.loadMedia(this); },
+  canPlayType(type) { checkMediaEl(this); need(1,arguments,"'canPlayType' on 'HTMLMediaElement'"); return mediaCanPlay(str(type)); },
   get srcObject() { return mediaState(this).object; },
   set srcObject(v) { if (v !== null && v !== undefined && !v[HANDLE] && !(v instanceof Blob)) throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or Blob)'."); if (v?.[HANDLE]) v[HANDLE].used = true; mediaState(this).object = v || null; K.loadMedia(this); },
   get networkState() { return mediaState(this).network; },
@@ -118,8 +121,8 @@ el('HTMLVideoElement', 'video', 'poster:u width:n height:n', {
     need(1,arguments,"'cancelVideoFrameCallback' on 'HTMLVideoElement'");
     this[VIDEO_CALLBACKS]?.delete(toULong(handle));
   },
-  get videoWidth() { return this[MOVIE]?.movie?.w || 0; },
-  get videoHeight() { return this[MOVIE]?.movie?.h || 0; },
+  get videoWidth() { checkHtmlTag(this, 'video'); return this[MOVIE]?.movie?.w || 0; },
+  get videoHeight() { checkHtmlTag(this, 'video'); return this[MOVIE]?.movie?.h || 0; },
 }, HTMLMediaElement);
 el('HTMLAudioElement', 'audio', '', null, HTMLMediaElement);
 // Live collections of an element, kept so that asking again gives the same one.
@@ -137,16 +140,17 @@ const setTablePart = (t, n, v) => {
   insertNode(t, v, n === 'caption' ? $.first(t) : n === 'thead' ? $.kids(t, true).find(c => !($.ns(c) === 0 && /^(caption|colgroup)$/.test($.name(c)))) || null : null);
 };
 el('HTMLTableElement', 'table', 'align border frame rules summary width bgColor:S:bgcolor cellPadding:S:cellpadding cellSpacing:S:cellspacing', {
-  get caption() { return tablePart(this, 'caption'); }, set caption(v) { setTablePart(this, 'caption', v); },
-  createCaption() { let c = this.caption; if (!c) insertNode(this, c = htmlIn(this, 'caption'), $.first(this)); return c; }, deleteCaption() { const c = this.caption; if (c) removeNode(c); },
-  get tHead() { return tablePart(this, 'thead'); }, set tHead(v) { setTablePart(this, 'thead', v); },
-  createTHead() { if (!this.tHead) setTablePart(this, 'thead', htmlIn(this, 'thead')); return this.tHead; }, deleteTHead() { const c = this.tHead; if (c) removeNode(c); },
-  get tFoot() { return tablePart(this, 'tfoot'); }, set tFoot(v) { setTablePart(this, 'tfoot', v); },
-  createTFoot() { let c = this.tFoot; if (!c) insertNode(this, c = htmlIn(this, 'tfoot'), null); return c; }, deleteTFoot() { const c = this.tFoot; if (c) removeNode(c); },
-  get tBodies() { return liveOf(this, 'tBodies', () => kidsNamed(this, 'tbody')); },
-  createTBody() { const c = htmlIn(this, 'tbody'), l = kidsNamed(this, 'tbody'), last = l[l.length - 1]; insertNode(this, c, last ? $.next(last) : null); return c; },
-  get rows() { return liveOf(this, 'rows', () => tableRows(this)); },
+  get caption() { checkHtmlTag(this, 'table'); return tablePart(this, 'caption'); }, set caption(v) { checkHtmlTag(this, 'table'); setTablePart(this, 'caption', v); },
+  createCaption() { checkHtmlTag(this, 'table'); let c = this.caption; if (!c) insertNode(this, c = htmlIn(this, 'caption'), $.first(this)); return c; }, deleteCaption() { checkHtmlTag(this, 'table'); const c = this.caption; if (c) removeNode(c); },
+  get tHead() { checkHtmlTag(this, 'table'); return tablePart(this, 'thead'); }, set tHead(v) { checkHtmlTag(this, 'table'); setTablePart(this, 'thead', v); },
+  createTHead() { checkHtmlTag(this, 'table'); if (!this.tHead) setTablePart(this, 'thead', htmlIn(this, 'thead')); return this.tHead; }, deleteTHead() { checkHtmlTag(this, 'table'); const c = this.tHead; if (c) removeNode(c); },
+  get tFoot() { checkHtmlTag(this, 'table'); return tablePart(this, 'tfoot'); }, set tFoot(v) { checkHtmlTag(this, 'table'); setTablePart(this, 'tfoot', v); },
+  createTFoot() { checkHtmlTag(this, 'table'); let c = this.tFoot; if (!c) insertNode(this, c = htmlIn(this, 'tfoot'), null); return c; }, deleteTFoot() { checkHtmlTag(this, 'table'); const c = this.tFoot; if (c) removeNode(c); },
+  get tBodies() { checkHtmlTag(this, 'table'); return liveOf(this, 'tBodies', () => kidsNamed(this, 'tbody')); },
+  createTBody() { checkHtmlTag(this, 'table'); const c = htmlIn(this, 'tbody'), l = kidsNamed(this, 'tbody'), last = l[l.length - 1]; insertNode(this, c, last ? $.next(last) : null); return c; },
+  get rows() { checkHtmlTag(this, 'table'); return liveOf(this, 'rows', () => tableRows(this)); },
   insertRow(i = -1) {
+    checkHtmlTag(this, 'table');
     const l = tableRows(this);
     i = toLong(i);
     if (i < -1 || i > l.length) fail('IndexSizeError', `Failed to execute 'insertRow' on 'HTMLTableElement': The index provided (${i}) is greater than the number of rows in the table (${l.length}).`);
@@ -156,19 +160,20 @@ el('HTMLTableElement', 'table', 'align border frame rules summary width bgColor:
     else insertNode($.parent(l[i]), r, l[i]);
     return r;
   },
-  deleteRow(i) { need(1, arguments, "'deleteRow' on 'HTMLTableElement'"); const r = rowOf(tableRows(this), i); if (r) removeNode(r); },
+  deleteRow(i) { checkHtmlTag(this, 'table'); need(1, arguments, "'deleteRow' on 'HTMLTableElement'"); const r = rowOf(tableRows(this), i); if (r) removeNode(r); },
 });
+const checkTableSection = el => checkHtmlTags(el, /^(?:tbody|thead|tfoot)$/);
 el('HTMLTableSectionElement', 'tbody thead tfoot', 'align ch:s:char chOff:s:charoff vAlign:s:valign', {
-  get rows() { return liveOf(this, 'rows', () => kidsNamed(this, 'tr')); },
-  insertRow(i = -1) { const l = kidsNamed(this, 'tr'); i = toLong(i); if (i < -1 || i > l.length) fail('IndexSizeError', `The provided index (${i}) is outside the range [-1, ${l.length}].`); const r = htmlIn(this, 'tr'); insertNode(this, r, i === -1 ? null : l[i] || null); return r; },
-  deleteRow(i) { need(1, arguments, "'deleteRow' on 'HTMLTableSectionElement'"); const r = rowOf(kidsNamed(this, 'tr'), i); if (r) removeNode(r); },
+  get rows() { checkTableSection(this); return liveOf(this, 'rows', () => kidsNamed(this, 'tr')); },
+  insertRow(i = -1) { checkTableSection(this); const l = kidsNamed(this, 'tr'); i = toLong(i); if (i < -1 || i > l.length) fail('IndexSizeError', `The provided index (${i}) is outside the range [-1, ${l.length}].`); const r = htmlIn(this, 'tr'); insertNode(this, r, i === -1 ? null : l[i] || null); return r; },
+  deleteRow(i) { checkTableSection(this); need(1, arguments, "'deleteRow' on 'HTMLTableSectionElement'"); const r = rowOf(kidsNamed(this, 'tr'), i); if (r) removeNode(r); },
 });
 el('HTMLTableRowElement', 'tr', 'align ch:s:char chOff:s:charoff vAlign:s:valign bgColor:S:bgcolor', {
-  get cells() { return liveOf(this, 'cells', () => kidsNamed(this, 'td', 'th')); },
-  get rowIndex() { let t = $.parent(this); if (t && /^(thead|tbody|tfoot)$/.test($.name(t))) t = $.parent(t); return t && $.name(t) === 'table' && $.ns(t) === 0 ? tableRows(t).indexOf(this) : -1; },
-  get sectionRowIndex() { const p = $.parent(this); return !p || $.ns(p) !== 0 ? -1 : $.name(p) === 'table' ? tableRows(p).indexOf(this) : /^(thead|tbody|tfoot)$/.test($.name(p)) ? kidsNamed(p, 'tr').indexOf(this) : -1; },
-  insertCell(i = -1) { const l = kidsNamed(this, 'td', 'th'); i = toLong(i); if (i < -1 || i > l.length) fail('IndexSizeError', `The value provided (${i}) is outside the range [-1, ${l.length}].`); const c = htmlIn(this, 'td'); insertNode(this, c, i === -1 ? null : l[i] || null); return c; },
-  deleteCell(i) { need(1, arguments, "'deleteCell' on 'HTMLTableRowElement'"); const r = rowOf(kidsNamed(this, 'td', 'th'), i); if (r) removeNode(r); },
+  get cells() { checkHtmlTag(this, 'tr'); return liveOf(this, 'cells', () => kidsNamed(this, 'td', 'th')); },
+  get rowIndex() { checkHtmlTag(this, 'tr'); let t = $.parent(this); if (t && /^(thead|tbody|tfoot)$/.test($.name(t))) t = $.parent(t); return t && $.name(t) === 'table' && $.ns(t) === 0 ? tableRows(t).indexOf(this) : -1; },
+  get sectionRowIndex() { checkHtmlTag(this, 'tr'); const p = $.parent(this); return !p || $.ns(p) !== 0 ? -1 : $.name(p) === 'table' ? tableRows(p).indexOf(this) : /^(thead|tbody|tfoot)$/.test($.name(p)) ? kidsNamed(p, 'tr').indexOf(this) : -1; },
+  insertCell(i = -1) { checkHtmlTag(this, 'tr'); const l = kidsNamed(this, 'td', 'th'); i = toLong(i); if (i < -1 || i > l.length) fail('IndexSizeError', `The value provided (${i}) is outside the range [-1, ${l.length}].`); const c = htmlIn(this, 'td'); insertNode(this, c, i === -1 ? null : l[i] || null); return c; },
+  deleteCell(i) { checkHtmlTag(this, 'tr'); need(1, arguments, "'deleteCell' on 'HTMLTableRowElement'"); const r = rowOf(kidsNamed(this, 'td', 'th'), i); if (r) removeNode(r); },
 });
 el('HTMLTableCellElement', 'td th', 'headers scope abbr align axis height width ch:s:char chOff:s:charoff noWrap:b vAlign:s:valign bgColor:S:bgcolor', { get colSpan() { const v = parseInt($.attr(this, 'colspan')); return v >= 1 && v <= 1000 ? v : v > 1000 ? 1000 : 1; }, set colSpan(v) { this.setAttribute('colspan', toULong(v)); }, get rowSpan() { const v = parseInt($.attr(this, 'rowspan')); return v >= 0 && v <= 65534 ? v : v > 65534 ? 65534 : 1; }, set rowSpan(v) { this.setAttribute('rowspan', toULong(v)); }, get cellIndex() { const p = $.parent(this); return p && $.name(p) === 'tr' && $.ns(p) === 0 ? kidsNamed(p, 'td', 'th').indexOf(this) : -1; } });
 el('HTMLTableCaptionElement', 'caption');
@@ -186,9 +191,10 @@ K.templateOwner = doc => {
 };
 el('HTMLTemplateElement', 'template', 'shadowRootDelegatesFocus:b shadowRootClonable:b shadowRootSerializable:b shadowRootCustomElementRegistry', { get content() { const c = $.content(this); if (!c[THOST]) { K.docs = true; hide(c, THOST, this); } if (K.xmlDocs) markXML(c, docOf(this)); return c; } });
 el('HTMLSlotElement', 'slot', 'name', {
-  assignedNodes(o) { return o && o.flatten ? flattened(this) : slotted(this); },
-  assignedElements(o) { return this.assignedNodes(o).filter(n => $.kind(n) === 1); },
+  assignedNodes(o = undefined) { checkHtmlTag(this, 'slot'); return o && o.flatten ? flattened(this) : slotted(this); },
+  assignedElements(o = undefined) { checkHtmlTag(this, 'slot'); return this.assignedNodes(o).filter(n => $.kind(n) === 1); },
   assign(...nodes) {
+    checkHtmlTag(this, 'slot');
     // Convert the entire variadic argument list before touching either
     // slot. A later invalid node must leave the old distribution intact.
     for (const n of nodes) {
@@ -221,7 +227,7 @@ el('HTMLSlotElement', 'slot', 'name', {
 const INSLOT = $.symbol('manual slot');
 el('HTMLDetailsElement', 'details', 'open:b name');
 el('HTMLDialogElement', 'dialog', 'open:b');
-el('HTMLIFrameElement', 'iframe', 'src:u srcdoc name width height allow loading csp', { get contentDocument() { return K.frameDocument(this); }, get contentWindow() { return K.frameWindow(this); }, getSVGDocument() { return this.contentDocument; } });
+el('HTMLIFrameElement', 'iframe', 'src:u srcdoc name width height allow loading csp', { get contentDocument() { checkHtmlTag(this, 'iframe'); return K.frameDocument(this); }, get contentWindow() { checkHtmlTag(this, 'iframe'); return K.frameWindow(this); }, getSVGDocument() { checkHtmlTag(this, 'iframe'); return this.contentDocument; } });
 el('HTMLStyleElement', 'style', 'media type', { get sheet() { return sheetOf(this); }, get disabled() { const s = sheetOf(this); return !!s && s.disabled; }, set disabled(v) { const s = sheetOf(this); if (s) s.disabled = v; } });
 el('HTMLLinkElement', 'link', 'href:u rel type media as crossOrigin:s:crossorigin integrity hreflang', { get sheet() { return sheetOf(this); }, get disabled() { return this.hasAttribute('disabled'); }, set disabled(v) { if (!v && this.hasAttribute('disabled')) hide(this, K.ENABLED, true); this.toggleAttribute('disabled', !!v); } });
 el('HTMLScriptElement', 'script', 'src:u type defer:b charset crossOrigin:s:crossorigin integrity noModule:b', { get text() { return childText(this); }, set text(v) { giveScript(this, v, 'text'); }, get textContent() { return $.text(this); }, set textContent(v) { giveScript(this, v, 'textContent'); }, get innerText() { return $.connected(this) ? $.innerText(this) : $.text(this); }, set innerText(v) { giveScript(this, v, 'innerText'); }, get async() { return $.attr(this, 'async') !== null || forcedAsync(this); }, set async(v) { hide(this, FORCE_ASYNC, false); this.toggleAttribute('async', !!v); } });
@@ -258,18 +264,18 @@ const imgBoxDim = (el, horiz) => {
   return i && i.ok ? (horiz ? i.w : i.h) : 0;
 };
 el('HTMLImageElement', 'img', 'alt src:u srcset:v sizes useMap:s:usemap crossOrigin:s:crossorigin loading decoding', {
-  get complete() { const i = this[imageInfo]; return !i || i.done; }, get naturalWidth() { const i = this[imageInfo]; return i && i.ok ? i.w : 0; }, get naturalHeight() { const i = this[imageInfo]; return i && i.ok ? i.h : 0; },
-  get width() { return imgBoxDim(this, true); }, set width(v) { v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
-  get height() { return imgBoxDim(this, false); }, set height(v) { v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
-  get x() { if (!$.isNode(this) || $.kind(this) !== 1) illegal(); K.motionCheck(); return Math.round($.offset(this, null)[0]); },
-  get y() { if (!$.isNode(this) || $.kind(this) !== 1) illegal(); K.motionCheck(); return Math.round($.offset(this, null)[1]); },
-  get currentSrc() { const i = this[imageInfo]; return (i && (i.done || !i.refit) && i.currentSrc) || ''; },
-  decode() { return K.decodeImage(this); },
+  get complete() { checkHtmlTag(this, 'img'); const i = this[imageInfo]; return !i || i.done; }, get naturalWidth() { checkHtmlTag(this, 'img'); const i = this[imageInfo]; return i && i.ok ? i.w : 0; }, get naturalHeight() { checkHtmlTag(this, 'img'); const i = this[imageInfo]; return i && i.ok ? i.h : 0; },
+  get width() { checkHtmlTag(this, 'img'); return imgBoxDim(this, true); }, set width(v) { checkHtmlTag(this, 'img'); v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
+  get height() { checkHtmlTag(this, 'img'); return imgBoxDim(this, false); }, set height(v) { checkHtmlTag(this, 'img'); v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
+  get x() { checkHtmlTag(this, 'img'); K.motionCheck(); return Math.round($.offset(this, null)[0]); },
+  get y() { checkHtmlTag(this, 'img'); K.motionCheck(); return Math.round($.offset(this, null)[1]); },
+  get currentSrc() { checkHtmlTag(this, 'img'); const i = this[imageInfo]; return (i && (i.done || !i.refit) && i.currentSrc) || ''; },
+  decode() { if (!$.isNode(this) || $.kind(this) !== 1 || $.ns(this) !== 0 || $.name(this) !== 'img') return Promise.reject(new TypeError('Illegal invocation')); return K.decodeImage(this); },
 });
 tokens(G.HTMLIFrameElement, 'sandbox', 'sandbox', ['allow-downloads', 'allow-forms', 'allow-modals', 'allow-orientation-lock', 'allow-pointer-lock', 'allow-popups', 'allow-popups-to-escape-sandbox', 'allow-presentation', 'allow-same-origin', 'allow-scripts', 'allow-top-navigation', 'allow-top-navigation-by-user-activation', 'allow-top-navigation-to-custom-protocols']);
 tokens(G.HTMLLinkElement, 'relList', 'rel', ['alternate', 'dns-prefetch', 'icon', 'manifest', 'modulepreload', 'preconnect', 'prefetch', 'preload', 'stylesheet']);
 tokens(G.HTMLLinkElement, 'sizes', 'sizes');
-const A = el('HTMLAnchorElement', 'a', 'href:u target download rel hreflang type ping:v', { get text() { return $.text(this); }, set text(v) { this.textContent = v; }, toString() { return linkText(this, 'a'); }});
+const A = el('HTMLAnchorElement', 'a', 'href:u target download rel hreflang type ping:v', { get text() { checkHtmlTag(this, 'a'); return $.text(this); }, set text(v) { checkHtmlTag(this, 'a'); this.textContent = v; }, toString() { return linkText(this, 'a'); }});
 tokens(A, 'relList', 'rel', ['noreferrer', 'noopener', 'opener']);
 Object.defineProperty(MathMLElement.prototype, 'relList', { get() { return $.name(this) === 'a' ? cached(this, 'relList', () => tokenList(this, 'rel', ['noreferrer', 'noopener', 'opener'])) : undefined; }, set(v) { this.setAttribute('rel', str(v)); }, configurable: true, enumerable: true });
 Object.defineProperty(MathMLElement.prototype, 'href', {
@@ -479,14 +485,15 @@ class Document extends Node {
   adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = true; hide(n, OWNER, this); adoptRegistries(n, this); if (isXML(from) !== isXML(this)) { markXML(n, this); for (const c of $.query(n, '*', true)) markXML(c, this); } if (watchCustom()) { const batch = []; for (const e of customTree(n)) ceQueue(batch, e, 'adoptedCallback', [from, this]); ceFlush(batch); } K.imagesAdopted(n); } return n; }
   createAttribute(n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttribute.apply(this, arguments); need(1, arguments, "'createAttribute' on 'Document'"); n = str(n); if (!okAttrName(n)) badChar(`Failed to execute 'createAttribute' on 'Document': The localName provided ('${n}') contains an invalid character.`); if (plainDoc(this)) n = lc(n); return newAttr(n, n, 0, '', this); }
   createAttributeNS(ns, n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttributeNS.apply(this, arguments); need(2, arguments, "'createAttributeNS' on 'Document'"); const [uri, , local] = extract(ns, n, false); return newAttr(str(n), local, attrNs(uri), '', this); }
-  createEvent(t) { const w = documentRealm(this); if (w) return w.Document.prototype.createEvent.apply(this, arguments); need(1, arguments, "'createEvent' on 'Document'"); const C = CREATABLE[lc(t)]; if (!C || !Object.hasOwn(CREATABLE, lc(t)) || (lc(t) === 'touchevent' && !K.touchPoints)) fail('NotSupportedError', `Failed to execute 'createEvent' on 'Document': The provided event type ('${t}') is invalid.`); const e = C === TextEvent ? K.newTextEvent('') : new C(''); e[EV].ready = false; return e; }
+  createEvent(t) { const w = documentRealm(this); if (w) return w.Document.prototype.createEvent.apply(this, arguments); need(1, arguments, "'createEvent' on 'Document'"); const C = CREATABLE[lc(t)]; if (!C || !Object.hasOwn(CREATABLE, lc(t)) || (lc(t) === 'touchevent' && !K.touchPoints)) fail('NotSupportedError', `Failed to execute 'createEvent' on 'Document': The provided event type ('${t}') is invalid.`); const e = C === TextEvent ? K.newTextEvent('') : C === BeforeUnloadEvent ? K.newBeforeUnloadEvent('') : new C(''); e[EV].ready = false; return e; }
   createRange() { const w = documentRealm(this); if (w) return w.Document.prototype.createRange.apply(this, arguments); const r = new Range(); setBoundary(r, this, 0, this, 0); return r; }
   createNodeIterator(root, show = 0xffffffff, filter = null) { const w = documentRealm(this); if (w) return w.Document.prototype.createNodeIterator.apply(this, arguments); need(1, arguments, "'createNodeIterator' on 'Document'"); isNode(root, 'createNodeIterator'); return makeIterator(root, show, filter); }
   createTreeWalker(root, show = 0xffffffff, filter = null) { const w = documentRealm(this); if (w) return w.Document.prototype.createTreeWalker.apply(this, arguments); need(1, arguments, "'createTreeWalker' on 'Document'"); isNode(root, 'createTreeWalker'); return makeWalker(root, show, filter); }
-  get location() { return docInfo(this) ? null : G.location; }
-  set location(v) { if (!docInfo(this)) G.location.href = v; }
-  get domain() { return docInfo(this)?.domain ?? K.domainRecord?.domain ?? documentHost(); }
+  get location() { checkDocumentReceiver(this); return docInfo(this) ? null : G.location; }
+  set location(v) { checkDocumentReceiver(this); if (!docInfo(this)) G.location.href = v; }
+  get domain() { checkDocumentReceiver(this); return docInfo(this)?.domain ?? K.domainRecord?.domain ?? documentHost(); }
   set domain(v) {
+    checkDocumentReceiver(this);
     const input = str(v);
     if (this !== document || K.left || K.sandbox) fail('SecurityError', 'This document cannot set its domain');
     const host = documentHost(), next = parseHost(input, false);
@@ -501,18 +508,20 @@ class Document extends Node {
       $.post('documentDomain', JSON.stringify({domain:next}));
     }
   }
-  get referrer() { return docInfo(this) ? '' : K.referrer || ''; }
-  get cookie() { return docInfo(this) ? '' : K.cookieGet(); }
-  set cookie(v) { if (!docInfo(this)) K.cookieSet(str(v)); }
+  get referrer() { checkDocumentReceiver(this); return docInfo(this) ? '' : K.referrer || ''; }
+  get cookie() { checkDocumentReceiver(this); return docInfo(this) ? '' : K.cookieGet(); }
+  set cookie(v) { checkDocumentReceiver(this); if (!docInfo(this)) K.cookieSet(str(v)); }
   get lastModified() {
+    checkDocumentReceiver(this);
     const raw = docInfo(this)?.lastModified ?? K.lastModified;
     const parsed = raw ? Date.parse(raw) : NaN;
     const d = Number.isFinite(parsed) ? new Date(parsed) : new Date();
     const p = n => String(n).padStart(2, '0');
     return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   }
-  get readyState() { return docInfo(this) ? 'complete' : K.readyState; }
+  get readyState() { checkDocumentReceiver(this); return docInfo(this) ? 'complete' : K.readyState; }
   get title() {
+    checkDocumentReceiver(this);
     const h = this.documentElement;
     let t;
     if (h && $.ns(h) === 1 && $.name(h) === 'svg') t = $.kids(h, true).find(c => $.name(c) === 'title' && $.ns(c) === 1);
@@ -527,6 +536,7 @@ class Document extends Node {
     return s.replace(/[ \t\n\f\r]+/g, ' ').replace(/^ | $/g, '');
   }
   set title(v) {
+    checkDocumentReceiver(this);
     const h = this.documentElement;
     if (!h) return;
     let t;
@@ -535,8 +545,8 @@ class Document extends Node {
     else return;
     t.textContent = v;
   }
-  get dir() { const h = this.documentElement; return h && $.name(h) === 'html' ? h.dir : ''; }
-  set dir(v) { const h = this.documentElement; if (h && $.name(h) === 'html') h.dir = v; }
+  get dir() { checkDocumentReceiver(this); const h = this.documentElement; return h && $.name(h) === 'html' ? h.dir : ''; }
+  set dir(v) { checkDocumentReceiver(this); const h = this.documentElement; if (h && $.name(h) === 'html') h.dir = v; }
   get body() { return namedChild(this, 'body'); }
   set body(v) {
     if (!$.isNode(this) || $.kind(this) !== 9) throw new TypeError('Illegal invocation');
@@ -548,15 +558,16 @@ class Document extends Node {
     if (b) replaceNode($.parent(b), v, b); else { const h = this.documentElement; if (!h) hierarchy('No document element exists.'); insertNode(h, v, null); }
   }
   get head() { return namedChild(this, 'head'); }
-  get images() { return cached(this, 'images', () => collection(() => $.query(this, 'img', true))); }
-  get embeds() { return cached(this, 'embeds', () => collection(() => $.query(this, 'embed', true))); }
-  get plugins() { return this.embeds; }
-  get links() { return cached(this, 'links', () => collection(() => $.query(this, 'a[href],area[href]', true))); }
-  get forms() { return cached(this, 'forms', () => collection(() => $.query(this, 'form', true))); }
-  get scripts() { return cached(this, 'scripts', () => collection(() => $.query(this, 'script', true))); }
-  get anchors() { return cached(this, 'anchors', () => collection(() => $.query(this, 'a[name]', true))); }
-  get applets() { return cached(this, 'applets', () => collection(() => [])); }
+  get images() { checkDocumentReceiver(this); return cached(this, 'images', () => collection(() => $.query(this, 'img', true))); }
+  get embeds() { checkDocumentReceiver(this); return cached(this, 'embeds', () => collection(() => $.query(this, 'embed', true))); }
+  get plugins() { checkDocumentReceiver(this); return this.embeds; }
+  get links() { checkDocumentReceiver(this); return cached(this, 'links', () => collection(() => $.query(this, 'a[href],area[href]', true))); }
+  get forms() { checkDocumentReceiver(this); return cached(this, 'forms', () => collection(() => $.query(this, 'form', true))); }
+  get scripts() { checkDocumentReceiver(this); return cached(this, 'scripts', () => collection(() => $.query(this, 'script', true))); }
+  get anchors() { checkDocumentReceiver(this); return cached(this, 'anchors', () => collection(() => $.query(this, 'a[name]', true))); }
+  get applets() { checkDocumentReceiver(this); return cached(this, 'applets', () => collection(() => [])); }
   get all() {
+    checkDocumentReceiver(this);
     return cached(this, 'all', () => {
       const ALL_NAMED = new Set(['a', 'button', 'embed', 'form', 'frame', 'frameset', 'iframe', 'img', 'input', 'map', 'meta', 'object', 'select', 'textarea']);
       let self;
@@ -579,13 +590,13 @@ class Document extends Node {
     });
   }
   getElementsByName(n) { checkDocumentReceiver(this); need(1, arguments, "'getElementsByName' on 'Document'"); n = str(n); return cached(this, 'name ' + n, () => liveNodes(() => $.query(this, '[name]', true).filter(e => $.ns(e) === 0 && $.attr(e, 'name') === n))); }
-  get currentScript() { return docInfo(this) ? null : K.currentScript || null; }
-  get defaultView() { return K.left || docInfo(this) ? null : G; }
-  get hidden() { return !!docInfo(this) || !!K.hidden; }
-  get visibilityState() { return this.hidden ? 'hidden' : 'visible'; }
+  get currentScript() { checkDocumentReceiver(this); return docInfo(this) ? null : K.currentScript || null; }
+  get defaultView() { checkDocumentReceiver(this); return K.left || docInfo(this) ? null : G; }
+  get hidden() { checkDocumentReceiver(this); return !!docInfo(this) || !!K.hidden; }
+  get visibilityState() { checkDocumentReceiver(this); return this.hidden ? 'hidden' : 'visible'; }
   get fullscreenEnabled() { fullRoot(this); return !docInfo(this) && !K.left && !!K.fullscreenAllowed; }
   set fullscreenEnabled(_) { fullRoot(this); }
-  get activeElement() { if (docInfo(this)) return this.body || this.documentElement; let a = $.focus() || K.focusedFrame(); while (a && $.kind($.root(a)) === 11) a = $.hostOf($.root(a)); return a || this.body || this.documentElement; }
+  get activeElement() { checkDocumentReceiver(this); if (docInfo(this)) return this.body || this.documentElement; let a = $.focus() || K.focusedFrame(); while (a && $.kind($.root(a)) === 11) a = $.hostOf($.root(a)); return a || this.body || this.documentElement; }
   get scrollingElement() {
     if (!$.isNode(this) || $.kind(this) !== 9) illegal();
     if (docInfo(this)) return null;
@@ -597,21 +608,27 @@ class Document extends Node {
     return b;
   }
   get fonts() { if (!$.isNode(this) || $.kind(this) !== 9) throw new TypeError('Illegal invocation'); return docInfo(this) ? null : pageFonts(); }
-  hasFocus() { return !docInfo(this) && K.hasWindowFocus(); }
+  hasFocus() { checkDocumentReceiver(this); return !docInfo(this) && K.hasWindowFocus(); }
   getElementById(id) { checkDocumentReceiver(this); if (id === undefined) needCount(1, $.argumentCount(), "'getElementById' on 'Document'"); id = str(id); if (!id) return null; return $.byId(this, id); }
-  write(...a) { const s = writtenText(a, 'Document write'); noXML(this); K.write(this, s); }
-  writeln(...a) { const s = writtenText(a, 'Document writeln'); noXML(this); K.write(this, s + '\n'); }
-  open(...a) { if (a.length > 2) { if (docInfo(this)) fail('InvalidAccessError', 'The document has no window associated.'); return windowOpen(...a); } noXML(this); K.open(this); return this; }
-  close() { noXML(this); K.close(this); }
-  execCommand(c, ui = false, v = '') { c = lc(c); v = K.typesNeeded && c === 'inserthtml' ? K.compliant('TrustedHTML', v, 'Document execCommand') : str(v); noXML(this); return this === document && !!K.execCommand(c, v); } queryCommandSupported(c) { return edits(this, 'Supported', c, false); } queryCommandEnabled(c) { return edits(this, 'Enabled', c, false); } queryCommandState(c) { return edits(this, 'State', c, false); } queryCommandIndeterm(c) { return edits(this, 'Indeterm', c, false); } queryCommandValue(c) { return edits(this, 'Value', c, ''); } startViewTransition(cb) { const p = Promise.resolve().then(cb); return { finished: p, ready: p, updateCallbackDone: p, skipTransition() {} }; }
-  get designMode() { return this[DESIGN] || 'off'; }
-  set designMode(v) { v = lc(v); if (v === 'on' || v === 'off') hide(this, DESIGN, v); }
-  get bgColor() { return bodyAttr(this, 'bgcolor'); } set bgColor(v) { bodyAttr(this, 'bgcolor', nullStr(v)); }
-  get fgColor() { return bodyAttr(this, 'text'); } set fgColor(v) { bodyAttr(this, 'text', nullStr(v)); }
-  get linkColor() { return bodyAttr(this, 'link'); } set linkColor(v) { bodyAttr(this, 'link', nullStr(v)); }
-  get vlinkColor() { return bodyAttr(this, 'vlink'); } set vlinkColor(v) { bodyAttr(this, 'vlink', nullStr(v)); }
-  get alinkColor() { return bodyAttr(this, 'alink'); } set alinkColor(v) { bodyAttr(this, 'alink', nullStr(v)); }
-  clear() {} captureEvents() {} releaseEvents() {}
+  write(...a) { checkDocumentReceiver(this); const s = writtenText(a, 'Document write'); noXML(this); K.write(this, s); }
+  writeln(...a) { checkDocumentReceiver(this); const s = writtenText(a, 'Document writeln'); noXML(this); K.write(this, s + '\n'); }
+  open(...a) { checkDocumentReceiver(this); if (a.length > 2) { if (docInfo(this)) fail('InvalidAccessError', 'The document has no window associated.'); return windowOpen(...a); } noXML(this); K.open(this); return this; }
+  close() { checkDocumentReceiver(this); noXML(this); K.close(this); }
+  execCommand(c, ui = false, v = '') { checkDocumentReceiver(this); need(1, arguments, "'execCommand' on 'Document'"); c = lc(c); v = K.typesNeeded && c === 'inserthtml' ? K.compliant('TrustedHTML', v, 'Document execCommand') : str(v); noXML(this); return this === document && !!K.execCommand(c, v); }
+  queryCommandSupported(c) { checkDocumentReceiver(this); need(1, arguments, "'queryCommandSupported' on 'Document'"); return edits(this, 'Supported', c, false); }
+  queryCommandEnabled(c) { checkDocumentReceiver(this); need(1, arguments, "'queryCommandEnabled' on 'Document'"); return edits(this, 'Enabled', c, false); }
+  queryCommandState(c) { checkDocumentReceiver(this); need(1, arguments, "'queryCommandState' on 'Document'"); return edits(this, 'State', c, false); }
+  queryCommandIndeterm(c) { checkDocumentReceiver(this); need(1, arguments, "'queryCommandIndeterm' on 'Document'"); return edits(this, 'Indeterm', c, false); }
+  queryCommandValue(c) { checkDocumentReceiver(this); need(1, arguments, "'queryCommandValue' on 'Document'"); return edits(this, 'Value', c, ''); }
+  startViewTransition(cb = undefined) { checkDocumentReceiver(this); const p = Promise.resolve().then(cb); return { finished: p, ready: p, updateCallbackDone: p, skipTransition() {} }; }
+  get designMode() { checkDocumentReceiver(this); return this[DESIGN] || 'off'; }
+  set designMode(v) { checkDocumentReceiver(this); v = lc(v); if (v === 'on' || v === 'off') hide(this, DESIGN, v); }
+  get bgColor() { checkDocumentReceiver(this); return bodyAttr(this, 'bgcolor'); } set bgColor(v) { checkDocumentReceiver(this); bodyAttr(this, 'bgcolor', nullStr(v)); }
+  get fgColor() { checkDocumentReceiver(this); return bodyAttr(this, 'text'); } set fgColor(v) { checkDocumentReceiver(this); bodyAttr(this, 'text', nullStr(v)); }
+  get linkColor() { checkDocumentReceiver(this); return bodyAttr(this, 'link'); } set linkColor(v) { checkDocumentReceiver(this); bodyAttr(this, 'link', nullStr(v)); }
+  get vlinkColor() { checkDocumentReceiver(this); return bodyAttr(this, 'vlink'); } set vlinkColor(v) { checkDocumentReceiver(this); bodyAttr(this, 'vlink', nullStr(v)); }
+  get alinkColor() { checkDocumentReceiver(this); return bodyAttr(this, 'alink'); } set alinkColor(v) { checkDocumentReceiver(this); bodyAttr(this, 'alink', nullStr(v)); }
+  clear() { checkDocumentReceiver(this); } captureEvents() { checkDocumentReceiver(this); } releaseEvents() { checkDocumentReceiver(this); }
 }
 const DESIGN = $.symbol('design mode');
 const bodyAttr = (d, n, v) => { const b = d.body; if (!b || $.name(b) !== 'body') return ''; if (v === undefined) return $.attr(b, n) || ''; b.setAttribute(n, nullStr(v)); };

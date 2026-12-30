@@ -281,7 +281,7 @@ const subEvent = (name, Base, fields, extra) => {
       if (init && keys.includes('ctrlKey')) { const on = MODIFIERS.filter(m => init['modifier' + m]); if (on.length) hide(this, MODIFIER, on); }
     }
   } })[name];
-  if (name !== 'PromiseRejectionEvent') Object.defineProperty(cls, 'length', { value: 1, configurable: true });
+  if (name !== 'PromiseRejectionEvent' && name !== 'FormDataEvent') Object.defineProperty(cls, 'length', { value: 1, configurable: true });
   for (const k of Object.keys(fields)) Object.defineProperty(cls.prototype, k, { ...Object.getOwnPropertyDescriptor(k === 'relatedTarget' ? { get [k]() { return this[EV].related; } } : { get [k]() { return this[DATA][k]; } }, k), configurable: true, enumerable: true });
   if (extra) Object.defineProperties(cls.prototype, Object.getOwnPropertyDescriptors(extra));
   return tag(cls, name);
@@ -479,7 +479,18 @@ const StorageEvent = subEvent('StorageEvent', Event, { key: null, oldValue: null
 const PageTransitionEvent = subEvent('PageTransitionEvent', Event, { persisted:false });
 const PageRevealEvent = subEvent('PageRevealEvent', Event, { viewTransition:null });
 const PageSwapEvent = subEvent('PageSwapEvent', Event, { activation:null, viewTransition:null });
-const BeforeUnloadEvent = subEvent('BeforeUnloadEvent', Event, {}, { get returnValue() { return this[EV].returns || ''; }, set returnValue(v) { this[EV].returns = str(v); } });
+const BEFORE_UNLOAD_KEY = $.symbol('beforeunload event');
+class BeforeUnloadEvent extends Event {
+  constructor(k, type, init) {
+    if (k !== BEFORE_UNLOAD_KEY) illegal();
+    super(type, init);
+  }
+  get returnValue() { if (!(this instanceof BeforeUnloadEvent) || !this[EV]) throw new TypeError('Illegal invocation'); return this[EV].returns || ''; }
+  set returnValue(v) { if (!(this instanceof BeforeUnloadEvent) || !this[EV]) throw new TypeError('Illegal invocation'); this[EV].returns = str(v); }
+}
+Object.defineProperty(BeforeUnloadEvent, 'length', { value: 0, configurable: true });
+tag(BeforeUnloadEvent, 'BeforeUnloadEvent');
+K.newBeforeUnloadEvent = (type, init) => new BeforeUnloadEvent(BEFORE_UNLOAD_KEY, type, init);
 subEvent('CloseEvent', Event, { wasClean: false, code: 0, reason: '' });
 // The button an event came from, as far in as what hears of it may know.
 const fromButton = () => ({ get source() { const s = this[DATA].source; return s && retarget(s, this.currentTarget); } });
@@ -1040,11 +1051,11 @@ const onHandlers = (proto, names, types = handlerTypes) => {
   const owns = isGlobalProto ? null : Object.prototype.isPrototypeOf;
   for (const n of names) {
     const type = types[n] || n;
-    const lenient = n === 'mouseenter' || n === 'mouseleave';
+    const lenient = n === 'mouseenter' || n === 'mouseleave' || (n === 'readystatechange' && proto === G.Document?.prototype);
     $.publishHandlers(proto, {
       get ['on' + n]() {
         if (isGlobalProto) {
-          if (this !== undefined && this !== null && !isGlobal(this)) { if (lenient) return null; throw new TypeError('Illegal invocation'); }
+          if (this !== undefined && this !== null && !isGlobal(this)) { if (lenient) return undefined; throw new TypeError('Illegal invocation'); }
           return handlerOf(G, type) || null;
         }
         if (isNodeProto && K.realms && $.isNode(this)) {
@@ -1052,7 +1063,7 @@ const onHandlers = (proto, names, types = handlerTypes) => {
           const other = docOf(this)[KEEPER];
           if (other && other !== K && other.handlerOf) return other.handlerOf(this, type) || null;
         }
-        if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return null; throw new TypeError('Illegal invocation'); }
+        if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return undefined; throw new TypeError('Illegal invocation'); }
         return handlerOf(handlerTarget(this, n), type) || null;
       },
       set ['on' + n](v) {
@@ -1330,23 +1341,35 @@ const liveHandler = Object.assign(Object.create(null), {
 // Same-origin frames can borrow one another's methods. A proxy or an
 // object inheriting from a real collection must not inherit its brand.
 const liveList = (proto, compute, names, owner) => {
-  let seen = -1, items = null;
-  const t = Object.create(proto);
+  let seen = -1, items = null, list;
+  let t;
+  if (proto === HTMLAllCollection.prototype) {
+    t = (n = undefined) => list.item(n);
+    delete t.length;
+    delete t.name;
+    Object.setPrototypeOf(t, proto);
+  } else {
+    t = Object.create(proto);
+  }
   hide(t, ITEMS, () => {
     const v = owner ? $.childVersion(owner) : $.version();
     if (v !== seen) {
       items = compute();
       seen = v;
-      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === HTMLAllCollection.prototype || proto === K.NamedNodeMapProto || proto === K.DOMTokenListProto)
+      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === K.NamedNodeMapProto || proto === K.DOMTokenListProto)
         $.listSnapshot(t[SELF_LIST], items, t, liveHandler, v, owner || null, treeState.liveBrands.get(t[SELF_LIST]));
     }
     return items;
   });
   hide(t, NAMES, names || null);
-  const list = hide(t, SELF_LIST, new Proxy(t, liveHandler));
+  list = hide(t, SELF_LIST, new Proxy(t, liveHandler));
   if (proto === NodeList.prototype || proto === RadioNodeList.prototype) treeState.liveBrands.set(list, 'NodeList');
   if (proto === HTMLCollection.prototype || proto === HTMLFormControlsCollection.prototype ||
       proto === HTMLOptionsCollection.prototype) treeState.liveBrands.set(list, 'HTMLCollection');
+  if (proto === HTMLAllCollection.prototype) {
+    treeState.liveBrands.set(list, 'HTMLAllCollection');
+    if ($.htmlDda) $.htmlDda(list);
+  }
   return list;
 };
 const itemsOf = t => { const f = t[ITEMS]; return f ? f() : null; };
@@ -1380,17 +1403,21 @@ class HTMLCollection {
     return byName(itemsOf(this), n);
   }
 }
+const checkAllCollection = t => {
+  if (treeState.liveBrands.get(t) !== 'HTMLAllCollection') throw new TypeError('Illegal invocation');
+};
 class HTMLAllCollection {
   constructor() { illegal(); }
-  get length() { return itemsOf(this).length; }
+  get length() { checkAllCollection(this); return itemsOf(this).length; }
   item(n = undefined) {
+    checkAllCollection(this);
     if (n === undefined) return null;
     n = str(n);
     const i = indexKey(n);
     if (i >= 0) return itemsOf(this)[i] || null;
     return this[NAMES] ? this[NAMES].get(n) : null;
   }
-  namedItem(n) { need(1, arguments, "'namedItem' on 'HTMLAllCollection'"); return this[NAMES] ? this[NAMES].get(str(n)) : null; }
+  namedItem(n) { checkAllCollection(this); need(1, arguments, "'namedItem' on 'HTMLAllCollection'"); return this[NAMES] ? this[NAMES].get(str(n)) : null; }
 }
 const ARRAY = own({}, Array.prototype);
 for (const m of ['entries', 'keys', 'values', 'forEach']) Object.defineProperty(NodeList.prototype, m, { value: ARRAY[m] || Array.prototype[m], writable: true, configurable: true, enumerable: true });

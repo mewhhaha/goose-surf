@@ -7520,7 +7520,8 @@ fn jit_truthy_u(es: const Es&, u: u64) -> bool {
     let k = ((u >> 32) & 0xFFFF) as! i64;
     if k == VK_BOOL { return pv_r(u) != 0; }
     if k == VK_UNDEF || k == VK_NULL { return false; }
-    if k == VK_OBJ || k == VK_SYM { return true; }
+    if k == VK_OBJ { return !es.objs[pv_r(u)].html_dda; }
+    if k == VK_SYM { return true; }
     if k == VK_STR { return es.strs[pv_r(u)].len > 0; }
     return !big_zero(es, pv_r(u));
 }
@@ -10694,6 +10695,7 @@ recursive fn jit_run_cb_u64(
 }
 
 fn jit_init_cb_ctx(es: Es&, fw: i64, cb_base_jfp: i64, cb_base_jhp: i64) -> JCallCtx, bool {
+    if es.has_html_dda { return JCallCtx {}, false; }
     let cr = world_realm(fw);
     let glob = es.realms[cr].global as i32;
     let wkey: i32 = if world_off(fw) == 0 { glob } else { world_iso(es, fw) as i32 };
@@ -11737,7 +11739,7 @@ recursive fn jit_exec(
         let peek_w = es.jit_ops[jpc];
         let peek_op = peek_w & 255;
         let peek_aux = ((peek_w >> 32) as! i32) as i64;
-        var skip_kernel = false;
+        var skip_kernel = es.has_html_dda;
         if rfp == 0 && no_trap {
             if peek_op == 62 {
                 if peek_aux >= 0 && peek_aux < es.jit_ic.len && es.jit_ic[peek_aux].kind == 20 { skip_kernel = true; }

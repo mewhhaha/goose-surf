@@ -330,6 +330,7 @@ fn truthy(es: const Es&, v: Val) -> bool {
         VK_NUM => !(v.n == 0.0 || v.n != v.n),
         VK_STR => es.strs[v.r].len > 0,
         VK_BIG => !big_zero(es, v.r),
+        VK_OBJ => !es.objs[v.r].html_dda,
         _ => true,
     }
 }
@@ -343,7 +344,7 @@ fn typeof_atom(es: Es&, v: Val) -> i64 {
         VK_STR => A_STRING,
         VK_SYM => A_SYMBOL,
         VK_BIG => A_BIGINT,
-        VK_OBJ => { if es.objs[v.r].callable { A_FUNCTION } else { A_OBJECT } },
+        VK_OBJ => { if es.objs[v.r].html_dda { A_UNDEFINED } else if es.objs[v.r].callable { A_FUNCTION } else { A_OBJECT } },
         _ => A_UNDEFINED,
     }
 }
@@ -652,6 +653,8 @@ fn scan_loop(es: Es&, env: i64, top: i64, operand: i64, body: i64, exit: i64, ke
 recursive fn loose_eq(es: Es&, a: Val, b: Val) -> bool, bool {
     if a.k == b.k { return strict_eq(es, a, b), true; }
     if is_nullish(a) && is_nullish(b) { return true, true; }
+    if a.k == VK_OBJ && es.objs[a.r].html_dda && is_nullish(b) { return true, true; }
+    if is_nullish(a) && b.k == VK_OBJ && es.objs[b.r].html_dda { return true, true; }
     if (a.k == VK_NUM && b.k == VK_STR) {
         return a.n == units_to_num(str_units(es, b.r)), true;
     }

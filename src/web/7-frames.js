@@ -1008,7 +1008,7 @@ K.enterFrame = f => {
     if (embedder && sameDomain(embedder)) return embedder.window();
     return windowFor(f.parentIsTop ? 'top' : 'parent', '');
   });
-  getter('top', () => {
+  K.setTopGetter(() => {
     if (!embedder) return windowFor('top', '');
     if (detached()) return null;
     if (!embedder.inFrame && !sameDomain(embedder)) return windowFor('top', '');
@@ -1080,7 +1080,7 @@ class Worker extends EventTarget {
 onHandlers(Worker.prototype, ['message', 'messageerror', 'error']);
 tag(Worker, 'Worker');
 class SharedWorker extends EventTarget {
-  constructor(input, o) {
+  constructor(input, o = undefined) {
     super();
     need(1,arguments,"'SharedWorker'");
     if (K.typesNeeded) input = K.compliant('TrustedScriptURL', input, 'SharedWorker constructor');
@@ -1094,7 +1094,7 @@ class SharedWorker extends EventTarget {
     if (policies.length && !mayLoad('worker', url)) { refuseWorker(this, id); return; }
     $.post('sharedWorker',JSON.stringify({id,url,text,gone,...options,extended,port,...(policies.length ? { csp: K.policyList() } : {})}));
   }
-  get port() { return this._port; }
+  get port() { if (!(this instanceof SharedWorker) || !this._port) throw new TypeError('Illegal invocation'); return this._port; }
 }
 onHandlers(SharedWorker.prototype,['error']);
 tag(SharedWorker,'SharedWorker');
@@ -1134,7 +1134,7 @@ K.enterWorker = o => {
     'PerformancePaintTiming', 'LargestContentfulPaint', 'PerformanceElementTiming', 'LayoutShift', 'LayoutShiftAttribution', 'PerformanceEventTiming', 'EventCounts', 'PerformanceLongTaskTiming', 'TaskAttributionTiming',
     'PerformanceLongAnimationFrameTiming', 'PerformanceScriptTiming',
     'PerformanceNavigationTiming', 'PerformanceTiming', 'PerformanceNavigation',
-    'PerformanceTimingConfidence', 'Navigator', 'clientInformation', 'Geolocation', 'GeolocationPosition',
+    'PerformanceTimingConfidence', 'VisibilityStateEntry', 'NotRestoredReasonDetails', 'NotRestoredReasons', 'Worklet', 'Navigator', 'clientInformation', 'Geolocation', 'GeolocationPosition',
     'GeolocationCoordinates', 'GeolocationPositionError', 'Clipboard', 'ClipboardItem', 'MediaDevices',
     'UserActivation', 'WakeLock', 'MediaSession', 'MediaMetadata', 'ChapterInformation', 'CredentialsContainer', 'BarProp', 'External', 'Screen',
     'ScreenOrientation', 'VisualViewport', 'SpeechSynthesis', 'SpeechSynthesisUtterance', 'speechSynthesis',

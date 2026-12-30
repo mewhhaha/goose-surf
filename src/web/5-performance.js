@@ -82,6 +82,40 @@ const PerformanceResourceTiming = entryClass('PerformanceResourceTiming', ['init
 Object.defineProperty(PerformanceResourceTiming.prototype, 'toJSON', { value: entryToJSON(PerformanceResourceTiming), writable: true, enumerable: true, configurable: true });
 const PerformanceNavigationTiming = entryClass('PerformanceNavigationTiming', ['unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd', 'type', 'redirectCount', 'criticalCHRestart', 'notRestoredReasons', 'confidence'], PerformanceResourceTiming);
 Object.defineProperty(PerformanceNavigationTiming.prototype, 'toJSON', { value: entryToJSON(PerformanceNavigationTiming), writable: true, enumerable: true, configurable: true });
+class VisibilityStateEntry extends PerformanceEntry {
+  constructor() { illegal(); }
+  get name() { if (!(this instanceof VisibilityStateEntry) || !this?.[PERF]) throw new TypeError('Illegal invocation'); return this[PERF].name; }
+  get entryType() { if (!(this instanceof VisibilityStateEntry) || !this?.[PERF]) throw new TypeError('Illegal invocation'); return this[PERF].entryType; }
+  get startTime() { if (!(this instanceof VisibilityStateEntry) || !this?.[PERF]) throw new TypeError('Illegal invocation'); return this[PERF].startTime; }
+  get duration() { if (!(this instanceof VisibilityStateEntry) || !this?.[PERF]) throw new TypeError('Illegal invocation'); return this[PERF].duration; }
+}
+tag(VisibilityStateEntry, 'VisibilityStateEntry');
+const NRR = $.symbol('not restored reasons');
+const nrrOf = (t, C) => { if (!(t instanceof C) || !t?.[NRR]) throw new TypeError('Illegal invocation'); return t[NRR]; };
+class NotRestoredReasonDetails {
+  constructor() { illegal(); }
+  get reason() { return nrrOf(this, NotRestoredReasonDetails).reason; }
+  toJSON() { return { reason: nrrOf(this, NotRestoredReasonDetails).reason }; }
+}
+tag(NotRestoredReasonDetails, 'NotRestoredReasonDetails');
+class NotRestoredReasons {
+  constructor() { illegal(); }
+  get src() { return nrrOf(this, NotRestoredReasons).src; }
+  get id() { return nrrOf(this, NotRestoredReasons).id; }
+  get name() { return nrrOf(this, NotRestoredReasons).name; }
+  get url() { return nrrOf(this, NotRestoredReasons).url; }
+  get reasons() { return nrrOf(this, NotRestoredReasons).reasons; }
+  get children() { return nrrOf(this, NotRestoredReasons).children; }
+  toJSON() {
+    const d = nrrOf(this, NotRestoredReasons);
+    return {
+      src: d.src, id: d.id, name: d.name, url: d.url,
+      reasons: d.reasons ? d.reasons.map(r => r.toJSON()) : null,
+      children: d.children ? d.children.map(c => c.toJSON()) : null,
+    };
+  }
+}
+tag(NotRestoredReasons, 'NotRestoredReasons');
 
 // Pages ask for marks and measures by name, so they are kept in a list for
 // each name, in the order in which they were made.

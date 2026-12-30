@@ -49,7 +49,12 @@ const reflects = (name, specs) => {
   }
 };
 const NONCE = $.symbol('nonce');
-el('HTMLFontElement', 'font'); el('HTMLMarqueeElement', 'marquee', '', { start() {}, stop() {} }); el('HTMLDirectoryElement', 'dir'); el('HTMLFrameSetElement', 'frameset'); el('HTMLParamElement', 'param');
+el('HTMLFontElement', 'font'); el('HTMLMarqueeElement', 'marquee', '', {
+  get loop() { checkHtmlTag(this, 'marquee'); const n = countIn($.attr(this, 'loop')); return n !== null && n > 0 ? n : -1; },
+  set loop(v) { checkHtmlTag(this, 'marquee'); v = toLong(v); if (v !== -1 && v <= 0) fail('IndexSizeError', `Failed to set the 'loop' property on 'HTMLMarqueeElement': The provided value (${v}) is neither positive nor -1.`); this.setAttribute('loop', v); },
+  start() { checkHtmlTag(this, 'marquee'); },
+  stop() { checkHtmlTag(this, 'marquee'); },
+}); el('HTMLDirectoryElement', 'dir'); el('HTMLFrameSetElement', 'frameset'); el('HTMLParamElement', 'param');
 el('HTMLFrameElement', 'frame', '', { get contentDocument() { return K.frameDocument(this); }, get contentWindow() { return K.frameWindow(this); } });
 for (const [n, s] of Object.entries({
   HTMLElement: 'dir e:dir; inputMode e:mode; enterKeyHint e:key',
@@ -84,13 +89,14 @@ for (const [n, s] of Object.entries({
 })) reflects(n, s);
 for (const c of ['Link', 'Script', 'Style']) tokens(G[`HTML${c}Element`], 'blocking', 'blocking', ['render']);
 tokens(G.HTMLMediaElement, 'controlsList', 'controlslist', ['nodownload', 'nofullscreen', 'noplaybackrate', 'noremoteplayback']);
-Object.defineProperty(G.HTMLInputElement.prototype, 'size', { configurable: true, enumerable: true, get: Object.getOwnPropertyDescriptor(G.HTMLInputElement.prototype, 'size').get, set(v) { v = toULong(v); if (v === 0) fail('IndexSizeError', "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size."); this.setAttribute('size', v > 2147483647 ? 20 : v); } });
+Object.defineProperty(G.HTMLInputElement.prototype, 'size', { configurable: true, enumerable: true, get: Object.getOwnPropertyDescriptor(G.HTMLInputElement.prototype, 'size').get, set(v) { checkInputReceiver(this); v = toULong(v); if (v === 0) fail('IndexSizeError', "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size."); this.setAttribute('size', v > 2147483647 ? 20 : v); } });
 Object.defineProperties(HTMLElement.prototype, {
   tabIndex: { configurable: true, enumerable: true, get() { return countIn($.attr(this, 'tabindex')) ?? K.defaultTabIndex(this); }, set(v) { this.setAttribute('tabindex', toLong(v)); } },
   translate: { configurable: true, enumerable: true, get() { for (let e = this; e && $.kind(e) === 1; e = $.parent(e)) { const v = $.ns(e) === 0 ? $.attr(e, 'translate') : null; if (v === null) continue; const l = lc(v); if (l === 'yes' || l === '') return true; if (l === 'no') return false; } return true; }, set(v) { this.setAttribute('translate', v ? 'yes' : 'no'); } },
   nonce: { configurable: true, enumerable: true, get() { const h = this[NONCE], a = $.attr(this, 'nonce'); return h && h.attr === a ? h.value : a || ''; }, set(v) { treeState.nonces = true; hide(this, NONCE, { attr: $.attr(this, 'nonce'), value: str(v) }); } },
   accessKeyLabel: { configurable: true, enumerable: true, get() { const k = this.accessKey; return [...k].length === 1 ? `Alt+${k.toUpperCase()}` : ''; } },
-  outerText: { configurable: true, enumerable: true, get() { return this.innerText; }, set(v) {
+  outerText: { configurable: true, enumerable: true, get() { checkHtmlEl(this); return this.innerText; }, set(v) {
+    checkHtmlEl(this);
     const p = $.parent(this);
     if (!p) fail('NoModificationAllowedError', "Failed to set the 'outerText' property on 'HTMLElement': The element has no parent.");
     const next = $.next(this), before = this.previousSibling, f = innerFragment(v);

@@ -22,14 +22,15 @@
   let nav, active, transition = null, activation;
   const initial = () => K.initialBlank;
   const enabled = () => !K.worker && !K.left && !initial() && !K.url.startsWith('data:') && K.may('same-origin');
+  const navEntry = t => { if (!(t instanceof NavigationHistoryEntry) || !t[N]) throw new TypeError('Illegal invocation'); return t[N]; };
   class NavigationHistoryEntry extends EventTarget {
     constructor() { illegal(); }
-    get key() { return K.left ? '' : this[N].key; }
-    get id() { return K.left ? '' : this[N].id; }
-    get index() { return K.left ? -1 : hist.indexOf(this[N]); }
-    get url() { return K.left ? '' : this[N].url; }
-    get sameDocument() { return !K.left && !this[N].other; }
-    getState() { return K.left ? undefined : copy(this[N].navState); }
+    get key() { const h = navEntry(this); return K.left ? '' : h.key; }
+    get id() { const h = navEntry(this); return K.left ? '' : h.id; }
+    get index() { const h = navEntry(this); return K.left ? -1 : hist.indexOf(h); }
+    get url() { const h = navEntry(this); return K.left ? '' : h.url; }
+    get sameDocument() { const h = navEntry(this); return !K.left && !h.other; }
+    getState() { const h = navEntry(this); return K.left ? undefined : copy(h.navState); }
   }
   const entry = h => {
     if (!h) return null;
@@ -68,11 +69,11 @@
   }
   class NavigationTransition {
     constructor() { illegal(); }
-    get from() { return this[N].from; }
-    get to() { return this[N].event.destination; }
-    get navigationType() { return this[N].type; }
-    get finished() { return this[N].transitionDone.promise; }
-    get committed() { return this[N].transitionCommit.promise; }
+    get from() { if (!(this instanceof NavigationTransition) || !this[N]) throw new TypeError('Illegal invocation'); return this[N].from; }
+    get to() { if (!(this instanceof NavigationTransition) || !this[N]) throw new TypeError('Illegal invocation'); return this[N].event.destination; }
+    get navigationType() { if (!(this instanceof NavigationTransition) || !this[N]) throw new TypeError('Illegal invocation'); return this[N].type; }
+    get finished() { if (!(this instanceof NavigationTransition) || !this[N]) return Promise.reject(new TypeError('Illegal invocation')); return this[N].transitionDone.promise; }
+    get committed() { if (!(this instanceof NavigationTransition) || !this[N]) return Promise.reject(new TypeError('Illegal invocation')); return this[N].transitionCommit.promise; }
   }
   class NavigationCurrentEntryChangeEvent extends Event {
     constructor(type, init) {
@@ -84,8 +85,9 @@
     get navigationType() { return this[N].type; }
   }
   const precommitJob = controller => {
+    if (!(controller instanceof NavigationPrecommitController) || !controller[N]) throw new TypeError('Illegal invocation');
     const job=controller[N];
-    if (!job || job !== active || !job.precommitting || K.left)
+    if (job !== active || !job.precommitting || K.left)
       fail('InvalidStateError','The navigation is no longer waiting to commit');
     return job;
   };
@@ -93,12 +95,13 @@
     constructor() { illegal(); }
     addHandler(handler) {
       const job=precommitJob(this);
+      need(1,arguments,"'addHandler' on 'NavigationPrecommitController'");
       if (typeof handler !== 'function') throw new TypeError('Expected an intercept handler');
       job.handlers.push(handler);
     }
-    redirect(input, options) {
-      need(1,arguments,"'redirect' on 'NavigationPrecommitController'");
+    redirect(input, options = undefined) {
       const job=precommitJob(this);
+      need(1,arguments,"'redirect' on 'NavigationPrecommitController'");
       if (job.type !== 'push' && job.type !== 'replace')
         fail('InvalidStateError','Cannot redirect this navigation');
       let url;
@@ -127,7 +130,8 @@
         info:init.info, hasUAVisualTransition:!!init.hasUAVisualTransition, sourceElement:init.sourceElement ?? null
       });
     }
-    intercept(options) {
+    intercept(options = undefined) {
+      if (!(this instanceof NavigateEvent) || !this[N]) throw new TypeError('Illegal invocation');
       const job = this[N].job;
       if (K.left || this.defaultPrevented) fail('InvalidStateError','The navigation was canceled');
       if (!this.isTrusted) fail('SecurityError','Cannot intercept this event');
@@ -149,6 +153,7 @@
       if (options?.focusReset) job.focusReset = options.focusReset;
     }
     scroll() {
+      if (!(this instanceof NavigateEvent) || !this[N]) throw new TypeError('Illegal invocation');
       const job = this[N].job;
       if (!this.isTrusted) fail('SecurityError','Cannot scroll for this event');
       if (!job || !job.intercepted || !job.committed || job.scrolled || job !== active)
@@ -422,15 +427,17 @@
     // Is there something for the host to wait for?
     return !!t && vtRunning.get(t[TRANSITION].root) === t;
   };
+  const navSelf = t => { if (!t || t !== nav) throw new TypeError('Illegal invocation'); };
   class Navigation extends EventTarget {
     constructor() { illegal(); }
-    get currentEntry() { return current(); }
-    entries() { return enabled() ? hist.map(entry) : []; }
-    get canGoBack() { return enabled() && histAt > 0; }
-    get canGoForward() { return enabled() && histAt + 1 < hist.length; }
-    get transition() { return transition; }
-    get activation() { return activation; }
+    get currentEntry() { navSelf(this); return current(); }
+    entries() { navSelf(this); return enabled() ? hist.map(entry) : []; }
+    get canGoBack() { navSelf(this); return enabled() && histAt > 0; }
+    get canGoForward() { navSelf(this); return enabled() && histAt + 1 < hist.length; }
+    get transition() { navSelf(this); return transition; }
+    get activation() { navSelf(this); return activation; }
     updateCurrentEntry(options) {
+      navSelf(this);
       if (!options || !('state' in options)) throw new TypeError('A state is required');
       const from=current();
       if (!from) fail('InvalidStateError','No current entry');
@@ -439,7 +446,8 @@
       storeState(data,from[N]);
       change(from,null);
     }
-    navigate(input,options) {
+    navigate(input,options = undefined) {
+      navSelf(this);
       need(1,arguments,"'navigate' on 'Navigation'");
       return method(observer => {
         let url;
@@ -457,20 +465,22 @@
           navState:snapshot(options?.state),request:{replace}});
       });
     }
-    reload(options) {
+    reload(options = undefined) {
+      navSelf(this);
       return method(observer => {
         const state = options?.state;
         start({type:'reload',url:K.url,observer,info:options?.info,
           hasState:state!==undefined,navState:snapshot(state)});
       });
     }
-    traverseTo(key,options) {
+    traverseTo(key,options = undefined) {
+      navSelf(this);
       need(1,arguments,"'traverseTo' on 'Navigation'");
       key=str(key);
       return traverse(hist.find(h => h.key===key), options);
     }
-    back(options) { return traverse(hist[histAt-1],options); }
-    forward(options) { return traverse(hist[histAt+1],options); }
+    back(options = undefined) { navSelf(this); return traverse(hist[histAt-1],options); }
+    forward(options = undefined) { navSelf(this); return traverse(hist[histAt+1],options); }
   }
   for (const cls of [Navigation,NavigationPrecommitController,NavigationHistoryEntry,NavigationDestination,NavigationActivation,NavigationTransition,NavigationCurrentEntryChangeEvent,NavigateEvent])
     tag(cls,cls.name);

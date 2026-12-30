@@ -361,9 +361,10 @@ const messageOf = n => {
 };
 const INTERNALS = $.symbol('element internals'), CONTROL = $.symbol('control');
 class ValidityState {
-  get valid() { return isValid(this[CONTROL]); }
+  constructor() { illegal(); }
+  get valid() { if (!this || !this[CONTROL]) throw new TypeError('Illegal invocation'); return isValid(this[CONTROL]); }
 }
-for (const f of FLAWS) Object.defineProperty(ValidityState.prototype, f, { configurable: true, enumerable: true, get() { return flawsOf(this[CONTROL])[f]; } });
+for (const f of FLAWS) Object.defineProperty(ValidityState.prototype, f, { configurable: true, enumerable: true, get() { if (!this || !this[CONTROL]) throw new TypeError('Illegal invocation'); return flawsOf(this[CONTROL])[f]; } });
 tag(ValidityState, 'ValidityState');
 const validityOf = n => cached(n, 'validity', () => {
   const v = Object.create(ValidityState.prototype);
@@ -391,18 +392,18 @@ const validateControls = (controls, report = false) => {
   }
   return valid;
 };
-const Control = {
-  get form() { return formOf(this); },
-  get labels() { return labelsOf(this); },
-  get name() { return $.attr(this, 'name') || ''; }, set name(v) { this.setAttribute('name', v); },
-  get disabled() { return $.attr(this, 'disabled') !== null; }, set disabled(v) { this.toggleAttribute('disabled', !!v); },
-  get willValidate() { return validates(this); },
-  get validity() { return validityOf(this); },
-  get validationMessage() { return messageOf(this); },
-  setCustomValidity(m) { need(1, arguments, `'setCustomValidity' on '${this.constructor.name}'`); hide(this, VALID, str(m).replace(/\r\n?/g, '\n')); syncControl(this); },
-  checkValidity() { return checkValid(this); },
-  reportValidity() { return validateControls([this], true); },
-};
+const makeControl = tag => ({
+  get form() { checkHtmlTag(this, tag); return formOf(this); },
+  get labels() { checkHtmlTag(this, tag); return labelsOf(this); },
+  get name() { checkHtmlTag(this, tag); return $.attr(this, 'name') || ''; }, set name(v) { checkHtmlTag(this, tag); this.setAttribute('name', v); },
+  get disabled() { checkHtmlTag(this, tag); return $.attr(this, 'disabled') !== null; }, set disabled(v) { checkHtmlTag(this, tag); this.toggleAttribute('disabled', !!v); },
+  get willValidate() { checkHtmlTag(this, tag); return validates(this); },
+  get validity() { checkHtmlTag(this, tag); return validityOf(this); },
+  get validationMessage() { checkHtmlTag(this, tag); return messageOf(this); },
+  setCustomValidity(m) { checkHtmlTag(this, tag); need(1, arguments, `'setCustomValidity' on '${this.constructor.name}'`); hide(this, VALID, str(m).replace(/\r\n?/g, '\n')); syncControl(this); },
+  checkValidity() { checkHtmlTag(this, tag); return checkValid(this); },
+  reportValidity() { checkHtmlTag(this, tag); return validateControls([this], true); },
+});
 
 // ------------------------------------------------------- selected text
 const rawValue = K.rawValue = n => {
@@ -574,7 +575,7 @@ const setInputValue = (n, v) => {
   syncControl(n);
 };
 el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget formNoValidate:b max min step pattern placeholder readOnly:b required:b multiple:b src:u dirName defaultChecked:b:checked capture align useMap:s:usemap alpha:b webkitdirectory:b', {
-  get type() { return inputType($.attr(this, 'type')); }, set type(v) { this.setAttribute('type', v); },
+  get type() { checkInputReceiver(this); return inputType($.attr(this, 'type')); }, set type(v) { checkInputReceiver(this); this.setAttribute('type', v); },
   get value() {
     checkInputReceiver(this);
     const t = this.type, m = valueMode(t);
@@ -592,14 +593,15 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
     return t === 'email' ? wireEmail(s, $.attr(this, 'multiple') !== null) : s;
   },
   set value(v) { checkInputReceiver(this); setInputValue(this, v); },
-  get defaultValue() { return $.attr(this, 'value') || ''; }, set defaultValue(v) { this.setAttribute('value', v); },
-  get checked() { return !!($.state(this) & 1); },
-  set checked(v) { if (!v && this.checked && this.type === 'radio') forgetRadios(this); let s = $.state(this) | 2; s = v ? s | 1 : s & ~1; $.setState(this, s); if (v && this.type === 'radio') uncheckOthers(this); syncControl(this); },
-  get indeterminate() { return !!($.state(this) & 32); }, set indeterminate(v) { const s = $.state(this); $.setState(this, v ? s | 32 : s & ~32); },
-  get valueAsNumber() { const t = this.type; return READ[t] ? READ[t](this.value) : NaN; },
-  set valueAsNumber(v) { const t = this.type; v = +v; if (v === Infinity || v === -Infinity) throw new TypeError("Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite."); if (!READ[t]) noState("set the 'valueAsNumber' property on 'HTMLInputElement'", 'Number values'); setInputValue(this, Number.isNaN(v) ? '' : WRITE[t](v)); },
-  get valueAsDate() { const t = this.type; if (!DATED.includes(t) || t === 'datetime-local') return null; const x = READ[t](this.value); if (Number.isNaN(x)) return null; return new Date(t === 'month' ? utc(1970 + Math.floor(x / 12), x - Math.floor(x / 12) * 12 + 1, 1) : x); },
+  get defaultValue() { checkInputReceiver(this); return $.attr(this, 'value') || ''; }, set defaultValue(v) { checkInputReceiver(this); this.setAttribute('value', v); },
+  get checked() { checkInputReceiver(this); return !!($.state(this) & 1); },
+  set checked(v) { checkInputReceiver(this); if (!v && this.checked && this.type === 'radio') forgetRadios(this); let s = $.state(this) | 2; s = v ? s | 1 : s & ~1; $.setState(this, s); if (v && this.type === 'radio') uncheckOthers(this); syncControl(this); },
+  get indeterminate() { checkInputReceiver(this); return !!($.state(this) & 32); }, set indeterminate(v) { checkInputReceiver(this); const s = $.state(this); $.setState(this, v ? s | 32 : s & ~32); },
+  get valueAsNumber() { checkInputReceiver(this); const t = this.type; return READ[t] ? READ[t](this.value) : NaN; },
+  set valueAsNumber(v) { checkInputReceiver(this); const t = this.type; v = +v; if (v === Infinity || v === -Infinity) throw new TypeError("Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite."); if (!READ[t]) noState("set the 'valueAsNumber' property on 'HTMLInputElement'", 'Number values'); setInputValue(this, Number.isNaN(v) ? '' : WRITE[t](v)); },
+  get valueAsDate() { checkInputReceiver(this); const t = this.type; if (!DATED.includes(t) || t === 'datetime-local') return null; const x = READ[t](this.value); if (Number.isNaN(x)) return null; return new Date(t === 'month' ? utc(1970 + Math.floor(x / 12), x - Math.floor(x / 12) * 12 + 1, 1) : x); },
   set valueAsDate(v) {
+    checkInputReceiver(this);
     const t = this.type;
     if (v !== null && v !== undefined && Object.prototype.toString.call(v) !== '[object Date]') throw new TypeError("Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.");
     if (!DATED.includes(t) || t === 'datetime-local') noState("set the 'valueAsDate' property on 'HTMLInputElement'", 'Date values');
@@ -608,13 +610,13 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
     const d = new Date(x);
     setInputValue(this, t === 'month' ? WRITE.month((d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : WRITE[t](x));
   },
-  get files() { if (this.type !== 'file') return null; const f = this[FILES] || hide(this, FILES, []); return fileList(f); },
-  set files(v) { if (this.type !== 'file' || v === null) return; if (!(v instanceof FileList)) throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'."); hide(this, FILES, v); syncControl(this); },
-  get list() { const t = this.type; if (['hidden', 'password', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'].includes(t)) return null; const id = $.attr(this, 'list'), d = id ? $.byId($.root(this), id) : null; return resolveRefTarget(d, isDatalistEl); },
-  get width() { return this.type === 'image' ? imgBoxDim(this, true) : 0; }, set width(v) { v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
-  get height() { return this.type === 'image' ? imgBoxDim(this, false) : 0; }, set height(v) { v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
-  get willValidate() { return validates(this); },
-  stepUp(n = 1) { stepBy(this, toLong(n), 'stepUp'); }, stepDown(n = 1) { stepBy(this, -toLong(n), 'stepDown'); }, showPicker() { const t = this.type; checkPicker(this, t !== 'file' && t !== 'color', $.attr(this, 'readonly') !== null && WITH_READONLY.has(t)); },
+  get files() { checkInputReceiver(this); if (this.type !== 'file') return null; const f = this[FILES] || hide(this, FILES, []); return fileList(f); },
+  set files(v) { checkInputReceiver(this); if (this.type !== 'file' || v === null) return; if (!(v instanceof FileList)) throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'."); hide(this, FILES, v); syncControl(this); },
+  get list() { checkInputReceiver(this); const t = this.type; if (['hidden', 'password', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'].includes(t)) return null; const id = $.attr(this, 'list'), d = id ? $.byId($.root(this), id) : null; return resolveRefTarget(d, isDatalistEl); },
+  get width() { checkInputReceiver(this); return this.type === 'image' ? imgBoxDim(this, true) : 0; }, set width(v) { checkInputReceiver(this); v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
+  get height() { checkInputReceiver(this); return this.type === 'image' ? imgBoxDim(this, false) : 0; }, set height(v) { checkInputReceiver(this); v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
+  get willValidate() { checkInputReceiver(this); return validates(this); },
+  stepUp(n = 1) { checkInputReceiver(this); stepBy(this, toLong(n), 'stepUp'); }, stepDown(n = 1) { checkInputReceiver(this); stepBy(this, -toLong(n), 'stepDown'); }, showPicker() { checkInputReceiver(this); const t = this.type; checkPicker(this, t !== 'file' && t !== 'color', $.attr(this, 'readonly') !== null && WITH_READONLY.has(t)); },
 });
 // A list of files; the same one while the files are.
 const fileLists = new WeakSet();
@@ -648,12 +650,12 @@ enumAttr(G.HTMLInputElement, 'popoverTargetAction', 'popovertargetaction', ['tog
 for (const [a, b] of [['maxLength', 'minLength'], ['minLength', 'maxLength']]) { countAttr(G.HTMLInputElement, a, b); }
 sizeAttr(G.HTMLInputElement, 'size', 20, true);
 el('HTMLTextAreaElement', 'textarea', 'placeholder readOnly:b required:b autocomplete wrap dirName', {
-  get type() { return 'textarea'; },
-  get value() { const v = $.value(this); if (v !== null) return v; const f = $.first(this); return !f ? '' : (!$.next(f) && $.kind(f) === 3 ? $.data(f) : this.defaultValue).replace(/\r\n?/g, '\n'); },
-  set value(v) { v = v === null ? '' : str(v).replace(/\r\n?/g, '\n'); const old = this.value; hide(this, DIRTY, true); if (this[BYUSER]) hide(this, BYUSER, false); if (K.clearControlUndo) K.clearControlUndo(this); if (v !== old) setValue(this, v); else $.setValue(this, v); syncControl(this); },
-  get defaultValue() { let s = ''; for (const c of $.kids(this, false)) if ($.kind(c) === 3 || $.kind(c) === 4) s += $.data(c); return s; },
-  set defaultValue(v) { const was = this.value; this.textContent = v; if ($.value(this) === null && this.value !== was && this[SELR]) { const r = this[SELR], l = this.value.length; hide(this, SELR, { start: Math.min(r.start, l), end: Math.min(r.end, l), dir: r.dir }); } },
-  get textLength() { return this.value.length; },
+  get type() { checkHtmlTag(this, 'textarea'); return 'textarea'; },
+  get value() { checkHtmlTag(this, 'textarea'); const v = $.value(this); if (v !== null) return v; const f = $.first(this); return !f ? '' : (!$.next(f) && $.kind(f) === 3 ? $.data(f) : this.defaultValue).replace(/\r\n?/g, '\n'); },
+  set value(v) { checkHtmlTag(this, 'textarea'); v = v === null ? '' : str(v).replace(/\r\n?/g, '\n'); const old = this.value; hide(this, DIRTY, true); if (this[BYUSER]) hide(this, BYUSER, false); if (K.clearControlUndo) K.clearControlUndo(this); if (v !== old) setValue(this, v); else $.setValue(this, v); syncControl(this); },
+  get defaultValue() { checkHtmlTag(this, 'textarea'); let s = ''; for (const c of $.kids(this, false)) if ($.kind(c) === 3 || $.kind(c) === 4) s += $.data(c); return s; },
+  set defaultValue(v) { checkHtmlTag(this, 'textarea'); const was = this.value; this.textContent = v; if ($.value(this) === null && this.value !== was && this[SELR]) { const r = this[SELR], l = this.value.length; hide(this, SELR, { start: Math.min(r.start, l), end: Math.min(r.end, l), dir: r.dir }); } },
+  get textLength() { checkHtmlTag(this, 'textarea'); return this.value.length; },
 });
 for (const [a, b] of [['maxLength', 'minLength'], ['minLength', 'maxLength']]) countAttr(G.HTMLTextAreaElement, a, b);
 sizeAttr(G.HTMLTextAreaElement, 'rows', 2); sizeAttr(G.HTMLTextAreaElement, 'cols', 20);
@@ -676,13 +678,13 @@ const selectOf = o => $.selectOf(o);
 const grouped = o => { for (let p = $.parent(o); p && $.name(p) !== 'select'; p = $.parent(p)) if ($.name(p) === 'optgroup') return true; return false; };
 const optionText = n => { let s = ''; for (const c of $.kids(n, false)) { if ($.kind(c) === 3 || $.kind(c) === 4) s += $.data(c); else if ($.kind(c) === 1 && !($.name(c) === 'script' && ($.ns(c) === 0 || $.ns(c) === 1))) s += optionText(c); } return s; };
 el('HTMLOptionElement', 'option', 'disabled:b', {
-  get value() { const v = $.attr(this, 'value', true); return v !== null ? v : this.text; }, set value(v) { this.setAttribute('value', v); },
-  get text() { return optionText(this).replace(/[ \t\n\f\r]+/g, ' ').replace(/^ | $/g, ''); }, set text(v) { this.textContent = v; },
-  get label() { const l = $.attr(this, 'label', true); return l !== null ? l : this.text; }, set label(v) { this.setAttribute('label', v); },
-  get selected() { const s = selectOf(this); return s && !s.multiple ? choiceNow(s) === this : !!($.state(this) & 4); },
-  set selected(v) { v = !!v; const s = selectOf(this); if (this.selected === v) { if (v || !s) $.setState(this, $.state(this) | (v ? 12 : 8)); return; } if (v && s && !s.multiple) $.choose(s, this, true); const st = $.state(this); $.setState(this, v ? st | 12 : st & ~4 | 8); if (s) { unclear(s); if (!v && !s.multiple && choiceNow(s) === this) $.setState(this, (st | 4) & ~8); syncControl(s); choiceChanged(s); } },
-  get defaultSelected() { return $.attr(this, 'selected') !== null; }, set defaultSelected(v) { this.toggleAttribute('selected', !!v); },
-  get index() { const s = selectOf(this); return s ? optionsOf(s).indexOf(this) : 0; }, get form() { const s = selectOf(this); return s ? s.form : null; },
+  get value() { checkHtmlTag(this, 'option'); const v = $.attr(this, 'value', true); return v !== null ? v : this.text; }, set value(v) { checkHtmlTag(this, 'option'); this.setAttribute('value', v); },
+  get text() { checkHtmlTag(this, 'option'); return optionText(this).replace(/[ \t\n\f\r]+/g, ' ').replace(/^ | $/g, ''); }, set text(v) { checkHtmlTag(this, 'option'); this.textContent = v; },
+  get label() { checkHtmlTag(this, 'option'); const l = $.attr(this, 'label', true); return l !== null ? l : this.text; }, set label(v) { checkHtmlTag(this, 'option'); this.setAttribute('label', v); },
+  get selected() { checkHtmlTag(this, 'option'); const s = selectOf(this); return s && !s.multiple ? choiceNow(s) === this : !!($.state(this) & 4); },
+  set selected(v) { checkHtmlTag(this, 'option'); v = !!v; const s = selectOf(this); if (this.selected === v) { if (v || !s) $.setState(this, $.state(this) | (v ? 12 : 8)); return; } if (v && s && !s.multiple) $.choose(s, this, true); const st = $.state(this); $.setState(this, v ? st | 12 : st & ~4 | 8); if (s) { unclear(s); if (!v && !s.multiple && choiceNow(s) === this) $.setState(this, (st | 4) & ~8); syncControl(s); choiceChanged(s); } },
+  get defaultSelected() { checkHtmlTag(this, 'option'); return $.attr(this, 'selected') !== null; }, set defaultSelected(v) { checkHtmlTag(this, 'option'); this.toggleAttribute('selected', !!v); },
+  get index() { checkHtmlTag(this, 'option'); const s = selectOf(this); return s ? optionsOf(s).indexOf(this) : 0; }, get form() { checkHtmlTag(this, 'option'); const s = selectOf(this); return s ? s.form : null; },
 });
 el('HTMLOptGroupElement', 'optgroup', 'label disabled:b');
 const selectedOptions = s => {
@@ -828,18 +830,18 @@ class HTMLOptionsCollection extends HTMLCollection {
 tag(HTMLOptionsCollection, 'HTMLOptionsCollection');
 const pickOption = (s, o) => { $.choose(s, o || null, true); $.setState(s, o ? $.state(s) & ~CLEARED : $.state(s) | CLEARED); syncControl(s); showChoice(s); };
 el('HTMLSelectElement', 'select', 'multiple:b required:b autocomplete', {
-  get type() { return this.multiple ? 'select-multiple' : 'select-one'; },
-  get options() { return cached(this, 'options', () => { const s = this, items = () => optionsOf(s); const l = liveList(HTMLOptionsCollection.prototype, items, { get: k => byName(items(), k), all: () => namesIn(items()), set: (i, v) => { setOption(s, +i, v); return true; } }); Reflect.defineProperty(l, ELEMENT, { value: s, configurable: true }); return l; }); },
-  get length() { return optionsOf(this).length; }, set length(n) { setOptionCount(this, n); },
-  get selectedOptions() { return liveOf(this, 'selectedOptions', () => selectedOptions(this)); },
-  get selectedIndex() { const s = selectedOptions(this)[0]; return s ? optionsOf(this).indexOf(s) : -1; },
-  set selectedIndex(i) { pickOption(this, optionsOf(this)[toLong(i)]); },
-  get value() { const s = selectedOptions(this)[0]; return s ? s.value : ''; },
-  set value(v) { v = str(v); pickOption(this, optionsOf(this).find(x => x.value === v)); },
-  get size() { const n = leadingInt($.attr(this, 'size')); return n === null || n < 0 ? 0 : n; }, set size(v) { this.setAttribute('size', toULong(v)); },
-  showPicker() { checkPicker(this, true, false); if (!seenBox(this)) fail('NotSupportedError', "Failed to execute 'showPicker' on 'HTMLSelectElement': The element is not rendered."); openSelect(this); },
-  add(o, before = null) { need(1, arguments, "'add' on 'HTMLSelectElement'"); addOption(this, o, before); }, remove(i) { if (!arguments.length) removeNode(this); else { const o = optionsOf(this)[toLong(i)]; if (o) removeNode(o); } }, item(i) { return this.options[toULong(i)] || null; }, namedItem(n) { return this.options.namedItem(n); },
-  [Symbol.iterator]() { return this.options[Symbol.iterator](); },
+  get type() { checkHtmlTag(this, 'select'); return this.multiple ? 'select-multiple' : 'select-one'; },
+  get options() { checkHtmlTag(this, 'select'); return cached(this, 'options', () => { const s = this, items = () => optionsOf(s); const l = liveList(HTMLOptionsCollection.prototype, items, { get: k => byName(items(), k), all: () => namesIn(items()), set: (i, v) => { setOption(s, +i, v); return true; } }); Reflect.defineProperty(l, ELEMENT, { value: s, configurable: true }); return l; }); },
+  get length() { checkHtmlTag(this, 'select'); return optionsOf(this).length; }, set length(n) { checkHtmlTag(this, 'select'); setOptionCount(this, n); },
+  get selectedOptions() { checkHtmlTag(this, 'select'); return liveOf(this, 'selectedOptions', () => selectedOptions(this)); },
+  get selectedIndex() { checkHtmlTag(this, 'select'); const s = selectedOptions(this)[0]; return s ? optionsOf(this).indexOf(s) : -1; },
+  set selectedIndex(i) { checkHtmlTag(this, 'select'); pickOption(this, optionsOf(this)[toLong(i)]); },
+  get value() { checkHtmlTag(this, 'select'); const s = selectedOptions(this)[0]; return s ? s.value : ''; },
+  set value(v) { checkHtmlTag(this, 'select'); v = str(v); pickOption(this, optionsOf(this).find(x => x.value === v)); },
+  get size() { checkHtmlTag(this, 'select'); const n = leadingInt($.attr(this, 'size')); return n === null || n < 0 ? 0 : n; }, set size(v) { checkHtmlTag(this, 'select'); this.setAttribute('size', toULong(v)); },
+  showPicker() { checkHtmlTag(this, 'select'); checkPicker(this, true, false); if (!seenBox(this)) fail('NotSupportedError', "Failed to execute 'showPicker' on 'HTMLSelectElement': The element is not rendered."); openSelect(this); },
+  add(o, before = null) { checkHtmlTag(this, 'select'); need(1, arguments, "'add' on 'HTMLSelectElement'"); addOption(this, o, before); }, remove(i = undefined) { checkHtmlTag(this, 'select'); if (!arguments.length) removeNode(this); else { const o = optionsOf(this)[toLong(i)]; if (o) removeNode(o); } }, item(i) { checkHtmlTag(this, 'select'); need(1, arguments, "'item' on 'HTMLSelectElement'"); return this.options[toULong(i)] || null; }, namedItem(n) { checkHtmlTag(this, 'select'); need(1, arguments, "'namedItem' on 'HTMLSelectElement'"); return this.options.namedItem(n); },
+  [Symbol.iterator]() { checkHtmlTag(this, 'select'); return this.options[Symbol.iterator](); },
 });
 
 for (const c of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement']) Object.defineProperty(G[c].prototype, 'autocomplete', { configurable: true, enumerable: true, get() { checkElementReceiver(this); return fillText(this); }, set(v) { this.setAttribute('autocomplete', v); } });
@@ -847,15 +849,15 @@ for (const c of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement']
 // ---------------------------------------------------------------- others
 const listedIn = n => $.query(n, 'button,fieldset,input,object,output,select,textarea' + (watchCustom() ? ',*' : ''), true).filter(c => isListed(c));
 const isListed = c => $.ns(c) === 0 && (['button', 'fieldset', 'input', 'object', 'output', 'select', 'textarea'].includes($.name(c)) || !!(watchCustom() && c[UP]?.formAssociated));
-el('HTMLFieldSetElement', 'fieldset', '', { get elements() { return liveOf(this, 'elements', () => listedIn(this)); }, get type() { return 'fieldset'; } });
-el('HTMLLegendElement', 'legend', 'align', { get form() { const p = $.parent(this); return p && $.kind(p) === 1 && $.name(p) === 'fieldset' ? formOf(p) : null; } });
+el('HTMLFieldSetElement', 'fieldset', '', { get elements() { checkHtmlTag(this, 'fieldset'); return liveOf(this, 'elements', () => listedIn(this)); }, get type() { checkHtmlTag(this, 'fieldset'); return 'fieldset'; } });
+el('HTMLLegendElement', 'legend', 'align', { get form() { checkHtmlTag(this, 'legend'); const p = $.parent(this); return p && $.kind(p) === 1 && $.name(p) === 'fieldset' ? formOf(p) : null; } });
 const OUTV = $.symbol('default output');
 el('HTMLOutputElement', 'output', '', {
-  get type() { return 'output'; }, get value() { return $.text(this); }, set value(v) { v = str(v); if (this[OUTV] === undefined || this[OUTV] === null) hide(this, OUTV, $.text(this)); this.textContent = v; },
-  get defaultValue() { const d = this[OUTV]; return d !== undefined && d !== null ? d : $.text(this); }, set defaultValue(v) { v = str(v); if (this[OUTV] !== undefined && this[OUTV] !== null) hide(this, OUTV, v); else this.textContent = v; },
+  get type() { checkHtmlTag(this, 'output'); return 'output'; }, get value() { checkHtmlTag(this, 'output'); return $.text(this); }, set value(v) { checkHtmlTag(this, 'output'); v = str(v); if (this[OUTV] === undefined || this[OUTV] === null) hide(this, OUTV, $.text(this)); this.textContent = v; },
+  get defaultValue() { checkHtmlTag(this, 'output'); const d = this[OUTV]; return d !== undefined && d !== null ? d : $.text(this); }, set defaultValue(v) { checkHtmlTag(this, 'output'); v = str(v); if (this[OUTV] !== undefined && this[OUTV] !== null) hide(this, OUTV, v); else this.textContent = v; },
 });
 tokens(G.HTMLOutputElement, 'htmlFor', 'for');
-el('HTMLLabelElement', 'label', 'htmlFor:s:for', { get control() { return labelControl(this); }, get form() { const c = this.control; return c && (formAssociated(c) || isListed(c)) ? formOf(c) : null; } });
+el('HTMLLabelElement', 'label', 'htmlFor:s:for', { get control() { checkHtmlTag(this, 'label'); return labelControl(this); }, get form() { checkHtmlTag(this, 'label'); const c = this.control; return c && (formAssociated(c) || isListed(c)) ? formOf(c) : null; } });
 const numberAttr = (n, k, other) => { const m = /^[\t\n\f\r ]*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)/i.exec($.attr(n, k) || ''); return m && Number.isFinite(+m[1]) ? +m[1] : other; };
 const putNumber = (n, k, v, C) => { v = +v; if (!Number.isFinite(v)) throw new TypeError(`Failed to set the '${k}' property on '${C}': The provided double value is non-finite.`); n.setAttribute(k, v); };
 const meter = { get min() { return numberAttr(this, 'min', 0); }, get max() { return Math.max(this.min, numberAttr(this, 'max', 1)); }, get value() { return Math.min(this.max, Math.max(this.min, numberAttr(this, 'value', 0))); }, get low() { return Math.min(this.max, Math.max(this.min, numberAttr(this, 'low', this.min))); }, get high() { return Math.min(this.max, Math.max(this.low, numberAttr(this, 'high', this.max))); }, get optimum() { return Math.min(this.max, Math.max(this.min, numberAttr(this, 'optimum', (this.min + this.max) / 2))); } };
@@ -868,9 +870,10 @@ el('HTMLProgressElement', 'progress', '', {
   get position() { return $.attr(this, 'value') === null ? -1 : this.value / this.max; },
   get labels() { return labelsOf(this); },
 });
-el('HTMLDataListElement', 'datalist', '', { get options() { return liveOf(this, 'options', () => $.query(this, 'option', true).filter(o => $.ns(o) === 0)); } });
-for (const c of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLButtonElement', 'HTMLFieldSetElement', 'HTMLOutputElement', 'HTMLObjectElement']) {
-  for (const [k,d] of Object.entries(Object.getOwnPropertyDescriptors(Control))) {
+el('HTMLDataListElement', 'datalist', '', { get options() { checkHtmlTag(this, 'datalist'); return liveOf(this, 'options', () => $.query(this, 'option', true).filter(o => $.ns(o) === 0)); } });
+for (const [c, t] of [['HTMLInputElement', 'input'], ['HTMLTextAreaElement', 'textarea'], ['HTMLSelectElement', 'select'], ['HTMLButtonElement', 'button'], ['HTMLFieldSetElement', 'fieldset'], ['HTMLOutputElement', 'output'], ['HTMLObjectElement', 'object']]) {
+  const ctl = makeControl(t);
+  for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(ctl))) {
     if (k === 'labels' && (c === 'HTMLFieldSetElement' || c === 'HTMLObjectElement')) continue;
     if (k === 'disabled' && (c === 'HTMLOutputElement' || c === 'HTMLObjectElement')) continue;
     if (!Object.hasOwn(G[c].prototype, k)) mixMember(G[c], k, d);
@@ -1036,15 +1039,17 @@ const resetForm = (form, activation) => {
 };
 el('HTMLFormElement', 'form', 'name target acceptCharset:s:accept-charset noValidate:b rel', {
   get elements() {
+    checkHtmlTag(this, 'form');
     return cached(this, 'elements', () => {
       const items = () => shownControls(this);
       return liveList(HTMLFormControlsCollection.prototype, items, { get: k => { if (k === '') return null; const kept = formLists(this), version = $.formVersion(), one = kept.seen === version ? undefined : soleNamed(this, k, false, kept, version); if (one !== undefined) return one === true ? radioList(this, k) : one; const l = controlsNamed(this, k, kept, version); return l.length > 1 ? radioList(this, k) : l[0] || null; }, all: () => namesIn(items()) });
     });
   },
-  get length() { return this.elements.length; },
-  get action() { const v = $.attr(this, 'action'), url = docOf(this).URL; if (!v) return url === 'about:blank' && docOf(this) !== document ? '' : url; return resolved(v, this) ?? v; }, set action(v) { this.setAttribute('action', v); },
-  submit() { K.submitForm(this, null); },
-  requestSubmit(b) {
+  get length() { checkHtmlTag(this, 'form'); return this.elements.length; },
+  get action() { checkHtmlTag(this, 'form'); const v = $.attr(this, 'action'), url = docOf(this).URL; if (!v) return url === 'about:blank' && docOf(this) !== document ? '' : url; return resolved(v, this) ?? v; }, set action(v) { checkHtmlTag(this, 'form'); this.setAttribute('action', v); },
+  submit() { checkHtmlTag(this, 'form'); K.submitForm(this, null); },
+  requestSubmit(b = undefined) {
+    checkHtmlTag(this, 'form');
     if (b !== undefined && b !== null) {
       if (!$.isNode(b) || !(b instanceof HTMLElement)) throw new TypeError("Failed to execute 'requestSubmit' on 'HTMLFormElement': parameter 1 is not of type 'HTMLElement'.");
       if (!isSubmitButton(b)) throw new TypeError("Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not a submit button.");
@@ -1052,10 +1057,10 @@ el('HTMLFormElement', 'form', 'name target acceptCharset:s:accept-charset noVali
     }
     K.requestSubmit(this, b || null);
   },
-  reset() { resetForm(this, false); },
-  checkValidity() { return validateControls(formControls(this)); },
-  reportValidity() { return validateControls(formControls(this), true); },
-  [Symbol.iterator]() { return this.elements[Symbol.iterator](); },
+  reset() { checkHtmlTag(this, 'form'); resetForm(this, false); },
+  checkValidity() { checkHtmlTag(this, 'form'); return validateControls(formControls(this)); },
+  reportValidity() { checkHtmlTag(this, 'form'); return validateControls(formControls(this), true); },
+  [Symbol.iterator]() { checkHtmlTag(this, 'form'); return this.elements[Symbol.iterator](); },
 });
 enumAttr(G.HTMLFormElement, 'method', 'method', ['get', 'post', 'dialog'], 'get');
 enumAttr(G.HTMLFormElement, 'enctype', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded');

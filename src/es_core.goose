@@ -132,6 +132,7 @@ struct Obj {
     callable: bool = false,
     ctor: bool = false,
     indexed: bool = false, // named properties have entries in pmap
+    html_dda: bool = false, // ECMA-262 [[IsHTMLDDA]] internal slot (document.all)
     first: i32 = -1,
     last: i32 = -1,
     count: i32 = 0,
@@ -1535,6 +1536,7 @@ root struct Es {
     jit_dom_atoms_done: bool = false,
     jit_int_atoms_gen: i64 = -1,
     node_proto_mutated: bool = false,
+    has_html_dda: bool = false,
     dom_doc_ver: i64 = -1,
     dom_doc_global: i64 = -1,
     dom_doc_prop: i32 = -1,

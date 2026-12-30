@@ -15,18 +15,19 @@ const indexed = (cls, list) => {
     set: (t, k, v) => (typeof k === 'string' && /^\d+$/.test(k) ? false : Reflect.set(t, k, v, t)),
   });
 };
+const trackListOf = t => { if (!t || !Array.isArray(t[TRACK])) throw new TypeError('Illegal invocation'); return t[TRACK]; };
 class TextTrackList extends EventTarget {
   constructor() { illegal(); }
-  get length() { return this[TRACK].length; }
-  getTrackById(id) { id = str(id); return this[TRACK].find(x => x.id === id) || null; }
+  get length() { return trackListOf(this).length; }
+  getTrackById(id) { const l = trackListOf(this); need(1, arguments, "'getTrackById' on 'TextTrackList'"); id = str(id); return l.find(x => x.id === id) || null; }
 }
 TextTrackList.prototype[Symbol.iterator] = Array.prototype.values;
 tag(TextTrackList, 'TextTrackList');
 onHandlers(TextTrackList.prototype, ['addtrack', 'change', 'removetrack']);
 class TextTrackCueList {
   constructor() { illegal(); }
-  get length() { return this[TRACK].length; }
-  getCueById(id) { id = str(id); return (id && this[TRACK].find(x => x.id === id)) || null; }
+  get length() { return trackListOf(this).length; }
+  getCueById(id) { const l = trackListOf(this); need(1, arguments, "'getCueById' on 'TextTrackCueList'"); id = str(id); return (id && l.find(x => x.id === id)) || null; }
 }
 TextTrackCueList.prototype[Symbol.iterator] = Array.prototype.values;
 tag(TextTrackCueList, 'TextTrackCueList');
@@ -371,14 +372,15 @@ K.whenTracksReady = (n, s, f) => {
 };
 K.trackSettled = n => { if (n[TRACKS_AWAITED]) hide(n, TRACKS_AWAITED, n[TRACKS_AWAITED].filter(f => !f())); };
 const TRACK_STATE = $.symbol('track state');
+const textTrackOf = t => { if (!t || !t[TRACK] || !('mode' in t[TRACK])) throw new TypeError('Illegal invocation'); return t[TRACK]; };
 class TextTrack extends EventTarget {
   constructor() { illegal(); }
-  get cues() { const t = this[TRACK]; return t.mode === 'disabled' ? null : t.cues; }
-  get activeCues() { const t = this[TRACK]; return t.mode === 'disabled' ? null : t.active; }
-  get mode() { return this[TRACK].mode; }
+  get cues() { const t = textTrackOf(this); return t.mode === 'disabled' ? null : t.cues; }
+  get activeCues() { const t = textTrackOf(this); return t.mode === 'disabled' ? null : t.active; }
+  get mode() { return textTrackOf(this).mode; }
   set mode(v) {
+    const t = textTrackOf(this);
     v = str(v);
-    const t = this[TRACK];
     if (!['disabled', 'hidden', 'showing'].includes(v) || v === t.mode) return;
     t.mode = v;
     t.honored = true;
@@ -387,10 +389,10 @@ class TextTrack extends EventTarget {
     const l = t.media && t.media[TRACK];
     if (l) setTimeout(() => fireSimple(l, 'change'), 0);
   }
-  addCue(cue) { need(1, arguments, "'addCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); const was = cue.track; if (was) { if (was === this) return; was.removeCue(cue); } cue[TRACK].track = this; placeCue(this[TRACK].all, cue); cueNow(this, cue); }
-  removeCue(cue) { need(1, arguments, "'removeCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'removeCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); if (cue.track !== this) fail('NotFoundError', "Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues."); const l = this[TRACK].all; l.splice(l.indexOf(cue), 1); cue[TRACK].track = null; cueNow(this, cue); }
+  addCue(cue) { const t = textTrackOf(this); need(1, arguments, "'addCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); const was = cue.track; if (was) { if (was === this) return; was.removeCue(cue); } cue[TRACK].track = this; placeCue(t.all, cue); cueNow(this, cue); }
+  removeCue(cue) { const t = textTrackOf(this); need(1, arguments, "'removeCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'removeCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); if (cue.track !== this) fail('NotFoundError', "Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues."); const l = t.all; l.splice(l.indexOf(cue), 1); cue[TRACK].track = null; cueNow(this, cue); }
 }
-for (const k of ['kind', 'label', 'language', 'id']) Object.defineProperty(TextTrack.prototype, k, { get() { const t = this[TRACK]; return t.of ? (k === 'id' ? t.of.id : k === 'kind' ? t.of.kind : k === 'label' ? t.of.label : t.of.srclang) : t[k]; }, enumerable: true, configurable: true });
+for (const k of ['kind', 'label', 'language', 'id']) Object.defineProperty(TextTrack.prototype, k, { get() { const t = textTrackOf(this); return t.of ? (k === 'id' ? t.of.id : k === 'kind' ? t.of.kind : k === 'label' ? t.of.label : t.of.srclang) : t[k]; }, enumerable: true, configurable: true });
 onHandlers(TextTrack.prototype, ['cuechange']);
 tag(TextTrack, 'TextTrack');
 const madeTrack = o => { const t = Reflect.construct(EventTarget, [], TextTrack), all = []; hide(t, TRACK, { all, cues: indexed(TextTrackCueList, all), active: indexed(TextTrackCueList, []), ...o }); return t; };
@@ -453,8 +455,9 @@ Object.defineProperties(G.HTMLMediaElement.prototype, {
 });
 Object.defineProperties(G.HTMLTrackElement.prototype, {
   track: { get() {
+    checkHtmlTag(this, 'track');
     return cached(this, 'track', () => madeTrack({ of: this, mode: 'disabled', media: null }));
   }, enumerable: true, configurable: true },
-  readyState: { get() { return this[TRACK_STATE]?.readyState || 0; }, enumerable: true, configurable: true },
+  readyState: { get() { checkHtmlTag(this, 'track'); return this[TRACK_STATE]?.readyState || 0; }, enumerable: true, configurable: true },
 });
 for (const [k, v] of [['NONE', 0], ['LOADING', 1], ['LOADED', 2], ['ERROR', 3]]) for (const o of [G.HTMLTrackElement, G.HTMLTrackElement.prototype]) Object.defineProperty(o, k, { value: v, enumerable: true });
