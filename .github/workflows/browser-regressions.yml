@@ -1787,6 +1787,14 @@ jobs:
           KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: python3 tools/check-timing.py out/pr-wpt/timing
+      - &timeline_names
+        name: Check marks and measures asked for by name on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/timeline-names.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/timeline-names.mjs
       - &timer_clock
         name: Check when timers come and the beat of intervals on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -1889,6 +1897,22 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/grid-placement.mjs
           KS_HOST=out/ks-serve timeout 60s node test/grid-placement.mjs
+      - &grid_named_lines
+        name: Check grid lines found by their names on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/grid-named-lines.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/grid-named-lines.mjs
+      - &grid_track_sizes
+        name: Check sizes of tracks and items in small grids on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/grid-track-sizes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/grid-track-sizes.mjs
       - &style_writes
         name: Check inline style writes, computed names and sheet scans on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3309,12 +3333,15 @@ jobs:
       - *shared_text_cost
       - *kept_code
       - *timing
+      - *timeline_names
       - *timer_clock
       - *idle_input
       - *data_pictures
       - *shrunk_pictures
       - *layout
       - *grid_placement
+      - *grid_named_lines
+      - *grid_track_sizes
       - *gradients
       - *paper
       - *html_parser
