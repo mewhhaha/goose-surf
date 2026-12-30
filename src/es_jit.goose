@@ -3962,6 +3962,27 @@ fn jit_set_elem_typed(objs: const Obj[:], bytes: u8[:], o: i64, ku: u64, vu: u64
     return true;
 }
 
+// The next key or value of a Map or a Set for their own iterators, as
+// builtin_iter_step does it: 1 with a value, 0 at the end, -1 for the rest.
+fn jit_map_iter_step(objs: Obj[:], mapents: const MapEnt[:], maptabs: const MapTab[:], it_u: u64, nx_u: u64) -> i64, u64 {
+    if nx_u < PV_TAG || ((nx_u >> 32) & 0xFFFF) != VK_OBJ || it_u < PV_TAG || ((it_u >> 32) & 0xFFFF) != VK_OBJ { return -1, PV_UNDEF; }
+    let ito = ((it_u as! u32) as! i32) as i64;
+    let nxo = ((nx_u as! u32) as! i32) as i64;
+    let kind = objs[ito].a;
+    if objs[ito].cls != OC_ITER || (kind != ITK_MAP_KEYS && kind != ITK_MAP_VALUES && kind != ITK_SET_VALUES) ||
+       objs[nxo].cls != OC_NATIVE || objs[nxo].a != 872 { return -1, PV_UNDEF; }
+    var e = objs[ito].c;
+    if e == -2 { e = maptabs[objs[ito].b].first; }
+    else if e >= 0 { e = mapents[e].next; }
+    while e >= 0 && !mapents[e].live { e = mapents[e].next; }
+    if e < 0 {
+        objs[ito].a = ITK_DONE; objs[ito].c = -1;
+        return 0, PV_UNDEF;
+    }
+    objs[ito].c = e;
+    return 1, if kind == ITK_MAP_VALUES { mapents[e].v } else { mapents[e].key };
+}
+
 // Tier-C: Object/property/array-loop fast kernel (uses regs sliced to [rbase..rbase+nregs], zero +rbase!).
 // Always called in main world (world_off == 0); isolated-world property ops run in jit_run_call.
 fn jit_run_mem(
@@ -3985,7 +4006,9 @@ fn jit_run_mem(
     cur_global: i32,
     cur_str_proto: i32,
     plain_a: i32,
-    plain_b: i32
+    plain_b: i32,
+    mapents: const MapEnt[:],
+    maptabs: const MapTab[:]
 ) -> i64, i64 {
     let lver_main = ((-2 as i64) << 32) | ((lver as! u32) as i64);
     let kept_pre = (lver & 1) != 0;
@@ -4713,6 +4736,9 @@ fn jit_run_mem(
                         }
                     }
                 }
+                let at, mu = jit_map_iter_step(objs, mapents, maptabs, it_u, nx_u);
+                if at > 0 { regs[a] = mu; jpc += 1; continue; }
+                if at == 0 { jpc = aux; continue; }
                 return jpc, turns;
             },
             127 => { // JOP_ITER_VALUE (dense array fast path!)
@@ -4745,6 +4771,9 @@ fn jit_run_mem(
                         }
                     }
                 }
+                let at, mu = jit_map_iter_step(objs, mapents, maptabs, it_u, nx_u);
+                if at > 0 { regs[a] = mu; jpc += 1; continue; }
+                if at == 0 { regs[b] = PV_UNDEF; regs[a] = PV_UNDEF; jpc += 1; continue; }
                 return jpc, turns;
             },
             _ => { return jpc, turns; },
@@ -7024,6 +7053,9 @@ fn jit_run_call(
                         }
                     }
                 }
+                let at, mu = jit_map_iter_step(objs, mapents, maptabs, it_u, nx_u);
+                if at > 0 { regs[rbase + a] = mu; jpc += 1; continue; }
+                if at == 0 { jpc = aux; continue; }
                 break;
             },
             119 => { // JOP_ITER_CLOSE (OC_ITER fast path!)
@@ -7081,6 +7113,9 @@ fn jit_run_call(
                         }
                     }
                 }
+                let at, mu = jit_map_iter_step(objs, mapents, maptabs, it_u, nx_u);
+                if at > 0 { regs[rbase + a] = mu; jpc += 1; continue; }
+                if at == 0 { regs[rbase + b] = PV_UNDEF; regs[rbase + a] = PV_UNDEF; jpc += 1; continue; }
                 break;
             },
             132 => { // JOP_INIT_FIELDS (fast NOP when class has no fields or private methods!)
@@ -11414,7 +11449,8 @@ recursive fn jit_exec(
                     es.jit_regs[rbase..rbase + self_nregs],
                     es.objs[..], es.props[..], es.els[..], es.strs[..], es.bytes[..], es.jit_ic[..],
                     jpc, turns, f64_base, const_base, ic_base, es.jit_gc_gen as i32, jit_lver(es, cur_is_pre), cur_global, cur_str_proto,
-                    if cur_arr_plain { cur_arr_proto } else { -2 as i32 }, if cur_pa_ok { P_ARRAY as i32 } else { -2 as i32 }
+                    if cur_arr_plain { cur_arr_proto } else { -2 as i32 }, if cur_pa_ok { P_ARRAY as i32 } else { -2 as i32 },
+                    es.mapents[..], es.maptabs[..]
                 );
                 jpc = njpc; turns = nturns;
             }
