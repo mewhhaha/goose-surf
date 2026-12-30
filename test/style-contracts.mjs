@@ -302,3 +302,210 @@ export const quickRoutes = async ({ page }) => {
     return [names, layer.cssRules[0].constructor.name, wrong];
   }), [['color:red', 'one', 'two'], 'CSSViewTransitionRule', []]);
 };
+// #494: outline canonical order and auto color, cursor stylesheet validation and
+// computed URL/image-set/light-dark resolution, and calc-size() controls.
+export const outlineCursorCalcSize = async ({ page, reference }, base) => {
+  await page.goto(`${base}/`);
+  const res = await page.evaluate(origin => {
+    document.body.innerHTML = '';
+    const style = document.head.appendChild(document.createElement('style'));
+    style.textContent = `
+      body { margin: 0; }
+      .o-hidden { outline: 4px solid red; outline: 4px hidden blue; }
+      .o-invert { color: blue; outline: 2px solid red; outline: 4px dotted invert; }
+      .o-color-invert { color: blue; outline-color: red; outline-color: invert; }
+      .o-width-pct { outline-width: 5px; outline-width: 1%; }
+      .o-offset-pct { outline-offset: 5px; outline-offset: 1%; }
+      .o-offset-auto { outline-offset: 5px; outline-offset: auto; }
+      .o-offset-inset { outline-offset: 5px; outline-offset: inset; }
+      .o-offset-override { outline-offset: inset; outline-offset: 5px; }
+      .o-style-auto { color: blue; outline-style: auto; }
+      .o-sh-auto { color: blue; outline: auto; }
+      .o-sh-4px-auto { color: blue; outline: 4px auto; }
+      .o-auto-solid { color: blue; outline: 2px dotted red; outline: auto solid; }
+      .o-solid-auto { color: blue; outline: 2px dotted red; outline: solid auto; }
+      .o-auto-4px-dashed { color: blue; outline: 2px dotted red; outline: auto 4px dashed; }
+      .o-auto-override { color: blue; outline-color: auto; outline: 4px auto red; }
+      .o-init-reset { color: blue; outline-style: auto; outline-color: red; outline-color: initial; }
+      .c-grad { cursor: pointer; cursor: linear-gradient(200grad, red 10%, blue calc(75% - 2px)), auto; }
+      .c-rgrad { cursor: pointer; cursor: radial-gradient(farthest-side at calc(5px + 10%), red, blue), pointer; }
+      .c-cgrad { cursor: pointer; cursor: conic-gradient(from 3.1416rad at 20% 20%, red, blue), crosshair; }
+      .c-bogus { cursor: pointer; cursor: en-resize; }
+      .c-units { cursor: pointer; cursor: url("https://example.com/") 1px 2px, copy; }
+      .c-nofallback { cursor: pointer; cursor: url("https://example.com/"); }
+      .c-onecoord { cursor: pointer; cursor: url("https://example.com/") 1, pointer; }
+      .c-threecoord { cursor: pointer; cursor: url("https://example.com/") 1 2 3, pointer; }
+      .c-setgrad { cursor: pointer; cursor: image-set(linear-gradient(red) 1x), pointer; }
+      .c-ldgrad { cursor: pointer; cursor: light-dark(url("https://example.com/"), linear-gradient(red)), pointer; }
+      .c-parent { cursor: crosshair; }
+      .c-child { cursor: linear-gradient(red, blue), auto; }
+      .c-rel { cursor: url("foo.png") 1 2, pointer; }
+      .c-calc { cursor: url("https://example.com/a.png") calc(1 + 2) calc(3 + 4), grab; }
+      .c-set { cursor: image-set("a.png" 1x, "b.png" 2x) 5 6, grab; }
+      .c-ld-l { color-scheme: light; cursor: light-dark(url("https://example.com/light"), url("https://example.com/dark")) 3 4, pointer; }
+      .c-ld-d { color-scheme: dark; cursor: light-dark(url("https://example.com/light"), url("https://example.com/dark")) 3 4, pointer; }
+      .c-lds-l { color-scheme: light; cursor: light-dark(image-set("a.png" 1x), url("b.png")) 5 6, grab; }
+      .c-lds-d { color-scheme: dark; cursor: light-dark(image-set("a.png" 1x), url("b.png")) 5 6, grab; }
+      .cs-in-calc { width: 100px; width: calc(calc-size(auto, size)); }
+      .cs-in-min { width: 100px; width: min(calc-size(auto, 0px), calc-size(auto, size)); }
+      .cs-any-calc { width: 100px; width: calc-size(any, calc(size + 10px)); }
+      .cs-any-sign { width: 100px; width: calc-size(any, sign(size) * 10px); }
+      .cs-zero-paren { width: 100px; width: calc-size(10px, (0)); }
+      .cs-zero-basis { width: 100px; width: calc-size(0 + 0, 10px); }
+      .cs-type-bad { width: 100px; width: calc-size(fit-content, 10px + 20); }
+      .cs-bare-size { width: 100px; width: calc(50px * sign(size)); }
+      .cs-max-auto { max-width: 100px; max-width: calc-size(auto, size); }
+      .cs-content { width: 100px; width: calc-size(content, size); }
+      .cs-margin { margin-left: 20px; margin-left: calc-size(10px, size); }
+      .cs-resize { max-width: calc-size(max-content, size / 2); height: 10px; }
+      .cs-resize i { display: block; width: 120px; height: 1px; }
+      .cs-sum { max-height: calc-size(fit-content, 30px + size / 2); }
+      .cs-nested { width: calc-size(calc-size(any, 30px), size); }
+      .cs-sign { width: calc-size(10px, sign(size) * size); }
+    `;
+    const make = (cls, attr) => {
+      const el = document.createElement('div');
+      if (cls) el.className = cls;
+      if (attr) el.setAttribute('style', attr);
+      document.body.appendChild(el);
+      return el;
+    };
+    const outlinePerms = [
+      ['blue', '3px none rgb(0, 0, 255)'],
+      ['dotted blue', '3px dotted rgb(0, 0, 255)'],
+      ['blue solid', '3px solid rgb(0, 0, 255)'],
+      ['black 4px', '4px none rgb(0, 0, 0)'],
+      ['5px blue', '5px none rgb(0, 0, 255)'],
+      ['black solid 6px', '6px solid rgb(0, 0, 0)'],
+      ['blue 4px dotted', '4px dotted rgb(0, 0, 255)'],
+      ['dashed 5px black', '5px dashed rgb(0, 0, 0)'],
+      ['solid blue 6px', '6px solid rgb(0, 0, 255)'],
+      ['4px dotted black', '4px dotted rgb(0, 0, 0)'],
+      ['5px blue dashed', '5px dashed rgb(0, 0, 255)'],
+    ];
+    const probe = make();
+    const perms = outlinePerms.map(([v]) => {
+      probe.style.outline = v;
+      return getComputedStyle(probe).outline;
+    });
+    const outlineCommon = Object.fromEntries(['o-hidden', 'o-invert', 'o-color-invert', 'o-width-pct', 'o-offset-pct', 'o-offset-auto'].map(c => {
+      const cs = getComputedStyle(make(c));
+      return [c, [cs.outline, cs.outlineOffset]];
+    }));
+    const outlineAuto = Object.fromEntries(['o-offset-inset', 'o-offset-override', 'o-style-auto', 'o-sh-auto', 'o-sh-4px-auto', 'o-auto-solid', 'o-solid-auto', 'o-auto-4px-dashed', 'o-auto-override', 'o-init-reset'].map(c => {
+      const el = make(c);
+      const cs = getComputedStyle(el);
+      return [c, [cs.outline, cs.outlineOffset, String(el.computedStyleMap().get('outline-color'))]];
+    }));
+    const inlineAuto = Object.fromEntries(['auto solid', 'solid auto', 'auto 4px dashed', '4px auto dashed', 'auto auto', 'auto auto auto', 'auto solid red', '4px hidden blue', '4px solid invert', 'auto'].map(v => {
+      probe.style.cssText = '';
+      probe.style.outline = v;
+      return [v, [probe.style.outline, probe.style.outlineStyle, probe.style.outlineColor, getComputedStyle(probe).outline]];
+    }));
+    const cursorInvalid = Object.fromEntries(['c-grad', 'c-rgrad', 'c-cgrad', 'c-bogus', 'c-units', 'c-nofallback', 'c-onecoord', 'c-threecoord', 'c-setgrad', 'c-ldgrad'].map(c => [c, getComputedStyle(make(c)).cursor]));
+    const cp = make('c-parent');
+    const cc = cp.appendChild(document.createElement('div'));
+    cc.className = 'c-child';
+    cursorInvalid.inherited = getComputedStyle(cc).cursor;
+    cursorInvalid.inlineAttr = getComputedStyle(make('', 'cursor: pointer; cursor: linear-gradient(red, blue), auto')).cursor;
+    const cursorValid = Object.fromEntries(['c-rel', 'c-calc', 'c-set', 'c-ld-l', 'c-ld-d', 'c-lds-l', 'c-lds-d'].map(c => [c, getComputedStyle(make(c)).cursor]));
+    const supports = [
+      CSS.supports('outline-color', 'invert'),
+      CSS.supports('outline', '4px solid invert'),
+      CSS.supports('outline', '4px hidden blue'),
+      CSS.supports('cursor', 'linear-gradient(red, blue), auto'),
+      CSS.supports('cursor', 'radial-gradient(farthest-side at calc(5px + 10%), red, blue), pointer'),
+      CSS.supports('cursor', 'conic-gradient(from 3.1416rad at 20% 20%, red, blue), crosshair'),
+    ];
+    const calcSizeBad = Object.fromEntries([
+      ['cs-in-calc', 'width'], ['cs-in-min', 'width'], ['cs-any-calc', 'width'], ['cs-any-sign', 'width'],
+      ['cs-zero-paren', 'width'], ['cs-zero-basis', 'width'], ['cs-type-bad', 'width'], ['cs-bare-size', 'width'],
+      ['cs-max-auto', 'max-width'], ['cs-content', 'width'], ['cs-margin', 'margin-left'],
+    ].map(([c, p]) => {
+      const el = make(c);
+      return [c, [getComputedStyle(el).getPropertyValue(p), String(el.computedStyleMap().get(p))]];
+    }));
+    const box = make('cs-resize');
+    const child = box.appendChild(document.createElement('i'));
+    const sizes = [];
+    for (const w of [120, 180, 240]) {
+      child.style.width = `${w}px`;
+      sizes.push([box.getBoundingClientRect().width, getComputedStyle(box).width, String(box.computedStyleMap().get('max-width'))]);
+    }
+    const calcSizeOk = [
+      String(make('cs-sum').computedStyleMap().get('max-height')),
+      String(make('cs-nested').computedStyleMap().get('width')),
+      String(make('cs-sign').computedStyleMap().get('width')),
+    ];
+    return { origin, perms, expectedPerms: outlinePerms.map(([, e]) => e), outlineCommon, outlineAuto, inlineAuto, cursorInvalid, cursorValid, supports, calcSizeBad, sizes, calcSizeOk };
+  }, base);
+
+  assert.deepEqual(res.perms, res.expectedPerms, 'canonical outline permutations');
+  assert.deepEqual(res.supports, [false, false, false, false, false, false], 'rejected invalid controls');
+  assert.deepEqual(res.outlineCommon, {
+    'o-hidden': ['4px solid rgb(255, 0, 0)', '0px'],
+    'o-invert': ['2px solid rgb(255, 0, 0)', '0px'],
+    'o-color-invert': ['3px none rgb(255, 0, 0)', '0px'],
+    'o-width-pct': ['5px none rgb(0, 0, 0)', '0px'],
+    'o-offset-pct': ['3px none rgb(0, 0, 0)', '5px'],
+    'o-offset-auto': ['3px none rgb(0, 0, 0)', '5px'],
+  });
+  if (!reference) {
+    assert.deepEqual(res.outlineAuto, {
+      'o-offset-inset': ['3px none rgb(0, 0, 0)', 'inset', 'currentcolor'],
+      'o-offset-override': ['3px none rgb(0, 0, 0)', '5px', 'currentcolor'],
+      'o-style-auto': ['3px auto auto', '0px', 'auto'],
+      'o-sh-auto': ['3px auto auto', '0px', 'auto'],
+      'o-sh-4px-auto': ['4px auto auto', '0px', 'auto'],
+      'o-auto-solid': ['3px solid rgb(0, 0, 255)', '0px', 'currentcolor'],
+      'o-solid-auto': ['3px solid rgb(0, 0, 255)', '0px', 'currentcolor'],
+      'o-auto-4px-dashed': ['4px dashed rgb(0, 0, 255)', '0px', 'currentcolor'],
+      'o-auto-override': ['4px auto rgb(255, 0, 0)', '0px', 'rgb(255, 0, 0)'],
+      'o-init-reset': ['3px auto auto', '0px', 'auto'],
+    });
+    assert.deepEqual(res.inlineAuto, {
+      'auto solid': ['solid', 'solid', 'auto', '3px solid rgb(0, 0, 0)'],
+      'solid auto': ['solid', 'solid', 'auto', '3px solid rgb(0, 0, 0)'],
+      'auto 4px dashed': ['4px dashed', 'dashed', 'auto', '4px dashed rgb(0, 0, 0)'],
+      '4px auto dashed': ['4px dashed', 'dashed', 'auto', '4px dashed rgb(0, 0, 0)'],
+      'auto auto': ['auto', 'auto', 'auto', '3px auto auto'],
+      'auto auto auto': ['', '', '', '3px none rgb(0, 0, 0)'],
+      'auto solid red': ['', '', '', '3px none rgb(0, 0, 0)'],
+      '4px hidden blue': ['', '', '', '3px none rgb(0, 0, 0)'],
+      '4px solid invert': ['', '', '', '3px none rgb(0, 0, 0)'],
+      auto: ['auto', 'auto', 'auto', '3px auto auto'],
+    });
+  }
+  assert.deepEqual(res.cursorInvalid, {
+    'c-grad': 'pointer', 'c-rgrad': 'pointer', 'c-cgrad': 'pointer', 'c-bogus': 'pointer',
+    'c-units': 'pointer', 'c-nofallback': 'pointer', 'c-onecoord': 'pointer', 'c-threecoord': 'pointer',
+    'c-setgrad': 'pointer', 'c-ldgrad': 'pointer', inherited: 'crosshair', inlineAttr: 'pointer',
+  });
+  assert.deepEqual(res.cursorValid, {
+    'c-rel': `url("${base}/foo.png") 1 2, pointer`,
+    'c-calc': 'url("https://example.com/a.png") 3 7, grab',
+    'c-set': `image-set(url("${base}/a.png") 1dppx, url("${base}/b.png") 2dppx) 5 6, grab`,
+    'c-ld-l': 'url("https://example.com/light") 3 4, pointer',
+    'c-ld-d': 'url("https://example.com/dark") 3 4, pointer',
+    'c-lds-l': `image-set(url("${base}/a.png") 1dppx) 5 6, grab`,
+    'c-lds-d': `url("${base}/b.png") 5 6, grab`,
+  });
+  assert.deepEqual(res.calcSizeBad, {
+    'cs-in-calc': ['100px', '100px'], 'cs-in-min': ['100px', '100px'],
+    'cs-any-calc': ['100px', '100px'], 'cs-any-sign': ['100px', '100px'],
+    'cs-zero-paren': ['100px', '100px'], 'cs-zero-basis': ['100px', '100px'],
+    'cs-type-bad': ['100px', '100px'], 'cs-bare-size': ['100px', '100px'],
+    'cs-max-auto': ['100px', '100px'], 'cs-content': ['100px', '100px'],
+    'cs-margin': ['20px', '20px'],
+  });
+  assert.deepEqual(res.sizes, [
+    [60, '60px', 'calc-size(max-content, 0.5 * size)'],
+    [90, '90px', 'calc-size(max-content, 0.5 * size)'],
+    [120, '120px', 'calc-size(max-content, 0.5 * size)'],
+  ]);
+  assert.deepEqual(res.calcSizeOk, [
+    'calc-size(fit-content, 30px + (0.5 * size))',
+    'calc-size(calc-size(any, 30px), size)',
+    'calc-size(10px, sign(size) * size)',
+  ]);
+};

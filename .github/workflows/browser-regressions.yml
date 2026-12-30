@@ -1870,7 +1870,7 @@ jobs:
           checks+=(decorationLines pinnedSelectionDecoration selectionDecorationMoves staticSelectionDecoration selectionWaveOriginComparison)
           checks+=(gridDeclarations gridInterpolation gridCapabilities gridTrackFontUnits gridLines)
           lanes=(gridLaneReversal gridLaneOpenings gridLaneDistances)
-          checks+=(variablePresentationStroke fractionalScrollExtents canvasTextDirection canvasMetrics variableRestyles numericStages cssomValues displayModes displayReferences)
+          checks+=(variablePresentationStroke fractionalScrollExtents canvasTextDirection canvasMetrics variableRestyles numericStages cssomValues displayModes displayReferences outlineCursorCalcSize)
           checks+=(touchScroll pinch smoothScrolling scrollSnap scrollEndInLocalFrame scrollEndWheelInExternalFrame)
           checks+=(scrollResnap scrollDispatch scrollWheelRetarget scrollViewport scrollGestures scrollPinch)
           checks+=(emphasisMarks)

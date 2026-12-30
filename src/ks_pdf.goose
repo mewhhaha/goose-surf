@@ -1030,7 +1030,7 @@ fn pdf_ink(es: Es&, page: const PdfStyle&, p: i64, current: i64) -> i64 {
     let v = pdf_value(es, page, p);
     if v.k == CV_COLOR { return cv_rgba(v); }
     if v.k == CV_STR && es.root_st >= 0 { return col_text(es, v.s, current, es.root_st); }
-    if v.k == CV_KW && v.s == W_CURRENTCOLOR { return current; }
+    if v.k == CV_KW && (v.s == W_CURRENTCOLOR || v.s == W_AUTO) { return current; }
     return 0;
 }
 fn pdf_length(es: Es&, page: const PdfStyle&, p: i64, basis: f64, fallback: f64) -> f64 {

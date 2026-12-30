@@ -641,7 +641,7 @@ const num = s => /^[-+]?[\d.]+(e[-+]?\d+)?$/.test(s);
 SYNTAX.az = (T, i, k) => { const t = T[i]; return t && t.t === 'n' && t.n === 0 ? k(i + 1, ['0deg']) : null; };
 SYNTAX.hash = (T, i, k) => { const t = T[i]; return t && t.t === 'h' && t.id ? k(i + 1, ['#' + t.v]) : null; };
 SYNTAX['name-string'] = (T, i, k) => { const t = T[i]; if (!t || t.t !== 's' || t.v === '') return null; const l = low(t.v); return k(i + 1, [l === 'none' || l === 'default' || WIDE.has(l) ? CSSV.strText(t.v) : CSSV.idText(t.v)]); };
-SYNTAX['string-url'] = (T, i, k) => { const t = T[i]; return t && t.t === 's' ? k(i + 1, [CSSV.urlText(t.v)]) : null; };
+SYNTAX['string-url'] = (T, i, k) => { const t = T[i]; return t && t.t === 's' ? k(i + 1, [LEAF.url({ t: 'u', v: t.v })]) : null; };
 SYNTAX['grid-int'] = (T, i, k) => { const s = T[i] && LEAF.integer(T[i]); return s && s !== '0' ? k(i + 1, [s]) : null; };
 SYNTAX['lang-string'] = (T, i, k) => { const t = T[i]; return t && t.t === 's' && /^[ -~]{1,4}$/.test(t.v) ? k(i + 1, [CSSV.strText(t.v.replace(/ +$/, ''))]) : null; };
 SYNTAX['tag-string'] = (T, i, k) => { const t = T[i]; return t && t.t === 's' && /^[ -~]{4}$/.test(t.v) ? k(i + 1, [CSSV.strText(t.v)]) : null; };
@@ -933,6 +933,7 @@ SERIAL['light-dark-image'] = ps => {
   const pick = (CSSV.computed().dark && CSSV.computed().dark() ? parts[1] : parts[0]).trim();
   return [pick === 'none' ? 'image(rgba(0, 0, 0, 0))' : pick];
 };
+SERIAL['cursor-ld'] = SERIAL['light-dark-image'];
 SERIAL["'background-position-x"] = bgPosAxis(true);
 SERIAL["'background-position-y"] = bgPosAxis(false);
 SERIAL["'background-clip"] = ps => {
@@ -1715,7 +1716,7 @@ pairShort('place-content', 'align-content', 'justify-content', x => (/baseline/.
 pairShort('place-items', 'align-items', 'justify-items', x => x);
 pairShort('place-self', 'align-self', 'justify-self', x => x);
 anyShort('outline', 'outline-color outline-style outline-width');
-Object.assign(SHORTS.get('outline'), { parse: T => { const o = {}; if (T.length < 1 || T.length > 3) return null; for (const t of T) { let hit = false; for (const k of ['outline-style', 'outline-width', 'outline-color']) if (!(k in o)) { const s = value(k, [t]); if (s !== null && !(k === 'outline-color' && s === 'auto')) { o[k] = s; hit = true; break; } } if (!hit && t.t === 'i' && t.l === 'auto' && !('outline-color' in o)) { o['outline-color'] = 'auto'; hit = true; } if (!hit) return null; } for (const k of ['outline-style', 'outline-width', 'outline-color']) if (!(k in o)) o[k] = initial(k); return o; }, text: g => { const v = ['outline-width', 'outline-style', 'outline-color'].filter(l => g(l) !== initial(l)).map(g); return v.length ? v.join(' ') : g('outline-style'); } });
+Object.assign(SHORTS.get('outline'), { parse: T => { const o = {}; if (T.length < 1 || T.length > 3) return null; let autos = 0; for (const t of T) { if (t.t === 'i' && t.l === 'auto') { autos++; continue; } let hit = false; for (const k of ['outline-style', 'outline-width', 'outline-color']) if (!(k in o)) { const s = value(k, [t]); if (s !== null) { o[k] = s; hit = true; break; } } if (!hit) return null; } if (autos > 0 && !('outline-style' in o)) { o['outline-style'] = 'auto'; autos--; } if (autos > 0 && !('outline-color' in o)) { o['outline-color'] = 'auto'; autos--; } if (autos > 0) return null; for (const k of ['outline-style', 'outline-width', 'outline-color']) if (!(k in o)) o[k] = initial(k); return o; }, text: g => { const v = ['outline-width', 'outline-style', 'outline-color'].filter(l => g(l) !== initial(l)).map(g); return v.length ? v.join(' ') : g('outline-style'); } });
 // Both spellings participate in the same cascade. Only the two sets of
 // longhands expressible in the legacy syntax can serialize that way.
 short('-webkit-line-clamp', 'max-lines block-ellipsis continue', T => {
