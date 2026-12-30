@@ -4201,7 +4201,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_obj(o), true;
     }
     if id == 1515 { // imageWants(): images the styles newly mention, [number, text, filter?, source?]
-        if a0.k == VK_OBJ { pdf_wants(es, a0); }
+        if a0.k == VK_OBJ { pdf_wants(es, a0, if argc > 1 { arg(es, ab, argc, 1) } else { v_undef() }); }
         else if doc_has_no_author_styles_or_media(es) {
             return v_obj(array_new(es)), true;
         } else {

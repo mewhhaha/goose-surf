@@ -544,13 +544,14 @@ fn pdf_image_tile(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, o
     o.append("q ");
     let a = clamp8(255.0 * opacity);
     if a < 255 { es.pdf_alpha[a] = true; o.append("/A"); push_int(o, a); o.append(" gs "); }
-    // PDF readers can sample both endpoints of a scaled image. Make
-    // the right and bottom edges exclusive by one output coordinate
-    // unit so adjacent tiles do not gain a row or column at a seam.
+    // PDF readers can sample both endpoints of a scaled image, and
+    // nested form transforms can drift a boundary across a pixel edge
+    // in floating-point arithmetic. Inset every edge by one output
+    // coordinate unit so each tile covers its exact pixel span.
     let inset = min(0.01, g.k * 0.1);
-    pdf_num(es, o, (w as f64) * g.k - inset); o.append("0 0 "); pdf_num(es, o, (h as f64) * g.k - inset);
-    pdf_num(es, o, g.x + (es.p_x + left as f64) * g.k);
-    pdf_num(es, o, g.y - (es.p_y + bottom as f64 - g.top) * g.k + inset);
+    pdf_num(es, o, w * g.k - inset * 2.0); o.append("0 0 "); pdf_num(es, o, h * g.k - inset * 2.0);
+    pdf_num(es, o, g.x + (es.p_x + left) * g.k + inset);
+    pdf_num(es, o, g.y - (es.p_y + bottom - g.top) * g.k + inset);
     o.append("cm /Im"); push_int(o, index + images.offset); o.append(" Do Q\n");
 }
 
@@ -790,13 +791,15 @@ recursive fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage
         // A screen capture may have populated node_img with a stale snapshot.
         // The form's bounding box clips the child's continuous viewport.
         let tag = es.nodes[q.node].name;
-        if tag == A_IFRAME || tag == A_FRAME {
+        if es.nodes[q.node].ns == 0 && (tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_EMBED) {
+            var placed = false;
             let x = q.ax + lb_bl(es, q) + lb_pl(es, q);
             let y = q.ay + lb_bt(es, q) + lb_pt(es, q);
             let h = r0(q.h - vedge(es, d.box));
-            if y >= g.bottom || y + h <= g.top { return; }
             for sub in images.children {
                 if sub.node != q.node { continue; }
+                placed = true;
+                if y >= g.bottom || y + h <= g.top { break; }
                 o.append("q ");
                 let a = clamp8(255.0 * lb_alpha(es, q));
                 if a < 255 { es.pdf_alpha[a] = true; o.append("/A"); push_int(o, a); o.append(" gs "); }
@@ -808,7 +811,7 @@ recursive fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage
                 o.append("cm /Im"); push_int(o, sub.index); o.append(" Do Q\n");
                 break;
             }
-            return;
+            if placed || tag == A_IFRAME || tag == A_FRAME { return; }
         }
         if es.node_img.get(q.node) || es.node_svg.get(q.node) || es.nodes[q.node].ns == 1 || content_is_image(es, q.st) {
             let r = own_rect(es, d.box);
@@ -1094,14 +1097,38 @@ recursive fn pdf_paper(es: Es&, p: Val) -> PrintSettings {
 
 // Discover images before the synchronous PDF pass, using the same print
 // media dimensions. Named sheets do not have a DOM style of their own.
-recursive fn pdf_wants(es: Es&, p: Val) {
+fn pdf_rendered(es: Es&, n: i64) -> bool {
+    if n < 0 || !node_connected(es, n) { return false; }
+    let st = es.nodes[n].style;
+    if st < 0 { return false; }
+    let d = s_kw(es, st, X_DISPLAY);
+    if d == W_NONE || d == W_CONTENTS { return false; }
+    var p = flat_up(es, n);
+    while p >= 0 {
+        if es.nodes[p].kind == NK_ELEMENT {
+            let pst = es.nodes[p].style;
+            if pst < 0 || s_kw(es, pst, X_DISPLAY) == W_NONE { return false; }
+            if hides_inside(es, p, false) { return false; }
+        }
+        p = flat_up(es, p);
+    }
+    return true;
+}
+
+recursive fn pdf_wants(es: Es&, p: Val, shown: Val) {
     let settings = pdf_paper(es, p);
     if settings.scale <= 0.0 || settings.width <= 0.0 || settings.height <= 0.0 { return; }
     let w, h = paper_view(settings);
-    let old = es.print; let vw = es.vw; let vh = es.vh;
-    es.print = true; es.vw = w; es.vh = h;
+    let old = es.print; let vw = es.vw; let vh = es.vh; let hidden = es.realms[es.shown].frame_hidden;
+    es.print = true; es.vw = w; es.vh = h; es.realms[es.shown].frame_hidden = false;
     dom_touch(es);
     style_update(es);
+    if shown.k == VK_OBJ && es.objs[shown.r].cls == OC_ARRAY {
+        for i in es.objs[shown.r].el_len {
+            let v = el_get(es, shown.r, i);
+            if !pdf_rendered(es, node_of(es, v)) { el_set(es, shown.r, i, v_null()); }
+        }
+    }
     if param_true(es, p, "printBackground") {
         var page = PdfStyle { width: w, height: h, values: [CVal {}; NX], priority: [0; NX] };
         var rules: PdfDecl[>..] = [];
@@ -1111,7 +1138,7 @@ recursive fn pdf_wants(es: Es&, p: Val) {
             if d.prop == X_BACKGROUND_IMAGE && d.v.k == CV_STR { css_want(es, d.v.s, d.v.source); }
         }
     }
-    es.print = old; es.vw = vw; es.vh = vh;
+    es.print = old; es.vw = vw; es.vh = vh; es.realms[es.shown].frame_hidden = hidden;
     dom_touch(es);
 }
 
@@ -1825,10 +1852,10 @@ recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
     if settings.scale <= 0.0 || settings.width <= 0.0 || settings.height <= 0.0 { reply_error(es, id, "invalid print dimensions"); return; }
     let view_w, view_h = paper_view(settings);
     let bg = truthy(es, param(es, p, "printBackground"));
-    let vw = es.vw; let vh = es.vh; let sx = es.doc_sx; let sy = es.doc_sy; let pr = es.print;
+    let vw = es.vw; let vh = es.vh; let sx = es.doc_sx; let sy = es.doc_sy; let pr = es.print; let hidden = es.realms[es.shown].frame_hidden;
     // Evaluate print-media rules against the requested paper before using
     // the resulting page area as the containing block for pagination.
-    es.print = true; es.vw = view_w; es.vh = view_h;
+    es.print = true; es.vw = view_w; es.vh = view_h; es.realms[es.shown].frame_hidden = false;
     dom_touch(es);
     style_update(es);
     es.page_settings = settings;
@@ -1854,6 +1881,6 @@ recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
         else { pdf_document(es, id, pages, images, bg); }
     }
     es.page_boxes.clear(); es.page_bands.clear(); es.page_sheets.clear();
-    es.vw = vw; es.vh = vh; es.doc_sx = sx; es.doc_sy = sy; es.print = pr;
+    es.vw = vw; es.vh = vh; es.doc_sx = sx; es.doc_sy = sy; es.print = pr; es.realms[es.shown].frame_hidden = hidden;
     dom_touch(es);
 }
