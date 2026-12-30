@@ -1010,20 +1010,20 @@ const wholeRect = p => {
   return Number.isInteger(l) && Number.isInteger(t) && Number.isInteger(r) && Number.isInteger(b) ? [l, t, r, b] : null;
 };
 const clippedBy = (up, path) => {
-  let rect = wholeRect(path);
-  if (rect && up?.rect) {
-    const o = up.rect, l = Math.max(o[0], rect[0]), t = Math.max(o[1], rect[1]), r = Math.max(l, Math.min(o[2], rect[2])), b = Math.max(t, Math.min(o[3], rect[3]));
-    rect = [l, t, r, b];
-    path = [0, 0, l, t, 1, r, t, 1, r, b, 1, l, b, 4, 0, l, t];
-    up = up.up;
-  }
-  return { path, rect, up };
+  // (Most states have one clip. Its list is made here, as each draw takes it.)
+  if (!up) return { path, up: null, rect: undefined, all: [path] };
+  const n = wholeRect(path), o = n && (up.rect === undefined ? (up.rect = wholeRect(up.path)) : up.rect);
+  if (!o) return { path, up, rect: n, all: null };
+  const l = Math.max(o[0], n[0]), t = Math.max(o[1], n[1]), r = Math.max(l, Math.min(o[2], n[2])), b = Math.max(t, Math.min(o[3], n[3]));
+  path = [0, 0, l, t, 1, r, t, 1, r, b, 1, l, b, 4, 0, l, t];
+  return { path, up: up.up, rect: [l, t, r, b], all: up.up ? null : [path] };
 };
-// As the list that the engine takes. Only the last one is kept.
+// As the list that the engine takes. Of longer ones only the last is kept.
 const NO_CLIPS = [];
 const clipsOf = c => {
   const top = c.s.clips;
   if (!top) return NO_CLIPS;
+  if (top.all) return top.all;
   if (c.clipTop !== top) {
     const all = [];
     for (let k = top; k; k = k.up) all.push(k.path);
