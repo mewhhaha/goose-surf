@@ -68,12 +68,32 @@ try {
     const def = document.getElementById('def');
     def.scrollTop = 20;
     return [
-      Math.round(document.getElementById('fdef').getBoundingClientRect().width),
-      Math.round(document.getElementById('fvis').getBoundingClientRect().width),
+      document.getElementById('fdef').offsetWidth,
+      document.getElementById('fvis').offsetWidth,
       def.scrollHeight > def.clientHeight,
       def.scrollTop > 0,
     ];
   }), [60, 60, true, true]);
+
+  await load(`<style>textarea::before { content:"x"; overflow:visible }</style>
+    <div style="display:grid;grid-template-columns:1fr;width:60px"><textarea cols=40></textarea></div>`);
+  check('textarea overflow changes, grid minimum, pseudo and namespace isolation', await ev(() => {
+    const ta = document.querySelector('textarea');
+    const steps = ['visible', 'clip', 'scroll', 'hidden', 'clip visible', 'visible clip', ''].map(value => {
+      ta.style.overflow = value;
+      const cs = getComputedStyle(ta);
+      return [cs.overflowX, cs.overflowY, ta.offsetWidth === 60];
+    });
+    const foreign = ['http://www.w3.org/2000/svg', 'urn:test', null].map(ns => {
+      const el = document.createElementNS(ns, 'textarea');
+      document.body.append(el);
+      return getComputedStyle(el).overflow;
+    });
+    return [steps, getComputedStyle(ta, '::before').overflow, foreign];
+  }), [[
+    ['auto', 'auto', true], ['clip', 'clip', false], ['scroll', 'scroll', true],
+    ['hidden', 'hidden', true], ['clip', 'auto', false], ['auto', 'clip', true], ['auto', 'auto', true],
+  ], 'visible', ['visible', 'visible', 'visible']]);
 
   // 2. <select> listbox UA defaults matching Chromium on the 33 widget properties.
   await load('<select id=lb multiple><option id=o1>1</option><optgroup id=og label=2><option id=o3>3</option></optgroup></select>');
@@ -128,6 +148,21 @@ try {
     ['bltr', '0px', '8px', '0px', '8px'],
     ['brtl', '0px', '8px', '0px', '8px'],
     ['bvrl', '8px', '0px', '8px', '0px'],
+  ]);
+
+  check('vertical-lr and nested groups use the owning select mode', await ev(() => {
+    return ['ltr', 'rtl', 'bltr', 'brtl'].map(id => {
+      const select = document.getElementById(id);
+      select.style.writingMode = 'vertical-lr';
+      const inner = document.createElement('optgroup');
+      select.querySelector('optgroup').append(inner);
+      inner.append(document.createElement('option'));
+      const cs = getComputedStyle(inner.firstChild);
+      return [cs.paddingInlineStart, cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+    });
+  }), [
+    ['20px', '20px', '1px', '2px', '0px'], ['20px', '2px', '1px', '20px', '0px'],
+    ['8px', '8px', '0px', '8px', '0px'], ['8px', '8px', '0px', '8px', '0px'],
   ]);
 
   // 4. HTML non-negative integer parsing for <select size>, checked listbox colors, and line-height.
@@ -195,6 +230,80 @@ try {
       ['nowrap', 'hidden scroll', 'rgb(25, 103, 210)'],
     ],
   });
+
+  // The DOM property stops at INT_MAX, while rendering accepts UINT_MAX.
+  await load('');
+  check('select integer boundaries, default selection and bounded height', await ev(() => {
+    const sizes = [' \t\n\f\r', ' 2', '\n2', '\r2', '\v2', '\u20002', '+0', '+1', '+2', '-0', '-1', '0002',
+      '2147483647', '2147483648', '4294967295', '4294967296', '999999999999999999999'];
+    return sizes.map(value => {
+      const s = document.createElement('select');
+      s.setAttribute('size', value);
+      s.innerHTML = '<option>x</option>';
+      document.body.append(s);
+      return [s.size, s.selectedIndex, getComputedStyle(s).overflow, s.offsetHeight];
+    });
+  }), (() => {
+    const drop = [0, 0, 'clip', 19], list = [2, -1, 'hidden scroll', 36];
+    const large = [0, -1, 'hidden scroll', 33554432];
+    return [drop, list, list, list, drop, drop, drop, [1, 0, 'clip', 19], list, drop, drop, list,
+      [2147483647, -1, 'hidden scroll', 33554432], large, large, drop, drop];
+  })());
+  check('select size IDL setter converts before reflecting', await ev(() => {
+    const s = document.createElement('select');
+    return [-1, 0, 1.9, 2, 2147483647, 2147483648, 4294967298].map(value => {
+      s.size = value;
+      return [s.size, s.getAttribute('size')];
+    });
+  }), [0, 0, 1, 2, 2147483647, 0, 2].map(n => [n, String(n)]));
+
+  await load(`<select size=1></select><select size=2></select><select multiple></select>
+    <select style="appearance:base-select"></select><select style="appearance:base-select" multiple></select>`);
+  check('sibling select styles stay isolated across size and multiple changes', await ev(() => {
+    const selects = [...document.querySelectorAll('select')];
+    for (const s of selects) s.innerHTML = '<optgroup><option>x</option></optgroup>';
+    const snapshot = () => selects.map(s => {
+      const c = getComputedStyle(s), p = getComputedStyle(s.querySelector('option'));
+      return [c.whiteSpace, c.overflow, p.display, p.paddingInlineStart];
+    });
+    const before = snapshot();
+    selects[0].size = 2;
+    selects[1].removeAttribute('size');
+    selects[2].setAttribute('size', '001');
+    selects[3].size = 2;
+    selects[4].size = 1;
+    const after = snapshot();
+    selects[2].removeAttribute('multiple');
+    selects[4].removeAttribute('size');
+    return [before, after, snapshot()];
+  }), (() => {
+    const drop = ['pre', 'clip', 'block', '2px'];
+    const list = ['nowrap', 'hidden scroll', 'block', '20px'];
+    const multi = ['pre', 'clip', 'flex', '13.3333px'];
+    const base = ['normal', 'auto', 'flex', '8px'];
+    return [
+      [drop, list, list, ['normal', 'visible', 'block', '2px'], base],
+      [list, drop, multi, base, multi],
+      [list, drop, drop, base, base],
+    ];
+  })());
+
+  check('base-select list height needs a complete CSS integer', await ev(() => {
+    const s = document.querySelector('select[multiple]');
+    return ['2px', '+2', '2.5', '2e1', '0', '-1', 'abc', '999999999999999999999'].map(size => {
+      s.setAttribute('size', size);
+      return s.getBoundingClientRect().height;
+    });
+  }), [98, 50, 98, 98, 26, 26, 98, 33554432]);
+
+  await load(['size=1', 'size=2', 'multiple size=1', 'multiple', 'size=2147483648', 'size=4294967296']
+    .map(attrs => `<select ${attrs}><option>x</option></select>`).join(''));
+  const client = await page.context().newCDPSession(page);
+  const ax = await client.send('Accessibility.getFullAXTree');
+  check('accessible roles follow the rendered select mode',
+    ax.nodes.map(n => n.role?.value).filter(role => role === 'combobox' || role === 'listbox'),
+    ['combobox', 'listbox', 'combobox', 'listbox', 'listbox', 'combobox']);
+  await client.detach();
 
   // 5. Standard <input list> / <datalist> / <option> semantics & truthful unsupported appearance: base.
   await load(`

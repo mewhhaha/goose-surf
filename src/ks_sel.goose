@@ -1803,41 +1803,14 @@ recursive fn pointed(es: Es&, n: i64, bit: i64) -> bool {
     }
     return (dict_or(es.point_line, n, 0) & bit) != 0;
 }
-// HTML rules for parsing non-negative integers on <select size>. Returns -1
-// when absent or invalid (negative, empty, or non-ASCII-whitespace prefix).
+// The displayed size accepts an unsigned 32-bit HTML integer. The DOM
+// size property has a narrower range. Missing, invalid and zero use the
+// same fallback for rendering.
 fn select_size(es: const Es&, n: i64) -> i64 {
-    let v = attr_get(es, n, A_SIZE);
-    if v < 0 { return -1; }
-    let s = es.strs[v];
-    var i = s.start;
-    let end = s.start + s.len;
-    while i < end {
-        let u: i64 = es.units[i];
-        if u != 9 && u != 10 && u != 12 && u != 13 && u != 32 { break; }
-        i += 1;
-    }
-    if i >= end { return -1; }
-    if es.units[i] == '+' {
-        i += 1;
-        if i >= end { return -1; }
-    }
-    let first = i;
-    var val: i64 = 0;
-    while i < end {
-        let u: i64 = es.units[i];
-        if u < '0' || u > '9' { break; }
-        if val < 1000000 { val = val * 10 + (u - '0'); }
-        i += 1;
-    }
-    if i == first { return -1; }
-    return val;
+    return html_unsigned(es, n, A_SIZE, 0, 4294967295);
 }
-// Is a select shown as a list instead of a button with a picker?
 fn is_list(es: const Es&, n: i64) -> bool {
-    let size = select_size(es, n);
-    if size > 1 { return true; }
-    if size == 1 { return false; }
-    return attr_has(es, n, A_MULTIPLE);
+    return list_rows(es, n) > 0;
 }
 fn node_disabled(es: const Es&, n: i64) -> bool {
     if !is_disableable(es, n) { return false; }

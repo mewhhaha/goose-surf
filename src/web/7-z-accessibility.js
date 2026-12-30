@@ -97,7 +97,10 @@ const axOwnRole = (n, tag) => {
   if (tag === 'image' && $.ns(n) === 1) return 'image';
   if (/^h[1-6]$/.test(tag)) return 'heading';
   if (tag === 'a' && (axAttr(n, 'href') !== null || $.ns(n) === 1 && axAttr(n, 'xlink:href') !== null)) return 'link';
-  if (tag === 'select') return n.multiple || n.size > 1 ? 'listbox' : 'combobox';
+  if (tag === 'select') {
+    if (isList(n)) return 'listbox';
+    return 'combobox';
+  }
   if (tag === 'img' && axAttr(n, 'alt') === '' && !axAttr(n, 'aria-label')) return 'none';
   if (tag === 'input') {
     const type = n.type;
