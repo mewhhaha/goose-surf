@@ -39,7 +39,7 @@ export async function checkReferences(dir, upstream) {
   let ref, unavailable = true;
   const page = {
     url:()=>location.href, evaluate:async fn=>typeof fn==='string' ? 0 : false,
-    async goto(href) { ref = href; },
+    async goto(href) { ref = href; return {status:()=>200}; },
     async screenshot() {
       if (unavailable && ref === control.alternatives[0].href) throw Error('no reference pixels');
       if (!ref) return images[0];
@@ -71,13 +71,14 @@ export async function checkReferences(dir, upstream) {
     let current = startUrl;
     let shots = 0;
     const makeDocObj = (url, spec) => {
-      const links = (spec.links ?? []).map(({rel, href}) => ({
+      const links = (spec.links ?? []).map(({rel, href}, i) => ({
+        localName: spec.prefixed && i ? 'h:link' : 'link',
         rel,
         href: new URL(href, url).href,
         getAttribute(k) { return k === 'rel' ? rel : href; },
       }));
-      const metas = (spec.fuzzy ?? []).map(content => ({
-        localName: 'meta',
+      const metas = (spec.fuzzy ?? []).map((content,i) => ({
+        localName: spec.prefixed && i ? 'h:meta' : 'meta',
         getAttribute(k) { return k === 'content' ? content : 'fuzzy'; },
       }));
       return {
@@ -85,7 +86,9 @@ export async function checkReferences(dir, upstream) {
         documentElement: { classList: { contains: () => Boolean(spec.waiting) } },
         querySelector: () => null,
         querySelectorAll(q) {
-          if (q.startsWith('link')) return links;
+          if (q.startsWith('link')) return links.filter(l=>l.localName==='link');
+          if (q.startsWith('[rel')) return links;
+          if (q.startsWith('meta')) return metas.filter(m=>m.localName==='meta');
           if (q.includes('fuzzy')) return metas;
           return [];
         },
@@ -97,6 +100,8 @@ export async function checkReferences(dir, upstream) {
       async goto(href) {
         current = href;
         const spec = docs[href];
+        if (spec?.networkError) throw Error('network error');
+        if (spec?.noResponse) return null;
         if (!spec || spec.status >= 400) {
           return { status: () => spec?.status ?? 404 };
         }
@@ -104,6 +109,7 @@ export async function checkReferences(dir, upstream) {
       },
       async evaluate(fn) {
         const spec = docs[current];
+        if (typeof fn === 'string' && spec?.imagesError) throw Error('context lost');
         if (typeof fn === 'string') return 0;
         if (fn === readReftest) {
           if (spec?.metaError) throw new Error(spec.metaError);
@@ -114,13 +120,14 @@ export async function checkReferences(dir, upstream) {
       },
       async screenshot() {
         const spec = docs[current];
+        if (spec?.slow) await new Promise(resolve=>setTimeout(resolve,150));
         if (spec?.shotError) throw new Error(spec.shotError);
         if (current === startUrl) shots++;
         return spec.png;
       },
     };
   };
-  const runFixture = async (docs, startUrl) => {
+  const runFixture = async (docs, startUrl, timeout = 31000) => {
     const start = new URL(startUrl);
     const page = makeMockPage(docs, startUrl);
     const info = await page.evaluate(readReftest);
@@ -131,7 +138,7 @@ export async function checkReferences(dir, upstream) {
       pathname: start.pathname,
       hrefUrl: start.href,
       testPath: start.pathname + start.search,
-    }, 31000, Date.now() + 31000);
+    }, timeout, Date.now() + timeout);
     return { result, shots: page.shots };
   };
 
@@ -278,6 +285,7 @@ export async function checkReferences(dir, upstream) {
     const base = 'http://localhost/fuzzy-bounds/';
     // Exact 200;1 matches pDiff1_200, rejects byte-equal (pGreen), rejects delta=50, rejects 2 pixels.
     for (const [name, png, fuzzy, expected] of [
+      ['both-positive-minima', pGreen, ['./r.html:1-5;1-10'], 'FAIL'],
       ['exact-in-range', pDiff1_200, ['r.html:200;1'], 'PASS'],
       ['exact-byte-equal-below-min', pGreen, ['r.html:200;1'], 'FAIL'],
       ['below-min-diff', pDiff1_50, ['r.html:200;1'], 'FAIL'],
@@ -327,26 +335,101 @@ export async function checkReferences(dir, upstream) {
     assert.equal(nfRes.reftest.comparisons[2].fuzzy.maxDiff, 10);
   }
 
+  // Each leg of this diamond must traverse the shared node and its child.
+  {
+    const base = 'http://localhost/diamond/';
+    const docs = {
+      [base + 'a']: { png: pGreen, links: [{rel:'mismatch', href:'b'}, {rel:'mismatch', href:'c'}] },
+      [base + 'b']: { png: pRed, links: [{rel:'match', href:'d'}] },
+      [base + 'c']: { png: pBlue, links: [{rel:'mismatch', href:'d'}] },
+      [base + 'd']: { png: pRed, links: [{rel:'match', href:'e'}] },
+      [base + 'e']: { png: pRed },
+    };
+    const {result} = await runFixture(docs, base + 'a');
+    assert.equal(result.actual, 'PASS');
+    assert.deepEqual(result.reftest.comparisons.map(c => [c.depth, c.to.slice(-1), c.refCached]), [
+      [1,'b',false], [2,'d',false], [3,'e',false], [1,'c',false], [2,'d',true], [3,'e',true],
+    ]);
+  }
+
+  for (const [name, failure, expected] of [
+    ['http', {status:503}, 'ERROR'],
+    ['network', {networkError:true}, 'ERROR'],
+    ['no-response', {noResponse:true}, 'ERROR'],
+    ['metadata', {metaError:'interrupted'}, 'ERROR'],
+    ['screenshot', {shotError:'interrupted'}, 'ERROR'],
+    ['unsettled', {imagesError:true}, 'TIMEOUT'],
+    ['late-shot', {slow:true}, 'TIMEOUT'],
+    ['wait', {waiting:true}, 'TIMEOUT'],
+  ]) {
+    const base = 'http://localhost/errors-' + name + '/';
+    const docs = {
+      [base + 'a']: {png:pGreen, links:[{rel:'match', href:'b'}]},
+      [base + 'b']: {png:pGreen, links:[{rel:'mismatch', href:'c'}]},
+      [base + 'c']: {png:pRed, ...failure},
+    };
+    const {result} = await runFixture(docs, base + 'a', 100);
+    assert.equal(result.actual, expected, name);
+    assert.equal(result.reftest.comparisons[1].actual, expected);
+    assert.equal(result.reftest.diffPixels, -1);
+  }
+
+  {
+    const base = 'http://localhost/deep/';
+    const docs = {};
+    for (let i = 0; i <= 32; i++) {
+      docs[base+i] = {png:pGreen, links:[{rel:'match', href:String(i+1)}]};
+    }
+    const {result} = await runFixture(docs, base+'0');
+    assert.equal(result.actual, 'ERROR');
+    assert.equal(result.reftest.comparisons.at(-1).depth, 33);
+    assert.match(result.reason, /depth exceeded/);
+  }
+
+  // Mixed namespaces, query and fragment identity, relative targets and cache isolation.
+  {
+    const base = 'http://localhost/sub/';
+    const ref = 'ref.html?q=a:b#one';
+    const other = 'ref.html?q=a:b#two';
+    const docs = {
+      [base+'a']: {png:pGreen, links:[{rel:'match',href:ref},{rel:'mismatch',href:other}],
+        fuzzy:['0-1;0-1', '../sub/'+ref+':0-50;0-1'], prefixed:true},
+      [base+'b']: {png:pGreen, links:[{rel:'match',href:ref}]},
+      [base+ref]: {png:pDiff1_50},
+      [base+other]: {png:pDiff1_50},
+    };
+    const {result} = await runFixture(docs, base+'a');
+    assert.equal(result.actual, 'PASS');
+    assert.deepEqual(result.reftest.comparisons.map(c=>c.fuzzy.target), [base+ref, null]);
+    const second = await runFixture(docs, base+'b');
+    assert.equal(second.result.actual, 'FAIL');
+    assert.equal(second.result.reftest.comparisons[0].refCached, true);
+    for (const fuzzy of [[null], ['#wrong:1;1'], ['./'+ref+':0-50;0-1', ref+':0-1;0-1']]) {
+      docs[base+'b'].fuzzy = fuzzy;
+      assert.equal((await runFixture(docs, base+'b')).result.actual, 'ERROR');
+    }
+  }
+
   let count = 0;
   for (let n=1; n<=4; n++) {
     for (let mask=0; mask<4**n; mask++) {
       const location = new URL('http://localhost/' + count + '/test.html');
       const links = Array.from({length:n}, (_,i) => ({
-        rel: mask & (1 << i) ? 'match' : 'mismatch',
+        localName:'link', rel: mask & (1 << i) ? 'match' : 'mismatch',
         href: new URL(i+'.html', location).href,
         different: !!(mask & (1 << (i+n))),
         getAttribute(key) { return this[key]; }
       }));
       const document = {
         baseURI:location.href, documentElement:{classList:{contains:()=>false}},
-        querySelector:()=>null, querySelectorAll:q=>q.startsWith('link') ? links : []
+        querySelector:()=>null, querySelectorAll:q=>q.includes('rel=') ? links : []
       };
       const info = readReftest(document, location);
       let active, shots = 0;
       const page = {
         url:()=>location.href,
         evaluate:async fn=>typeof fn === 'string' ? 0 : false,
-        async goto(href) { active = links.find(link=>link.href===href); assert(active); },
+        async goto(href) { active = links.find(link=>link.href===href); assert(active); return {status:()=>200}; },
         async screenshot() {
           if (!active) shots++;
           return images[active?.different ? 1 : 0];

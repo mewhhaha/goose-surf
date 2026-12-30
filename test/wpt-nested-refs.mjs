@@ -25,6 +25,17 @@ ${fuzzy.map(content => `<meta name="fuzzy" content="${content}">`).join('\n')}
 const box = (w, h, color) => `<div style="width:${w}px;height:${h}px;background:${color}"></div>`;
 
 const fixtures = {
+  '/svg-fuzzy.svg': `<svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml">
+    <h:link rel="match" href="svg-ref.svg?q=1#shape"/>
+    <h:meta name="fuzzy" content="./svg-ref.svg?q=1#shape:1-5;1-10"/>
+    <rect width="2" height="2" fill="#008000"/>
+  </svg>`,
+  '/svg-ref.svg': `<svg xmlns="http://www.w3.org/2000/svg">
+    <rect id="shape" width="2" height="2" fill="#008500"/>
+  </svg>`,
+  '/nested-missing-negative.html': pageHtml({links:[['match','mid-negative.html']]}),
+  '/mid-negative.html': pageHtml({links:[['mismatch','missing-negative.html']]}),
+  '/root-error.html': pageHtml({links:[['match','mid-negative.html']]}),
   // 1. Positive depth-2 nested chain (A == B != C, matching #201 pattern).
   '/nested-pass.html': pageHtml({
     links: [['match', '/nested-pass-ref.html']],
@@ -162,6 +173,9 @@ const fixtures = {
 };
 
 const tests = [
+  '/svg-fuzzy.svg',
+  '/nested-missing-negative.html',
+  '/root-error.html',
   '/nested-pass.html',
   '/nested-pass-cached.html',
   '/nested-depth3.html',
@@ -185,7 +199,11 @@ const server = createServer((req, res) => {
     res.writeHead(404, { 'Content-Type': 'text/html' }).end('<h1>404 Not Found</h1>');
     return;
   }
-  res.writeHead(200, { 'Content-Type': 'text/html' }).end(fixtures[path]);
+  let type = 'text/html';
+  if (path.endsWith('.svg')) type = 'image/svg+xml';
+  let status = 200;
+  if (path === '/root-error.html') status = 500;
+  res.writeHead(status, { 'Content-Type': type }).end(fixtures[path]);
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -231,6 +249,9 @@ try {
   assert.equal(raw.results.length, tests.length);
 
   const expectStatus = {
+    '/svg-fuzzy.svg': 'PASS',
+    '/nested-missing-negative.html': 'ERROR',
+    '/root-error.html': 'ERROR',
     '/nested-pass.html': 'PASS',
     '/nested-pass-cached.html': 'PASS',
     '/nested-depth3.html': 'PASS',
@@ -251,6 +272,9 @@ try {
     assert.equal(byTest[id]?.actual, expected, `${id}: got ${byTest[id]?.actual} (${byTest[id]?.reason})`);
   }
 
+  assert.match(byTest['/root-error.html'].reason, /HTTP 500/);
+  assert.match(byTest['/nested-missing-negative.html'].reftest.comparisons[1].error, /HTTP 404/);
+  assert.equal(byTest['/svg-fuzzy.svg'].reftest.comparisons[0].fuzzy.target, base + '/svg-ref.svg?q=1#shape');
   // Verify retained per-link comparison evidence on every category.
   assert.equal(byTest['/nested-pass.html'].reftest.comparisons.length, 2);
   assert.equal(byTest['/nested-pass.html'].reftest.nested, true);

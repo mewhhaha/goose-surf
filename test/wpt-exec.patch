@@ -1,5 +1,12 @@
 --- a/wpt-exec.mjs
 +++ b/wpt-exec.mjs
+@@ -26,5 +26,5 @@ import {
+   attachTestdriverBinding,
+ } from "./wpt-testdriver.mjs";
+-import { getCachedRefScreenshot, waitForImagesSettled } from "./wpt-ref-cache.mjs";
++import { waitForImagesSettled } from "./wpt-ref-cache.mjs";
+
+ const DEFAULT_WS = process.env.KITESURF_WS ?? "ws://127.0.0.1:8787/devtools/browser";
 @@ -168,7 +168,19 @@ that passed before the hang, instead of reporting a bare 0/0.
  }
 
@@ -93,53 +100,44 @@
 +        initialPath,
          harness: {
            status: harness && typeof harness.status === "number" ? harness.status : -1,
-@@ -472,44 +488,83 @@ function withDeadline(label, ms, work) {
+@@ -472,44 +488,65 @@ function withDeadline(label, ms, work) {
  }
 
 -// This executor follows only the first reference link; nested reftest chains are not traversed.
 -async function detectReftest(page) {
 -  return await page.evaluate(`(() => {
-+// Read all match/mismatch reference links and fuzzy declarations from the current document.
-+function readReftest() {
-     const sel = '[rel="match"], [rel="mismatch"]';
-     let links = document.querySelectorAll('link[rel="match"], link[rel="mismatch"]');
-     if (links.length === 0) links = document.querySelectorAll(sel);
-     if (links.length === 0) return null;
+-    const sel = '[rel="match"], [rel="mismatch"]';
+-    let links = document.querySelectorAll('link[rel="match"], link[rel="mismatch"]');
+-    if (links.length === 0) links = document.querySelectorAll(sel);
+-    if (links.length === 0) return null;
 -    const link = links[0];
 -    const raw = link.getAttribute('href');
 -    let href = link.href;
 -    if (typeof href !== 'string' || !href) {
 -      try { href = new URL(raw, document.baseURI).href; } catch { href = raw; }
 -    }
-+    const resolveHref = (el) => {
-+      const raw = el.getAttribute('href');
-+      let href = el.href;
-+      if (typeof href !== 'string' || !href) {
-+        try { href = new URL(raw, document.baseURI).href; } catch { href = raw; }
-+      }
-+      return href;
-+    };
-+    const allLinks = Array.from(links).map((el) => ({
-+      rel: el.getAttribute('rel'),
-+      href: resolveHref(el),
-+    }));
-+    const link = allLinks[0];
-     // Same namespace-prefix trap as the link: SVG documents declare
-     // <h:meta name="fuzzy">, an element literally named "h:meta" that a
-     // 'meta' type selector misses. Fall back on the attribute, gated to
-     // *meta-named elements so a stray [name=fuzzy] control can't match.
+-    // Same namespace-prefix trap as the link: SVG documents declare
+-    // <h:meta name="fuzzy">, an element literally named "h:meta" that a
+-    // 'meta' type selector misses. Fall back on the attribute, gated to
+-    // *meta-named elements so a stray [name=fuzzy] control can't match.
 -    let fuzzyEl = document.querySelector('meta[name="fuzzy"]');
 -    if (!fuzzyEl) {
 -      fuzzyEl = Array.from(document.querySelectorAll('[name="fuzzy"]'))
 -        .find((el) => String(el.localName || '').toLowerCase().endsWith('meta')) || null;
-+    let fuzzyEls = Array.from(document.querySelectorAll('meta[name="fuzzy"]'));
-+    if (fuzzyEls.length === 0) {
-+      fuzzyEls = Array.from(document.querySelectorAll('[name="fuzzy"]'))
-+        .filter((el) => String(el.localName || '').toLowerCase().endsWith('meta'));
-     }
-+    const fuzzySpecs = fuzzyEls
-+      .map((el) => el.getAttribute('content'))
-+      .filter((content) => typeof content === 'string');
+-    }
++// Read all match/mismatch reference links and fuzzy declarations from the current document.
++function readReftest() {
++    // Attribute selectors also see prefixed XHTML elements in SVG documents.
++    // Keep document order even when both spellings occur on the same page.
++    const elements = (selector, name) => Array.from(document.querySelectorAll(selector))
++      .filter(el => String(el.localName).toLowerCase().split(':').pop() === name);
++    const allLinks = elements('[rel="match"], [rel="mismatch"]', 'link').map(el => ({
++      rel: el.getAttribute('rel'),
++      href: el.getAttribute('href'),
++    }));
++    if (!allLinks.length) return null;
++    const link = allLinks[0];
++    const fuzzySpecs = elements('[name="fuzzy"]', 'meta').map(el => el.getAttribute('content') ?? '');
      return {
 -      rel: link.getAttribute('rel'),
 -      href,
@@ -198,7 +196,7 @@
 +    if (waiting === false) return true;
      await new Promise((r) => setTimeout(r, REFTEST_READY_POLL_INTERVAL_MS));
    }
-@@ -517,40 +572,104 @@ async function waitForReftestReady(page, deadline) {
+@@ -517,40 +554,95 @@ async function waitForReftestReady(page, deadline) {
  }
 
 -function parseFuzzy(spec) {
@@ -273,19 +271,10 @@
 +  return { minDiff, maxDiff, minPixels, maxPixels };
 +}
 +
-+function parseFuzzy(spec) {
-+  if (!spec) return null;
-+  const trimmed = String(spec).trim();
-+  const colon = trimmed.lastIndexOf(":");
-+  const valuePart = colon === -1 ? trimmed : trimmed.slice(colon + 1).trim();
-+  return parseFuzzyValue(valuePart);
-+}
-+
 +function parseFuzzyRules(specs, baseUrl, links, variantTestPath) {
 +  let defaultRule = null;
 +  const byHref = new Map();
 +  for (const raw of specs) {
-+    if (raw === null || raw === undefined) continue;
 +    const trimmed = String(raw).trim();
 +    if (!trimmed) throw new Error("empty fuzzy declaration");
 +    const colon = trimmed.lastIndexOf(":");
@@ -334,7 +323,7 @@
 +  return fuzzyRules.byHref.get(href) ?? fuzzyRules.defaultRule ?? null;
  }
 
-@@ -560,14 +679,30 @@ async function captureScreenshotPng(page, _timeoutMs) {
+@@ -560,14 +652,30 @@ async function captureScreenshotPng(page, _timeoutMs) {
  }
 
 -// Raster quantization needs a one-level floor even when the WPT tolerance is zero.
@@ -368,25 +357,25 @@
 +      reason,
      };
    }
-@@ -581,4 +716,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -581,4 +689,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
        diffPixels: -1,
        totalPixels: 0,
 +      worstDelta: -1,
        reason: `png decode failed: ${e.message}`,
      };
-@@ -589,4 +725,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -589,4 +698,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
        diffPixels: -1,
        totalPixels: 0,
 +      worstDelta: -1,
        reason: `size mismatch: test=${testImg.width}x${testImg.height} ref=${refImg.width}x${refImg.height}`,
      };
-@@ -594,5 +731,4 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -594,5 +704,4 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    const { width, height } = testImg;
    const totalPixels = width * height;
 -  const maxDiff = Math.max(fuzzy.maxDiff, MAX_DIFF_FLOOR);
    const diffData = Buffer.alloc(width * height * 4);
    const a = testImg.data;
-@@ -600,5 +736,7 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -600,5 +709,7 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    let diffPixels = 0;
    let worstDelta = 0;
 -  // WPT counts a pixel when any RGBA channel exceeds maxDifference; it does not use YIQ distance.
@@ -395,14 +384,14 @@
 +  const threshold = hasFuzzy ? 0 : MAX_DIFF_FLOOR;
    for (let i = 0; i < a.length; i += 4) {
      const dr = Math.abs(a[i] - b[i]);
-@@ -608,5 +746,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -608,5 +719,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
      const delta = Math.max(dr, dg, db, da);
      if (delta > worstDelta) worstDelta = delta;
 -    if (delta > maxDiff) {
 +    if (delta > threshold) {
        diffPixels++;
        diffData[i] = 255;
-@@ -619,14 +757,28 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -619,14 +730,28 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
      }
    }
 -  const matchPx = isMismatch ? diffPixels > 0 : diffPixels <= fuzzy.maxPixels;
@@ -435,29 +424,22 @@
 +    worstDelta,
      width,
      height,
-@@ -638,13 +790,110 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -638,13 +763,105 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
  const refShotCache = new Map();
  let refShotHits = 0;
 +const MAX_REFTEST_CHAIN_DEPTH = 32;
 +
 +async function getCachedRefDoc(cache, key, render) {
++  // Only successful, settled renders are retained. The pending promise
++  // shares both pixels and outgoing links, never a caller's verdict.
 +  const cached = cache.get(key);
-+  if (cached) {
-+    try {
-+      const result = await cached;
-+      if (result.cacheable) {
-+        return { png: result.png, refInfo: result.refInfo, cached: true };
-+      }
-+    } catch {}
-+  }
++  if (cached) return { ...await cached, cached: true };
 +  const pending = render();
 +  cache.set(key, pending);
 +  try {
-+    const result = await pending;
-+    if (!result.cacheable && cache.get(key) === pending) cache.delete(key);
-+    return { png: result.png, refInfo: result.refInfo, cached: false };
++    return { ...await pending, cached: false };
 +  } catch (err) {
-+    if (cache.get(key) === pending) cache.delete(key);
++    cache.delete(key);
 +    throw err;
 +  }
 +}
@@ -541,17 +523,20 @@
 +  }
 
 -  if (testInfo.waiting) await waitForReftestReady(page, deadline);
+-  await waitForImagesSettled(page, deadline);
 +  if (testInfo.waiting && !(await waitForReftestReady(page, deadline))) {
 +    return { actual: "TIMEOUT", reason: "reftest-wait did not clear", subtests: [] };
 +  }
-   await waitForImagesSettled(page, deadline);
++  if (!(await waitForImagesSettled(page, deadline)) || Date.now() >= deadline) {
++    return { actual: "TIMEOUT", reason: "test images did not settle", subtests: [] };
++  }
 +  const live = new URL(page.url());
 +  if (live.origin !== testInfo.origin || live.pathname !== testInfo.pathname) {
 +    return { actual: "ERROR", reason: "reftest left its original path", subtests: [] };
 +  }
    lap("refWaitMs");
    let testPng;
-@@ -656,15 +905,35 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -656,16 +873,43 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
    lap("refShot1Ms");
 
 -  const renderRef = async () => {
@@ -560,6 +545,7 @@
 +    if (remaining <= 0) {
 +      throw { actual: "TIMEOUT", reason: `reftest chain deadline exceeded before ${href}`, subtests: [] };
 +    }
++    const previous = page.url();
 +    let response;
      try {
 -      await page.goto(testInfo.href, { timeout: timeoutMs });
@@ -567,6 +553,11 @@
      } catch (e) {
 -      throw { actual: "ERROR", reason: `ref goto failed: ${e.message}`, subtests: [] };
 +      throw { actual: "ERROR", reason: `ref goto failed (${href}): ${e.message}`, subtests: [] };
++    }
++    // A fragment-only navigation can succeed without an HTTP request.
++    const fragment = previous !== href && previous.split("#")[0] === href.split("#")[0] && page.url() === href;
++    if (!response && !fragment && /^https?:/.test(href)) {
++      throw { actual: "ERROR", reason: `no reference response: ${href}`, subtests: [] };
 +    }
 +    if (response && typeof response.status === "function") {
 +      const status = response.status();
@@ -579,12 +570,15 @@
 -    // but do not cache it: every test sharing that reference would compare against the gap.
 -    const ready = await waitForReftestReady(page, Date.now() + timeoutMs);
 -    const settled = await waitForImagesSettled(page, Date.now() + timeoutMs);
+-    const cacheable = ready && settled;
 +    const refDeadline = Math.min(deadline, Date.now() + timeoutMs);
 +    const ready = await waitForReftestReady(page, refDeadline);
 +    if (!ready) {
 +      throw { actual: "TIMEOUT", reason: `reference reftest-wait did not clear (${href})`, subtests: [] };
 +    }
-+    const settled = await waitForImagesSettled(page, refDeadline);
++    if (!(await waitForImagesSettled(page, refDeadline)) || Date.now() >= refDeadline) {
++      throw { actual: "TIMEOUT", reason: `reference images did not settle (${href})`, subtests: [] };
++    }
 +    let refInfo = null;
 +    try {
 +      const detected = await page.evaluate(readReftest);
@@ -592,9 +586,9 @@
 +    } catch (e) {
 +      throw { actual: "ERROR", reason: `ref metadata read failed (${href}): ${e.message}`, subtests: [] };
 +    }
-     const cacheable = ready && settled;
      lap("refWaitMs");
-@@ -673,61 +942,229 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+     let png;
+@@ -673,61 +917,198 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
        png = await captureScreenshotPng(page, timeoutMs);
      } catch (e) {
 -      throw { actual: "ERROR", reason: `ref screenshot failed: ${e.message}`, subtests: [] };
@@ -602,7 +596,10 @@
      }
      lap("refShot2Ms");
 -    return { png, cacheable };
-+    return { png, refInfo, cacheable };
++    if (Date.now() >= refDeadline) {
++      throw { actual: "TIMEOUT", reason: `reference screenshot timed out (${href})`, subtests: [] };
++    }
++    return { png, refInfo };
    };
 -  let refPng;
 -  let refCached;
@@ -620,7 +617,7 @@
 +  const shortUrl = (u) => {
 +    try {
 +      const parsed = new URL(u);
-+      return parsed.pathname + parsed.search;
++      return parsed.pathname + parsed.search + parsed.hash;
 +    } catch {
 +      return String(u);
      }
@@ -640,38 +637,18 @@
 +    const checkEdge = async (ref) => {
 +      const isMismatch = ref.rel === "mismatch";
 +      const fuzzy = resolveFuzzyForRef(node.fuzzyRules, ref.href);
++      const edge = { from: nodeUrl, to: ref.href, rel: ref.rel, depth, fuzzy };
++      const reject = (actual, reason, extra = {}) => {
++        const entry = { ...edge, ...extra, actual, error: reason, reason };
++        comparisons.push(entry);
++        return { status: actual, reason, entry };
++      };
 +      if (nextAncestors.has(ref.href)) {
 +        const chain = [...nextAncestors, ref.href].map(shortUrl);
-+        const reason = `reftest cycle detected: ${chain.join(" -> ")}`;
-+        const entry = {
-+          from: nodeUrl,
-+          to: ref.href,
-+          rel: ref.rel,
-+          depth,
-+          fuzzy,
-+          cycle: true,
-+          chain,
-+          actual: "ERROR",
-+          error: reason,
-+          reason,
-+        };
-+        comparisons.push(entry);
-+        return { status: "ERROR", reason, entry };
++        return reject("ERROR", `reftest cycle detected: ${chain.join(" -> ")}`, { cycle: true, chain });
 +      }
 +      if (depth > MAX_REFTEST_CHAIN_DEPTH) {
-+        const reason = `reftest chain depth exceeded ${MAX_REFTEST_CHAIN_DEPTH} at ${shortUrl(ref.href)}`;
-+        const entry = {
-+          from: nodeUrl,
-+          to: ref.href,
-+          rel: ref.rel,
-+          depth,
-+          fuzzy,
-+          actual: "ERROR",
-+          error: reason,
-+          reason,
-+        };
-+        comparisons.push(entry);
-+        return { status: "ERROR", reason, entry };
++        return reject("ERROR", `reftest chain depth exceeded ${MAX_REFTEST_CHAIN_DEPTH} at ${shortUrl(ref.href)}`);
 +      }
 +      const cacheKey = `${testInfo.media ?? ""}\n${ref.href}`;
 +      let refPng, refInfo, refCached;
@@ -681,36 +658,23 @@
 +          cacheKey,
 +          () => renderRef(ref.href),
 +        ));
++        if (Date.now() >= deadline) {
++          throw { actual: "TIMEOUT", reason: `reftest chain deadline exceeded at ${ref.href}` };
++        }
 +        if (refCached) {
 +          refShotHits++;
 +          lap("refCacheWaitMs");
 +        }
 +      } catch (err) {
-+        if (err && typeof err === "object" && err.actual) {
-+          const entry = {
-+            from: nodeUrl,
-+            to: ref.href,
-+            rel: ref.rel,
-+            depth,
-+            fuzzy,
-+            actual: err.actual,
-+            error: err.reason,
-+            reason: err.reason,
-+          };
-+          comparisons.push(entry);
-+          return { status: err.actual, reason: err.reason, entry };
-+        }
-+        throw err;
++        return reject(err.actual ?? "ERROR", err.reason ?? err.message);
 +      }
 +
 +      const cmp = comparePngs(nodePng, refPng, fuzzy, isMismatch);
++      if (cmp.diffPixels < 0) return reject("ERROR", cmp.reason);
++      if (Date.now() >= deadline) return reject("TIMEOUT", `comparison deadline exceeded at ${ref.href}`);
 +      lap("refCompareMs");
 +      const entry = {
-+        from: nodeUrl,
-+        to: ref.href,
-+        rel: ref.rel,
-+        depth,
-+        fuzzy,
++        ...edge,
 +        match: cmp.match,
 +        diffPixels: cmp.diffPixels,
 +        totalPixels: cmp.totalPixels,
@@ -719,7 +683,7 @@
 +        reason: cmp.reason,
 +      };
 +      comparisons.push(entry);
-+      lastEval = { ref, nodePng, refPng, cmp, refCached, fuzzy, entry };
++      lastEval = { nodePng, refPng, cmp };
 +      if (!cmp.match) {
 +        return { status: "FAIL", reason: cmp.reason, entry };
 +      }
@@ -750,10 +714,7 @@
 +      }
 +      return { status: "PASS", reason: cmp.reason, entry };
 +    };
-
--  const cmp = comparePngs(testPng, refPng, fuzzy, isMismatch);
--  lap("refCompareMs");
--  if (!cmp.match && argv.saveDiff && cmp.diffData) {
++
 +    // WPT requires at least one positive branch (when present) AND every negative branch.
 +    // Check positives first so a later negative cannot hide a positive failure.
 +    if (positives.length > 0) {
@@ -783,16 +744,18 @@
 +    }
 +    return { status: "PASS" };
 +  };
-+
+
+-  const cmp = comparePngs(testPng, refPng, fuzzy, isMismatch);
+-  lap("refCompareMs");
+-  if (!cmp.match && argv.saveDiff && cmp.diffData) {
 +  const verdict = await evaluateNode(rootUrl, testPng, rootNode, 1, new Set());
 +  const nested = comparisons.some((c) => c.depth > 1);
-+  const summaryEval = lastEval;
 +  const finalEntry = verdict.entry ?? comparisons[comparisons.length - 1];
 +  const rel = finalEntry?.rel ?? testInfo.rel;
 +  const href = finalEntry?.to ?? testInfo.href;
 +  const fuzzy = finalEntry?.fuzzy ?? null;
 +
-+  if (verdict.status === "FAIL" && argv.saveDiff && summaryEval?.cmp?.diffData) {
++  if (verdict.status === "FAIL" && argv.saveDiff && lastEval?.cmp?.diffData) {
      try {
        mkdirSync(argv.saveDiff, { recursive: true });
        const safe = testInfo.testPath.replace(/^\//, "").replace(/[\/]/g, "_");
@@ -800,10 +763,10 @@
 -      writeFileSync(resolve(argv.saveDiff, `${safe}.ref.png`), refPng);
 -      const diffPng = new PNG({ width: cmp.width, height: cmp.height });
 -      cmp.diffData.copy(diffPng.data);
-+      writeFileSync(resolve(argv.saveDiff, `${safe}.test.png`), summaryEval.nodePng);
-+      writeFileSync(resolve(argv.saveDiff, `${safe}.ref.png`), summaryEval.refPng);
-+      const diffPng = new PNG({ width: summaryEval.cmp.width, height: summaryEval.cmp.height });
-+      summaryEval.cmp.diffData.copy(diffPng.data);
++      writeFileSync(resolve(argv.saveDiff, `${safe}.test.png`), lastEval.nodePng);
++      writeFileSync(resolve(argv.saveDiff, `${safe}.ref.png`), lastEval.refPng);
++      const diffPng = new PNG({ width: lastEval.cmp.width, height: lastEval.cmp.height });
++      lastEval.cmp.diffData.copy(diffPng.data);
        const out = PNG.sync.write(diffPng);
        writeFileSync(resolve(argv.saveDiff, `${safe}.diff.png`), out);
      } catch {}
@@ -838,10 +801,10 @@
 -      diffPixels: cmp.diffPixels,
 -      totalPixels: cmp.totalPixels,
 -      refCached,
-+      diffPixels: summaryEval?.cmp?.diffPixels ?? -1,
-+      totalPixels: summaryEval?.cmp?.totalPixels ?? 0,
-+      worstDelta: summaryEval?.cmp?.worstDelta ?? -1,
-+      refCached: Boolean(summaryEval?.refCached),
++      diffPixels: finalEntry?.diffPixels ?? -1,
++      totalPixels: finalEntry?.totalPixels ?? 0,
++      worstDelta: finalEntry?.worstDelta ?? -1,
++      refCached: Boolean(finalEntry?.refCached),
 +      nested,
 +      comparisons,
      },
@@ -857,7 +820,7 @@
 +             path: location.pathname, url: location.href, ready: document.readyState };
    })()`;
    const testUrlPath = new URL(`${WPT_BASE}${testPath}`).pathname;
-@@ -737,4 +1174,10 @@ async function runCrashTest(page, testPath, deadline) {
+@@ -737,4 +1118,10 @@ async function runCrashTest(page, testPath, deadline) {
        last = await page.evaluate(probe);
      } catch (e) {
 +      // The old context can disappear between goto and the first probe.
@@ -868,7 +831,7 @@
 +      }
        return {
          actual: "CRASH",
-@@ -744,4 +1187,12 @@ async function runCrashTest(page, testPath, deadline) {
+@@ -744,4 +1131,12 @@ async function runCrashTest(page, testPath, deadline) {
        };
      }
 +    if (departed() && last?.url === "about:blank" && last.ready === "complete" && !last.waiting) {
@@ -881,7 +844,7 @@
 +    }
      if (last && last.path === testUrlPath && !last.waiting) {
        return {
-@@ -821,4 +1272,40 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -821,4 +1216,40 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    };
    page.on("pageerror", onPageError);
 +  const marker = isCrashTest ? crypto.randomUUID() : null;
@@ -922,7 +885,7 @@
 +  page.on("popup", onPopup);
    let outcome;
    try {
-@@ -834,7 +1321,22 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -834,7 +1265,22 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        lap("mediaMs");
        try {
 -        bridge?.reset();
@@ -943,18 +906,18 @@
 +        }, url, marker);
 +      }
 +      let navigated = true;
-+      await page.goto(url, { timeout: timeoutMs }).catch(() => { navigated = false; });
++      const response = await page.goto(url, { timeout: timeoutMs }).catch(() => { navigated = false; });
 +      if (hook) await page.removeScriptToEvaluateOnNewDocument(hook.identifier);
        lap("gotoMs");
        if (prof && profSession) {
-@@ -848,5 +1350,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -848,5 +1294,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
        if (isCrashTest) {
 -        const crashTestResult = await runCrashTest(page, testPath, t0 + timeoutMs);
 +        const crashTestResult = await runCrashTest(page, testPath, t0 + timeoutMs, () => navigated && departed);
          lap("crashPollMs");
          return { crashTestResult };
-@@ -855,10 +1357,26 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -855,10 +1301,32 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        let reftest = null;
        try {
 -        reftest = await detectReftest(page);
@@ -969,6 +932,12 @@
        if (reftest) {
 +        // A failed navigation can leave the preceding test or its
 +        // reference in this worker's page. Never score its screenshot.
++        if (!response || response.status() >= 400) {
++          return { reftestResult: {
++            actual: "ERROR", source: "reftest", subtests: [],
++            reason: "reftest navigation failed for " + url + " HTTP " + response?.status(),
++          } };
++        }
 +        if (!navigated || reftest.location !== expectedUrlLocation) {
 +          return { reftestResult: {
 +            actual: "ERROR", source: "reftest", subtests: [],
@@ -983,7 +952,7 @@
 -        reftest.href = referenceUrlForVariant(reftest.href, testPath);
          reftest.media = wantsPrintMedia ? "print" : "";
          const reftestResult = await runReftest(page, reftest, timeoutMs, t0 + timeoutMs, lap);
-@@ -881,6 +1399,7 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -881,6 +1349,7 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
            } catch {}
            lap("pathCheckMs");
 -          // Reused pages may retain an old #log; reject readable pathname mismatches only.
@@ -993,7 +962,7 @@
 +          if (livePath && livePath !== testUrlPath && scraped.value.initialPath !== testUrlPath) {
            } else {
              return { payload: scraped.value, source: scraped.source };
-@@ -901,4 +1420,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -901,4 +1370,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
      });
    } finally {
 +    page.off("popup", onPopup);
@@ -1002,13 +971,13 @@
 +    page.off("console", onConsole);
      page.off("pageerror", onPageError);
    }
-@@ -1260,4 +1783,5 @@ async function main() {
+@@ -1260,4 +1733,5 @@ async function main() {
          durationMs: ms,
          unexpected,
 +        ...(r.reftest ? { reftest: r.reftest } : {}),
          ...(r.profile ? { profile: r.profile } : {}),
        };
-@@ -1480,4 +2004,5 @@ async function main() {
+@@ -1480,4 +1954,5 @@ async function main() {
                rerun: true,
                originalActual: old.actual,
 +              ...(r.reftest ? { reftest: r.reftest } : {}),

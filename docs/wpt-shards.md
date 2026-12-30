@@ -96,7 +96,7 @@ python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --r
 ```
 
 The current version-3 size-five plan has SHA-256
-`a3cf00312f92de6989186609361d83010c11af73ee77ad8c0c9f7591747aca76`
+`ab1897cbcebc77ecbb051524ec0ba502b550489518e4f826accd4c5edb1db555`
 (superseding the frozen `#203` version-2 snapshot plan
 `767d3a0d0c043b0840ff136accb34e9fe8f1dbf9c68ef20eb16990e4a9361072` once
 `#477` enabled nested reference traversal and reference-specific fuzzy
@@ -262,7 +262,7 @@ with configurable `host`, `start_shard`, `shard_count`, `batch_index`,
 `feature_filter`, `time_budget`, and `resume_from_cache` inputs. It builds
 Goose Surf once so Node and native share one exact `ksEngineSha256`,
 verifies `MANIFEST.json` (`eafdc124...`) and the size-five plan
-(`a3cf0031...`), advances same-build checkpoints via `actions/cache` only
+(`ab1897cb...`), advances same-build checkpoints via `actions/cache` only
 on `runAttempt=1`, retains raw per-shard reports, logs, exit codes and
 build hashes in per-host `wpt-shards-raw-*` artifacts even on partial or
 errored runs, and publishes the merged unified current-tree ledger,
