@@ -2676,6 +2676,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/webaudio-samples.mjs
           KS_HOST=out/ks-serve timeout 60s node test/webaudio-samples.mjs
+      - &video_seeking
+        name: Check seeks in paused films on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/video-seeking.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/video-seeking.mjs
       - &media
         name: Verify timed text, built-in VP8 decoding, codec refusal and Chromium playback
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -3149,6 +3157,7 @@ jobs:
       - *measured_edges
       - *kept_positioned
       - *webaudio_samples
+      - *video_seeking
       - *media
       - *page_replies
       - *private_file_bytes

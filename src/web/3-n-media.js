@@ -48,6 +48,16 @@ const releaseDecoder = s => {
   if (s.decoder) $.videoCodec([-s.movie.codec, s.decoder], null);
   s.decoder = 0;
 };
+// The film that was sought last keeps its decoder while it is paused, so that
+// a seek further on goes on from there. Only one does: a decoder holds several
+// pictures, and WebCodecs has to share the few there are. This is its number
+// and codec, not the film, which may be gone by then.
+let restingDecoder = 0, restingCodec = 0;
+const restDecoder = s => {
+  if (restingDecoder && restingDecoder !== s.decoder) $.videoCodec([-restingCodec, restingDecoder], null);
+  restingDecoder = s.decoder;
+  restingCodec = s.movie.codec;
+};
 // Delaying the page's load event. A server can keep a response open for ever.
 const holdMedia = (n, s) => {
   if (K.loaded || s.blocking || mediaLazy(n)) return;
@@ -81,6 +91,7 @@ const runMedia = (n, s) => {
   s.attached = $.connected(n);
   s.update = s.clock = K.now();
   playingMedia.add(n);
+  if (s.decoder === restingDecoder) restingDecoder = 0;
   marchCues(n, s);
   mediaTick(n, s);
 };
@@ -241,7 +252,7 @@ const seekMedia = (n, time) => {
       return;
     }
     if (s.movie.times && !showVideoFrame(n, s, s.time)) { s.seeking = 0; markMedia(n, s); breakMedia(n, s); return; }
-    if (s.paused) releaseDecoder(s);
+    if (s.paused) restDecoder(s);
     s.started = true;
     K.posterGone(n);
     mediaTask(n, s, () => {

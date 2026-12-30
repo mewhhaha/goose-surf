@@ -4201,7 +4201,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         params[8] = if len > 0 { arg(es, ab, argc, 6).n as! i64 } else { -1 };
         let wanted = arg(es, ab, argc, 7).n as! i64;
         params[9] = wanted;
-        es.itmp.resize(size, 0);
+        // VP8 leaves the pixels alone until it comes to the wanted picture.
+        es.itmp.resize(if params[0] == -1 && params[8] >= 0 && params[8] < wanted { 0 } else { size }, 0);
         let got = ks_codec(params[..], es.bytes[start..start + len], es.itmp[..]);
         if got <= 0 || params[7] < wanted { es.itmp.clear(); return v_int(if got > 0 { params[1] } else { got }), true; }
         if params[2] != w || params[3] != h { // the picture has another size
