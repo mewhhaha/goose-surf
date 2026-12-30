@@ -235,6 +235,20 @@ try {
   await past.evaluate(`{ globalThis.restyle = n => { document.head.append(Object.assign(document.createElement('style'), {textContent: 'html{outline-width:' + n + 'px}'})); }; w.replaceChildren(); restyle(1); read(); }`);
   await cdp.send('HeapProfiler.collectGarbage');
   assert.equal(await past.evaluate(`[...add(60).querySelectorAll('p')].forEach((e, i) => e.style.width = i + 'px'); restyle(2); read(); w.lastChild.style.height = '9px'; [w.offsetHeight, w.lastChild.offsetHeight].join()`), '9,9');
+  // What was beside the page while all was laid out afresh, and is put back, shows what changes deep in it.
+  assert.equal(await past.evaluate(`{
+    document.head.append(Object.assign(document.createElement('style'), {textContent: '.deep:focus{height:70px}'}));
+    w.replaceChildren(); read();
+    const back = document.createElement('div');
+    back.innerHTML = '<div><div><div class=deep tabindex=0 style="line-height:20px">a</div></div></div>';
+    document.body.style.columns = 2; read(); document.body.style.columns = '';
+    for (let i = 0; i < 20; i++) { w.append('b'); read(); w.lastChild.remove(); read(); }
+    w.append(back); read(); w.append(document.createElement('i')); read();
+    const were = [back.offsetHeight];
+    back.querySelector('.deep').focus(); were.push(back.offsetHeight);
+    document.activeElement.blur(); were.push(back.offsetHeight);
+    were.join();
+  }`), '20,70,20', 'what was put back is not looked after');
   await past.evaluate('w.replaceChildren(); read()');
   const before = await past.evaluate('steps()');
   await past.evaluate('add(15000); read(); w.replaceChildren(); read()');

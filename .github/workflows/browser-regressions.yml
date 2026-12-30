@@ -2147,6 +2147,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/kept-fill.mjs
           KS_HOST=out/ks-serve timeout 60s node test/kept-fill.mjs
+      - &kept_styles
+        name: Check the styles that stay when rows come and go on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/kept-styles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/kept-styles.mjs
       - &quirks_flow
         name: Check layout without a doctype on both hosts
         env:
@@ -3100,6 +3107,7 @@ jobs:
       - *percent_margins
       - *kept_margins
       - *kept_fill
+      - *kept_styles
       - *quirks_flow
       - *quirks_keep
       - *letter_paint

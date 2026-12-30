@@ -18,6 +18,7 @@ const KEEP_NEVER: u8 = 1;  // LBox.keep: something in it goes by what is around 
 const KEEP_MAY: u8 = 2;
 const KEEP_MOST: i64 = 200000; // boxes, or twice as many results
 const KEEP_VALUES: i64 = 2000000; // of styles, 32 bytes each
+const BOX_DEAD: u8 = 255;  // LBox.open: this box is in no tree any more
 const LAY_NEW: BoxLay = BoxLay {};
 const DIRT_OWN: u8 = 1;    // its own box is made again
 const DIRT_DEEP: u8 = 2;   // and those of all that is in it
@@ -33,10 +34,41 @@ fn keep_note(es: Es&, n: i64, deep: bool = false) {
 // Node n is new. It may have the place of one that is gone.
 fn keep_listed(es: Es&, n: i64) {
     if es.kept_full { return; }
-    // Twice, it would be compared with what it is itself. Places that are new to the notes aren't compared.
-    if n < es.kept.len { if es.kept[n].listed { return; } es.kept[n].listed = true; }
+    // Places that are new to the notes aren't compared.
+    if n < es.kept.len {
+        // No node is like this note.
+        es.kept[n].style = -1;
+        es.kept[n].kids = -1;
+        // Twice, it would be compared with what it is itself.
+        if es.kept[n].listed { return; }
+        es.kept[n].listed = true;
+    }
     if es.kept_list.len > es.nodes.len * 2 + 1024 { es.kept_full = true; es.kept_list.clear(); return; }
     es.kept_list.push(n as i32);
+}
+// The node after n in what is below top, or -1. The collector can free what is in a node before the node itself,
+// so only what names its parent counts: the place of a child may be another node's by now.
+fn keep_after(es: const Es&, n: i64, top: i64, below: bool) -> i64 {
+    let first: i64 = es.nodes[n].first;
+    if below && first >= 0 && es.nodes[first].parent == n { return first; }
+    var at = n;
+    while at != top {
+        let next: i64 = es.nodes[at].next;
+        let up: i64 = es.nodes[at].parent;
+        if next >= 0 && es.nodes[next].parent == up { return next; }
+        at = up;
+    }
+    return -1;
+}
+// Node n is put into another. What was beside the page isn't listed, nor what is in it, but for what was put there since.
+fn keep_joined(es: Es&, n: i64) {
+    if es.kept_full || n >= es.kept.len || es.kept[n].listed { return; }
+    var at = n;
+    while at >= 0 {
+        let new = at < es.kept.len && !es.kept[at].listed;
+        if new { keep_listed(es, at); }
+        at = keep_after(es, at, n, new);
+    }
 }
 // The newest version of the document is no different, but for styles.
 fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; } }
@@ -71,6 +103,7 @@ fn keep_begin(es: Es&) -> bool {
     es.kept.resize(es.nodes.len, KeptNode {});
     es.svg_has_foreign = false; es.svg_has_blend = false;
     let restyled = es.restyled;
+    var changed: i64 = 0;
     for i in es.kept_list.len {
         let n: i64 = es.kept_list[i];
         if !restyled && n < had && node_plain(es.nodes[n], es.kept[n]) { continue; }
@@ -80,9 +113,13 @@ fn keep_begin(es: Es&) -> bool {
         let same = n < had && (if es.restyled { style_same(es, k.style, st) } else { st == k.style });
         if same && es.nodes[n].data == k.data && es.nodes[n].child_ver == k.kids { if st != k.style { es.kept[n].style = st; } continue; }
         es.kept[n].style = st; es.kept[n].data = es.nodes[n].data; es.kept[n].kids = es.nodes[n].child_ver; es.kept[n].listed = true;
+        if es.nodes[n].kind != 0 { changed += 1; }
         if n >= had || es.nodes[n].kind == 0 { continue; }
         keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, st) });
     }
+    // With so much new, little stays, and the new boxes would only take more memory beside the old ones.
+    // But starting over looks at all nodes, also those of earlier pages: not for a small part of them.
+    if changed > es.kept_boxes && changed * 16 > es.nodes.len { es.keep_notes.clear(); old_styles_free(es); return false; }
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
@@ -101,20 +138,39 @@ fn keep_begin(es: Es&) -> bool {
 }
 // Is this node as it was, and nothing that has to be looked at anyway?
 fn node_plain(d: const DNode&, k: const KeptNode&) -> bool { return d.style == k.style && d.data == k.data && d.child_ver == k.kids && d.ns != 1; }
-// Nothing stays. Take the notes for the next layout on the way.
+// Nothing stays. Take the notes for the next layout on the way, if it can have use for them.
+// This goes over all nodes for every page however small, so it goes over them once.
 fn keep_fresh(es: Es&) {
     es.svg_has_foreign = false; es.svg_has_blend = false;
     es.keep_dirty.clear();
-    es.kept.resize(es.nodes.len, KeptNode {});
     es.kept_list.clear();
-    es.kept_full = false;
+    es.kept_full = !keep_worth(es);
+    let notes = !es.kept_full;
+    if notes { es.kept.resize(es.nodes.len, KeptNode {}); }
+    var beside: i64[>..] = [];
     for n in es.nodes.len {
-        if es.nodes[n].kind == 0 { es.kept[n] = KeptNode {}; continue; }
-        es.kept_list.push(n as i32);
+        let kind = es.nodes[n].kind;
+        if kind == 0 { if notes { es.kept[n] = KeptNode {}; } continue; }
         es.nodes[n].box = -1;
         svg_look(es, n);
+        if !notes { continue; }
+        es.kept_list.push(n as i32);
         es.kept[n] = KeptNode { style: es.nodes[n].style, data: es.nodes[n].data, kids: es.nodes[n].child_ver, listed: true };
+        if es.nodes[n].parent < 0 && kind != NK_DOCUMENT && es.nodes[n].ns >= 0 && nd_host(es, n) < 0 { beside.push(n); }
     }
+    if beside.len == 0 { return; }
+    // Scripts can hold much that is not on the page. It takes no looking after until it is put there (keep_joined).
+    // Shadow trees and the engine's own nodes are no one's children, and stay.
+    for top in beside {
+        var at = top;
+        while at >= 0 { es.kept[at].listed = false; at = keep_after(es, at, top, true); }
+    }
+    var to: i64 = 0;
+    for i in es.kept_list.len {
+        let n = es.kept_list[i];
+        if es.kept[n].listed { es.kept_list[to] = n; to += 1; }
+    }
+    es.kept_list.resize(to, 0);
 }
 fn svg_look(es: Es&, n: i64) {
     if es.nodes[n].ns != 1 || es.nodes[n].kind != NK_ELEMENT { return; }
@@ -395,6 +451,7 @@ fn keep_sweep(es: Es&) -> bool {
     es.kept_boxes = min(es.kept_boxes, keep_reach(es, es.root_box, pseudo));
     for b in es.keep_from {
         if es.keep_live[b] { continue; }
+        if es.boxes[b].open == BOX_DEAD { es.boxes[b].st = es.boxes[es.root_box].st; continue; }
         // Text that makes no line has a box beside the tree.
         let p: i64 = es.boxes[b].parent;
         if p >= 0 && es.keep_live[p] && es.boxes[p].made == es.boxes[b].made && es.boxes[b].first < 0 && es.boxes[b].kind == BX_TEXT { continue; }
@@ -405,6 +462,7 @@ fn keep_sweep(es: Es&) -> bool {
         es.boxes[b].anon = true;
         es.boxes[b].inl = true;
         es.boxes[b].st = es.boxes[es.root_box].st;
+        es.boxes[b].open = BOX_DEAD;
         keep_forget(es, b);
     }
     return keep_fits(es) && !es.keep_cols;
@@ -476,8 +534,8 @@ fn keep_end(es: Es&) {
     es.kept_vw = es.vw;
     es.kept_vh = es.vh;
     es.kept_ok = es.storing && keep_fits(es) && !es.keep_cols;
-    // Something here, such as ruby, showed only while it was laid out. It will next time too.
-    if es.storing && !es.kept_ok { es.keep_rest = 4; }
+    // The notes were for nothing: ruby and columns, for instance, show only on the way. They will next time too.
+    if !es.kept_ok && !es.kept_full && !es.flow_reuse { es.keep_rest = if lay_has_ruby { 16 } else { 4 }; }
     if !es.kept_ok { es.keeping = false; es.kept_full = true; es.kept_list.clear(); return; }
     if !es.keeping {
         es.kept_boxes = es.boxes.len;
