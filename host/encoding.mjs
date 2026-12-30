@@ -11,6 +11,7 @@ import zlib from 'node:zlib';
 import { decoderFor } from './decoders.mjs';
 import { guessEncoding } from './guess-encoding.mjs';
 import { encodingLabels } from './encoding-names.mjs';
+import { bytesOf } from './common.mjs';
 
 const NAMES = new Map();
 for (const [encoding, aliases] of encodingLabels) {
@@ -234,8 +235,8 @@ export const answer = async (network, frame, o, engine, asker) => {
   switch (o.what) {
     case 'cachedFont': return network.loadForPage(frame, { ...o, freshFont:true }, { control() {} });
     case 'load': return network.loadForPage(frame, o, { control() {}, asker });
-    case 'compress': return { bytes: pack(o.format, Buffer.from(o.bytes, 'latin1')) };
-    case 'decompress': return unpack(o.format, Buffer.from(o.bytes, 'latin1'), o.last);
+    case 'compress': return { bytes: pack(o.format, bytesOf(o.bytes)) };
+    case 'decompress': return unpack(o.format, bytesOf(o.bytes), o.last);
     case 'cryptoCapabilities': return cryptoCapabilities(o.name, o.query);
     case 'crypto': return subtle(frame.page.context, o);
     case 'hash': return { hash: createHash('sha' + o.bits).update(o.text).digest('base64') };

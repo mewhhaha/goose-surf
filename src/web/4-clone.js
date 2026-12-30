@@ -24,7 +24,9 @@ for (const [name, cls] of CLONED) CLONES[name] = [v => { const s = v[SHAPE]; ret
     if (name === 'DOMQuad') return new cls(...l.map(p => { const [x, y, z, w] = p.map(Number); return { x, y, z, w }; }));
     return new cls(...l.map(Number));
   }];
-const ERR_CTORS = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+const VIEW_CTORS = { __proto__: null, DataView };
+for (const name of ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'BigInt64Array', 'BigUint64Array', 'Float16Array', 'Float32Array', 'Float64Array']) VIEW_CTORS[name] = G[name];
+const ERR_CTORS = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
 const MEDIA_DATA = $.symbol('media data');
 const FS_ENTRY = $.symbol('file system entry'); // a FileSystemHandle
 const mediaTypes = new Set(['AudioData', 'EncodedAudioChunk', 'EncodedVideoChunk', 'VideoFrame']);
@@ -240,7 +242,13 @@ const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false) =
         return made[at] = CLONES[e[1]][1](e[2]);
       case 'Y': return made[at] = copyBuffers ? cloneBuffer(e[1]) : e[1];
       case 'H': return made[at] = e[1];
-      case 'T': { const b = val(e[2]), C = e[1] === 'DataView' ? DataView : G[e[1]]; return made[at] = e[4] === null ? new C(b, e[3]) : new C(b, e[3], e[4]); }
+      case 'T': {
+        // The record may be from a process that was taken over: with any other
+        // constructor, such as Function, it could run code here.
+        const b = val(e[2]), C = VIEW_CTORS[e[1]];
+        if (!C || $.classOf(b) !== CLS.buffer) notCloned('Not a view of a buffer.');
+        return made[at] = e[4] === null ? new C(b, e[3]) : new C(b, e[3], e[4]);
+      }
       case 'P': return made[at] = dock(e[1]);
       case 'MH':
         if (!G.MediaSourceHandle) notCloned('Interface unavailable in this realm.');

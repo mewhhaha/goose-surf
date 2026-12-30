@@ -1,6 +1,7 @@
 // Page-initiated HTTP: redirects, cookies, interception, CDP Network events.
 import { textOf, extractMime, isNoSniff, shaBase64, sniffBom, decodeAs, inHeader } from './encoding.mjs';
 import { site } from './cookies.mjs';
+import { bytesOf } from './common.mjs';
 import { transportFetch } from './raw-http.mjs';
 
 // Ports no page may reach.
@@ -2087,7 +2088,7 @@ export class PageNetwork {
           // Only pages of the origin that made it may go there.
           const blob = await page.context.readBlob(frame.navigationSource ? originOfURL(frame.navigationSource) : target.origin, { url: hop });
           if (blob.error) return fail('net::ERR_FILE_NOT_FOUND');
-          response = { ...blob, bytes: Buffer.from(blob.body, 'latin1') };
+          response = { ...blob, bytes: bytesOf(blob.body) };
         } else {
           if (!fontHit && page.context.services && !this.bypass.size && !bypassWorkers &&
               !frame.serviceWorker && !tainted) {
@@ -4203,7 +4204,7 @@ export class PageNetwork {
     const hops = o.policed ? [] : undefined;
     const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
-      body: o.body instanceof Buffer ? o.body : o.body && Buffer.from(o.body, 'latin1') });
+      body: o.body && bytesOf(o.body) });
     return this._finishLoadForPage(frame, o, r, allowCachedBody, hops);
   }
   _finishLoadForPage(frame, o, r, allowCachedBody, hops) {

@@ -4,6 +4,11 @@ const setImmediate = fn => setTimeout(fn, 0);
 const now = () => performance.now() / 1000;
 const safeDecode = s => { try { return decodeURIComponent(s); } catch { return s; } };
 const isBlank = url => /^about:blank(?:[?#]|$)/.test(url);
+const bytesOf = text => {
+  if (text instanceof Buffer) return text;
+  if (typeof text !== 'string') throw TypeError('Bytes must be text');
+  return Buffer.from(text, 'latin1');
+};
 const basename = path => path.split('/').pop();
 const extname = path => /\.[^.]*$/.exec(basename(path))?.[0] ?? '';
 const newId = () => bridge(21);

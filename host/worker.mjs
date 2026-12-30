@@ -46,6 +46,8 @@ export class Worker {
   #creatorOrigin;
 
   constructor(frame, { id, url, text, name, module, credentials = 'same-origin', service, shared, parent = null, csp, endpoints = '' }) {
+    // Clients get both, and may end over anything else.
+    if (typeof url !== 'string' || typeof (name ?? '') !== 'string') throw new TypeError('Not text');
     this.#shared = shared;
     this.#service = service;
     this.#parent = parent;

@@ -427,6 +427,7 @@ CLONES.ImageBitmap = [(v, transferring = false) => {
   $.getPixels(c.id, buf, c.w, [0, 0, 0, 0, c.w, c.h]);
   return [c.w, c.h, $.latin1(buf, 0, c.w * c.h * 4)];
 }, ([w, h, d]) => {
+  if (d.length !== w * h * 4) notCloned('ImageBitmap size mismatch');
   const pixels = {}, id = $.bitmap(w, h, undefined, pixels);
   const buf = $.buffer(w * h * 4, ArrayBuffer.prototype);
   $.unlatin1(d, buf);

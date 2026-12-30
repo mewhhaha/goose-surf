@@ -1,6 +1,6 @@
 // A page's WebSocket: Node's client, the page's cookies, CDP Network events.
 import { subscribe } from 'node:diagnostics_channel';
-import { now } from './common.mjs';
+import { bytesOf, now } from './common.mjs';
 
 const handshakes = new WeakMap();
 subscribe('undici:websocket:open', ({ websocket, handshakeResponse }) => handshakes.set(websocket, handshakeResponse));
@@ -52,7 +52,8 @@ export class PageSocket {
   }
   send({ text, bytes }) {
     if (this.#ws?.readyState !== WebSocket.OPEN) return;
-    const isText = text !== undefined, data = isText ? text : bytes instanceof Buffer ? bytes : Buffer.from(bytes, 'latin1');
+    const isText = text !== undefined, data = isText ? text : bytesOf(bytes);
+    if (isText && typeof text !== 'string') throw new TypeError('Not text');
     this.#frame('Sent', isText, data);
     this.#ws.send(data);
     this.#tell({ more: true, sent: isText ? Buffer.byteLength(text) : data.length });

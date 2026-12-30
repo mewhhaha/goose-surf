@@ -21,7 +21,21 @@ const bad = {
   heavy: () => '[' + '[],'.repeat(28e6) + '1]\\n', endless: () => Buffer.alloc(6e8, 97),
   behind: () => '#B 1 {"post":"broadcast","data":{"name":"x","more":[' + '[],'.repeat(28e6) + '1]}}\\na', long: '#B 134217700 {"post":"broadcast","data":{"name":"x"}}\\n',
   unread: () => '#B 3 {"post":"port","data":{"to":' + to + ',"plain":true}}\\nc\\x01\\x02',
+  // Fields that hold text, as an object with a length: 1 GB if someone makes room for it.
+  sized: '{"post":"fetch","data":{"id":900001,"kind":"fetch","url":"http://127.0.0.1:1/","method":"POST","headers":[],"body":{"length":1e9}}}\\n' +
+    '{"post":"ask","data":{"id":900002,"what":"compress","format":"gzip","bytes":{"length":1e9}}}\\n{"post":"ask","data":{"id":900003,"what":"decompress","format":"gzip","bytes":{"length":1e9}}}\\n',
 };
+// Records of messages that our engine doesn't write.
+const records = {
+  code: [['r', 0], [['O', [['toString', ['r', 1]]]], ['T', 'Function', 'x', 'globalThis.taken = true; return "taken"', null]]],
+  object: [['r', 0], [['T', 'Object', 'x', 0, null]]],
+  room: [['r', 0], [['T', 'ArrayBuffer', 3e9, 0, null]]],
+  view: [['r', 0], [['T', 'Uint8Array', 3e9, 0, null]]],
+  bitmap: [['r', 0], [['B', 5, 4294967296, '']]],
+  small: [['r', 0], [['B', 1000, 1000, 'AAAA']]],
+  right: [['r', 0], [['T', 'Uint8Array', ['r', 1], 1, 2], ['Y', 'AQIDBA==', -1]]],
+};
+for (const [name, [root, list]] of Object.entries(records)) bad[name] = () => JSON.stringify({post: 'port', data: {to: JSON.parse(to), data: JSON.stringify([root, list, []])}}) + '\\n';
 let to; // the port that last got a message
 const engine = spawn(${JSON.stringify(join(out, 'ks-engine'))}, [flag, own, assets], {stdio: ['pipe', 'pipe', 'inherit']});
 process.stdin.on('end', () => { engine.kill('SIGKILL'); process.exit(); }).resume();
@@ -86,6 +100,23 @@ try {
     await new Promise(r => setTimeout(r, 200));
     return got.join();
   }, 'before,error,after');
+
+  await run('text with a made-up length', say, 'here', 'sized');
+  // A worker is another process. It may only get data from a page that was taken over.
+  const receive = async name => {
+    const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = ({ports: [port]}) => {
+      port.onmessageerror = () => postMessage('error');
+      port.onmessage = ({data}) => { let text; try { text = String(data); } catch (e) { text = e.name; } postMessage(data === 'start' ? 'start' : (globalThis.taken ? 'code ran: ' : 'data: ') + text); };
+      postMessage('ready');
+    }`])));
+    const said = () => new Promise(r => { worker.onmessage = e => r(e.data); worker.onerror = () => r('worker failed'); }), {port1, port2} = new MessageChannel();
+    let next = said(); worker.postMessage('', [port2]); await next;
+    next = said(); port1.postMessage('start'); await next;
+    next = said(); console.log(`add:${name}:`);
+    return Promise.race([next, new Promise(r => setTimeout(r, 8000, 'no answer'))]);
+  };
+  for (const name of ['code', 'object', 'room', 'view', 'bitmap', 'small']) await run(`a hostile record: ${name}`, receive, 'error', name);
+  await run('a record of a view', receive, 'data: 2,3', 'right');
 
   // V8 can't split these dates into parts.
   await run('dates with the year of the week', () => [
