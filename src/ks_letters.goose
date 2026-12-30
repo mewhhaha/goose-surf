@@ -81,13 +81,17 @@ fn feats_look(es: Es&) {
             }
         }
     }
-    es.feats_used = es.feats_lang;
     es.feat_of.clear();
     es.font_axes.clear();
     es.caps_st.clear();
     let font = atom(es, "font");
     var was: i64 = -1;
-    for i in es.cvars.len {
+    // Styles only add to these until all are made anew. A page with many custom
+    // properties has far more of them than a change adds.
+    let from = es.feats_seen;
+    es.feats_seen = es.cvars.len;
+    for i in from..es.cvars.len {
+        if es.feats_at >= 0 { break; }
         let v = es.cvars[i];
         if v.val < 0 || dict_or(es.keep_bits, v.name, 0) != KEEP_FONT_FEATURE { continue; }
         if v.name == font {
@@ -95,9 +99,9 @@ fn feats_look(es: Es&) {
             was = v.val;
             if !font_says_more(es, v.val) { continue; }
         }
-        es.feats_used = true;
-        return;
+        es.feats_at = i;
     }
+    es.feats_used = es.feats_lang || es.feats_at >= 0;
 }
 // Does a font shorthand ask for more than layout keeps in its rows?
 fn font_says_more(es: const Es&, text: i64) -> bool {
@@ -641,13 +645,18 @@ fn first_letter(es: Es&, b: i64) {
     let d = s_kw(es, y.st, X_DISPLAY);
     if d == W_INLINE || d == W_CONTENTS || d == W_MATH || d == W_BLOCK_MATH || d == W_RUBY || d == W_RUBY_TEXT { return; }
     let t = letter_text(es, b);
-    if t < 0 { return; }
+    if t < 0 {
+        // Later there can be one, in a box that stayed.
+        if style_pseudo(es, y.st, y.node, atom(es, "first-letter"), false) >= 0 { keep_apart(es, b); }
+        return;
+    }
     let p = es.boxes[t].parent;
     var under = y.st;
     if es.boxes[p].st >= 0 && (es.boxes[p].kind == BX_INLINE && !es.boxes[p].anon ||
             es.boxes[p].ruby == 2) { under = es.boxes[p].st; }
     var st = style_pseudo(es, under, y.node, atom(es, "first-letter"), false);
     if st < 0 { return; }
+    keep_apart(es, b);
     if under == y.st && st_first_line(es, under) >= 0 {
         // It inherits from the first line.
         let to = style_pseudo(es, st_first_line(es, under), y.node, atom(es, "first-letter"), false);

@@ -1907,12 +1907,14 @@ fn anchor_acceptable(es: const Es&, i: i64, c: i64, cb_: i64) -> bool {
     }
     return false;
 }
-// Lists the boxes with an anchor name, in tree order.
+// Lists the boxes with an anchor name, in tree order. That is the order they are
+// made in, so once some have stayed the layout has to start afresh.
 fn anchor_list_names(es: Es&) {
     es.anchor_names.clear();
     es.anchor_last.clear();
     es.anchor_names_listed = es.anchor_names_kept;
     if !es.has_anchor_names { return; }
+    es.anchor_asked = true;
     let aname = atom(es, "anchor-name");
     for i in es.boxes.len {
         let q = es.boxes[i];
@@ -7816,10 +7818,10 @@ fn str_positive(es: const Es&, id: i64) -> bool {
     while i < end && es.units[i] == 48 { i += 1; }
     return i < end && es.units[i] >= 49 && es.units[i] <= 57;
 }
-// Elements that Tab may stop at, in document order, after two numbers and a
-// list: how many come before n, how many before or inside it, and the places of
-// those with a positive tabindex, if any. Whether each is a stop is for the page
-// to say. Null when something gives the document another order.
+// Elements that Tab may stop at, in document order, after two numbers, a list and
+// a flag: how many come before n, how many before or inside it, the places of
+// those with a positive tabindex, if any, and whether something may make a focus
+// group. Whether each is a stop is for the page to say. Null when something gives the document another order.
 // With whole, all below n that Tab can stop at or that orders what it holds.
 fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
     layout_update(es);
@@ -7829,7 +7831,7 @@ fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
     let tabindex = atom(es, "tabindex"); let editable = atom(es, "contenteditable"); let controls = atom(es, "controls");
     let group = atom(es, "focusgroup"); let summary = atom(es, "summary"); let iframe = atom(es, "iframe");
     let result = array_new(es);
-    if !whole { el_push(es, result, v_num(-1.0)); el_push(es, result, v_num(-1.0)); el_push(es, result, v_null()); }
+    if !whole { el_push(es, result, v_num(-1.0)); el_push(es, result, v_num(-1.0)); el_push(es, result, v_null()); el_push(es, result, v_bool(false)); }
     var positive: i64 = -1;
     var count: i64 = 0;
     var before: i64 = -1;
@@ -7846,12 +7848,12 @@ fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
             var a = d.attr;
             while a >= 0 {
                 let name = es.attrs[a].name;
-                if name == group && !whole { return v_null(), true; }
+                if name == group && !whole { el_set(es, result, 3, v_bool(true)); }
                 if name == tabindex && !whole {
                     may = true;
                     if str_positive(es, es.attrs[a].val) {
                         if positive < 0 { positive = array_new(es); el_set(es, result, 2, v_obj(positive)); }
-                        el_push(es, positive, v_num((count + 3) as f64));
+                        el_push(es, positive, v_num((count + 4) as f64));
                     }
                 } else if name == A_HREF || name == editable || name == controls || whole && (name == tabindex || name == group || name == popover) { may = true; }
                 a = es.attrs[a].next;
@@ -8503,7 +8505,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         if light {
             if key == n && before == after { style_mark_motion(es, n); }
             else { style_mark(es, n); }
-        }
+        } else if es.nodes[n].ns == 1 { drawing_moved(es, n); }
         if reuse { es.raster_ver = es.dom_ver; }
         return v_undef(), true;
     }

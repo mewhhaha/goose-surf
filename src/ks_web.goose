@@ -4,6 +4,8 @@ import ks_dom;
 import ks_realm;
 import ks_encoding;
 import es_typed;
+import ks_audio;
+import ks_film;
 import es_clone;
 import ks_image;
 import ks_html;
@@ -162,16 +164,76 @@ fn source_is(es: Es&, url: Val, line: Val) {
 // The rest of what a page says of the last font: [least and greatest width,
 // least and greatest angle, what is left to the file, ascent, descent, line
 // gap, scale], and the texts of its axis settings and features.
+// Up to six hexadecimal digits from `at` on: their value, how many there are.
+fn range_digits(es: const Es&, at: i64, end: i64) -> i64, i64 {
+    var v: i64 = 0; var n: i64 = 0;
+    while n < 6 && at + n < end {
+        let h = hex_digit_of(es.units[at + n]);
+        if h < 0 { break; }
+        v = v * 16 + h;
+        n += 1;
+    }
+    return v, n;
+}
+// The value of unicode-range: as it is told back, or as pairs of numbers with
+// spaces between them, "" for all characters. null if it isn't one.
+fn unicode_range(es: Es&, text: i64, numbers: bool) -> Val {
+    let s = es.strs[text];
+    let end = s.start + s.len;
+    let u0 = es.units.len;
+    var p = s.start;
+    while true {
+        while p < end && is_space_unit(es.units[p] as i64) { p += 1; }
+        if p + 1 >= end || (es.units[p] | 32) != 'u' || es.units[p + 1] != '+' { break; }
+        let lo, digits = range_digits(es, p + 2, end);
+        p += 2 + digits;
+        var a = lo; var b = lo;
+        var some = digits;
+        while some < 6 && p < end && es.units[p] == '?' { a = a * 16; b = b * 16 + 15; some += 1; p += 1; }
+        if some == 0 { break; }
+        if some == digits && p < end && es.units[p] == '-' {
+            let hi, more = range_digits(es, p + 1, end);
+            if more == 0 { break; }
+            b = hi;
+            p += 1 + more;
+        }
+        while p < end && is_space_unit(es.units[p] as i64) { p += 1; }
+        if a > b || b > 0x10FFFF || (p < end && es.units[p] != ',') { break; }
+        if numbers {
+            if es.units.len > u0 { es.units.push(' '); }
+            else if a == 0 && b == 0x10FFFF && p == end { return v_str(js_tail(es, u0)); }
+            num_to_units(es.units, a as f64, es.buf); es.units.push(' '); num_to_units(es.units, b as f64, es.buf);
+        } else {
+            if es.units.len > u0 { units_ascii(es, ", "); }
+            units_ascii(es, "U+"); hex_to_units(es.units, a);
+            if a != b { es.units.push('-'); hex_to_units(es.units, b); }
+        }
+        if p == end { return v_str(js_tail(es, u0)); }
+        p += 1;
+    }
+    es.units.resize(u0);
+    return v_null();
+}
+fn hex_to_units(out: u16[>..]&, v: i64) {
+    var shift: i64 = 20;
+    while shift > 0 && (v >> shift) == 0 { shift -= 4; }
+    while shift >= 0 {
+        let d = (v >> shift) & 15;
+        out.push((if d < 10 { '0' + d } else { 'A' + d - 10 }) as! u16);
+        shift -= 4;
+    }
+}
 fn web_font_limits(es: Es&, limits: Val, axes: Val, feats: Val) {
     let i = es.web_fonts.len - 1;
     es.cv_num.clear();
     let at, n = cv_read(es, limits);
-    if n < 9 { return; }
+    if n < 10 { return; }
     es.web_fonts[i].wide_lo = es.cv_num[at]; es.web_fonts[i].wide_hi = es.cv_num[at + 1];
     es.web_fonts[i].lean_lo = es.cv_num[at + 2]; es.web_fonts[i].lean_hi = es.cv_num[at + 3];
     es.web_fonts[i].auto = es.cv_num[at + 4] as! i64;
     es.web_fonts[i].asc = es.cv_num[at + 5]; es.web_fonts[i].desc = es.cv_num[at + 6]; es.web_fonts[i].gap = es.cv_num[at + 7];
     es.web_fonts[i].scale = es.cv_num[at + 8];
+    es.web_fonts[i].optional = es.cv_num[at + 9] != 0.0;
     if axes.k == VK_STR && es.strs[axes.r].len > 0 { es.web_fonts[i].axes = intern(es, axes.r); }
     if feats.k == VK_STR && es.strs[feats.r].len > 0 { es.web_fonts[i].feats = intern(es, feats.r); }
 }
@@ -583,6 +645,16 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "typedCopyFrom", 1621);
     web_fn(es, o, "typedInfo", 1467);
     web_fn(es, o, "bytesCopy", 1468);
+    web_fn(es, o, "audioMix", 2401);
+    web_fn(es, o, "audioScale", 2402);
+    web_fn(es, o, "audioWave", 2403);
+    web_fn(es, o, "audioHarmonics", 2404);
+    web_fn(es, o, "audioFilter", 2405);
+    web_fn(es, o, "audioPlay", 2406);
+    web_fn(es, o, "audioTurn", 2407);
+    web_fn(es, o, "audioTimes", 2408);
+    web_fn(es, o, "filmBlocks", 2409);
+    web_fn(es, o, "filmTimes", 2410);
     web_fn(es, o, "dataView", 1469);
     web_fn(es, o, "dataViewInfo", 1470);
     web_fn(es, o, "dataViewMethods", 1745);
@@ -613,6 +685,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     def_value(es, o, "nativeWoff2", v_bool(ks_has_brotli() != 0));
     web_fn(es, o, "fontGot", 1574);
     web_fn(es, o, "fontWants", 1575);
+    web_fn(es, o, "unicodeRange", 2400);
     web_fn(es, o, "zoom", 1576);
     web_fn(es, o, "offsetSkip", 1740);
     web_fn(es, o, "holdDrawing", 1810);
@@ -866,6 +939,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "hostOf", 1428);
     web_fn(es, o, "markWatched", 1743);
     web_fn(es, o, "watched", 1744);
+    web_fn(es, o, "sameTransitions", 2140);
     web_fn(es, o, "followed", 1750);
     web_fn(es, o, "eventPath", 1741);
     web_fn(es, o, "nextHearer", 1742);
@@ -1025,6 +1099,13 @@ fn web_init(es: Es&) {
     web_fn(es, o, "lastJob", 1703); web_fn(es, o, "taskState", 1730); web_fn(es, o, "idleFor", 1731); web_fn(es, o, "inputAgo", 1851);
     web_fn(es, o, "formVersion", 1732);
     web_fn(es, o, "radioGroup", 1733);
+    web_fn(es, o, "formNamed", 2160);
+    web_fn(es, o, "hasToken", 2161);
+    web_fn(es, o, "editToken", 2162);
+    web_fn(es, o, "dataValue", 2163);
+    web_fn(es, o, "dataName", 2164);
+    web_fn(es, o, "tokenList", 2165);
+    web_fn(es, o, "shadowTree", 2166);
     web_fn(es, o, "isProxy", 1704);
     web_fn(es, o, "guardEval", 1705);
     web_fn(es, o, "guardAttrs", 1706);
@@ -1621,6 +1702,102 @@ fn select_around(es: const Es&, n: i64) -> i64 {
 // Does a select have to look at its options again when they change?
 fn choice_matters(es: const Es&, select: i64) -> bool {
     return (es.nodes[select].state & (NS_SELECTED as u16)) != 0 || attr_has(es, select, A_REQUIRED);
+}
+// The next token of a list that is an attribute's value: from where to where, in es.units.
+fn next_token(es: const Es&, from: i64, end: i64) -> i64, i64 {
+    var i = from;
+    while i < end && is_css_space(es.units[i] as i64) { i += 1; }
+    let at = i;
+    while i < end && !is_css_space(es.units[i] as i64) { i += 1; }
+    return at, i;
+}
+fn units_same(es: const Es&, a: i64, b: i64, len: i64) -> bool {
+    for i in len { if es.units[a + i] != es.units[b + i] { return false; } }
+    return true;
+}
+// Is a string one of the tokens in val (a string id or -1)? With len, what is in
+// es.units at `at` is looked for in the part of val before it.
+fn token_seen(es: const Es&, val: i64, at: i64, len: i64, token: i64) -> bool {
+    if val < 0 { return false; }
+    let start: i64 = es.strs[val].start;
+    let end = if len > 0 { at } else { start + es.strs[val].len };
+    let what = if len > 0 { at } else { es.strs[token].start as i64 };
+    let size = if len > 0 { len } else { es.strs[token].len as i64 };
+    var i = start;
+    while i < end {
+        let lo, hi = next_token(es, i, end);
+        if hi > lo && hi - lo == size && units_same(es, lo, what, size) { return true; }
+        i = hi;
+    }
+    return false;
+}
+// The value of a token list after a token was put in or taken out. Undefined if
+// that is none, null when there is no attribute and nothing to put in it.
+fn edit_token(es: Es&, val: i64, token: i64, on: bool) -> Val {
+    let s = es.strs[token];
+    let lo, hi = next_token(es, s.start as i64, s.start as i64 + s.len as i64);
+    if s.len == 0 || lo != s.start as i64 || hi - lo != s.len as i64 { return v_undef(); }
+    if val < 0 && !on { return v_null(); }
+    let tail: i64 = es.units.len;
+    var found = false;
+    if val >= 0 {
+        var i: i64 = es.strs[val].start;
+        let end = i + es.strs[val].len as i64;
+        while i < end {
+            let a, b = next_token(es, i, end);
+            i = b;
+            if a == b { break; }
+            let same = b - a == hi - lo && units_same(es, a, lo, b - a);
+            if same && (!on || found) || token_seen(es, val, a, b - a, -1) { continue; }
+            if same { found = true; }
+            if es.units.len > tail { es.units.push(32); }
+            for j in a..b { let u = es.units[j]; es.units.push(u); }
+        }
+    }
+    if on && !found {
+        if es.units.len > tail { es.units.push(32); }
+        for j in lo..hi { let u = es.units[j]; es.units.push(u); }
+    }
+    return v_str(js_tail(es, tail));
+}
+// The attribute that a key of dataset stands for, or null.
+fn data_name(es: Es&, key: i64) -> Val {
+    let s = es.strs[key];
+    let tail: i64 = es.units.len;
+    for c in "data-" { es.units.push(c as u16); }
+    for i in s.start as i64..s.start as i64 + s.len as i64 {
+        let u = es.units[i];
+        if u >= 'A' && u <= 'Z' { es.units.push('-' as u16); es.units.push(u + 32); continue; }
+        if u == '-' && i + 1 < s.start as i64 + s.len as i64 && es.units[i + 1] >= 'a' && es.units[i + 1] <= 'z' { es.units.resize(tail); return v_null(); }
+        es.units.push(u);
+    }
+    return v_str(js_tail(es, tail));
+}
+// Is an attribute's name the one that a key of dataset stands for?
+fn data_named(es: const Es&, name: i64, key: i64) -> bool {
+    let u = str_units(es, name); let k = str_units(es, key);
+    if u.len < 5 + k.len || u[0] != 'd' || u[1] != 'a' || u[2] != 't' || u[3] != 'a' || u[4] != '-' { return false; }
+    var i: i64 = 5;
+    for j in k.len {
+        var c = k[j];
+        if c == '-' && j + 1 < k.len && k[j + 1] >= 'a' && k[j + 1] <= 'z' { return false; }
+        if c >= 'A' && c <= 'Z' {
+            if i >= u.len || u[i] != '-' { return false; }
+            i += 1; c += 32;
+        }
+        if i >= u.len || u[i] != c { return false; }
+        i += 1;
+    }
+    return i == u.len;
+}
+fn data_value(es: const Es&, n: i64, key: i64) -> Val {
+    var a: i64 = es.nodes[n].attr;
+    while a >= 0 {
+        let d = es.attrs[a];
+        if d.ns == 0 && data_named(es, if d.local >= 0 { d.local as i64 } else { d.name as i64 }, key) { return v_str(d.val); }
+        a = d.next;
+    }
+    return v_null();
 }
 // Ordinary append without removal or JS insertion steps. The caller
 // excludes observers.
@@ -2422,7 +2599,6 @@ fn question_leaf(es: Es&, question: i64, base: i64, argc: i64) -> bool {
 // Negative snapshot owners use the document version. Preserve the list
 // brand independently of any changes to the proxy target's prototype.
 const LIST_ATTRIBUTES: i64 = -3;
-const LIST_TOKENS: i64 = -4;
 
 // Only original prelude templates can reach this tier. Method lookup and
 // argument evaluation have already run. A guard miss resumes at the JS
@@ -2882,12 +3058,12 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1450, 1451, 1454, 1455, 1458, 1529, 1850 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1740, 1810 => { return; }, // offsetSkip, holdDrawing
-        1741, 1742, 1743, 1744 => { return; }, // paths of events, watched nodes
+        1741, 1742, 1743, 1744, 2140 => { return; }, // paths of events, watched nodes, compared styles
         1750 => { return; }, // looks a name up
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852, 2160, 2161, 2162, 2163, 2164, 2165, 2166 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -2943,6 +3119,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     // Byte bindings copy data or keep traced buffer/prototype references.
     // They never retain raw string IDs, even when passed a JS object.
     if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
+    if id >= 2401 && id <= 2408 { return native_audio(es, id, ab, argc); }
+    if id == 2409 || id == 2410 { return native_film(es, id, ab, argc); }
     if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
     // Fast early dispatch for hot pure read-only DOM/host primitives that
     // neither retain untracked strings nor depend on es.shown (about_document).
@@ -3741,6 +3919,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_undef(), true;
     }
     if id == 1744 { return v_bool(node_watched(es, node_of(es, a0))), true; }
+    if id == 2140 { return v_bool(same_transitions(es, node_of(es, a0), node_of(es, arg(es, ab, argc, 1)))), true; } // sameTransitions(element, element)
     if id == 1750 { // followed(element, name): see attr_follow
         let n = node_of(es, a0);
         if n < 0 { return v_bool(true), true; }
@@ -3779,6 +3958,10 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if w.live && w.wanted && w.face < 0 && w.realm == r { es.web_fonts[i].wanted = false; el_push(es, l, v_int(i)); }
         }
         return v_obj(l), true;
+    }
+    if id == 2400 { // unicodeRange(text, whether as numbers): see unicode_range
+        if a0.k != VK_STR { return v_null(), true; }
+        return unicode_range(es, web_str(es, a0), truthy(es, arg(es, ab, argc, 1))), true;
     }
     if id == 1520 { // addFont(bytes or null, family, lowest weight, highest, slant, characters, limits, axis settings, features, sheet owner, offset): its number or null
         var face: i64 = -1;
@@ -3910,6 +4093,13 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let y = arg(es, ab, argc, 3);
         let n = node_of(es, a0);
         let mode = arg(es, ab, argc, 1).n as! i64;
+        if n >= 0 && mode != 8 && es.realms.len > 1 {
+            // Another document can be the one that was laid out last. Whether an
+            // animation counts (8) is asked before layout and needs none.
+            let r = node_realm(es, n);
+            sync_frame_layout(es, r);
+            show_realm(es, r);
+        }
         if mode == 13 {
             // whether it is in the area between four places in its own units
             if n < 0 || x.k != VK_OBJ || es.objs[x.r].el_len < 8 { return v_bool(false), true; }
@@ -4127,7 +4317,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         params[8] = if len > 0 { arg(es, ab, argc, 6).n as! i64 } else { -1 };
         let wanted = arg(es, ab, argc, 7).n as! i64;
         params[9] = wanted;
-        es.itmp.resize(size, 0);
+        // VP8 leaves the pixels alone until it comes to the wanted picture.
+        es.itmp.resize(if params[0] == -1 && params[8] >= 0 && params[8] < wanted { 0 } else { size }, 0);
         let got = ks_codec(params[..], es.bytes[start..start + len], es.itmp[..]);
         if got <= 0 || params[7] < wanted { es.itmp.clear(); return v_int(if got > 0 { params[1] } else { got }), true; }
         if params[2] != w || params[3] != h { // the picture has another size
@@ -5109,6 +5300,52 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_obj(l), true;
     }
     if id == 1732 { return v_num(es.form_ver as f64), true; }
+    if id == 2165 { // tokenList(the proxy of a new one)
+        if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY { es.objs[a0.r].c = LIST_TOKENS; }
+        return v_undef(), true;
+    }
+    if id == 2166 { // shadowTree(n): the elements in it and in the shadow trees there, each of these after its host
+        let root = node_of(es, a0);
+        if root < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+        let l = array_new(es);
+        // Where to go on once a shadow tree is done.
+        var tops: i64[>..] = [root];
+        var hosts: i64[>..] = [];
+        var c = root;
+        while c >= 0 {
+            var next: i64 = -1;
+            var host: i64 = -1;
+            if es.nodes[c].kind == NK_ELEMENT {
+                el_push(es, l, v_node(es, c));
+                host = c;
+                next = nd_shadow(es, c);
+            }
+            if next >= 0 { hosts.push(host); tops.push(next); c = next; continue; }
+            next = node_next(es, c, tops[tops.len - 1]);
+            while next < 0 && hosts.len > 0 {
+                host = hosts[hosts.len - 1];
+                hosts.resize(hosts.len - 1); tops.resize(tops.len - 1);
+                next = node_next(es, host, tops[tops.len - 1]);
+            }
+            c = next;
+        }
+        return v_obj(l), true;
+    }
+    if id >= 2161 && id <= 2164 {
+        if id == 2164 { return data_name(es, a0.r), true; }
+        let n = node_of(es, a0);
+        if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+        if id == 2163 { return data_value(es, n, a1.r), true; }
+        let val = attr_get(es, n, atom_of(es, a1.r));
+        if id == 2161 { return v_bool(token_seen(es, val, 0, 0, a2.r)), true; }
+        return edit_token(es, val, a2.r, truthy(es, arg(es, ab, argc, 3))), true;
+    }
+    if id == 2160 {
+        // formNamed(form, name, whether images count)
+        let f = node_of(es, a0);
+        if f < 0 || a1.k != VK_STR { return v_null(), true; }
+        return form_named(es, f, a1.r, truthy(es, arg(es, ab, argc, 2))), true;
+    }
     if id == 1733 {
         // radioGroup(n, whether only the checked ones)
         let n = node_of(es, a0);

@@ -72,80 +72,7 @@ fn ns_index(es: Es&, uri: i64) -> i64 {
     return 6 + es.ns_uris.len;
 }
 fn ua_css(b: u8[>..]&) {
-    b.append("@namespace url(http://www.w3.org/1999/xhtml);\n@namespace math url(http://www.w3.org/1998/Math/MathML);\nstyle,script,title,desc,metadata{display:none}*|*:root{color:canvastext}\n");
-    b.append("html,address,blockquote,body,center,dialog,dir,div,dl,dt,dd,fieldset,figcaption,figure,footer,form,header,hgroup,hr,legend,listing,main,menu,nav,ol,optgroup,option,p,plaintext,pre,search,section,article,aside,summary,ul,xmp,h1,h2,h3,h4,h5,h6,details{display:block}\n");
-    b.append("area,base,basefont,datalist,head,link,meta,noembed,noframes,param,rp,script,style,template,title{display:none}@media (scripting:enabled){noscript{display:none}}\n");
-    b.append("[hidden]:not([hidden=until-found i]){display:none}[hidden=until-found i]{content-visibility:hidden}embed[hidden][hidden]{display:inline;width:0;height:0;content-visibility:visible}\n");
-    b.append("frame{display:block!important;position:static!important;overflow:clip}frameset{display:block!important;position:static!important;width:auto!important;height:100vh!important}\n");
-    b.append("[dir]:dir(ltr),bdi:dir(ltr),input[type=tel i]:dir(ltr){direction:ltr}[dir]:dir(rtl),bdi:dir(rtl){direction:rtl}\n");
-    b.append("address,blockquote,center,div,figure,figcaption,footer,form,header,hr,legend,listing,main,p,plaintext,pre,search,summary,xmp,article,aside,h1,h2,h3,h4,h5,h6,hgroup,nav,section,table,caption,colgroup,col,thead,tbody,tfoot,tr,td,th,dir,dd,dl,dt,menu,ol,ul,li,bdi,output,[dir=ltr i],[dir=rtl i],[dir=auto i]{unicode-bidi:isolate}\n");
-    b.append("bdo,bdo[dir]{unicode-bidi:isolate-override}\n");
-    b.append("input[dir=auto i]:is([type=search i],[type=tel i],[type=url i],[type=email i]),textarea[dir=auto i],pre[dir=auto i]{unicode-bidi:plaintext}\n");
-    b.append("legend{display:block;padding-inline:2px}\n");
-    b.append("details>summary:first-of-type{display:list-item;counter-increment:list-item 0;list-style:disclosure-closed inside}details[open]>summary:first-of-type{list-style-type:disclosure-open}\n");
-    b.append("input[type=hidden i],:is(table,thead,tbody,tfoot,tr)>form:-ks-html{display:none!important}\n");
-    b.append("body{margin:8px}\n");
-    b.append("p,dl,blockquote,figure,ul,ol,menu,dir,pre,xmp,listing,plaintext{margin-block:1em}\n");
-    b.append(":is(dir,dl,menu,ol,ul) :is(dir,dl,menu,ol,ul){margin-block:0}\n");
-    b.append("blockquote,figure{margin-inline:40px}\n");
-    b.append("dd{margin-inline-start:40px}\n");
-    b.append("ul,ol,menu,dir{padding-inline-start:40px}\n");
-    b.append("ol{list-style-type:decimal}\n");
-    b.append("dir,menu,ul{list-style-type:disc}\n");
-    b.append("ol,ul,menu{counter-reset:list-item}\n");
-    b.append("q::before{content:open-quote}\nq::after{content:close-quote}\n");
-    b.append(":is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:circle}\n:is(dir,menu,ol,ul) :is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:square}\n");
-    b.append("li{display:list-item;text-align:match-parent}\n");
-    b.append("nobr{white-space:nowrap}\n");
-    b.append("summary{display:block}\n");
-    b.append("h1{font-size:2em;margin-block:.67em;font-weight:bold}\n");
-    b.append("h2{font-size:1.5em;margin-block:.83em;font-weight:bold}\n");
-    b.append("h3{font-size:1.17em;margin-block:1em;font-weight:bold}\n");
-    b.append("h4{margin-block:1.33em;font-weight:bold}\n");
-    b.append("h5{font-size:.83em;margin-block:1.67em;font-weight:bold}\n");
-    b.append("h6{font-size:.67em;margin-block:2.33em;font-weight:bold}\n");
-    b.append("th{font-weight:bold}b,strong{font-weight:bolder}\n");
-    b.append("i,em,cite,dfn,var,address{font-style:italic}\n");
-    b.append("u,ins{text-decoration:underline}\n");
-    b.append("s,del,strike{text-decoration:line-through}\n");
-    b.append("code,kbd,samp,tt,pre,xmp,listing{font-family:monospace}\n");
-    b.append("pre,xmp,listing{white-space:pre}\n");
-    b.append("small{font-size:smaller}\n");
-    b.append("big{font-size:larger}\n");
-    b.append("sub{vertical-align:sub;font-size:smaller}\n");
-    b.append("sup{vertical-align:super;font-size:smaller}\n");
-    b.append("mark{background-color:yellow;color:black}\n");
-    b.append("center{text-align:-webkit-center}\n");
-    b.append("a:link{color:linktext;text-decoration:underline;cursor:pointer}area:link,*|a:any-link{cursor:pointer}\n");
-    b.append("hr{color:gray;border:1px inset;margin:.5em auto;overflow:hidden}\n");
-    b.append("::marker,::before::marker,::after::marker{unicode-bidi:isolate;font-variant-numeric:tabular-nums;text-transform:none;text-indent:0}\n");
-    b.append("::placeholder{color:#757575;display:block;overflow:hidden;writing-mode:inherit!important;direction:inherit!important;text-orientation:inherit!important}input::placeholder{white-space:pre}\n");
-    b.append("table{display:table;border-collapse:separate;border-spacing:2px;box-sizing:border-box;text-indent:0}\n");
-    b.append("caption{display:table-caption;text-align:-webkit-center}\n");
-    b.append("thead{display:table-header-group;vertical-align:middle}\n");
-    b.append("tbody{display:table-row-group;vertical-align:middle}\n");
-    // XHTML and scripts can leave the sections out.
-    b.append("table>tr{vertical-align:middle}\n");
-    b.append("tfoot{display:table-footer-group;vertical-align:middle}\n");
-    b.append("tr{display:table-row;vertical-align:inherit}\n");
-    b.append("td,th{display:table-cell;vertical-align:inherit;padding:1px}\n");
-    b.append("th{text-align:-ks-center}\n");
-    b.append("col{display:table-column}\n");
-    b.append("colgroup{display:table-column-group}\n");
-    b.append("geolocation,usermedia,install{display:inline-block;vertical-align:middle;background-color:buttonface;color:buttontext;border:1px solid;border-radius:3px;padding:8px 16px;cursor:pointer}\n");
-    b.append("input,textarea,select,button,meter,progress{appearance:auto}input:is([type=hidden i],[type=file i],[type=image i]){appearance:none}\n");
-    b.append("input,textarea,select,button{font:10pt sans-serif;margin:0;display:inline-block;color:fieldtext;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:start;cursor:default}\n");
-    b.append("input,textarea{background-color:field;border:2px inset light-dark(#767676,#858585);padding-block:1px;padding-inline:2px;cursor:text}\n");
-    b.append("input[type=search i]{box-sizing:border-box}input:is([type=date i],[type=time i],[type=month i],[type=week i],[type=datetime-local i]){font-family:monospace;padding:0;padding-inline-start:1px}\n");
-    b.append("textarea{white-space:pre-wrap;overflow-wrap:break-word;font-family:monospace;padding:2px;border:1px solid light-dark(#767676,#858585);resize:both}\n");
-    b.append("img:is([sizes=auto i],[sizes^='auto,' i]){contain:size!important;contain-intrinsic-size:300px 150px}\n");
-    b.append("textarea[wrap=off i]{white-space:pre;overflow-wrap:normal}\n");
-    b.append("select{overflow-inline:hidden;overflow-block:scroll;box-sizing:border-box;border:1px solid light-dark(#767676,#858585);background-color:buttonface;border-radius:0;white-space:pre}option,optgroup{white-space:nowrap}option{font-weight:normal;padding-inline:2px;padding-block-end:1px;min-block-size:1.2em}\n");
-    b.append("select:disabled{border-color:rgba(118,118,118,.3)}option:disabled,optgroup:disabled{color:graytext}optgroup{font-weight:bolder}optgroup option{padding-left:20px}select hr{margin:.5em 0 0;border:0}\n");
-    b.append("select:is([size],[multiple]) option{line-height:normal}\n");
-    // A multiple select with size=1 keeps the single-row defaults.
-    b.append("select:-ks-list:not(:-ks-base){display:inline-block;vertical-align:text-bottom;background-color:field;border-radius:2px;white-space:nowrap}\n");
-    b.append("dialog:modal,:fullscreen{interactivity:auto}[inert]{interactivity:inert!important}\n");
+    b.append("@namespace url(http://www.w3.org/1999/xhtml);\n@namespace math url(http://www.w3.org/1998/Math/MathML);\nstyle,script,title,desc,metadata{display:none}*|*:root{color:canvastext}\nhtml,address,blockquote,body,center,dialog,dir,div,dl,dt,dd,fieldset,figcaption,figure,footer,form,header,hgroup,hr,legend,listing,main,menu,nav,ol,optgroup,option,p,plaintext,pre,search,section,article,aside,summary,ul,xmp,h1,h2,h3,h4,h5,h6,details{display:block}\narea,base,basefont,datalist,head,link,meta,noembed,noframes,param,rp,script,style,template,title{display:none}@media (scripting:enabled){noscript{display:none}}\n[hidden]:not([hidden=until-found i]){display:none}[hidden=until-found i]{content-visibility:hidden}embed[hidden][hidden]{display:inline;width:0;height:0;content-visibility:visible}\nframe{display:block!important;position:static!important;overflow:clip}frameset{display:block!important;position:static!important;width:auto!important;height:100vh!important}\n[dir]:dir(ltr),bdi:dir(ltr),input[type=tel i]:dir(ltr){direction:ltr}[dir]:dir(rtl),bdi:dir(rtl){direction:rtl}\naddress,blockquote,center,div,figure,figcaption,footer,form,header,hr,legend,listing,main,p,plaintext,pre,search,summary,xmp,article,aside,h1,h2,h3,h4,h5,h6,hgroup,nav,section,table,caption,colgroup,col,thead,tbody,tfoot,tr,td,th,dir,dd,dl,dt,menu,ol,ul,li,bdi,output,[dir=ltr i],[dir=rtl i],[dir=auto i]{unicode-bidi:isolate}\nbdo,bdo[dir]{unicode-bidi:isolate-override}\ninput[dir=auto i]:is([type=search i],[type=tel i],[type=url i],[type=email i]),textarea[dir=auto i],pre[dir=auto i]{unicode-bidi:plaintext}\nlegend{display:block;padding-inline:2px}\ndetails>summary:first-of-type{display:list-item;counter-increment:list-item 0;list-style:disclosure-closed inside}details[open]>summary:first-of-type{list-style-type:disclosure-open}\ninput[type=hidden i],:is(table,thead,tbody,tfoot,tr)>form:-ks-html{display:none!important}\nbody{margin:8px}\np,dl,blockquote,figure,ul,ol,menu,dir,pre,xmp,listing,plaintext{margin-block:1em}\n:is(dir,dl,menu,ol,ul) :is(dir,dl,menu,ol,ul){margin-block:0}\nblockquote,figure{margin-inline:40px}\ndd{margin-inline-start:40px}\nul,ol,menu,dir{padding-inline-start:40px}\nol{list-style-type:decimal}\ndir,menu,ul{list-style-type:disc}\nol,ul,menu{counter-reset:list-item}\nq::before{content:open-quote}\nq::after{content:close-quote}\n:is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:circle}\n:is(dir,menu,ol,ul) :is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:square}\nli{display:list-item;text-align:match-parent}\nnobr{white-space:nowrap}\nsummary{display:block}\nh1{font-size:2em;margin-block:.67em;font-weight:bold}\nh2{font-size:1.5em;margin-block:.83em;font-weight:bold}\nh3{font-size:1.17em;margin-block:1em;font-weight:bold}\nh4{margin-block:1.33em;font-weight:bold}\nh5{font-size:.83em;margin-block:1.67em;font-weight:bold}\nh6{font-size:.67em;margin-block:2.33em;font-weight:bold}\nth{font-weight:bold}b,strong{font-weight:bolder}\ni,em,cite,dfn,var,address{font-style:italic}\nu,ins{text-decoration:underline}\ns,del,strike{text-decoration:line-through}\ncode,kbd,samp,tt,pre,xmp,listing{font-family:monospace}\npre,xmp,listing{white-space:pre}\nsmall{font-size:smaller}\nbig{font-size:larger}\nsub{vertical-align:sub;font-size:smaller}\nsup{vertical-align:super;font-size:smaller}\nmark{background-color:yellow;color:black}\ncenter{text-align:-webkit-center}\na:link{color:linktext;text-decoration:underline;cursor:pointer}area:link,*|a:any-link{cursor:pointer}\nhr{color:gray;border:1px inset;margin:.5em auto;overflow:hidden}\n::marker,::before::marker,::after::marker{unicode-bidi:isolate;font-variant-numeric:tabular-nums;text-transform:none;text-indent:0}\n::placeholder{color:#757575;display:block;overflow:hidden;writing-mode:inherit!important;direction:inherit!important;text-orientation:inherit!important}input::placeholder{white-space:pre}\ntable{display:table;border-collapse:separate;border-spacing:2px;box-sizing:border-box;text-indent:0}\ncaption{display:table-caption;text-align:-webkit-center}\nthead{display:table-header-group;vertical-align:middle}\ntbody{display:table-row-group;vertical-align:middle}\ntable>tr{vertical-align:middle}\ntfoot{display:table-footer-group;vertical-align:middle}\ntr{display:table-row;vertical-align:inherit}\ntd,th{display:table-cell;vertical-align:inherit;padding:1px}\nth{text-align:-ks-center}\ncol{display:table-column}\ncolgroup{display:table-column-group}\ngeolocation,usermedia,install{display:inline-block;vertical-align:middle;background-color:buttonface;color:buttontext;border:1px solid;border-radius:3px;padding:8px 16px;cursor:pointer}\ninput,textarea,select,button,meter,progress{appearance:auto}input:is([type=hidden i],[type=file i],[type=image i]){appearance:none}\ninput,textarea,select,button{font:10pt sans-serif;margin:0;display:inline-block;color:fieldtext;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:start;cursor:default}\ninput,textarea{background-color:field;border:2px inset light-dark(#767676,#858585);padding-block:1px;padding-inline:2px;cursor:text}\ninput[type=search i]{box-sizing:border-box}input:is([type=date i],[type=time i],[type=month i],[type=week i],[type=datetime-local i]){font-family:monospace;padding:0;padding-inline-start:1px}\ntextarea{white-space:pre-wrap;overflow-wrap:break-word;font-family:monospace;padding:2px;border:1px solid light-dark(#767676,#858585);resize:both}\nimg:is([sizes=auto i],[sizes^='auto,' i]){contain:size!important;contain-intrinsic-size:300px 150px}\ntextarea[wrap=off i]{white-space:pre;overflow-wrap:normal}\nselect{overflow-inline:hidden;overflow-block:scroll;box-sizing:border-box;border:1px solid light-dark(#767676,#858585);background-color:buttonface;border-radius:0;white-space:pre}option,optgroup{white-space:nowrap}option{font-weight:normal;padding-inline:2px;padding-block-end:1px;min-block-size:1.2em}\nselect:disabled{border-color:rgba(118,118,118,.3)}option:disabled,optgroup:disabled{color:graytext}optgroup{font-weight:bolder}optgroup option{padding-left:20px}select hr{margin:.5em 0 0;border:0}\nselect:is([size],[multiple]) option{line-height:normal}\nselect:-ks-list:not(:-ks-base){display:inline-block;vertical-align:text-bottom;background-color:field;border-radius:2px;white-space:nowrap}\ndialog:modal,:fullscreen{interactivity:auto}[inert]{interactivity:inert!important}\n");
     // A focused list box keeps the selected foreground and background
     // even when an author sets important colors on the option.
     let list_box = "select:is([multiple]:not([size='1']),[size]:not([size='1'],[size='0'],[size=''])):not(:-ks-base)";
@@ -154,71 +81,15 @@ fn ua_css(b: u8[>..]&) {
     b.append(list_box); b.append(":disabled option:checked{color:graytext}\n");
     b.append(list_box); b.append(":focus option:checked{background-color:#1967d2!important;color:#fff!important}\n");
     b.append(list_box); b.append(":focus option:checked:disabled,");
-    b.append(list_box); b.append(":focus:disabled option:checked{background-color:#c8c8c8!important}\n");
-    b.append("button,input[type=submit i],input[type=button i],input[type=reset i]{padding-block:1px;padding-inline:6px;border:2px outset buttonborder;background-color:buttonface;color:buttontext;text-align:center;box-sizing:border-box;cursor:default}\n");
-    b.append("input[type=checkbox i],input[type=radio i]{margin:3px 3px 3px 4px;padding:0;border:0;box-sizing:border-box;background-color:transparent;cursor:default}\n");
-    b.append("input[type=radio i]{margin:3px 3px 0 5px}\n");
-    b.append("input[type=file i],input[type=image i]{border:0;padding:0;background-color:transparent}\n");
-    b.append("::file-selector-button{font-family:sans-serif;font-style:normal;font-weight:400;font-variant:normal;line-height:normal;letter-spacing:normal;word-spacing:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:center;white-space:nowrap;cursor:default;");
-    b.append("display:inline-block;appearance:auto;box-sizing:border-box;margin-inline-end:4px;padding-block:1px;padding-inline:6px;border:2px outset buttonborder;background-color:buttonface;color:buttontext}\n");
-    b.append("input:disabled::file-selector-button{color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))}\n");
-    b.append("input[type=color i]{inline-size:50px;block-size:27px;box-sizing:border-box;border:1px solid buttonborder;background-color:buttonface;padding-block:1px;padding-inline:2px}\n");
-    b.append("input[type=range i]{border:0;padding:0;margin:2px;background-color:transparent}\n");
-    b.append("input:is([type=button i],[type=submit i],[type=reset i],[type=color i]){overflow-clip-margin:0px!important}input[type=image i]{overflow-clip-margin:content-box!important}\n");
-    b.append("input:not([type=range i],[type=checkbox i],[type=radio i]){overflow:clip!important}textarea{overflow:auto}:is(input,textarea,button):disabled{color:light-dark(#545454,#aaa)}select:disabled,select:disabled option{color:graytext}\n");
-    b.append(":is(input,textarea):disabled{border-color:rgba(118,118,118,.3);background-color:light-dark(rgba(239,239,239,.3),rgba(59,59,59,.3))}input:is([type=checkbox i],[type=radio i],[type=range i],[type=file i]):disabled{background-color:transparent}\n");
-    b.append(":is(button,input[type=submit i],input[type=button i],input[type=reset i],input[type=color i]):disabled{color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))}\n");
-    b.append("*|marker,*|foreignObject,*|symbol,*|svg:not(:root){overflow:hidden}img,canvas,video,iframe,embed,object{overflow:clip}img,*|svg:not(:root),canvas,video,iframe,embed,object{overflow-clip-margin:content-box}\n");
-    b.append("progress,meter{display:inline-block;box-sizing:border-box;inline-size:10em;block-size:1em;vertical-align:-.2em}meter{inline-size:5em}\n");
-    b.append("audio:not([controls]){display:none!important}\n");
-    b.append("iframe{border:2px inset}\n");
-    b.append("fieldset{margin-inline:2px;border:2px groove rgb(239,239,239);padding:.35em .75em .625em;min-inline-size:min-content}\n");
-    b.append("details::details-content{display:block;content-visibility:hidden}details[open]::details-content{content-visibility:visible}\n");
-    b.append("::scroll-marker-group{display:block;contain:size layout}::scroll-marker,::column::scroll-marker{color:linktext;text-decoration:underline;cursor:pointer}\n");
-    b.append("::scroll-button(*){display:inline-block;appearance:auto;box-sizing:border-box;padding-block:1px;padding-inline:6px;border:2px outset buttonborder;background-color:buttonface;color:buttontext;font:10pt sans-serif;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:center;cursor:default}\n");
-    b.append("::scroll-button(*):disabled{color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))}::scroll-button(*):focus-visible,::scroll-marker:focus-visible,::column::scroll-marker:focus-visible{outline:2px auto #101010}\n");
-    b.append("details::-internal-summary{display:list-item;counter-increment:list-item 0;list-style:disclosure-closed inside}details[open]::-internal-summary{list-style-type:disclosure-open}details::-internal-summary:focus-visible{outline:2px auto #101010}\n");
-    b.append("dialog{position:absolute;inset-inline:0;width:fit-content;height:fit-content;margin:auto;border:3px solid;padding:1em;background-color:canvas;color:canvastext}\n");
-    b.append("dialog:not([open]):not(:popover-open){display:none}\n");
-    b.append("dialog:-ks-top{position:fixed;visibility:visible;inset-block:0;max-width:calc(100% - 2em - 6px);max-height:calc(100% - 2em - 6px);overflow:auto}\n");
-    b.append("::backdrop{display:block;position:fixed;inset:0}\n");
-    b.append("dialog:-ks-top::backdrop{background-color:rgba(0,0,0,.1)}\n");
-    b.append("[popover]{position:fixed;inset:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:.25em;overflow:auto;color:canvastext;background-color:canvas}\n");
-    b.append("[popover]:not(:popover-open):not(dialog[open]){display:none}\n");
-    b.append("[popover]:popover-open::backdrop{pointer-events:none}\n");
-    b.append(":not(:root):fullscreen{position:fixed!important;inset:0!important;margin:0!important;box-sizing:border-box!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;width:100%!important;height:100%!important;transform:none!important;object-fit:contain}iframe:fullscreen{border:none!important;padding:0!important}:not(:root):fullscreen::backdrop{background-color:#000}\n");
-    b.append("option,optgroup{display:block}\n");
-    b.append("slot{display:contents}\n");
+    b.append(list_box); b.append(":focus:disabled option:checked{background-color:#c8c8c8!important}\nbutton,input[type=submit i],input[type=button i],input[type=reset i]{padding-block:1px;padding-inline:6px;border:2px outset buttonborder;background-color:buttonface;color:buttontext;text-align:center;box-sizing:border-box;cursor:default}\ninput[type=checkbox i],input[type=radio i]{margin:3px 3px 3px 4px;padding:0;border:0;box-sizing:border-box;background-color:transparent;cursor:default}\ninput[type=radio i]{margin:3px 3px 0 5px}\ninput[type=file i],input[type=image i]{border:0;padding:0;background-color:transparent}\n::file-selector-button{font-family:sans-serif;font-style:normal;font-weight:400;font-variant:normal;line-height:normal;letter-spacing:normal;word-spacing:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:center;white-space:nowrap;cursor:default;display:inline-block;appearance:auto;box-sizing:border-box;margin-inline-end:4px;padding-block:1px;padding-inline:6px;border:2px outset buttonborder;background-color:buttonface;color:buttontext}\ninput:disabled::file-selector-button{color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))}\ninput[type=color i]{inline-size:50px;block-size:27px;box-sizing:border-box;border:1px solid buttonborder;background-color:buttonface;padding-block:1px;padding-inline:2px}\ninput[type=range i]{border:0;padding:0;margin:2px;background-color:transparent}\ninput:is([type=button i],[type=submit i],[type=reset i],[type=color i]){overflow-clip-margin:0px!important}input[type=image i]{overflow-clip-margin:content-box!important}\ninput:not([type=range i],[type=checkbox i],[type=radio i]){overflow:clip!important}textarea{overflow:auto}:is(input,textarea,button):disabled{color:light-dark(#545454,#aaa)}select:disabled,select:disabled option{color:graytext}\n:is(input,textarea):disabled{border-color:rgba(118,118,118,.3);background-color:light-dark(rgba(239,239,239,.3),rgba(59,59,59,.3))}input:is([type=checkbox i],[type=radio i],[type=range i],[type=file i]):disabled{background-color:transparent}\n:is(button,input[type=submit i],input[type=button i],input[type=reset i],input[type=color i]):disabled{color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))}\n*|marker,*|foreignObject,*|symbol,*|svg:not(:root){overflow:hidden}img,canvas,video,iframe,embed,object{overflow:clip}img,*|svg:not(:root),canvas,video,iframe,embed,object{overflow-clip-margin:content-box}\nprogress,meter{display:inline-block;box-sizing:border-box;inline-size:10em;block-size:1em;vertical-align:-.2em}meter{inline-size:5em}\naudio:not([controls]){display:none!important}\niframe{border:2px inset}\nfieldset{margin-inline:2px;border:2px groove rgb(239,239,239);padding:.35em .75em .625em;min-inline-size:min-content}\ndetails::details-content{display:block;content-visibility:hidden}details[open]::details-content{content-visibility:visible}\n::scroll-marker-group{display:block;contain:size layout}::scroll-marker,::column::scroll-marker{color:linktext;text-decoration:underline;cursor:pointer}\n::scroll-button(*){display:inline-block;appearance:auto;box-sizing:border-box;padding-block:1px;padding-inline:6px;border:2px outset buttonborder;background-color:buttonface;color:buttontext;font:10pt sans-serif;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:center;cursor:default}\n::scroll-button(*):disabled{color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))}::scroll-button(*):focus-visible,::scroll-marker:focus-visible,::column::scroll-marker:focus-visible{outline:2px auto #101010}\ndetails::-internal-summary{display:list-item;counter-increment:list-item 0;list-style:disclosure-closed inside}details[open]::-internal-summary{list-style-type:disclosure-open}details::-internal-summary:focus-visible{outline:2px auto #101010}\ndialog{position:absolute;inset-inline:0;width:fit-content;height:fit-content;margin:auto;border:3px solid;padding:1em;background-color:canvas;color:canvastext}\ndialog:not([open]):not(:popover-open){display:none}\ndialog:-ks-top{position:fixed;visibility:visible;inset-block:0;max-width:calc(100% - 2em - 6px);max-height:calc(100% - 2em - 6px);overflow:auto}\n::backdrop{display:block;position:fixed;inset:0}\ndialog:-ks-top::backdrop{background-color:rgba(0,0,0,.1)}\n[popover]{position:fixed;inset:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:.25em;overflow:auto;color:canvastext;background-color:canvas}\n[popover]:not(:popover-open):not(dialog[open]){display:none}\n[popover]:popover-open::backdrop{pointer-events:none}\n:not(:root):fullscreen{position:fixed!important;inset:0!important;margin:0!important;box-sizing:border-box!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;width:100%!important;height:100%!important;transform:none!important;object-fit:contain}iframe:fullscreen{border:none!important;padding:0!important}:not(:root):fullscreen::backdrop{background-color:#000}\noption,optgroup{display:block}\nslot{display:contents}\n");
     ua_base_select(b);
-    b.append("marquee{display:inline-block;width:-webkit-fill-available;overflow:hidden !important;white-space:nowrap;text-align:initial}\n");
-    b.append("ruby{display:ruby}rb{display:ruby-base}rtc{display:ruby-text-container;font-size:50%}rtc>rt{font-size:inherit}rt{display:ruby-text;font-size:50%;line-height:normal;text-align:start;text-emphasis:none}ruby,rt{text-indent:0}\n");
-    b.append("rt:lang(zh){ruby-align:center}rt:lang(zh-TW){font-size:30%}\n");
-    b.append("br[clear=left i]{clear:left}br[clear=right i]{clear:right}br[clear=all i],br[clear=both i]{clear:both}\n");
-    b.append(":focus-visible{outline:2px auto #101010}html:focus-visible,body:focus-visible,iframe:focus-visible,frame:focus-visible{outline:none}\n");
-    b.append("::view-transition{display:block;position:absolute;inset:0}::view-transition-group(*){display:block;position:absolute;top:0;left:0;animation-duration:.25s;animation-fill-mode:both}\n");
-    b.append("::view-transition-image-pair(*){display:block;position:absolute;inset:0}::view-transition-group-children(*){display:block;position:absolute;inset:0;border-style:solid;border-color:transparent}\n");
-    b.append("::view-transition-old(*),::view-transition-new(*){display:block;position:absolute;inset-block-start:0;inline-size:100%;block-size:auto}\n");
-    b.append("::view-transition-image-pair(*),::view-transition-group-children(*),::view-transition-old(*),::view-transition-new(*){animation-duration:inherit;animation-fill-mode:inherit;animation-delay:inherit;animation-timing-function:inherit;animation-iteration-count:inherit;animation-direction:inherit;animation-play-state:inherit}\n");
+    b.append("marquee{display:inline-block;width:-webkit-fill-available;overflow:hidden !important;white-space:nowrap;text-align:initial}\nruby{display:ruby}rb{display:ruby-base}rtc{display:ruby-text-container;font-size:50%}rtc>rt{font-size:inherit}rt{display:ruby-text;font-size:50%;line-height:normal;text-align:start;text-emphasis:none}ruby,rt{text-indent:0}\nrt:lang(zh){ruby-align:center}rt:lang(zh-TW){font-size:30%}\nbr[clear=left i]{clear:left}br[clear=right i]{clear:right}br[clear=all i],br[clear=both i]{clear:both}\n:focus-visible{outline:2px auto #101010}html:focus-visible,body:focus-visible,iframe:focus-visible,frame:focus-visible{outline:none}\n::view-transition{display:block;position:absolute;inset:0}::view-transition-group(*){display:block;position:absolute;top:0;left:0;animation-duration:.25s;animation-fill-mode:both}\n::view-transition-image-pair(*){display:block;position:absolute;inset:0}::view-transition-group-children(*){display:block;position:absolute;inset:0;border-style:solid;border-color:transparent}\n::view-transition-old(*),::view-transition-new(*){display:block;position:absolute;inset-block-start:0;inline-size:100%;block-size:auto}\n::view-transition-image-pair(*),::view-transition-group-children(*),::view-transition-old(*),::view-transition-new(*){animation-duration:inherit;animation-fill-mode:inherit;animation-delay:inherit;animation-timing-function:inherit;animation-iteration-count:inherit;animation-direction:inherit;animation-play-state:inherit}\n");
 }
 
 fn ua_base_select(b: u8[>..]&) {
     // Controls that ask for `appearance: base-select`. What is written here
     // is in the standard, so that a page can count on it.
-    b.append("select:-ks-base{box-sizing:border-box;display:inline-flex;gap:.5em;padding-block:.25em;padding-inline:.5em;border:1px solid currentColor;border-radius:.5em;background-color:transparent;color:inherit;font:inherit;letter-spacing:inherit;word-spacing:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;white-space:initial;overflow:visible;user-select:none;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh))}\n");
-    b.append("select:-ks-base:enabled:hover{background-color:color-mix(in oklab,currentColor 10%,transparent)}select:-ks-base:enabled:active{background-color:color-mix(in oklab,currentColor 20%,transparent)}\n");
-    b.append("select:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}\n");
-    b.append("select>button:-ks-select-button:-ks-base{all:unset;display:contents!important}\n");
-    b.append("select::picker-icon{content:counter(fake-counter-name,disclosure-open);display:block;margin-inline-start:auto}\n");
-    b.append("::picker(select){display:block}::picker(select):not(:popover-open){display:none}::picker(select):not(:-ks-base){display:none!important}::picker(select)::backdrop{display:block;position:fixed;inset:0;pointer-events:none}\n");
-    b.append("::picker(select):-ks-base{position:fixed;inset:auto;box-sizing:border-box;width:fit-content;height:fit-content;margin:0;border:1px solid;padding:0;color:canvastext;background-color:canvas;overflow:auto;min-inline-size:anchor-size(self-inline);min-block-size:1lh;max-block-size:stretch;position-area:block-end span-inline-end;position-try-order:most-block-size;position-try-fallbacks:block-start span-inline-end,block-end span-inline-start,block-start span-inline-start}\n");
-    b.append("option:-ks-base{font-weight:inherit;min-inline-size:24px;min-block-size:max(24px,1lh);padding-inline:.5em;padding-block-end:0;display:flex;align-items:center;gap:.5em;white-space:nowrap;line-height:inherit}\n");
-    b.append("option:-ks-base::checkmark{content:'\\2713'/''}option:-ks-base:not(:checked)::checkmark{visibility:hidden}\n");
-    b.append("option:-ks-base:enabled:hover{background-color:color-mix(in oklab,currentColor 10%,transparent)}option:-ks-base:enabled:active{background-color:color-mix(in oklab,currentColor 20%,transparent)}\n");
-    b.append("option:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}\n");
-    b.append("select:-ks-base[hidden],option:-ks-base[hidden]{display:none}optgroup:-ks-base{color:inherit;white-space:inherit}optgroup:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}optgroup option:-ks-base{padding-left:.5em;font-weight:normal}optgroup legend:-ks-base{padding-inline:.5em;min-block-size:1lh}select hr:-ks-base{margin:.5em auto;border:1px inset}\n");
-    // A list is a box that scrolls, as tall as its size says.
-    b.append("select:-ks-base:-ks-list{display:inline-block;box-sizing:content-box;padding:0;border-radius:0;overflow:auto;gap:normal;white-space:normal;vertical-align:baseline;background-color:transparent;cursor:auto}\n");
-    b.append("select:-ks-list:disabled option:-ks-base:disabled,select:-ks-list optgroup:disabled option:-ks-base:not([disabled]):disabled{color:inherit}select:-ks-list option:-ks-base{line-height:inherit;cursor:auto}\n");
+    b.append("select:-ks-base{box-sizing:border-box;display:inline-flex;gap:.5em;padding-block:.25em;padding-inline:.5em;border:1px solid currentColor;border-radius:.5em;background-color:transparent;color:inherit;font:inherit;letter-spacing:inherit;word-spacing:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;white-space:initial;overflow:visible;user-select:none;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh))}\nselect:-ks-base:enabled:hover{background-color:color-mix(in oklab,currentColor 10%,transparent)}select:-ks-base:enabled:active{background-color:color-mix(in oklab,currentColor 20%,transparent)}\nselect:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}\nselect>button:-ks-select-button:-ks-base{all:unset;display:contents!important}\nselect::picker-icon{content:counter(fake-counter-name,disclosure-open);display:block;margin-inline-start:auto}\n::picker(select){display:block}::picker(select):not(:popover-open){display:none}::picker(select):not(:-ks-base){display:none!important}::picker(select)::backdrop{display:block;position:fixed;inset:0;pointer-events:none}\n::picker(select):-ks-base{position:fixed;inset:auto;box-sizing:border-box;width:fit-content;height:fit-content;margin:0;border:1px solid;padding:0;color:canvastext;background-color:canvas;overflow:auto;min-inline-size:anchor-size(self-inline);min-block-size:1lh;max-block-size:stretch;position-area:block-end span-inline-end;position-try-order:most-block-size;position-try-fallbacks:block-start span-inline-end,block-end span-inline-start,block-start span-inline-start}\noption:-ks-base{font-weight:inherit;min-inline-size:24px;min-block-size:max(24px,1lh);padding-inline:.5em;padding-block-end:0;display:flex;align-items:center;gap:.5em;white-space:nowrap;line-height:inherit}\noption:-ks-base::checkmark{content:'\\2713'/''}option:-ks-base:not(:checked)::checkmark{visibility:hidden}\noption:-ks-base:enabled:hover{background-color:color-mix(in oklab,currentColor 10%,transparent)}option:-ks-base:enabled:active{background-color:color-mix(in oklab,currentColor 20%,transparent)}\noption:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}\nselect:-ks-base[hidden],option:-ks-base[hidden]{display:none}optgroup:-ks-base{color:inherit;white-space:inherit}optgroup:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}optgroup option:-ks-base{padding-left:.5em;font-weight:normal}optgroup legend:-ks-base{padding-inline:.5em;min-block-size:1lh}select hr:-ks-base{margin:.5em auto;border:1px inset}\nselect:-ks-base:-ks-list{display:inline-block;box-sizing:content-box;padding:0;border-radius:0;overflow:auto;gap:normal;white-space:normal;vertical-align:baseline;background-color:transparent;cursor:auto}\nselect:-ks-list:disabled option:-ks-base:disabled,select:-ks-list optgroup:disabled option:-ks-base:not([disabled]):disabled{color:inherit}select:-ks-list option:-ks-base{line-height:inherit;cursor:auto}\n");
 }
 
 var W_PERSPECTIVE: i64 = -1;
@@ -409,10 +280,7 @@ fn css_init(es: Es&) {
     math_tags(es);
     es.ua_math = -1;
     var qb: u8[>..] = [];
-    qb.append("@namespace url(http://www.w3.org/1999/xhtml);\n");
-    qb.append("li{list-style-position:inside}\n");
-    qb.append("li :is(dir,menu,ol,ul){list-style-position:outside}\n");
-    qb.append(":is(dir,menu,ol,ul) :is(dir,menu,ol,ul,li){list-style-position:unset}\n");
+    qb.append("@namespace url(http://www.w3.org/1999/xhtml);\nli{list-style-position:inside}\nli :is(dir,menu,ol,ul){list-style-position:outside}\n:is(dir,menu,ol,ul) :is(dir,menu,ol,ul,li){list-style-position:unset}\n");
     let qstr = str_new(es, qb[..]);
     es.ua_quirks = css_sheet(es, qstr, 0);
     es.ua_selectors = es.sel.len;
@@ -424,19 +292,7 @@ fn css_init(es: Es&) {
 // Rules for MathML. They only join the cascade once a document has some,
 // since several of them would otherwise be tried on every element.
 fn ua_math_css(b: u8[>..]&) {
-    b.append("@namespace url(http://www.w3.org/1998/Math/MathML);\n");
-    b.append("math{direction:ltr;text-indent:0;letter-spacing:normal;line-height:normal;word-spacing:normal;font-family:math;font-size:inherit;font-style:normal;font-weight:normal;display:math;math-shift:normal;math-style:compact;math-depth:0}\n");
-    b.append("math[display=block i]{display:block math;math-style:normal}math[display=inline i]{display:math;math-style:compact}\n");
-    b.append("semantics>:not(:first-child),maction>:not(:first-child){display:none}\n");
-    b.append("merror{border:1px solid red;background-color:#ffffe0}mphantom{visibility:hidden}\n");
-    b.append("mi{text-transform:math-auto}mi[mathvariant=normal i]{text-transform:none}\n");
-    b.append("mtable{display:inline-table;math-style:compact}mtr{display:table-row}mtd{display:table-cell;text-align:center;padding:.5ex .4em}\n");
-    b.append("mfrac{padding-inline:1px}mfrac>*{math-depth:auto-add;math-style:compact}mfrac>:nth-child(2){math-shift:compact}\n");
-    b.append("mroot>:not(:first-child){math-depth:add(2);math-style:compact}mroot,msqrt{math-shift:compact}\n");
-    b.append(":is(msub,msup,msubsup,mmultiscripts,munder,mover,munderover)>:not(:first-child){math-depth:add(1);math-style:compact}\n");
-    b.append("munder[accentunder=true i]>:nth-child(2),mover[accent=true i]>:nth-child(2),munderover[accentunder=true i]>:nth-child(2),munderover[accent=true i]>:nth-child(3){font-size:inherit}\n");
-    b.append("msub>:nth-child(2),msubsup>:nth-child(2),mmultiscripts>:nth-child(even),mmultiscripts>mprescripts~:nth-child(odd),mover[accent=true i]>:first-child,munderover[accent=true i]>:first-child{math-shift:compact}\n");
-    b.append("mmultiscripts>mprescripts~:nth-child(even){math-shift:inherit}\n");
+    b.append("@namespace url(http://www.w3.org/1998/Math/MathML);\nmath{direction:ltr;text-indent:0;letter-spacing:normal;line-height:normal;word-spacing:normal;font-family:math;font-size:inherit;font-style:normal;font-weight:normal;display:math;math-shift:normal;math-style:compact;math-depth:0}\nmath[display=block i]{display:block math;math-style:normal}math[display=inline i]{display:math;math-style:compact}\nsemantics>:not(:first-child),maction>:not(:first-child){display:none}\nmerror{border:1px solid red;background-color:#ffffe0}mphantom{visibility:hidden}\nmi{text-transform:math-auto}mi[mathvariant=normal i]{text-transform:none}\nmtable{display:inline-table;math-style:compact}mtr{display:table-row}mtd{display:table-cell;text-align:center;padding:.5ex .4em}\nmfrac{padding-inline:1px}mfrac>*{math-depth:auto-add;math-style:compact}mfrac>:nth-child(2){math-shift:compact}\nmroot>:not(:first-child){math-depth:add(2);math-style:compact}mroot,msqrt{math-shift:compact}\n:is(msub,msup,msubsup,mmultiscripts,munder,mover,munderover)>:not(:first-child){math-depth:add(1);math-style:compact}\nmunder[accentunder=true i]>:nth-child(2),mover[accent=true i]>:nth-child(2),munderover[accentunder=true i]>:nth-child(2),munderover[accent=true i]>:nth-child(3){font-size:inherit}\nmsub>:nth-child(2),msubsup>:nth-child(2),mmultiscripts>:nth-child(even),mmultiscripts>mprescripts~:nth-child(odd),mover[accent=true i]>:first-child,munderover[accent=true i]>:first-child{math-shift:compact}\nmmultiscripts>mprescripts~:nth-child(even){math-shift:inherit}\n");
 }
 fn css_word_end(t: const u8[:], i: i64) -> i64 {
     var k = i;
@@ -654,7 +510,7 @@ fn css_color(es: Es&, t: VTok) -> i64 {
             }
         }
         var buf: u16[>..] = [];
-        for i in d0..p { buf.push(es.units[i]); }
+        buf.append(es.units[d0..p]);
         var sp = SelP { pos: p, end: t.hi };
         while sp.pos < sp.end {
             let c = sp_unit(es, sp, 0);
@@ -4779,10 +4635,11 @@ fn unit_tall(es: Es&, st: i64, fs: f64, caps: bool) -> f64 {
 fn listed_face(es: Es&, face: i64, cp: i64) -> i64 {
     let f = es.faces[face];
     if f.chain < 0 { return if face_gid(es, face, cp) != 0 { face } else { -1 }; }
+    var asked = false;
     for k in f.chain_n {
         let x = es.links[f.chain + k];
         if !range_has(es, x, cp) { continue; }
-        if x.face < 0 { es.web_fonts[-2 - x.face].wanted = true; continue; }
+        if x.face < 0 { want_file(es, x.face, asked); continue; }
         if face_gid(es, x.face, cp) != 0 { return x.face; }
     }
     return -1;
@@ -4884,6 +4741,11 @@ fn css_finite(x: f64) -> f64 {
     if x != x { return 0.0; }
     // to the precision of a float
     return ((max(-33554400.0, min(33554400.0, x))) as f32) as f64;
+}
+// The same without a change to lengths that can be used as they are.
+fn css_in_range(x: f64) -> f64 {
+    if x != x { return 0.0; }
+    return max(-33554400.0, min(33554400.0, x));
 }
 fn css_finite_num(x: f64) -> f64 {
     if x != x { return 0.0; }
@@ -5634,7 +5496,7 @@ fn style_all(es: Es&) {
             es.css_base_was.clear();
             es.css_base_was.append(es.css_base[..]);
             es.css_held_was.clear();
-            for x in es.css_held { es.css_held_was.push(x); }
+            es.css_held_was.append(es.css_held[..]);
         }
         // Start with the last measured sizes. If layout finds a change,
         // cq_again will run the full cascade with the new measurements.
@@ -5725,6 +5587,8 @@ fn style_all(es: Es&) {
     style_row_gen += 1;
     font_cache_gen += 1;
     es.feats_used = false;
+    es.feats_seen = 0;
+    es.feats_at = -1;
     es.feat_of.clear();
     es.font_axes.clear();
     es.caps_st.clear();
@@ -7092,7 +6956,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let m0 = es.css_moving.len;
     let e0 = es.css_easing.len;
     es.sd_inc = true;
-    alike_old = -1;
+    for i in ALIKE_PAIRS { alike_old[i] = -1; }
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
         es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
@@ -7402,7 +7266,7 @@ fn style_motion_fast(es: Es&, c: i64) -> bool {
     if mb.easing { es.css_easing.push(c); }
     if over >= 0 {
         if moving && !local {
-            if !es.raster_motion.contains(c) { es.raster_motion.insert(c, 0); }
+            es.raster_motion.get_or_insert(c, 0);
         } else {
             es.raster_motion.remove(c);
             es.raster_ver = -1;
@@ -7500,16 +7364,7 @@ recursive fn style_alike(es: const Es&, old: i64, now: i64, up: bool = false) ->
         left = x.next;
         right = y.next;
     }
-    // Many elements in a row share their values, before and after.
-    if a.values != b.values && (a.values as i64 != alike_old || b.values as i64 != alike_now) {
-        for p in NX {
-            let x = es.cvals[a.values + p];
-            let y = es.cvals[b.values + p];
-            if !cv_same(es, x, y) || !text_same(es, x.source, y.source) { return false; }
-        }
-        alike_old = a.values;
-        alike_now = b.values;
-    }
+    if a.values != b.values && !values_alike(es, a.values, b.values) { return false; }
     if a.extra < 0 && b.extra < 0 { return true; }
     let x = if a.extra >= 0 { es.style_ext[a.extra] } else { StyleExtra {} };
     let y = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
@@ -7520,8 +7375,27 @@ recursive fn style_alike(es: const Es&, old: i64, now: i64, up: bool = false) ->
     return style_alike(es, x.before, y.before, true) && style_alike(es, x.after, y.after, true) && style_alike(es, x.marker, y.marker, true) &&
         style_alike(es, x.first_line, y.first_line, true) && style_alike(es, x.backdrop, y.backdrop, true) && style_alike(es, x.glyph, y.glyph, true);
 }
-var alike_old: i64 = -1;    // rows of computed values that were found to be the same
-var alike_now: i64 = -1;
+// Two rows of computed values. Many elements of a list share theirs, before and
+// after, but the kinds of elements in a row of it take turns: the answers for
+// the last pairs are kept until the next pass over the styles.
+const ALIKE_PAIRS: i64 = 32;
+var alike_old: i32[32] = [-1; 32];
+var alike_now: i32[32] = [-1; 32];
+var alike_said: bool[32] = [false; 32];
+fn values_alike(es: const Es&, old: i64, now: i64) -> bool {
+    let at = (old / NX * 7 + now / NX) % ALIKE_PAIRS;
+    if alike_old[at] as i64 == old && alike_now[at] as i64 == now { return alike_said[at]; }
+    var same = true;
+    for p in NX {
+        let x = es.cvals[old + p];
+        let y = es.cvals[now + p];
+        if !cv_same(es, x, y) || !text_same(es, x.source, y.source) { same = false; break; }
+    }
+    alike_old[at] = old as i32;
+    alike_now[at] = now as i32;
+    alike_said[at] = same;
+    return same;
+}
 recursive fn style_branch(es: Es&, c: i64, forced: bool) {
     let orig_dirty = es.nodes[c].sdirty;
     let f = forced || orig_dirty != 0 || es.nodes[c].style < 0;
@@ -7548,18 +7422,21 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
                         let ps = motion_style(es, c, part);
                         let mk = motion_key(c, part);
                         if ps >= 0 { es.pseudo_prev.insert(mk, es.styles[ps].values); }
-                        else if es.pseudo_prev.contains(mk) { es.pseudo_prev.insert(mk, -1); }
+                        else { let pp = es.pseudo_prev.get(mk); if pp { pp = -1; } }
                     }
                 } else if es.pseudo_prev.count > 0 {
                     for part in 1..MOTION_PARTS {
                         let mk = motion_key(c, part);
-                        if es.pseudo_prev.contains(mk) { es.pseudo_prev.insert(mk, -1); }
+                        let pp = es.pseudo_prev.get(mk);
+                        if pp { pp = -1; }
                     }
                 }
             }
             let moving = es.css_moving.len + es.css_easing.len;
             style_element(es, c);
             if es.css_moving.len + es.css_easing.len == moving { style_put_back(es, c, old); }
+            // Its own style doesn't say that its first letter has another.
+            if es.any_letter && es.kept_ok && !es.restyled && letter_near(es, c) { es.keep_notes.push(KeepNote { node: c, deep: true }); }
             if es.nodes[c].sdirty == 0 { es.sd_nodes.push(c); }
             let nst2 = es.nodes[c].style;
             if (orig_dirty == 4 || orig_dirty == 5) && !forced && old >= 0 && nst2 >= 0 && styles_anim_self_only(es, old, nst2) {
@@ -10069,6 +9946,17 @@ fn motion_swap(es: Es&, st: i64, head: i64) {
 fn cv_same(es: const Es&, a: CVal, b: CVal) -> bool {
     return a.k == b.k && a.a == b.a && a.b == b.b && (a.s == b.s || (a.k == CV_STR || a.k == CV_SIZE || a.k == CV_ANCHOR) && str_eq(es, a.s, b.s));
 }
+// Do the transition-* properties of two elements say the same, and mean the same longhands?
+fn same_transitions(es: Es&, a: i64, b: i64) -> bool {
+    style_now(es);
+    if a < 0 || b < 0 || es.nodes[a].style < 0 || es.nodes[b].style < 0 { return false; }
+    let x: i64 = es.nodes[a].style;
+    let y: i64 = es.nodes[b].style;
+    for p in [X_TRANSITION_PROPERTY, X_TRANSITION_DURATION, X_TRANSITION_DELAY, X_TRANSITION_TIMING_FUNCTION, X_TRANSITION_BEHAVIOR, X_DIRECTION, X_WRITING_MODE, X_TEXT_ORIENTATION] {
+        if !cv_same(es, sv(es, x, p), sv(es, y, p)) { return false; }
+    }
+    return true;
+}
 // Puts what moves on an element over its style in a first line too.
 fn style_moved(es: Es&, st: i64, n: i64) {
     let over = dict_or(es.css_over, n, -1);
@@ -10276,7 +10164,7 @@ fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
             }
         }
         if key == n && moving && !local {
-            if !es.raster_motion.contains(n) { es.raster_motion.insert(n, 0); }
+            es.raster_motion.get_or_insert(n, 0);
         }
         else { es.raster_motion.remove(n); es.raster_ver = -1; }
         var fast_visual = dn > 0;
@@ -12034,7 +11922,7 @@ recursive fn css_ident_fn(es: Es&, open: i64, close: i64, vars: i64, known: bool
         if c == '"' || c == '\'' {
             let s = sp_string(es, sp);
             let xs = es.strs[s];
-            for k in xs.len { raw.push(es.units[xs.start + k]); }
+            raw.append(es.units[xs.start..xs.start + xs.len]);
             count += 1;
             continue;
         }
@@ -12087,7 +11975,7 @@ recursive fn css_ident_fn(es: Es&, open: i64, close: i64, vars: i64, known: bool
                 continue;
             }
             let xs = es.strs[id];
-            for k in xs.len { raw.push(es.units[xs.start + k]); }
+            raw.append(es.units[xs.start..xs.start + xs.len]);
             count += 1;
             continue;
         }
@@ -12954,6 +12842,8 @@ fn css_var_add(es: Es&, entry: CssVar) {
 // Drop the entries from `len` on, which only a passing scope had.
 fn css_vars_cut(es: Es&, len: i64) {
     es.cvars.resize(len);
+    es.feats_seen = min(es.feats_seen, len);
+    if es.feats_at >= len { es.feats_at = -1; }
     if es.own_vars >= len { es.own_vars = -1; }
 }
 // Index the declarations that win in a list that goes on at `stop`, if it is
@@ -13243,7 +13133,7 @@ fn family_of_picture(es: Es&, s: i64, doc: i64) -> i64 {
     for i in digits.len { u.push(digits[digits.len - 1 - i]); }
     u.push(';' as u16);
     let q = es.strs[s];
-    for i in q.len { u.push(es.units[q.start + i]); }
+    u.append(es.units[q.start..q.start + q.len]);
     return atom_units(es, u[..]);
 }
 // Is token i the third length of its shadow?

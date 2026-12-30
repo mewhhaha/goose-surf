@@ -140,7 +140,107 @@ fn table_info(es: Es&, b: i64) -> i64 {
     t.turn = table_turn(es);
     es.tinfo.push(t);
     if table_collapsed(es, b) { table_edges(es, b, id); }
+    return table_again(es, b, id);
+}
+// Table b was made again, but is as large as it was. It takes the place it had
+// in the last layout, so that a page that changes often doesn't run full.
+fn table_again(es: Es&, b: i64, id: i64) -> i64 {
+    if !es.storing { return id; }
+    let at = table_kept(es, b);
+    let had: i64 = es.tables_kept[at].info;
+    if es.keeping && had >= 0 && had < id && id == es.tinfo.len - 1 {
+        let o = es.tinfo[had];
+        var t = es.tinfo[id];
+        if o.cells_n == t.cells_n && o.nr == t.nr && o.nc == t.nc && (o.eh > 0) == (t.eh > 0) {
+            for i in t.cells_n { es.tcells[o.cells + i] = es.tcells[t.cells + i]; }
+            for i in t.nr { es.trows[o.rows + i] = es.trows[t.rows + i]; }
+            for i in t.nc * 2 { es.tcols[o.cols + i] = es.tcols[t.cols + i]; }
+            es.tcells.resize(t.cells); es.trows.resize(t.rows); es.tcols.resize(t.cols);
+            t.cells = o.cells; t.rows = o.rows; t.cols = o.cols;
+            if t.eh > 0 {
+                for i in es.tedge.len - t.ev { es.tedge[o.ev + i] = es.tedge[t.ev + i]; }
+                es.tedge.resize(t.ev);
+                t.ev = o.ev; t.eh = o.eh;
+            }
+            es.tinfo[had] = t;
+            es.tinfo.resize(id);
+            bx_set_tbl(es, b, had);
+            return had;
+        }
+    }
+    es.tables_kept[at].info = id as! i32;
     return id;
+}
+fn table_kept(es: Es&, b: i64) -> i64 {
+    while es.table_at.len <= b { es.table_at.push(-1); }
+    if es.table_at[b] < 0 { es.table_at[b] = es.tables_kept.len as i32; es.tables_kept.push(TableKept {}); }
+    return es.table_at[b];
+}
+// What is known of a row, on es.rows_kept, or -1.
+fn row_kept(es: const Es&, row: i64) -> i64 { return if row < es.row_at.len { es.row_at[row] as i64 } else { -1 }; }
+fn row_known(es: Es&, row: i64) -> i64 {
+    while es.row_at.len <= row { es.row_at.push(-1); }
+    if es.row_at[row] < 0 { es.row_at[row] = es.rows_kept.len as i32; es.rows_kept.push(RowKept {}); }
+    return es.row_at[row];
+}
+// Is only the table itself at work here, with nothing around it that its cells go by?
+fn table_alone(es: const Es&) -> bool {
+    return es.axis_box < 0 && es.clamp.root < 0 && !es.flow_reuse && !es.paginating && es.col_deep == 0;
+}
+// Is row `row`, whose cells are es.tcells[i..], one that stayed, with the same cells in it?
+fn row_same(es: const Es&, row: i64, i0: i64, end: i64) -> bool {
+    let at = row_kept(es, row);
+    if at < 0 || !es.keeping || es.boxes[row].made == es.lay_gen { return false; }
+    let k = es.rows_kept[at];
+    if k.cells < 0 || k.n == 0 || i0 + k.n > end || i0 + k.n < end && es.tcells[i0 + k.n].r == es.tcells[i0].r { return false; }
+    for j in k.n {
+        let g = es.tcells[i0 + j];
+        let c = es.cells_kept[k.cells + j];
+        if g.r != es.tcells[i0].r || g.cs != c.cs || g.locked != c.locked { return false; }
+    }
+    return true;
+}
+// Room on es.cells_kept for how wide the cells of a row are, es.tcells[i0..]. How they are laid out has to be found again.
+fn row_room(es: Es&, row: i64, i0: i64, end: i64) -> i64 {
+    let at = row_known(es, row);
+    var n: i64 = 1;
+    while i0 + n < end && es.tcells[i0 + n].r == es.tcells[i0].r { n += 1; }
+    if es.rows_kept[at].cells < 0 || es.rows_kept[at].n != n {
+        es.rows_kept[at].cells = es.cells_kept.len as i32;
+        es.rows_kept[at].n = n as! i32;
+        es.cells_kept.resize(es.cells_kept.len + n, CellKept {});
+    }
+    es.rows_kept[at].run = -1;
+    return es.rows_kept[at].cells;
+}
+
+// The number of the layout of table b that is about to begin: that of the last one if it was the same, for the same columns.
+fn table_run(es: Es&, b: i64, keep: bool, want: TableKept, m: i64) -> i64 {
+    if !keep { if b < es.table_at.len && es.table_at[b] >= 0 { es.tables_kept[es.table_at[b]].run = -1; } return -1; }
+    let at = table_kept(es, b);
+    let k = es.tables_kept[at];
+    let nc: i64 = want.nc;
+    var same = k.run >= 0 && k.nc == want.nc && k.cw == want.cw && k.sp == want.sp && k.vs == want.vs && k.known == want.known && k.share == want.share && k.rtl == want.rtl;
+    if k.nc != want.nc { es.tables_kept[at].cols = es.cols_kept.len as! i32; es.cols_kept.resize(es.cols_kept.len + nc * 2, 0.0); }
+    let from: i64 = es.tables_kept[at].cols;
+    for i in nc {
+        let c = es.tc[m + i];
+        if es.cols_kept[from + i * 2] != c.w || es.cols_kept[from + i * 2 + 1] != c.pos { same = false; }
+        es.cols_kept[from + i * 2] = c.w; es.cols_kept[from + i * 2 + 1] = c.pos;
+    }
+    if same { return k.run; }
+    es.table_runs += 1;
+    let cols = es.tables_kept[at].cols;
+    es.tables_kept[at] = TableKept { info: k.info, run: es.table_runs, cols: cols, nc: want.nc, cw: want.cw, sp: want.sp, vs: want.vs, known: want.known, share: want.share, rtl: want.rtl };
+    return es.table_runs;
+}
+// Are the cells of the row still as that layout left them, in the same columns?
+fn row_stays(es: const Es&, row: i64, run: i64, i0: i64) -> bool {
+    let k = es.rows_kept[es.row_at[row]];
+    if k.run != run { return false; }
+    // A cell of several rows that was cut off by the end of them can have more now.
+    for j in k.n { if es.cells_kept[k.cells + j].c != es.tcells[i0 + j].c || es.tcells[i0 + j].rs != 1 { return false; } }
+    return true;
 }
 
 // ------------------------------------------------------------ shared borders
@@ -292,7 +392,8 @@ recursive fn caption_least(es: Es&, c: i64) -> f64 {
 recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
     let t = es.tinfo[id];
     // They don't depend on the room, and a table is measured before its layout.
-    let still = es.axis_box < 0 && es.clamp.root < 0 && !es.flow_reuse && !es.paginating && es.col_deep == 0;
+    let still = table_alone(es);
+    let keep = still && es.storing && !table_collapsed(es, b);
     if still && t.asked >= 0 { for i in t.asked..t.asked + t.nc { let c = es.tasked[i]; es.tc.push(c); } return; }
     let m = es.tc.len;
     for i in t.nc {
@@ -312,49 +413,67 @@ recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
     var span: i64 = 1;
     loop {
         var next: i64 = 100000;
+        var r: i64 = -1;
+        var known = false;  // is it a row that stayed?
+        var slot: i64 = -1; // of its first cell, on es.cells_kept
+        var r0: i64 = 0;
         for i in t.cells..t.cells + t.cells_n {
             let g = es.tcells[i];
-            if g.cs != span { if g.cs > span { next = min(next, g.cs); } continue; }
-            let mark = es.edges_put.len;
-            edges_hold(es, g.box);
-            cell_edges(es, b, t, g, 0.0);
-            let anon = es.boxes[g.box].anon;
-            let st = es.boxes[g.box].st;
-            let e = hedge(es, g.box);
-            var a = 0.0;
-            var z = 0.0;
-            if vertical_context(es, g.box) { z = max(0.0, vertical_size(es, g.box, -1.0, -1.0, -1.0) - e); a = z; }
-            else {
-                // Pictures take their widths from shares of a cell's height.
-                let ih = es.ih;
-                es.ih = -1.0;
-                if !anon {
-                    let h = height_prop(es, g.box, X_HEIGHT, -1.0);
-                    if h >= 0.0 { es.ih = max(0.0, h - vedge(es, g.box)); }
-                }
-                a, z = cell_widths(es, g.box);
-                es.ih = ih;
+            if keep && g.r != r {
+                r = g.r; r0 = i;
+                let row = es.trows[t.rows + r];
+                known = row_same(es, row, i, t.cells + t.cells_n);
+                slot = if known { es.rows_kept[es.row_at[row]].cells as i64 } else { row_room(es, row, i, t.cells + t.cells_n) };
             }
-            // Keep the measured advances until the columns are positioned.
-            // Rounding up each cell independently shifts later glyphs relative
-            // to the same text laid out as one continuous run.
-            var lo = a + e;
-            var hi = z + e;
+            if g.cs != span { if g.cs > span { next = min(next, g.cs); } continue; }
+            var lo = 0.0;
+            var hi = 0.0;
             var fixed = false;
             var pct = 0.0;
-            if !anon {
-                if s_pct(es, st, X_WIDTH) { pct = s_table_pct(es, st, X_WIDTH); }
+            if known {
+                let c = es.cells_kept[slot + i - r0];
+                lo = c.lo; hi = c.hi; fixed = c.fixed; pct = c.pct;
+            } else {
+                let mark = es.edges_put.len;
+                edges_hold(es, g.box);
+                cell_edges(es, b, t, g, 0.0);
+                let anon = es.boxes[g.box].anon;
+                let st = es.boxes[g.box].st;
+                let e = hedge(es, g.box);
+                var a = 0.0;
+                var z = 0.0;
+                if vertical_context(es, g.box) { z = max(0.0, vertical_size(es, g.box, -1.0, -1.0, -1.0) - e); a = z; }
                 else {
-                    let w = width_prop(es, g.box, X_WIDTH, -1.0);
-                    if w >= 0.0 { hi = w; fixed = !g.locked; if es.quirks && attr_has(es, es.boxes[g.box].node, atom(es, "nowrap")) { lo = max(lo, hi); } }
+                    // Pictures take their widths from shares of a cell's height.
+                    let ih = es.ih;
+                    es.ih = -1.0;
+                    if !anon {
+                        let h = height_prop(es, g.box, X_HEIGHT, -1.0);
+                        if h >= 0.0 { es.ih = max(0.0, h - vedge(es, g.box)); }
+                    }
+                    a, z = cell_widths(es, g.box);
+                    es.ih = ih;
                 }
-                let least = width_prop(es, g.box, X_MIN_WIDTH, -1.0);
-                let most = width_prop(es, g.box, X_MAX_WIDTH, -1.0);
-                if most >= 0.0 { lo = min(lo, most); hi = min(hi, most); }
-                if least >= 0.0 { lo = max(lo, least); }
+                // Keep the measured advances until the columns are positioned.
+                // Rounding up each cell independently shifts later glyphs relative
+                // to the same text laid out as one continuous run.
+                lo = a + e;
+                hi = z + e;
+                if !anon {
+                    if s_pct(es, st, X_WIDTH) { pct = s_table_pct(es, st, X_WIDTH); }
+                    else {
+                        let w = width_prop(es, g.box, X_WIDTH, -1.0);
+                        if w >= 0.0 { hi = w; fixed = !g.locked; if es.quirks && attr_has(es, es.boxes[g.box].node, atom(es, "nowrap")) { lo = max(lo, hi); } }
+                    }
+                    let least = width_prop(es, g.box, X_MIN_WIDTH, -1.0);
+                    let most = width_prop(es, g.box, X_MAX_WIDTH, -1.0);
+                    if most >= 0.0 { lo = min(lo, most); hi = min(hi, most); }
+                    if least >= 0.0 { lo = max(lo, least); }
+                }
+                edges_back(es, mark);
+                hi = max(lo, hi);
+                if keep { es.cells_kept[slot + i - r0] = CellKept { lo: lo, hi: hi, pct: pct, fixed: fixed, locked: g.locked, c: g.c as! i32, cs: g.cs as! i32 }; }
             }
-            edges_back(es, mark);
-            hi = max(lo, hi);
             if span == 1 {
                 let k = m + g.c;
                 es.tc[k].lo = max(es.tc[k].lo, lo);
@@ -839,7 +958,7 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
     let known = ch0 > 0.0;
     let move = es.cells_move;
     es.cells_move = move || vis_cols < t.nc;
-    // row heights, on es.gt, and after them those the cells ask for; mink: 1 one that is given, 2 a row that is not there
+    // row heights, on es.gt; mink: 1 one that is given, 2 a row that is not there
     let rt = es.gt.len;
     for r in t.nr {
         var h = 0.0;
@@ -853,17 +972,38 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
         }
         es.gt.push(GTrack { mink: given, minv: 0.0, maxk: 0, maxv: 0.0, base: h, limit: pct });
     }
+    // Rows that stayed, in columns that are where they were, are as they were laid out.
+    let share = !es.boxes[b].anon && s_pct(es, st, X_HEIGHT);
+    let keep = es.storing && table_alone(es) && lines_up && !es.cells_move && !table_collapsed(es, b);
+    let before = es.table_runs;
+    let run = table_run(es, b, keep, TableKept { nc: t.nc as! i32, cw: cw, sp: sp, vs: vs, known: known, share: share, rtl: rtl }, m);
+    var r: i64 = -1;
+    var stays = false;
     for i in t.cells..t.cells + t.cells_n {
         let g = es.tcells[i];
+        if keep && g.r != r {
+            r = g.r;
+            // The first and the last give the table its baselines.
+            let row = es.trows[t.rows + r];
+            stays = run <= before && r > 0 && r < t.nr - 1 && row_same(es, row, i, t.cells + t.cells_n) && row_stays(es, row, run, i);
+            if !stays && row_kept(es, row) >= 0 { es.rows_kept[es.row_at[row]].run = -1; es.rows_kept[es.row_at[row]].shares = false; }
+            if stays {
+                let e = es.rows_kept[es.row_at[row]];
+                let k = rt + r;
+                es.gt[k].mink = es.gt[k].mink | e.given; es.gt[k].limit = max(es.gt[k].limit, e.limit);
+                es.gt[k].base = max(es.gt[k].base, e.h); es.gt[k].minv = max(es.gt[k].minv, e.line); es.gt[k].maxv = max(es.gt[k].maxv, e.under);
+            }
+        }
+        if stays { continue; }
         cell_edges(es, b, t, g, max(0.0, cw - 2.0 * sp));
         var w = sp * ((g.cs - 1) as f64);
         for k in m + g.c..m + g.c + g.cs { w += es.tc[k].w; }
         bx_set_lw(es, g.box, -1.0);
-        let base = cell_measure(es, g.box, w, known, !es.boxes[b].anon && s_pct(es, st, X_HEIGHT));
+        let base = cell_measure(es, g.box, w, known, share);
         let q = es.boxes[g.box];
         let k = rt + g.r;
         if g.rs > 1 { es.gt[k].mink = es.gt[k].mink | ROW_SPAN; }
-        es.gt.push(GTrack { mink: 0, minv: 0.0, maxk: 0, maxv: 0.0, base: base, limit: 0.0 });
+        es.tcells[i].lo = base;
         if g.rs == 1 {
             let h = base;
             if !q.anon {
@@ -882,13 +1022,21 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
             }
         }
     }
+    if keep {
+        for r in t.nr {
+            let at = row_kept(es, es.trows[t.rows + r]);
+            if at < 0 || es.rows_kept[at].run == run { continue; }
+            let q = es.gt[rt + r];
+            es.rows_kept[at].given = q.mink; es.rows_kept[at].limit = q.limit;
+            es.rows_kept[at].h = q.base; es.rows_kept[at].line = q.minv; es.rows_kept[at].under = q.maxv;
+        }
+    }
     for k in rt..rt + t.nr { es.gt[k].base = max(es.gt[k].base, es.gt[k].minv + es.gt[k].maxv); }
     // Cells of several rows: what ends first, then what is inside of others.
     let spans = es.gi.len;
     for i in t.cells..t.cells + t.cells_n {
         var g = es.tcells[i];
         if g.rs == 1 { continue; }
-        g.lo = es.gt[rt + t.nr + i - t.cells].base;
         es.gi.push(g);
         var k = es.gi.len - 1;
         while k > spans && span_later(es.gi[k - 1], g) { es.gi[k] = es.gi[k - 1]; k -= 1; }
@@ -996,13 +1144,44 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
         let q = es.boxes[g.box];
         if !q.pct || !known && (q.anon || s_auto(es, q.st, X_HEIGHT) || s_pct(es, q.st, X_HEIGHT)) { continue; }
         // what is in it may say how much of it to be, now
+        if keep && row_kept(es, es.trows[t.rows + g.r]) >= 0 { es.rows_kept[row_kept(es, es.trows[t.rows + g.r])].shares = true; }
         lay(es, g.box, q.w, rows_height(es, rt, g, vs), -1.0);
         bx_set_lw(es, g.box, -1.0);
         let now = es.boxes[g.box];
         if cell_on_line(es, now) { es.gt[rt + g.r].minv = max(es.gt[rt + g.r].minv, cell_baseline(es, g.box)); }
     }
+    r = -1;
+    stays = false;
+    var at: i64 = -1;
     for i in t.cells..t.cells + t.cells_n {
         let g = es.tcells[i];
+        if keep && g.r != r {
+            r = g.r;
+            at = row_kept(es, es.trows[t.rows + r]);
+            let q = es.gt[rt + r];
+            stays = at >= 0 && es.rows_kept[at].run == run;
+            if stays && (es.rows_kept[at].end_h != q.base || es.rows_kept[at].end_line != q.minv || (q.mink & ROW_AWAY) != 0) {
+                // The row has another height now, and its cells go by that.
+                stays = false;
+                for j in i..t.cells + t.cells_n {
+                    let c = es.tcells[j];
+                    if c.r != r { break; }
+                    cell_edges(es, b, t, c, max(0.0, cw - 2.0 * sp));
+                    var w = sp * ((c.cs - 1) as f64);
+                    for k in m + c.c..m + c.c + c.cs { w += es.tc[k].w; }
+                    bx_set_lw(es, c.box, -1.0);
+                    let _h = cell_measure(es, c.box, w, known, share);
+                }
+            }
+            if !stays && at >= 0 {
+                es.rows_kept[at].run = if (q.mink & ROW_AWAY) != 0 || es.rows_kept[at].shares || es.rows_kept[at].cells < 0 { -1 as i32 } else { run as! i32 };
+                es.rows_kept[at].end_h = q.base; es.rows_kept[at].end_line = q.minv;
+                let slot: i64 = es.rows_kept[at].cells;
+                if slot >= 0 && i + es.rows_kept[at].n <= t.cells + t.cells_n { for j in es.rows_kept[at].n { es.cells_kept[slot + j].c = es.tcells[i + j].c as! i32; } }
+            }
+        }
+        if stays { es.boxes[g.box].laid = es.lay_gen; continue; }
+        if at >= 0 && (g.rs > 1 || es.boxes[g.box].pct || vertical_context(es, g.box)) { es.rows_kept[at].run = -1; }
         let h = rows_height(es, rt, g, vs);
         var vis_rows: i64 = 0;
         for k in rt + g.r..rt + g.r + g.rs { if (es.gt[k].mink & ROW_AWAY) == 0 { vis_rows += 1; } }

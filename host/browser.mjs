@@ -894,7 +894,10 @@ export class Browser {
       case 'Target.createTarget': return { targetId: this.#create(this.#context(p.browserContextId), p.url, {
         background:p.background, tabs:p.newWindow ? new Tabs(this.#nextWindow++) : undefined
       }).id };
-      case 'Target.closeTarget': return { success: this.closePage(this.#page(p.targetId)) };
+      case 'Target.closeTarget': {
+        const page = this.#page(p.targetId), close = () => ({ success: this.closePage(page) });
+        return page.main.hearsLeave() ? page.main.tellLeave().then(close) : close();
+      }
       case 'Target.attachToTarget': return { sessionId: this.attach(this.#target(p.targetId), false, sessionId ?? null) };
       case 'Target.attachToBrowserTarget': { const s = newId(); this.#sessions.set(s, null); return { sessionId: s }; }
       case 'Target.detachFromTarget': this.detach(p.sessionId ?? sessionId); return {};

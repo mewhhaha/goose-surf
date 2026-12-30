@@ -20,18 +20,18 @@ try {
   const page = await browser.newPage({viewport: {width: 600, height: 400}});
 
   // Random rows, some in a box that scrolls, and changes above, in and below
-  // what is in sight. A page that has columns keeps no boxes, so it tells what
+  // what is in sight. A page with a foreignObject keeps no boxes, so it tells what
   // the other has to say. Each step gives where the page and the boxes are
   // scrolled to, and where everything is.
   await page.setContent('<!doctype html>');
-  const run = (seed, columns) => page.evaluate(([seed, columns]) => {
+  const run = (seed, afresh) => page.evaluate(([seed, afresh]) => {
     let s = seed * 7919 + 13;
     const R = n => { s = (s * 1103515245 + 12345) & 0x7fffffff; return (s >> 8) % n; };
     const words = () => 'some words '.repeat(1 + R(12));
     const row = d => R(3) || d > 2 ? `<div class=r><b>${words()}</b><span>${words()}</span></div>` :
       `<div class=${R(2) ? 'box' : 'list'}>${Array.from({length: 2 + R(4)}, () => row(d + 1)).join('')}</div>`;
     document.body.innerHTML = `<style>*{margin:0}body{font:14px/20px Arial;width:400px}.r{display:flex;gap:9px}.box{height:90px;overflow:auto}.list{display:grid;padding:7px}.none{overflow-anchor:none}</style>
-      ${Array.from({length: 12}, () => row(0)).join('')}<div style="height:900px;${columns ? 'columns:2' : ''}">x</div>`;
+      ${Array.from({length: 12}, () => row(0)).join('')}<div style="height:900px">x${afresh ? '<svg style="position:absolute" width="9" height="9"><foreignObject width="9" height="9"></foreignObject></svg>' : ''}</div>`;
     const all = () => [...document.body.querySelectorAll('.r,.box,.list')], out = [];
     let kept = 0;
     for (let i = 0; i < 30; i++) {
@@ -49,7 +49,7 @@ try {
     }
     scrollTo(0, 0);
     return [out, kept];
-  }, [seed, columns]);
+  }, [seed, afresh]);
   let held = 0;
   for (let seed = 1; seed <= 80; seed++) {
     const [got, kept] = await run(seed, false), [want] = await run(seed, true);

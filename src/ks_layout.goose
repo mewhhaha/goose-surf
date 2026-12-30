@@ -462,6 +462,9 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
         es.lay_in.clear();
         es.wide_memos.clear();
         es.wide_last.clear();
+        es.row_at.clear(); es.table_at.clear();
+        es.rows_kept.clear(); es.tables_kept.clear(); es.cells_kept.clear(); es.cols_kept.clear();
+        es.table_runs = 0;
     }
     if es.top_memos.count > 0 { es.top_memos.clear(); }
     es.turn_memos.clear();
@@ -511,7 +514,8 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.bfc_x = 0.0;
     es.bfc_y = 0.0;
     es.root_box = -1;
-    es.keep_taint = 0; es.keep_items = 0; es.keep_cols = false;
+    es.keep_taint = 0; es.keep_items = 0; es.keep_loose.clear();
+    es.anchor_asked = false;
     es.cnts.clear();
     es.cnt_mark = 0;
     es.cnt_wall = 0;
@@ -564,7 +568,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     // with the lines of positioned boxes, which are laid out as they are placed
     if !was_reuse && !keep { es.flow_frags = es.frags.len; es.flow_text = es.ltext.len; }
     es.layout_struct_dirty = false;
-    if keep && keep_left_out(es, true) { keep_not(es); return false; }
+    if keep && (es.anchor_asked || keep_left_out(es, true)) { keep_not(es); return false; }
     if !was_reuse { keep_end(es); }
     if !was_reuse && es.doc >= 0 && es.doc != es.trimmed_doc && es.boxes.len >= 512 {
         es.trimmed_doc = es.doc;
@@ -1189,6 +1193,8 @@ fn box_kind(es: Es&, b: i64, st: i64, d: i64) {
     else if d == W_MATH || d == W_BLOCK_MATH { if !math_holds_text(es, es.boxes[b].node) { k = BX_MATH; } inl = d == W_MATH; }
     else if d == W_TABLE_ROW { k = BX_ROW; }
     else if d == W_TABLE_ROW_GROUP || d == W_TABLE_HEADER_GROUP || d == W_TABLE_FOOTER_GROUP { k = BX_GROUP; }
+    if d == W_RUBY || d == W_BLOCK_RUBY || d == W_MATH || d == W_BLOCK_MATH { keep_apart_inline(es, b, false); }
+    else if d == W_RUBY_TEXT || d == W_RUBY_TEXT_CONTAINER || d == W_RUBY_BASE || d == W_RUBY_BASE_CONTAINER { keep_apart_inline(es, b, true); }
     // Fieldsets and buttons generate block containers even for table
     // display values. This rule does not apply to their pseudo-elements.
     if k != BX_FLEX && k != BX_GRID && control_container(es, b) { k = BX_BLOCK; }
@@ -2014,7 +2020,7 @@ fn wrap_runs(es: Es&, b: i64, mode: i64) {
         es.boxes[run].ifc = true;
         c = nx;
     }
-    if mode == 0 && in_columns(es, b) { split_column_blocks(es, b, b); }
+    if mode == 0 && in_columns(es, b) { keep_apart(es, b); split_column_blocks(es, b, b); }
 }
 // What part of a table a box is: 0 none, 1 cell, 2 row, 3 group, 4 caption, 5 columns.
 fn table_part(es: const Es&, b: i64) -> i64 {

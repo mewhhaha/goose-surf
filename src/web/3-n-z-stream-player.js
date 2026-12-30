@@ -116,7 +116,7 @@ const finishStreamSeek = (n, s) => {
   if (!token || token !== s.seeking || !streamSpan(s, s.time)) return;
   s.awaits = 0;
   if (!showStreamFrame(n, s, s.time)) { s.seeking = 0; breakMedia(n, s); return; }
-  if (s.paused) releaseDecoder(s);
+  if (s.paused) restDecoder(s);
   s.started = true;
   K.posterGone(n);
   mediaTask(n, s, () => {

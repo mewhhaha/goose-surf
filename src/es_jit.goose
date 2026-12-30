@@ -7,6 +7,7 @@ import es_vm;
 import es_typed;
 import es_lib3;
 import es_regex;
+import es_math;
 import binary;
 
 const HAS_JIT = true;
@@ -59,7 +60,13 @@ var jit_g_gc_gen: i64 = 1;
 var jit_g_script_gen: i64 = 1;
 var jit_g_cut_tmpl: i64 = -1;
 
-fn jit_on_gc() { jit_g_gc_gen += 1; }
+// A collection moves properties and gives the places of dead objects away, and
+// nothing else does: until then new ones take new places. So what names an
+// object or a property by its place counts only while this count is the same.
+fn jit_on_gc(es: Es&) {
+    jit_g_gc_gen += 1;
+    es.jit_gc_gen = jit_g_gc_gen;
+}
 fn jit_free_strs() -> i64 { return 0; }
 fn jit_take_strs() {}
 fn jit_on_script_gc() {
@@ -224,6 +231,10 @@ const JOP_CLASS_STATIC_BLOCK: u16 = 146; // regs[a..a+2]=(ctor,proto,fn)
 const JOP_ARG_MAP: u16 = 147;          // args_slot=a, keep_slot=b, own_env=c, mask=aux
 const JOP_ARG_LOAD: u16 = 148;         // regs[a] = shared_arg(env(b)[aux], c)
 const JOP_ARG_SYNC: u16 = 149;         // shared_arg(env(b)[aux], c) = regs[a]
+const JOP_SUPER_CALL: u16 = 150;       // regs[a] = super(fn=regs[b], nt=regs[b+1], args=regs[b+2..b+2+c])
+const JOP_SUPER_CALL_SPREAD: u16 = 151;// regs[a] = super(fn=regs[b], nt=regs[b+1], args=elements of regs[b+2])
+const JOP_DEFAULT_SUPER: u16 = 152;    // derived default ctor: super(...args), init this_slot, init_fields
+const JOP_INIT_THIS: u16 = 153;        // init this_slot (hops=b, slot=aux) = regs[a] (throw RefErr if != PV_TDZ)
 
 // Non-reentrant scratch work arrays for jit_compile (zero per-call stack zero-fill).
 var jc_ins: BcIns[4096] = [BcIns {}; 4096];
@@ -250,6 +261,8 @@ var jit_tag_pclean: bool = false;
 var jit_rpa_ver: i64[64] = [-1; 64];
 var jit_rpa_ok: bool[64] = [false; 64];
 var jit_rpa_ap: i32[64] = [-1; 64];
+var jit_rps_ver: i64[64] = [-1; 64];
+var jit_rps_ok: bool[64] = [false; 64];
 var jit_ascii_gen: i64 = -1;
 var jit_ascii_str: i32[128] = [-1; 128];
 var jit_re_pver: i64[64] = [-1; 64];
@@ -286,6 +299,7 @@ fn jit_reset_all(es: Es&) {
         jit_rpa_ver[k] = -1;
         jit_rpa_ok[k] = false;
         jit_rpa_ap[k] = -1;
+        jit_rps_ver[k] = -1;
         jit_re_pver[k] = -1;
         jit_re_proto[k] = -1;
         jit_re_exec[k] = -1;
@@ -294,15 +308,67 @@ fn jit_reset_all(es: Es&) {
         jit_desc_ok[k] = false;
     }
     for k in 128 { jit_ascii_str[k] = -1; }
-    es.jit_tmpl_state.clear();
-    es.jit_fns.clear();
-    es.jit_code.clear();
-    es.jit_ops.clear();
-    es.jit_bc.clear();
-    es.jit_consts.clear();
-    es.jit_f64s.clear();
-    es.jit_ic.clear();
-    es.jit_osr.clear();
+    if es.jit_pre_fns > 0 && es.jit_pre_tmpls > 0 && es.jit_pre_tmpls <= es.quiet_tmpls &&
+       es.jit_fns.len >= es.jit_pre_fns && es.jit_code.len >= es.jit_pre_code &&
+       es.jit_ops.len >= es.jit_pre_ops && es.jit_bc.len >= es.jit_pre_bc &&
+       es.jit_consts.len >= es.jit_pre_consts && es.jit_f64s.len >= es.jit_pre_f64s &&
+       es.jit_ic.len >= es.jit_pre_ic && es.jit_osr.len >= es.jit_pre_osr &&
+       es.jit_tmpl_state.len >= es.jit_pre_tmpls {
+        for i in es.jit_pre_fns {
+            let jf = es.jit_fns[i];
+            if (jf.flags & JF_INLINED_TRIED) != 0 {
+                es.jit_fns[i].flags = jf.flags & (~JF_INLINED_TRIED);
+                let orig_nregs: i64 = es.jit_ic[jf.ic_len].kind;
+                if orig_nregs > 0 { es.jit_fns[i].nregs = orig_nregs as i16; }
+                let c0: i64 = jf.code_start;
+                let c1 = c0 + jf.code_len;
+                for k in c0..c1 {
+                    let w = es.jit_ops[k];
+                    let op = w & 255;
+                    if op == 115 || op == 116 {
+                        let gmeta = ((w >> 32) as! i32) as i64;
+                        let fb = (es.jit_consts[gmeta + 2] & 0xFFFFFFFF) as! i64;
+                        es.jit_ops[k] = es.jit_ops[fb];
+                    }
+                }
+            }
+            let ic0: i64 = jf.ic_start;
+            let ic1: i64 = jf.ic_len;
+            for k in ic0..ic1 {
+                es.jit_ic[k].obj = -1;
+                es.jit_ic[k].prop = -1;
+                es.jit_ic[k].off = -1;
+                es.jit_ic[k].ver = -1;
+                es.jit_ic[k].gc_gen = -1;
+                es.jit_ic[k].kind = 0;
+            }
+        }
+        es.jit_fns.resize(es.jit_pre_fns);
+        es.jit_code.resize(es.jit_pre_code);
+        es.jit_ops.resize(es.jit_pre_ops);
+        es.jit_bc.resize(es.jit_pre_bc);
+        es.jit_consts.resize(es.jit_pre_consts);
+        es.jit_f64s.resize(es.jit_pre_f64s);
+        es.jit_ic.resize(es.jit_pre_ic);
+        es.jit_osr.resize(es.jit_pre_osr);
+        es.jit_tmpl_state.resize(es.jit_pre_tmpls);
+        let pre_limit = (JIT_FN_BASE + es.jit_pre_fns) as i32;
+        for t in es.jit_pre_tmpls {
+            if es.jit_tmpl_state[t] >= pre_limit {
+                es.jit_tmpl_state[t] = 0;
+            }
+        }
+    } else {
+        es.jit_tmpl_state.clear();
+        es.jit_fns.clear();
+        es.jit_code.clear();
+        es.jit_ops.clear();
+        es.jit_bc.clear();
+        es.jit_consts.clear();
+        es.jit_f64s.clear();
+        es.jit_ic.clear();
+        es.jit_osr.clear();
+    }
 }
 
 fn jit_realm_arr_plain(es: Es&, r: i64) -> bool {
@@ -327,6 +393,27 @@ fn jit_realm_arr_plain(es: Es&, r: i64) -> bool {
         jit_rpa_ok[r] = ok;
         jit_rpa_ap[r] = ap as i32;
     }
+    return ok;
+}
+
+// Whether reading behind the end of a string gives undefined: String.prototype
+// has no properties named as an index, nor has what it inherits from.
+fn jit_realm_str_plain(es: Es&, r: i64, sp: i64, arr_plain: bool) -> bool {
+    if r < 0 || r >= 64 { return false; }
+    if jit_rps_ver[r] == es.proto_ver { return jit_rps_ok[r]; }
+    var ok = arr_plain && sp >= 0 && (es.objs[sp].proto as i64) == intrinsic_in(es, r, P_OBJECT);
+    if ok {
+        // What is not taken from the stock yet has no such name.
+        var p: i64 = es.objs[sp].first;
+        while ok && p >= 0 {
+            let key = es.props[p].key;
+            if !key_is_sym(key) && str_index(es, key) >= 0 { ok = false; }
+            p = es.props[p].next;
+        }
+        mark_proto(es, sp);
+    }
+    jit_rps_ver[r] = es.proto_ver;
+    jit_rps_ok[r] = ok;
     return ok;
 }
 
@@ -377,13 +464,14 @@ fn jit_bc_arity(op: i64) -> i64 {
         OP_POP_ENV, OP_DROP_ENV, OP_COPY_ENV, OP_INIT_FIELDS, OP_SET_FN_NAME,
         OP_SET_HOME_OBJ, OP_SET_HOME_OBJ_K, OP_SET_PROTO_LIT, OP_CALL_SPREAD,
         OP_GET_SUPER, OP_SET_SUPER, OP_CLASS_STATIC_BLOCK,
+        OP_SUPER_CALL_SPREAD, OP_DEFAULT_SUPER,
         OP_RETURN, OP_RET_UNDEF, OP_THROW, OP_COMPLETION => { return 0; },
 
         OP_CONST, OP_STR, OP_GET_LOCAL, OP_SET_LOCAL, OP_SET_LOCAL_POP,
         OP_INC_LOCAL, OP_DEC_LOCAL, OP_PICK, OP_CLOSURE, OP_ARG, OP_REST_ARGS, OP_COPY_REST, OP_PUSH_ENV,
         OP_GET_GLOBAL, OP_GET_GLOBAL_CALL, OP_TYPEOF_GLOBAL,
         OP_GET_PROP, OP_GET_METHOD, OP_SET_PROP, OP_SET_PROP_POP, OP_GET_PROP_KEEP, OP_DEL_PROP,
-        OP_DEFINE_FIELD, OP_CONCAT, OP_CALL, OP_NEW, OP_CLASS_FIELD,
+        OP_DEFINE_FIELD, OP_CONCAT, OP_CALL, OP_NEW, OP_SUPER_CALL, OP_CLASS_FIELD,
         OP_JMP, OP_JF, OP_JT, OP_JF_KEEP, OP_JT_KEEP, OP_JNN_KEEP, OP_FOR_IN_NEXT,
         OP_ITER_STEP, OP_TRY_PUSH, OP_CATCH_PUSH, OP_LOOP_CATCH,
         OP_THROW_CONST, OP_THROW_TDZ,
@@ -391,7 +479,7 @@ fn jit_bc_arity(op: i64) -> i64 {
 
         OP_GET_LOCAL_PROP, OP_GET_LOCAL_METHOD, OP_GET_LOCAL_ELEM, OP_SET_LOCAL_ELEM_POP,
         OP_ADD_LOCAL_LOCAL, OP_SUB_LOCAL_LOCAL, OP_ADD_PROP_POP,
-        OP_GET_VAR, OP_SET_VAR, OP_SET_GLOBAL, OP_REGEX, OP_JNULLISH,
+        OP_GET_VAR, OP_SET_VAR, OP_INIT_THIS, OP_SET_GLOBAL, OP_REGEX, OP_JNULLISH,
         OP_DEFINE_ACCESSOR, OP_CLASS_METHOD => { return 2; },
 
         OP_LT_LOCAL_JF, OP_LE_LOCAL_JF, OP_LT_LEN_JF, OP_LT_IMM_JF, OP_GT_IMM_JF,
@@ -410,7 +498,7 @@ fn jit_bc_pop_push(op: i64, a0: i64) -> i64, i64 {
         OP_JMP, OP_STEP, OP_REDUCE, OP_REDUCE_RESULT, OP_SCAN, OP_SCAN_RESULT,
         OP_TRY_POP, OP_LOOP_CATCH, OP_RET_UNDEF, OP_RETURN_RET,
         OP_PUSH_ENV, OP_POP_ENV, OP_DROP_ENV, OP_COPY_ENV,
-        OP_THROW_CONST, OP_THROW_TDZ, OP_ARG_MAP => { return 0, 0; },
+        OP_THROW_CONST, OP_THROW_TDZ, OP_ARG_MAP, OP_DEFAULT_SUPER => { return 0, 0; },
 
         OP_UNDEF, OP_NULL, OP_TRUE, OP_FALSE, OP_CONST, OP_STR, OP_REGEX, OP_THIS_GLOBAL,
         OP_CLOSURE, OP_SAVE_COMPLETION, OP_ARG, OP_REST_ARGS,
@@ -423,7 +511,7 @@ fn jit_bc_pop_push(op: i64, a0: i64) -> i64, i64 {
         OP_POP, OP_SET_LOCAL_POP, OP_SET_LOCAL_ELEM_POP, OP_ADD_PROP_POP,
         OP_JF, OP_JT, OP_RETURN, OP_THROW, OP_RETHROW, OP_COMPLETION, OP_SET_RET => { return 1, 0; },
 
-        OP_SET_LOCAL, OP_SET_VAR, OP_SET_GLOBAL, OP_GET_PROP, OP_DEL_PROP,
+        OP_SET_LOCAL, OP_SET_VAR, OP_INIT_THIS, OP_SET_GLOBAL, OP_GET_PROP, OP_DEL_PROP,
         OP_NEG, OP_TO_NUMERIC, OP_PLUS, OP_TYPEOF, OP_INC, OP_DEC,
         OP_TO_STRING, OP_NOT, OP_BNOT, OP_CHECK_OBJ, OP_TO_OBJECT, OP_TO_KEY,
         OP_FOR_IN, OP_ARRAY_HOLE, OP_ARG_LOAD, OP_ARG_SYNC => { return 1, 1; },
@@ -448,14 +536,14 @@ fn jit_bc_pop_push(op: i64, a0: i64) -> i64, i64 {
 
         OP_GET_ELEM_KEEP => { return 2, 2; },
         OP_SET_ELEM_POP, OP_CLOSE_THROW => { return 3, 0; },
-        OP_SET_ELEM, OP_DEFINE_ELEM, OP_DEFINE_ACCESSOR, OP_CALL_SPREAD, OP_GET_SUPER => { return 3, 1; },
+        OP_SET_ELEM, OP_DEFINE_ELEM, OP_DEFINE_ACCESSOR, OP_CALL_SPREAD, OP_SUPER_CALL_SPREAD, OP_GET_SUPER => { return 3, 1; },
         OP_CLASS_STATIC_BLOCK => { return 3, 2; },
         OP_SET_SUPER => { return 4, 1; },
         OP_CLASS_METHOD, OP_CLASS_FIELD => { return 4, 2; },
 
         OP_CONCAT => { return a0, 1; },
         OP_COPY_REST => { return a0 + 1, 1; },
-        OP_CALL => { return a0 + 2, 1; },
+        OP_CALL, OP_SUPER_CALL => { return a0 + 2, 1; },
         OP_NEW => { return a0 + 1, 1; },
 
         OP_JF_KEEP, OP_JT_KEEP, OP_JNN_KEEP => { return 1, 0; },
@@ -655,7 +743,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     if t < 0 || t >= es.tmpls.len { return -1; }
     let tmpl = es.tmpls[t];
     let flags: i64 = tmpl.flags;
-    if (flags & (TF_GEN | TF_ASYNC | TF_DERIVED | TF_HAS_FIELDS)) != 0 { return -1; }
+    if (flags & (TF_GEN | TF_ASYNC | TF_HAS_FIELDS)) != 0 { return -1; }
     let clen: i64 = tmpl.code_len;
     let orig_nslots: i64 = tmpl.nslots;
     if clen <= 0 || clen > JIT_MAX_BC || orig_nslots < 0 || orig_nslots > JIT_MAX_REGS - 32 { return -1; }
@@ -695,7 +783,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
         if ar >= 3 { bi.a2 = code_operand(es, cstart + p + 3) as i32; }
         if ar >= 4 { bi.a3 = code_operand(es, cstart + p + 4) as i32; }
         if op == OP_CALL && (bi.a0 < 0 || bi.a0 > 32) { return -1; }
-        if op == OP_NEW && (bi.a0 < 0 || bi.a0 > 16) { return -1; }
+        if (op == OP_NEW || op == OP_SUPER_CALL) && (bi.a0 < 0 || bi.a0 > 16) { return -1; }
         if op == OP_CONCAT && (bi.a0 < 2 || bi.a0 > 32) { return -1; }
         if op == OP_COPY_REST && (bi.a0 < 0 || bi.a0 > 16) { return -1; }
         if op == OP_ARG {
@@ -707,7 +795,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             rest_idx = bi.a0 as i64;
             uses_other_pseudo = true;
         }
-        if (op == OP_GET_VAR || op == OP_SET_VAR || op == OP_GET_VAR_CHK || op == OP_ARG_LOAD || op == OP_ARG_SYNC) && bi.a0 > 250 { return -1; }
+        if (op == OP_GET_VAR || op == OP_SET_VAR || op == OP_GET_VAR_CHK || op == OP_INIT_THIS || op == OP_ARG_LOAD || op == OP_ARG_SYNC) && bi.a0 > 250 { return -1; }
         if op == OP_CLOSURE {
             bi.a1 = jit_child_ext_mask(es, bi.a0 as i64, 0) as i32;
         }
@@ -804,7 +892,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             } else {
                 return -1;
             }
-        } else if op == OP_GET_VAR || op == OP_SET_VAR || op == OP_GET_VAR_CHK || op == OP_ARG_LOAD || op == OP_ARG_SYNC {
+        } else if op == OP_GET_VAR || op == OP_SET_VAR || op == OP_GET_VAR_CHK || op == OP_INIT_THIS || op == OP_ARG_LOAD || op == OP_ARG_SYNC {
             let hops: i64 = bi.a0;
             let slot: i64 = bi.a1;
             if (op == OP_ARG_LOAD || op == OP_ARG_SYNC) && (bi.a2 < 0 || bi.a2 >= 32) { return -1; }
@@ -826,6 +914,11 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
                 bi.a0 = nh as i32;
                 ins[i] = bi;
             }
+        } else if op == OP_DEFAULT_SUPER {
+            uses_this = true;
+            uses_other_pseudo = true;
+        } else if op == OP_SUPER_CALL || op == OP_SUPER_CALL_SPREAD {
+            uses_other_pseudo = true;
         } else if op == OP_ARG_MAP {
             if ed != 0 || bi.a0 < 0 || bi.a0 >= orig_nslots || bi.a1 < 0 || bi.a1 >= orig_nslots { return -1; }
             uses_other_pseudo = true;
@@ -999,7 +1092,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
         if depth[k] < 0 { continue; }
         var bi = ins[k];
         let op: i64 = bi.op;
-        if has_own_env && (op == OP_GET_VAR || op == OP_SET_VAR || op == OP_GET_VAR_CHK || op == OP_ARG_LOAD || op == OP_ARG_SYNC) {
+        if has_own_env && (op == OP_GET_VAR || op == OP_SET_VAR || op == OP_GET_VAR_CHK || op == OP_INIT_THIS || op == OP_ARG_LOAD || op == OP_ARG_SYNC) {
             if bi.a0 > 0 || (bi.a1 as i64) < orig_nslots {
                 let nh = (bi.a0 as i64) + 1;
                 if nh > 255 { return -1; }
@@ -1033,6 +1126,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     let code_mark = es.jit_code.len;
     let const_mark = es.jit_consts.len;
     let f64_mark = es.jit_f64s.len;
+    if es.jit_ic.len < NODE_ICS { es.jit_ic.resize(NODE_ICS, JIC {}); }
     let ic_mark = es.jit_ic.len;
     let osr_mark = es.jit_osr.len;
 
@@ -2318,6 +2412,43 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             jit_emit(es, JOP_ARG_SYNC, v_r, bi.a0 as i64, bi.a2 as i64, bi.a1 as i64, bc);
             i += 1; continue;
         }
+        if op == OP_SUPER_CALL {
+            let argc: i64 = bi.a0;
+            let base_slot = sp - argc - 2;
+            jit_flush_globals(es, st[..], base_slot, nslots, bc);
+            for k in base_slot..sp { jit_flush_one(es, st[..], k, nslots, bc); }
+            let r_base = nslots + base_slot;
+            jit_emit(es, JOP_SUPER_CALL, r_base, r_base, argc, 0, bc);
+            st[base_slot] = JSlot { kind: SK_REG, val: r_base as i32 };
+            sp = base_slot + 1; i += 1; continue;
+        }
+        if op == OP_SUPER_CALL_SPREAD {
+            let base_slot = sp - 3;
+            jit_flush_globals(es, st[..], base_slot, nslots, bc);
+            for k in base_slot..sp { jit_flush_one(es, st[..], k, nslots, bc); }
+            let r_base = nslots + base_slot;
+            jit_emit(es, JOP_SUPER_CALL_SPREAD, r_base, r_base, 0, 0, bc);
+            st[base_slot] = JSlot { kind: SK_REG, val: r_base as i32 };
+            sp = base_slot + 1; i += 1; continue;
+        }
+        if op == OP_DEFAULT_SUPER {
+            jit_flush_all(es, st[..], sp, nslots, bc);
+            jit_emit(es, JOP_DEFAULT_SUPER, 0, 0, 0, 0, bc);
+            i += 1; continue;
+        }
+        if op == OP_INIT_THIS {
+            let hops: i64 = bi.a0;
+            let slot: i64 = bi.a1;
+            if hops == 0 {
+                jit_flush_local(es, st[..], sp, slot, nslots, bc);
+            } else {
+                jit_flush_globals(es, st[..], sp - 1, nslots, bc);
+            }
+            let r = jit_read_slot(es, st[sp - 1], nslots + sp - 1, bc);
+            if st[sp - 1].kind != SK_LOC { st[sp - 1] = JSlot { kind: SK_REG, val: r as i32 }; }
+            jit_emit(es, JOP_INIT_THIS, r, hops, 0, slot, bc);
+            i += 1; continue;
+        }
         compile_fail = true;
         break;
     }
@@ -2619,7 +2750,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
                 es.jit_code[j] = JInst { op: JOP_CALL_GLOBAL1_SUB, a: nxt.a, b: cur.b, c: f_rel as i16, aux: nxt.aux, bc: nxt.bc };
                 es.jit_code[j + 1].op = JOP_NOP;
             }
-        } else if cur.op == JOP_ADD_RR && (cur.a as i64) >= nslots && !jtgt[j + 1 - code_mark] {
+        } else if cur.op == JOP_ADD_RR && cur.a >= nslots && !jtgt[j + 1 - code_mark] && (flags & TF_DERIVED) == 0 {
             let nxt = es.jit_code[j + 1];
             if nxt.op == JOP_RET && nxt.a == cur.a {
                 es.jit_code[j] = JInst { op: JOP_RET_ADD_RR, a: 0, b: cur.b, c: cur.c, aux: 0, bc: nxt.bc };
@@ -2698,7 +2829,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     // Wait: `jit_add_ic` already appended at `ic_mark..es.jit_ic.len`, so let's put the metadata JIC at `es.jit_ic.len`
     // and store its index in `ic_len`! Then `es.jit_ic[jf.ic_len].prop` == `f64_mark` and `.off` == `const_mark`!
     let meta_ic = es.jit_ic.len;
-    es.jit_ic.push(JIC { key: -1, obj: rest_slot as i32, prop: f64_mark as i32, off: const_mark as i32, ver: rest_idx as i32 });
+    es.jit_ic.push(JIC { key: -1, obj: rest_slot as i32, prop: f64_mark as i32, off: const_mark as i32, ver: rest_idx as i32, kind: nregs as i32 });
 
     var jflags: u16 = tmpl.flags & 0x03FF;
     if is_prelude(es, t) { jflags = jflags | JF_PRELUDE; }
@@ -2708,15 +2839,16 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     var short = nins <= 64;
     for k in nins {
         let op: i64 = ins[k].op;
-        if is_loop_head[k] || op == OP_CALL || op == OP_CALL_SPREAD || op == OP_NEW { short = false; break; }
+        if is_loop_head[k] || op == OP_CALL || op == OP_CALL_SPREAD || op == OP_NEW ||
+           op == OP_SUPER_CALL || op == OP_SUPER_CALL_SPREAD || op == OP_DEFAULT_SUPER { short = false; break; }
     }
     let is_host_leaf = t < es.tmpl_tier.len && es.tmpl_tier[t] < -1;
     if has_own_env {
         jflags = jflags | JF_OWN_ENV;
     } else {
         // A handler does not know the frames of a direct self-call.
-        if !uses_this && !uses_other_pseudo && !has_self_slot && !has_scan_reduce && !has_try && max_arg_idx < 0 && rest_idx < 0 && !is_host_leaf { jflags = jflags | JF_FAST_SELF; }
-        if !uses_other_pseudo && !is_host_leaf { jflags = jflags | JF_FAST_CALL; }
+        if !uses_this && !uses_other_pseudo && !has_self_slot && !has_scan_reduce && !has_try && max_arg_idx < 0 && rest_idx < 0 && !is_host_leaf && (flags & TF_DERIVED) == 0 { jflags = jflags | JF_FAST_SELF; }
+        if !uses_other_pseudo && !is_host_leaf && (flags & TF_DERIVED) == 0 { jflags = jflags | JF_FAST_CALL; }
     }
     es.jit_fns.push(JFn {
         tmpl: t as i32,
@@ -2733,6 +2865,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
         osr_len: (es.jit_osr.len - osr_mark) as i32,
         ic_start: ic_mark as i32,
         ic_len: meta_ic as i32,
+        leaf: is_host_leaf && !has_own_env && !uses_other_pseudo,
         short: short,
     });
     return fn_id;
@@ -2949,6 +3082,28 @@ fn jit_run_f64_loop(
     return rem, turns_in - rem;
 }
 
+// A bit operation on whatever is not two ordinary numbers: undefined, null,
+// booleans, NaN and very large numbers have fixed values too.
+fn jit_bits_value(u: u64) -> f64, bool {
+    if u < PV_TAG { return binary::f64_of_bits(u), true; }
+    if u == PV_TRUE { return 1.0, true; }
+    return 0.0, u == PV_UNDEF || u == PV_NULL || u == PV_FALSE;
+}
+fn jit_bits_rare(op: u64, ua: u64, ub: u64) -> u64, bool {
+    let fa, a_ok = jit_bits_value(ua);
+    let fb, b_ok = jit_bits_value(ub);
+    if !a_ok || !b_ok { return PV_UNDEF, false; }
+    let r = match op {
+        13, 14 => to_int32(fa) & to_int32(fb),
+        15, 16 => to_int32(fa) | to_int32(fb),
+        17, 18 => to_int32(fa) ^ to_int32(fb),
+        19, 20 => ((to_int32(fa) << (to_uint32(fb) & 31)) as! i32) as i64,
+        21, 22 => to_int32(fa) >> (to_uint32(fb) & 31),
+        _ => to_uint32(fa) >> (to_uint32(fb) & 31),
+    };
+    return binary::bits_of_f64(r as f64), true;
+}
+
 // Tier-A: Pure numeric/bitwise/branch/fused-loop kernel (only 7 args -> all in x86-64 regs!).
 fn jit_run_num(
     ops: const u64[:],
@@ -3078,6 +3233,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             14 => {
@@ -3089,6 +3246,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             15 => {
@@ -3100,6 +3259,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             16 => {
@@ -3111,6 +3272,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             17 => {
@@ -3122,6 +3285,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             18 => {
@@ -3133,6 +3298,13 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
+                return jpc, turns;
+            },
+            19, 21, 23 => {
+                let r, hit = jit_bits_rare(op, regs[b], regs[c]);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             20 => {
@@ -3144,6 +3316,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             22 => {
@@ -3155,6 +3329,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             24 => {
@@ -3166,6 +3342,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             25 => {
@@ -3672,9 +3850,26 @@ fn jit_truthy_fast(strs: const Str[:], u: u64) -> i64 {
     return -1;
 }
 
+// Remembers where a walk along the properties found the key.
+fn jit_note_prop(objs: const Obj[:], ics: JIC[:], ic_idx: i64, o: i64, p: i64, gc_gen: i32) {
+    let first: i64 = objs[o].first;
+    ics[ic_idx].obj = o as i32;
+    ics[ic_idx].prop = p as i32;
+    ics[ic_idx].off = if (objs[o].last as i64) - first + 1 == (objs[o].count as i64) { (p - first) as i32 } else { -1 };
+    ics[ic_idx].gc_gen = gc_gen;
+    if ics[ic_idx].kind == 0 { ics[ic_idx].kind = 8; }
+}
+// Remembers that the object has no property with the key. A new one becomes the
+// last, and when the present last one is last again, the new one is gone.
+fn jit_note_none(objs: const Obj[:], ics: JIC[:], ic_idx: i64, o: i64, gc_gen: i32) {
+    ics[ic_idx].none_obj = o as i32;
+    ics[ic_idx].none_last = objs[o].last;
+    ics[ic_idx].none_gen = gc_gen;
+}
+
 fn jit_get_prop_poly(
-    objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: const JIC[:],
-    ou: u64, ic_idx: i64, lver_iso: i64, cur_str_proto: i32
+    objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: JIC[:],
+    ou: u64, ic_idx: i64, gc_gen: i32, lver_iso: i64, cur_str_proto: i32
 ) -> u64, bool {
     if ou < PV_TAG { return PV_UNDEF, false; }
     let lver = (lver_iso as! u32) as! i32;
@@ -3729,7 +3924,7 @@ fn jit_get_prop_poly(
             return PV_UNDEF, false;
         }
         max_cnt = 24;
-    } else if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW {
+    } else if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW || cls == OC_DATE {
         max_cnt = 24;
     } else if cls == OC_ARGUMENTS {
         max_cnt = 8;
@@ -3744,7 +3939,7 @@ fn jit_get_prop_poly(
     } else {
         return PV_UNDEF, false;
     }
-    var found_none = can_use_absent && is_absent;
+    var found_none = can_use_absent && (is_absent || (ic.none_obj == (o as i32) && ic.none_gen == gc_gen && ic.none_last == objs[o].last));
     if !found_none {
         if objs[o].seed_idx >= 0 && objs[o].seed_idx != (SEED_KEPT as i32) { return PV_UNDEF, false; }
         let cnt: i64 = objs[o].count;
@@ -3753,13 +3948,19 @@ fn jit_get_prop_poly(
         var steps: i64 = 0;
         while p >= 0 && steps < max_cnt + 4 {
             if props[p].key == ic.key && (props[p].flags & PF_DELETED) == 0 {
-                if (props[p].flags & PF_ACCESSOR) == 0 { return props[p].v, true; }
+                if (props[p].flags & PF_ACCESSOR) == 0 {
+                    if cls == OC_PLAIN && (ic.kind == 0 || ic.kind == 8 || ic.kind == 13) { jit_note_prop(objs, ics, ic_idx, o, p, gc_gen); }
+                    return props[p].v, true;
+                }
                 return PV_UNDEF, false;
             }
             p = props[p].next as i64;
             steps += 1;
         }
-        if p < 0 { found_none = true; }
+        if p < 0 {
+            found_none = true;
+            if can_use_absent && cnt > 4 { jit_note_none(objs, ics, ic_idx, o, gc_gen); }
+        }
     }
     if found_none && allow_proto {
         let proto = objs[o].proto;
@@ -3795,7 +3996,7 @@ fn jit_get_prop_poly(
 }
 
 fn jit_get_prop_fast(
-    objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: const JIC[:],
+    objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: JIC[:],
     ou: u64, ic_idx: i64, gc_gen: i32, lver_iso: i64, cur_str_proto: i32
 ) -> u64, bool {
     if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
@@ -3828,7 +4029,50 @@ fn jit_get_prop_fast(
             return binary::bits_of_f64((objs[o].el_len as i64) as f64), true;
         }
     }
-    return jit_get_prop_poly(objs, props, strs, ics, ou, ic_idx, lver_iso, cur_str_proto);
+    return jit_get_prop_poly(objs, props, strs, ics, ou, ic_idx, gc_gen, lver_iso, cur_str_proto);
+}
+
+// The rest of reading and writing elements where there is none: in a hole or
+// behind the end. Without properties of its own, the array then depends on its
+// prototype alone, which must be the ordinary one of a realm where no
+// prototype has elements (`plain_a` and `plain_b`, or -2).
+fn jit_elem_plain(objs: const Obj[:], o: i64, plain_a: i32, plain_b: i32) -> bool {
+    return objs[o].count == 0 && (objs[o].proto == plain_a || objs[o].proto == plain_b);
+}
+fn jit_elem_none(objs: const Obj[:], els: const u64[:], o: i64, ku: u64, plain_a: i32, plain_b: i32) -> bool {
+    if ku >= PV_TAG || objs[o].cls != OC_ARRAY || objs[o].seed_idx >= 0 || !jit_elem_plain(objs, o, plain_a, plain_b) { return false; }
+    let idx = f64_to_index(binary::f64_of_bits(ku));
+    if idx < 0 || idx >= (objs[o].el_len as i64) { return idx >= 0; }
+    return objs[o].el_len <= objs[o].el_cap && els[(objs[o].el_start as i64) + idx] == PV_HOLE;
+}
+// For arrays that are not frozen. Only where there is room already.
+fn jit_set_elem_new(objs: Obj[:], els: u64[:], o: i64, idx: i64, vu: u64, plain_a: i32, plain_b: i32) -> bool {
+    let len: i64 = objs[o].el_len;
+    let cap: i64 = objs[o].el_cap;
+    if idx > len || len > cap || !objs[o].extensible || !jit_elem_plain(objs, o, plain_a, plain_b) { return false; }
+    if idx == len {
+        // A length that can't change is noted in the value.
+        if len >= cap || objs[o].pv != PV_UNDEF { return false; }
+        objs[o].el_len = (idx + 1) as u32;
+    }
+    els[(objs[o].el_start as i64) + idx] = vu;
+    return true;
+}
+
+// A character of a string by its index, or undefined behind the end if
+// str_plain says so. Only characters that have their string already.
+fn jit_get_char(strs: const Str[:], units: const u16[:], sid: i64, ku: u64, str_plain: bool) -> u64, bool {
+    let idx = f64_to_index(binary::f64_of_bits(ku));
+    if idx < 0 { return PV_UNDEF, false; }
+    if idx >= (strs[sid].len as i64) { return PV_UNDEF, str_plain; }
+    let ch = units[(strs[sid].start as i64) + idx] as i64;
+    if ch < 128 {
+        let ca = jit_ascii_str[ch] as i64;
+        if ca >= 0 && ca < strs.len && (strs[ca].atom as i64) == ca && strs[ca].len == 1 && (units[strs[ca].start] as i64) == ch {
+            return pv_tag(VK_STR, ca as i32), true;
+        }
+    }
+    return PV_UNDEF, false;
 }
 
 // Where the number at the index ku starts in a typed array, or -1.
@@ -3860,6 +4104,27 @@ fn jit_set_elem_typed(objs: const Obj[:], bytes: u8[:], o: i64, ku: u64, vu: u64
     return true;
 }
 
+// The next key or value of a Map or a Set for their own iterators, as
+// builtin_iter_step does it: 1 with a value, 0 at the end, -1 for the rest.
+fn jit_map_iter_step(objs: Obj[:], mapents: const MapEnt[:], maptabs: const MapTab[:], it_u: u64, nx_u: u64) -> i64, u64 {
+    if nx_u < PV_TAG || ((nx_u >> 32) & 0xFFFF) != VK_OBJ || it_u < PV_TAG || ((it_u >> 32) & 0xFFFF) != VK_OBJ { return -1, PV_UNDEF; }
+    let ito = ((it_u as! u32) as! i32) as i64;
+    let nxo = ((nx_u as! u32) as! i32) as i64;
+    let kind = objs[ito].a;
+    if objs[ito].cls != OC_ITER || (kind != ITK_MAP_KEYS && kind != ITK_MAP_VALUES && kind != ITK_SET_VALUES) ||
+       objs[nxo].cls != OC_NATIVE || objs[nxo].a != 872 { return -1, PV_UNDEF; }
+    var e = objs[ito].c;
+    if e == -2 { e = maptabs[objs[ito].b].first; }
+    else if e >= 0 { e = mapents[e].next; }
+    while e >= 0 && !mapents[e].live { e = mapents[e].next; }
+    if e < 0 {
+        objs[ito].a = ITK_DONE; objs[ito].c = -1;
+        return 0, PV_UNDEF;
+    }
+    objs[ito].c = e;
+    return 1, if kind == ITK_MAP_VALUES { mapents[e].v } else { mapents[e].key };
+}
+
 // Tier-C: Object/property/array-loop fast kernel (uses regs sliced to [rbase..rbase+nregs], zero +rbase!).
 // Always called in main world (world_off == 0); isolated-world property ops run in jit_run_call.
 fn jit_run_mem(
@@ -3872,7 +4137,7 @@ fn jit_run_mem(
     els: u64[:],
     strs: const Str[:],
     bytes: u8[:],
-    ics: const JIC[:],
+    ics: JIC[:],
     jpc_in: i64,
     turns_in: i64,
     f64_base: i64,
@@ -3881,7 +4146,13 @@ fn jit_run_mem(
     gc_gen: i32,
     lver: i32,
     cur_global: i32,
-    cur_str_proto: i32
+    cur_str_proto: i32,
+    plain_a: i32,
+    plain_b: i32,
+    mapents: const MapEnt[:],
+    maptabs: const MapTab[:],
+    units: const u16[:],
+    str_plain: bool
 ) -> i64, i64 {
     let lver_main = ((-2 as i64) << 32) | ((lver as! u32) as i64);
     let kept_pre = (lver & 1) != 0;
@@ -4010,6 +4281,8 @@ fn jit_run_mem(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             14, 16, 18, 20, 22, 24 => {
@@ -4028,6 +4301,8 @@ fn jit_run_mem(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             25 => {
@@ -4298,7 +4573,7 @@ fn jit_run_mem(
                         }
                     }
                 }
-                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, aux, lver_main, cur_str_proto);
+                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, aux, gc_gen, lver_main, cur_str_proto);
                 if hit { regs[a] = v; jpc += 1; continue; }
                 return jpc, turns;
             },
@@ -4326,7 +4601,7 @@ fn jit_run_mem(
                         }
                     }
                 }
-                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, ic_base + b, lver_main, cur_str_proto);
+                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, ic_base + b, gc_gen, lver_main, cur_str_proto);
                 if hit {
                     let tr = jit_truthy_fast(strs, v);
                     if tr >= 0 { jpc = if tr != 0 { jpc + 1 } else { aux }; continue; }
@@ -4353,7 +4628,7 @@ fn jit_run_mem(
                         }
                     }
                 }
-                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, ic_base + b, lver_main, cur_str_proto);
+                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, ic_base + b, gc_gen, lver_main, cur_str_proto);
                 if hit {
                     let eq = jit_u64_seq_fast(strs, v, consts[const_base + c]);
                     if eq >= 0 { jpc = if eq != 0 { jpc + 1 } else { aux }; continue; }
@@ -4436,10 +4711,17 @@ fn jit_run_mem(
                                 if eu != PV_HOLE { regs[a] = eu; jpc += 1; continue; }
                             }
                         }
+                        if jit_elem_none(objs, els, o, ku, plain_a, plain_b) { regs[a] = PV_UNDEF; jpc += 1; continue; }
                     } else if objs[o].cls == OC_HOST {
                         let nu, hit = jit_get_elem_typed(objs, bytes, o, ku);
                         if hit { regs[a] = nu; jpc += 1; continue; }
                     }
+                } else if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_OBJ && objs[((au as! u32) as! i32) as i64].cls == OC_PLAIN {
+                    let pv, hit = jit_get_elem_plain_str(objs, props, strs, units, ((au as! u32) as! i32) as i64, ku, kept_pre, -2);
+                    if hit { regs[a] = pv; jpc += 1; continue; }
+                } else if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_STR && ku < PV_TAG {
+                    let cu, hit = jit_get_char(strs, units, ((au as! u32) as! i32) as i64, ku, str_plain);
+                    if hit { regs[a] = cu; jpc += 1; continue; }
                 }
                 return jpc, turns;
             },
@@ -4460,6 +4742,13 @@ fn jit_run_mem(
                                 }
                             }
                         }
+                        if jit_elem_none(objs, els, o, ku, plain_a, plain_b) { jpc = aux; continue; }
+                    }
+                } else if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_OBJ && objs[((au as! u32) as! i32) as i64].cls == OC_PLAIN {
+                    let pv, hit = jit_get_elem_plain_str(objs, props, strs, units, ((au as! u32) as! i32) as i64, ku, kept_pre, -2);
+                    if hit {
+                        let tr = jit_truthy_fast(strs, pv);
+                        if tr >= 0 { jpc = if tr != 0 { jpc + 1 } else { aux }; continue; }
                     }
                 }
                 return jpc, turns;
@@ -4477,9 +4766,12 @@ fn jit_run_mem(
                             let eslot = (objs[o].el_start as i64) + idx;
                             if els[eslot] != PV_HOLE { els[eslot] = regs[c]; jpc += 1; continue; }
                         }
+                        if idx >= 0 && (idx as f64) == fn_idx && jit_set_elem_new(objs, els, o, idx, regs[c], plain_a, plain_b) { jpc += 1; continue; }
                     } else if objs[o].cls == OC_HOST {
                         if jit_set_elem_typed(objs, bytes, o, ku, regs[c]) { jpc += 1; continue; }
                     }
+                } else if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_OBJ && objs[((au as! u32) as! i32) as i64].cls == OC_PLAIN {
+                    if jit_set_elem_plain(objs, props, strs, ((au as! u32) as! i32) as i64, ku, regs[c]) { jpc += 1; continue; }
                 }
                 return jpc, turns;
             },
@@ -4602,6 +4894,9 @@ fn jit_run_mem(
                         }
                     }
                 }
+                let at, mu = jit_map_iter_step(objs, mapents, maptabs, it_u, nx_u);
+                if at > 0 { regs[a] = mu; jpc += 1; continue; }
+                if at == 0 { jpc = aux; continue; }
                 return jpc, turns;
             },
             127 => { // JOP_ITER_VALUE (dense array fast path!)
@@ -4634,6 +4929,9 @@ fn jit_run_mem(
                         }
                     }
                 }
+                let at, mu = jit_map_iter_step(objs, mapents, maptabs, it_u, nx_u);
+                if at > 0 { regs[a] = mu; jpc += 1; continue; }
+                if at == 0 { regs[b] = PV_UNDEF; regs[a] = PV_UNDEF; jpc += 1; continue; }
                 return jpc, turns;
             },
             _ => { return jpc, turns; },
@@ -4677,7 +4975,10 @@ struct JCallCtx {
     cur_arr_proto: i32 = P_ARRAY as i32,
     cur_str_proto: i32 = P_STRING as i32,
     cur_arr_plain: bool = false,
+    str_plain: bool = false,
     trap_cfp: i64 = -1,
+    iter_plain_proto: i32 = -1,
+    iter_plain_ver: i32 = -1,
 }
 
 // Out-of-line cold helpers for jit_run_call (keeps jit_run_call compact and register-light).
@@ -4711,6 +5012,49 @@ fn jit_switch_world(ctx: const JCallCtx&, target_w: i64) -> i32, i32, u64, bool 
     return -1, -1, PV_UNDEF, false;
 }
 
+// The first entries of jit_ic belong to no instruction. They hold what the nodes
+// of a prototype inherit for a key, for instructions that see many kinds of nodes.
+const NODE_ICS: i64 = 1024;
+fn jit_node_ic(proto: i64, key: i64) -> i64 { return (proto * 37 + key * 101 + (key >> 7)) & (NODE_ICS - 1); }
+fn jit_share_node_ic(es: Es&, ic_idx: i64, proto: i64, isolated: bool) {
+    let ic = es.jit_ic[ic_idx];
+    if ic.key < 0 || ic.obj != proto || ic.gc_gen != -1 || (ic.kind != 9 && ic.kind != 10 && ic.kind != 11) { return; }
+    let at = jit_node_ic(proto, ic.key as i64);
+    es.jit_ic[at] = ic;
+    es.jit_ic[at].gc_gen = if isolated { -2 } else { -3 };
+}
+// The shared entry that answers for a node, or -1.
+fn jit_find_node_ic(objs: const Obj[:], props: const Prop[:], ics: const JIC[:], ou: u64, key: i32, iso_realm: i32, lver: i32) -> i64 {
+    if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ || key < 0 { return -1; }
+    let o = ((ou as! u32) as! i32) as i64;
+    let proto: i64 = objs[o].proto;
+    if objs[o].cls != OC_NODE || proto < 0 { return -1; }
+    let at = jit_node_ic(proto, key as i64);
+    let ic = ics[at];
+    if ic.key != key || ic.obj != proto || ic.ver != lver || ic.gc_gen != (if iso_realm == -2 { -3 } else { -2 }) ||
+       !jit_getter_cls_ok(objs, props, o, ic, iso_realm, lver) { return -1; }
+    return at;
+}
+fn jit_get_node_prop(objs: const Obj[:], props: const Prop[:], ics: const JIC[:], ou: u64, ic_idx: i64, iso_realm: i32, lver: i32) -> u64, bool {
+    let at = jit_find_node_ic(objs, props, ics, ou, ics[ic_idx].key, iso_realm, lver);
+    if at < 0 || ics[at].kind == 11 { return PV_UNDEF, false; }
+    return (if ics[at].kind == 9 { props[ics[at].prop].v } else { PV_UNDEF }), true;
+}
+// A property that is read and tested in one instruction can turn out to have a
+// getter. Only a separate read can call it without leaving compiled code, so
+// give both back what they were. The second left all but its name behind.
+fn jit_split_test(es: Es&, jpc: i64, ic_idx: i64, ou: u64, lver: i32) -> bool {
+    if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ { return false; }
+    let ic = es.jit_ic[ic_idx];
+    if ic.kind != 11 || ic.ver != lver || ic.obj != es.objs[pv_r(ou)].proto || es.objs[ic.prop].cls != OC_FUNC { return false; }
+    let test = es.jit_ops[jpc];
+    let rest = es.jit_ops[jpc + 1];
+    // Copies of a function in its callers have other places to jump to.
+    if (rest & 255) != (JOP_NOP as u64) || (rest >> 32) != (test >> 32) { return false; }
+    es.jit_ops[jpc] = jit_pack_op(JOP_GET_PROP_IC, ((rest >> 8) & 255) as! i64, ((test >> 8) & 255) as! i64, 0, ic_idx);
+    es.jit_ops[jpc + 1] = (rest & ~(255 as u64)) | ((if (test & 255) == (JOP_GET_PROP_IC_JF as u64) { JOP_JF } else { JOP_SEQ_RI_JF }) as u64);
+    return true;
+}
 fn jit_getter_cls_ok(objs: const Obj[:], props: const Prop[:], o: i64, ic: JIC, iso_realm: i32, lver: i32) -> bool {
     let kept_pre = (lver & 1) != 0;
     if kept_pre && objs[o].seed_idx == (SEED_KEPT as i32) { return false; }
@@ -4747,22 +5091,23 @@ fn jit_not_shadowed(props: const Prop[:], first: i64, key: i32) -> bool {
     return p < 0;
 }
 
-fn jit_set_prop_poly(objs: const Obj[:], props: Prop[:], o: i64, key: i32, val: u64) -> bool {
-    if (objs[o].count as i64) > 24 { return false; }
+// Writes a property that is there and gives its place, or -1.
+fn jit_set_prop_poly(objs: const Obj[:], props: Prop[:], o: i64, key: i32, val: u64) -> i64 {
+    if (objs[o].count as i64) > 24 { return -1; }
     var p: i64 = objs[o].first;
     var steps: i64 = 0;
     while p >= 0 && steps < 28 {
         if props[p].key == key && (props[p].flags & PF_DELETED) == 0 {
             if (props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
                 props[p].v = val;
-                return true;
+                return p;
             }
-            return false;
+            return -1;
         }
         p = props[p].next as i64;
         steps += 1;
     }
-    return false;
+    return -1;
 }
 
 fn jit_get_elem_plain_str(objs: const Obj[:], props: const Prop[:], strs: const Str[:], units: const u16[:], o: i64, ku: u64, kept_pre: bool, iso_realm: i32) -> u64, bool {
@@ -4774,6 +5119,9 @@ fn jit_get_elem_plain_str(objs: const Obj[:], props: const Prop[:], strs: const 
         ksid = ((ku as! u32) as! i32) as i64;
         kat = strs[ksid].atom;
         if kat < 0 { return PV_UNDEF, false; }
+    } else if ku == PV_UNDEF {
+        ksid = A_UNDEFINED;
+        kat = A_UNDEFINED as i32;
     } else if kk == VK_SYM {
         kat = (-1 - (((ku as! u32) as! i32) as i64)) as! i32;
     } else {
@@ -5079,14 +5427,14 @@ fn jit_run_call_native(
         }
         return PV_UNDEF, false;
     }
-    if (nid == 801 || nid == 802 || nid == 803 || nid == 822 || nid == 841 || nid == 843 || nid == 852) &&
+    if (nid == 801 || nid == 802 || nid == 803 || nid == 821 || nid == 822 || nid == 841 || nid == 843 || nid == 852) &&
        this_u >= PV_TAG && ((this_u >> 32) & 0xFFFF) == VK_OBJ {
         let mo = ((this_u as! u32) as! i32) as i64;
         let cls = objs[mo].cls;
-        if (nid <= 803 && cls == OC_MAP) || (nid == 822 && cls == OC_SET) || ((nid == 841 || nid == 843) && cls == OC_WEAKMAP) || (nid == 852 && cls == OC_WEAKSET) {
+        if (nid <= 803 && cls == OC_MAP) || ((nid == 821 || nid == 822) && cls == OC_SET) || ((nid == 841 || nid == 843) && cls == OC_WEAKMAP) || (nid == 852 && cls == OC_WEAKSET) {
             let nb = map_buckets.len;
             if nb == 0 {
-                if nid == 802 { return PV_UNDEF, false; }
+                if nid == 802 || nid == 821 { return PV_UNDEF, false; }
                 return (if nid == 801 || nid == 841 { PV_UNDEF } else { PV_FALSE }), true;
             }
             var pk = if argc >= 1 { a0_u } else { PV_UNDEF };
@@ -5126,12 +5474,13 @@ fn jit_run_call_native(
                     if matched {
                         if nid == 801 || nid == 841 { return ent.v, true; }
                         if nid == 802 { mapents[e].v = if argc >= 2 { a1_u } else { PV_UNDEF }; return this_u, true; }
+                        if nid == 821 { return this_u, true; }
                         return PV_TRUE, true;
                     }
                 }
                 e = ent.chain as i64;
             }
-            if nid == 802 { return PV_UNDEF, false; }
+            if nid == 802 || nid == 821 { return PV_UNDEF, false; }
             return (if nid == 801 || nid == 841 { PV_UNDEF } else { PV_FALSE }), true;
         }
         return PV_UNDEF, false;
@@ -5215,28 +5564,33 @@ fn jit_run_call_native(
         }
         return PV_TRUE, true;
     }
-    if (nid == 413 || nid == 415) && argc == 1 &&
+    if (nid == 413 || nid == 415) && (argc == 1 || (argc == 2 && (a1_u < PV_TAG || a1_u == PV_UNDEF))) &&
        this_u >= PV_TAG && ((this_u >> 32) & 0xFFFF) == VK_STR &&
-       a0_u >= PV_TAG && ((a0_u >> 32) & 0xFFFF) == VK_STR { // indexOf / includes (1-arg)
+       a0_u >= PV_TAG && ((a0_u >> 32) & 0xFFFF) == VK_STR { // indexOf / includes (with a start)
         let sid = ((this_u as! u32) as! i32) as i64;
         let nid_s = ((a0_u as! u32) as! i32) as i64;
         let slen: i64 = strs[sid].len;
         let nlen: i64 = strs[nid_s].len;
-        if nlen == 0 { return (if nid == 415 { PV_TRUE } else { binary::bits_of_f64(0.0) }), true; }
+        var from: i64 = 0;
+        if argc == 2 && a1_u < PV_TAG {
+            let at = binary::f64_of_bits(a1_u);
+            if at >= (slen as f64) { from = slen; } else if at > 0.0 { from = at as! i64; }
+        }
+        if nlen == 0 { return (if nid == 415 { PV_TRUE } else { binary::bits_of_f64(from as f64) }), true; }
         if nlen > slen { return (if nid == 415 { PV_FALSE } else { binary::bits_of_f64(-1.0) }), true; }
         let s0: i64 = strs[sid].start;
         let n0: i64 = strs[nid_s].start;
         let first = units[n0];
         let lim = slen - nlen + 1;
         if nlen == 1 {
-            for i in slen {
+            for i in from..slen {
                 if units[s0 + i] == first {
                     return (if nid == 415 { PV_TRUE } else { binary::bits_of_f64(i as f64) }), true;
                 }
             }
             return (if nid == 415 { PV_FALSE } else { binary::bits_of_f64(-1.0) }), true;
         }
-        for i in lim {
+        for i in from..lim {
             if units[s0 + i] == first {
                 var j: i64 = 1;
                 while j < nlen && units[s0 + i + j] == units[n0 + j] { j += 1; }
@@ -5361,13 +5715,27 @@ fn jit_run_call_native(
                 ksid = ((key_u as! u32) as! i32) as i64;
                 kat = strs[ksid].atom;
                 if kat < 0 {
-                    if plain_cls && mat_ok && objs[ho].count == 0 {
-                        return PV_FALSE, true;
-                    }
-                    if hcls == OC_ARRAY && objs[ho].el_len <= objs[ho].el_cap {
+                    if plain_cls && mat_ok {
+                        let cnt: i64 = objs[ho].count;
+                        if cnt == 0 { return PV_FALSE, true; }
+                        if cnt <= 32 {
+                            var hp: i64 = objs[ho].first;
+                            var steps: i64 = 0;
+                            while hp >= 0 && steps < 40 {
+                                let pk: i64 = props[hp].key;
+                                if pk >= 0 && (props[hp].flags & PF_DELETED) == 0 && jit_str_eq_units(strs, units, ksid, pk) {
+                                    return PV_TRUE, true;
+                                }
+                                hp = props[hp].next;
+                                steps += 1;
+                            }
+                            if hp < 0 { return PV_FALSE, true; }
+                        }
+                    } else if hcls == OC_ARRAY {
                         let slen: i64 = strs[ksid].len;
-                        let s0: i64 = strs[ksid].start;
+                        var is_arr_idx = false;
                         if slen > 0 && slen <= 10 {
+                            let s0: i64 = strs[ksid].start;
                             let c0 = units[s0];
                             if c0 >= 48 && c0 <= 57 && (slen == 1 || c0 != 48) {
                                 var idx: i64 = (c0 as i64) - 48;
@@ -5378,10 +5746,33 @@ fn jit_run_call_native(
                                     idx = idx * 10 + ((cj as i64) - 48);
                                 }
                                 if all_d && idx < 4294967295 {
-                                    if idx < (objs[ho].el_len as i64) && els[(objs[ho].el_start as i64) + idx] != PV_HOLE {
-                                        return PV_TRUE, true;
+                                    is_arr_idx = true;
+                                    if objs[ho].el_len <= objs[ho].el_cap {
+                                        if idx < (objs[ho].el_len as i64) && els[(objs[ho].el_start as i64) + idx] != PV_HOLE {
+                                            return PV_TRUE, true;
+                                        }
+                                        if objs[ho].count == 0 && mat_ok { return PV_FALSE, true; }
                                     }
-                                    if objs[ho].count == 0 && mat_ok { return PV_FALSE, true; }
+                                }
+                            }
+                        }
+                        if !is_arr_idx {
+                            if jit_str_eq_units(strs, units, ksid, A_LENGTH) { return PV_TRUE, true; }
+                            if mat_ok {
+                                let cnt: i64 = objs[ho].count;
+                                if cnt == 0 { return PV_FALSE, true; }
+                                if cnt <= 32 {
+                                    var hp: i64 = objs[ho].first;
+                                    var steps: i64 = 0;
+                                    while hp >= 0 && steps < 40 {
+                                        let pk: i64 = props[hp].key;
+                                        if pk >= 0 && (props[hp].flags & PF_DELETED) == 0 && jit_str_eq_units(strs, units, ksid, pk) {
+                                            return PV_TRUE, true;
+                                        }
+                                        hp = props[hp].next;
+                                        steps += 1;
+                                    }
+                                    if hp < 0 { return PV_FALSE, true; }
                                 }
                             }
                         }
@@ -5496,6 +5887,13 @@ fn jit_run_call_native(
         let is_n = u0 < PV_TAG && binary::f64_of_bits(u0) != binary::f64_of_bits(u0);
         return (if is_n { PV_TRUE } else { PV_FALSE }), true;
     }
+    if date_getter(nid) {
+        if this_u < PV_TAG || ((this_u >> 32) & 0xFFFF) != VK_OBJ { return PV_UNDEF, false; }
+        let date = ((this_u as! u32) as! i32) as i64;
+        if objs[date].cls != OC_DATE || objs[date].pv >= PV_TAG { return PV_UNDEF, false; }
+        let r = date_get(nid, binary::f64_of_bits(objs[date].pv));
+        return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true;
+    }
     if nid == 502 { // Number.isFinite
         let u0 = if argc >= 1 { a0_u } else { PV_UNDEF };
         var fin = false;
@@ -5509,6 +5907,8 @@ fn jit_run_call_native(
         if nid == 602 { let r = ceil(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
         if nid == 603 { let r = js_round(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
         if nid == 604 { let r = if x != x { x } else { trunc_f(x) }; return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
+        if nid == 609 { let r = m_exp(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
+        if nid == 611 { let r = m_log(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
         if nid == 606 { let r = sqrt(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
         if nid == 702 { return (if x != x { PV_TRUE } else { PV_FALSE }), true; }
         if nid == 703 { return (if (x - x) == 0.0 { PV_TRUE } else { PV_FALSE }), true; }
@@ -5555,7 +5955,7 @@ fn jit_run_call(
     map_buckets: const i32[:],
     mapents: MapEnt[:],
     maptabs: const MapTab[:],
-    ics: const JIC[:],
+    ics: JIC[:],
     fns: const JFn[:],
     tmpl_state: const i32[:],
     envs: const Env[:],
@@ -5586,6 +5986,9 @@ fn jit_run_call(
     let cur_arr_proto = ctx.cur_arr_proto;
     let cur_str_proto = ctx.cur_str_proto;
     let cur_arr_plain = ctx.cur_arr_plain;
+    let plain_a = if cur_arr_plain { cur_arr_proto } else { -2 as i32 };
+    let plain_b = if plain_arr_ok { P_ARRAY as i32 } else { -2 as i32 };
+    let str_plain = ctx.str_plain;
 
     var cfp: i64 = ctx.init_cfp;
     var ret_u: u64 = PV_UNDEF;
@@ -5722,6 +6125,8 @@ fn jit_run_call(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[rbase + a] = r; jpc += 1; continue; }
                 break;
             },
             14, 16, 18, 20, 22, 24 => {
@@ -5739,6 +6144,8 @@ fn jit_run_call(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[rbase + a] = r; jpc += 1; continue; }
                 break;
             },
             25 => {
@@ -6050,7 +6457,14 @@ fn jit_run_call(
                 if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
                     let o = ((ou as! u32) as! i32) as i64;
                     let cls = objs[o].cls;
-                    let ic = ics[aux];
+                    var ic = ics[aux];
+                    if cls == OC_NODE && (ic.obj != objs[o].proto || ic.ver != lver) {
+                        let at = jit_find_node_ic(objs, props, ics, ou, ic.key, ctx.iso_realm, lver);
+                        if at >= 0 {
+                            ic = ics[at];
+                            if ic.kind != 11 { regs[rbase + a] = if ic.kind == 9 { props[ic.prop].v } else { PV_UNDEF }; jpc += 1; continue; }
+                        }
+                    }
                     if ic.kind == 11 && ic.ver == lver && ic.obj >= 0 && ic.obj == objs[o].proto &&
                        jit_getter_cls_ok(objs, props, o, ic, ctx.iso_realm, lver) {
                         let gf: i64 = ic.prop;
@@ -6077,7 +6491,7 @@ fn jit_run_call(
                                         let g_outer = objs[gf].b;
                                         let child_rbase = rbase + cur_nregs;
                                         let gnregs: i64 = gfn.nregs;
-                                        if (gflags & (JF_FAST_CALL | (TF_CTOR as u16))) == JF_FAST_CALL &&
+                                        if ((gflags & (JF_FAST_CALL | (TF_CTOR as u16))) == JF_FAST_CALL || gfn.leaf && ctx.iso_realm != -2) &&
                                            g_outer >= -1 && cfp < max_cfp && child_rbase + gnregs <= regs.len {
                                             frames_out[cfp] = JFrame {
                                                 fn_id: fn_id as i32, jpc: (jpc + 1) as i32, rbase: rbase as i32,
@@ -6126,6 +6540,7 @@ fn jit_run_call(
                 if !hit && ics[ic_idx].kind == 16 {
                     v, hit = jit_get_prop_ns(ics, env_vals, ou, ic_idx, gc_gen, lver);
                 }
+                if !hit { v, hit = jit_get_node_prop(objs, props, ics, ou, ic_idx, ctx.iso_realm, lver); }
                 if hit {
                     let tr = jit_truthy_fast(strs, v);
                     if tr >= 0 { jpc = if tr != 0 { jpc + 1 } else { aux }; continue; }
@@ -6153,6 +6568,7 @@ fn jit_run_call(
                 if !hit && ics[ic_idx].kind == 16 {
                     v, hit = jit_get_prop_ns(ics, env_vals, ou, ic_idx, gc_gen, lver);
                 }
+                if !hit { v, hit = jit_get_node_prop(objs, props, ics, ou, ic_idx, ctx.iso_realm, lver); }
                 if hit {
                     let eq = jit_u64_seq_fast(strs, v, consts[const_base + c]);
                     if eq >= 0 { jpc = if eq != 0 { jpc + 1 } else { aux }; continue; }
@@ -6184,7 +6600,11 @@ fn jit_run_call(
                                 }
                             }
                         }
-                        if jit_set_prop_poly(objs, props, o, ic.key, regs[rbase + b]) { jpc += 1; continue; }
+                        let sp_at = jit_set_prop_poly(objs, props, o, ic.key, regs[rbase + b]);
+                        if sp_at >= 0 {
+                            if ic.kind == 0 || ic.kind == 8 { jit_note_prop(objs, ics, aux, o, sp_at, gc_gen); }
+                            jpc += 1; continue;
+                        }
                     }
                 }
                 break;
@@ -6228,6 +6648,7 @@ fn jit_run_call(
                 if !hit && ics[aux].kind == 16 {
                     v, hit = jit_get_prop_ns(ics, env_vals, ou, aux, gc_gen, lver);
                 }
+                if !hit { v, hit = jit_get_node_prop(objs, props, ics, ou, aux, ctx.iso_realm, lver); }
                 if hit {
                     regs[rbase + a] = v;
                     regs[rbase + b] = ou;
@@ -6250,11 +6671,9 @@ fn jit_run_call(
                                 if idx < el_len && el_len <= (objs[o].el_cap as i64) {
                                     let eu = els[(objs[o].el_start as i64) + idx];
                                     if eu != PV_HOLE { regs[rbase + a] = eu; jpc += 1; continue; }
-                                } else if cls == OC_ARRAY && idx >= el_len && objs[o].count == 0 && objs[o].seed_idx < 0 &&
-                                          ((objs[o].proto == cur_arr_proto && cur_arr_plain) || (objs[o].proto == (P_ARRAY as i32) && plain_arr_ok)) {
-                                    regs[rbase + a] = PV_UNDEF; jpc += 1; continue;
                                 }
                             }
+                            if jit_elem_none(objs, els, o, ku, plain_a, plain_b) { regs[rbase + a] = PV_UNDEF; jpc += 1; continue; }
                         } else if cls == OC_PLAIN || (cls == OC_NODE && objs[o].b <= 0) || (cls == OC_ARRAY && ku >= PV_TAG) {
                             let pv, phit = jit_get_elem_plain_str(objs, props, strs, units, o, ku, (lver & 1) != 0, ctx.iso_realm);
                             if phit { regs[rbase + a] = pv; jpc += 1; continue; }
@@ -6263,18 +6682,8 @@ fn jit_run_call(
                             if hit { regs[rbase + a] = nu; jpc += 1; continue; }
                         }
                     } else if ak == VK_STR && ku < PV_TAG {
-                        let sid = ((au as! u32) as! i32) as i64;
-                        let fn_idx = binary::f64_of_bits(ku);
-                        let idx = fn_idx as! i64;
-                        if idx >= 0 && (idx as f64) == fn_idx && idx < (strs[sid].len as i64) {
-                            let ch = units[(strs[sid].start as i64) + idx] as i64;
-                            if ch < 128 {
-                                let ca = jit_ascii_str[ch] as i64;
-                                if ca >= 0 && ca < strs.len && (strs[ca].atom as i64) == ca && strs[ca].len == 1 && (units[strs[ca].start] as i64) == ch {
-                                    regs[rbase + a] = pv_tag(VK_STR, ca as i32); jpc += 1; continue;
-                                }
-                            }
-                        }
+                        let cu, hit = jit_get_char(strs, units, ((au as! u32) as! i32) as i64, ku, str_plain);
+                        if hit { regs[rbase + a] = cu; jpc += 1; continue; }
                     }
                 }
                 break;
@@ -6299,6 +6708,7 @@ fn jit_run_call(
                                     }
                                 }
                             }
+                            if jit_elem_none(objs, els, o, ku, plain_a, plain_b) { jpc = aux; continue; }
                         } else if cls == OC_PLAIN || (cls == OC_NODE && objs[o].b <= 0) || (cls == OC_ARRAY && ku >= PV_TAG) {
                             let pv, phit = jit_get_elem_plain_str(objs, props, strs, units, o, ku, (lver & 1) != 0, ctx.iso_realm);
                             if phit {
@@ -6331,6 +6741,7 @@ fn jit_run_call(
                             let eslot = (objs[o].el_start as i64) + idx;
                             if els[eslot] != PV_HOLE { els[eslot] = regs[rbase + c]; jpc += 1; continue; }
                         }
+                        if idx >= 0 && (idx as f64) == fn_idx && jit_set_elem_new(objs, els, o, idx, regs[rbase + c], plain_a, plain_b) { jpc += 1; continue; }
                     } else if cls == OC_PLAIN {
                         if jit_set_elem_plain(objs, props, strs, o, ku, regs[rbase + c]) { jpc += 1; continue; }
                     } else if cls == OC_HOST {
@@ -6890,13 +7301,17 @@ fn jit_run_call(
                         }
                     }
                 }
+                let at, mu = jit_map_iter_step(objs, mapents, maptabs, it_u, nx_u);
+                if at > 0 { regs[rbase + a] = mu; jpc += 1; continue; }
+                if at == 0 { jpc = aux; continue; }
                 break;
             },
             119 => { // JOP_ITER_CLOSE (OC_ITER fast path!)
                 let it_u = regs[rbase + a];
                 if it_u < PV_TAG || ((it_u >> 32) & 0xFFFF) != VK_OBJ { jpc += 1; continue; }
                 let ito = ((it_u as! u32) as! i32) as i64;
-                if objs[ito].cls == OC_ITER { objs[ito].a = ITK_DONE; jpc += 1; continue; }
+                // Without a return method the rest stays for the next reader.
+                if objs[ito].cls == OC_ITER && objs[ito].count == 0 && ctx.iter_plain_ver == lver && ctx.iter_plain_proto == objs[ito].proto { jpc += 1; continue; }
                 break;
             },
             120 => { // JOP_TRY_PUSH
@@ -6946,6 +7361,9 @@ fn jit_run_call(
                         }
                     }
                 }
+                let at, mu = jit_map_iter_step(objs, mapents, maptabs, it_u, nx_u);
+                if at > 0 { regs[rbase + a] = mu; jpc += 1; continue; }
+                if at == 0 { regs[rbase + b] = PV_UNDEF; regs[rbase + a] = PV_UNDEF; jpc += 1; continue; }
                 break;
             },
             132 => { // JOP_INIT_FIELDS (fast NOP when class has no fields or private methods!)
@@ -7324,6 +7742,7 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64, is_pre: bool) -> 
                 }
                 return PV_UNDEF, false;
             }
+            if mat_ok && (es.objs[o].count as i64) > 4 { jit_note_none(es.objs[..], es.jit_ic[..], ic_idx, o, es.jit_gc_gen as i32); }
         }
         let proto: i64 = es.objs[o].proto;
         if proto < 0 {
@@ -7404,7 +7823,7 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64, is_pre: bool) -> 
         }
         return PV_UNDEF, false;
     }
-    if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW {
+    if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW || cls == OC_DATE {
         let p = own_prop(es, o, key);
         if p >= 0 {
             if (es.props[p].flags & PF_ACCESSOR) == 0 { return es.props[p].v, true; }
@@ -7433,7 +7852,9 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64, is_pre: bool) -> 
                 if proto >= 0 {
                     let lver = jit_lver(es, is_pre);
                     let nkind = if es.objs[o].b <= 0 { 1 } else { 2 };
-                    return jit_ic_cache_proto(es, ic_idx, proto, key, lver, true, nkind, is_pre);
+                    let v, hit = jit_ic_cache_proto(es, ic_idx, proto, key, lver, true, nkind, is_pre);
+                    if nkind == 1 { jit_share_node_ic(es, ic_idx, proto, false); }
+                    return v, hit;
                 }
             } else if !key_is_sym(key) && !(es.objs[o].b == NODE_DOC && str_eq_ascii(es, key, "location")) &&
                       pv_k(es.objs[o].pv) != VK_OBJ {
@@ -7445,7 +7866,9 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64, is_pre: bool) -> 
                     let can_ic = !es.node_proto_mutated && proto == (es.objs[o].proto as i64) &&
                                  ((pr < 0 && wr == 0) || pr == (wr as i32));
                     if can_ic {
-                        return jit_ic_cache_proto(es, ic_idx, proto, key, lver, es.objs[o].b <= 0, 0, is_pre);
+                        let v, hit = jit_ic_cache_proto(es, ic_idx, proto, key, lver, es.objs[o].b <= 0, 0, is_pre);
+                        jit_share_node_ic(es, ic_idx, proto, true);
+                        return v, hit;
                     }
                     let pp, sure = jit_proto_find(es, proto, key, is_pre);
                     if sure {
@@ -7717,7 +8140,7 @@ fn jit_get_fn_for_call(es: Es&, f: i64) -> i64 {
 fn jit_get_fn_for_new_inner(es: Es&, f: i64) -> i64 {
     let t = es.objs[f].a;
     let tf: i64 = es.tmpls[t].flags;
-    if (tf & (TF_GEN | TF_ASYNC | TF_DERIVED | TF_HAS_FIELDS)) != 0 { return -1; }
+    if (tf & (TF_GEN | TF_ASYNC | TF_HAS_FIELDS)) != 0 { return -1; }
     if t >= es.jit_tmpl_state.len { es.jit_tmpl_state.resize(es.tmpls.len, 0); }
     let st = es.jit_tmpl_state[t] as i64;
     if st >= JIT_FN_BASE { return st - JIT_FN_BASE; }
@@ -7735,7 +8158,8 @@ fn jit_get_fn_for_new_inner(es: Es&, f: i64) -> i64 {
 
 fn jit_get_fn_for_new(es: Es&, f: i64) -> i64 {
     let fn_id = jit_get_fn_for_new_inner(es, f);
-    if fn_id >= 0 && (es.jit_fns[fn_id].flags & (JF_HAS_REST | JF_OWN_ENV)) == JF_HAS_REST { return -1; }
+    if fn_id >= 0 && ((es.jit_fns[fn_id].flags & (TF_DERIVED as u16)) != 0 ||
+                      (es.jit_fns[fn_id].flags & (JF_HAS_REST | JF_OWN_ENV)) == JF_HAS_REST) { return -1; }
     return fn_id;
 }
 
@@ -8652,7 +9076,11 @@ recursive fn jit_try_native_fast(
         return PV_UNDEF, false, true;
     }
     if nid == 1001 { return val_pack_num(host_now_ms(es)), true, true; }
-    if nid == 651 && argc == 1 {
+    if nid == 651 && argc >= 1 &&
+       (argc < 2 || a1_u == PV_UNDEF || a1_u == PV_NULL) &&
+       (argc < 3 || (arg_base >= 0 && (es.jit_regs[arg_base + 2] == PV_UNDEF || es.jit_regs[arg_base + 2] == PV_NULL ||
+                                       (es.jit_regs[arg_base + 2] < PV_TAG && !(binary::f64_of_bits(es.jit_regs[arg_base + 2]) >= 1.0)) ||
+                                       (es.jit_regs[arg_base + 2] >= PV_TAG && ((es.jit_regs[arg_base + 2] >> 32) & 0xFFFF) == VK_STR && es.strs[pv_r(es.jit_regs[arg_base + 2])].len == 0)))) {
         if !(es.kept_any && is_pre) {
             let su, ok = json_stringify_fast_view(es, a0_u, false, is_pre);
             if ok { return su, true, true; }
@@ -8761,52 +9189,82 @@ recursive fn jit_try_native_fast(
     }
     if (nid == 427 || nid == 428) && argc >= 2 &&
        recv_u >= PV_TAG && ((recv_u >> 32) & 0xFFFF) == VK_STR &&
-       a0_u >= PV_TAG && ((a0_u >> 32) & 0xFFFF) == VK_STR &&
-       a1_u >= PV_TAG && ((a1_u >> 32) & 0xFFFF) == VK_STR { // String.prototype.replace / replaceAll (literal no-'$' fast path!)
+       a1_u >= PV_TAG && ((a1_u >> 32) & 0xFFFF) == VK_STR { // String.prototype.replace / replaceAll (string & intact RegExp fast paths!)
         let s: i64 = pv_r(recv_u);
-        let ps: i64 = pv_r(a0_u);
         let rs: i64 = pv_r(a1_u);
-        let p0 = str_find(es, s, ps, 0);
-        if p0 < 0 { return recv_u, true, true; }
-        let rs_st = es.strs[rs];
-        var has_dollar = false;
-        for ri in rs_st.len { if es.units[rs_st.start + ri] == 36 { has_dollar = true; break; } }
-        if !has_dollar {
-            let ss = es.strs[s];
-            let plen: i64 = es.strs[ps].len;
-            if nid == 427 {
-                let total = ss.len - plen + rs_st.len;
-                if total == 0 { return pv_tag(VK_STR, A_EMPTY as i32), true, true; }
-                if total <= 200000000 {
-                    let st = es.units.len;
-                    es.units.resize(st + total, 0);
-                    if p0 > 0 { es.units[st..st + p0].copy_from(es.units[ss.start..ss.start + p0]); }
-                    if rs_st.len > 0 { es.units[st + p0..st + p0 + rs_st.len].copy_from(es.units[rs_st.start..rs_st.start + rs_st.len]); }
-                    let tail = p0 + plen;
-                    let tlen = ss.len - tail;
-                    if tlen > 0 { es.units[st + p0 + rs_st.len..st + total].copy_from(es.units[ss.start + tail..ss.start + ss.len]); }
-                    return pv_tag(VK_STR, js_tail(es, st) as i32), true, true;
+        if a0_u >= PV_TAG && ((a0_u >> 32) & 0xFFFF) == VK_STR {
+            let ps: i64 = pv_r(a0_u);
+            let p0 = str_find(es, s, ps, 0);
+            if p0 < 0 { return recv_u, true, true; }
+            let rs_st = es.strs[rs];
+            var has_dollar = false;
+            for ri in rs_st.len { if es.units[rs_st.start + ri] == 36 { has_dollar = true; break; } }
+            if !has_dollar {
+                let ss = es.strs[s];
+                let plen: i64 = es.strs[ps].len;
+                if nid == 427 {
+                    let total = ss.len - plen + rs_st.len;
+                    if total == 0 { return pv_tag(VK_STR, A_EMPTY as i32), true, true; }
+                    if total <= 200000000 {
+                        let st = es.units.len;
+                        es.units.resize(st + total, 0);
+                        if p0 > 0 { es.units[st..st + p0].copy_from(es.units[ss.start..ss.start + p0]); }
+                        if rs_st.len > 0 { es.units[st + p0..st + p0 + rs_st.len].copy_from(es.units[rs_st.start..rs_st.start + rs_st.len]); }
+                        let tail = p0 + plen;
+                        let tlen = ss.len - tail;
+                        if tlen > 0 { es.units[st + p0 + rs_st.len..st + total].copy_from(es.units[ss.start + tail..ss.start + ss.len]); }
+                        return pv_tag(VK_STR, js_tail(es, st) as i32), true, true;
+                    }
+                } else {
+                    es.ubuf.clear();
+                    var last: i64 = 0;
+                    var p = p0;
+                    let step = max(plen, 1);
+                    var ok_len = true;
+                    loop {
+                        if p > last { es.ubuf.append(es.units[ss.start + last..ss.start + p]); }
+                        if rs_st.len > 0 { es.ubuf.append(es.units[rs_st.start..rs_st.start + rs_st.len]); }
+                        if es.ubuf.len > 200000000 { ok_len = false; break; }
+                        last = p + plen;
+                        let from = p + step;
+                        if from > ss.len { break; }
+                        p = str_find(es, s, ps, from);
+                        if p < 0 { break; }
+                    }
+                    if ok_len {
+                        if last < ss.len { es.ubuf.append(es.units[ss.start + last..ss.start + ss.len]); }
+                        if es.ubuf.len == 0 { return pv_tag(VK_STR, A_EMPTY as i32), true, true; }
+                        return pv_tag(VK_STR, js_units(es, es.ubuf[..]) as i32), true, true;
+                    }
                 }
             } else {
-                es.ubuf.clear();
-                var last: i64 = 0;
-                var p = p0;
-                let step = max(plen, 1);
-                var ok_len = true;
-                loop {
-                    if p > last { es.ubuf.append(es.units[ss.start + last..ss.start + p]); }
-                    if rs_st.len > 0 { es.ubuf.append(es.units[rs_st.start..rs_st.start + rs_st.len]); }
-                    if es.ubuf.len > 200000000 { ok_len = false; break; }
-                    last = p + plen;
-                    let from = p + step;
-                    if from > ss.len { break; }
-                    p = str_find(es, s, ps, from);
-                    if p < 0 { break; }
-                }
-                if ok_len {
-                    if last < ss.len { es.ubuf.append(es.units[ss.start + last..ss.start + ss.len]); }
-                    if es.ubuf.len == 0 { return pv_tag(VK_STR, A_EMPTY as i32), true, true; }
-                    return pv_tag(VK_STR, js_units(es, es.ubuf[..]) as i32), true, true;
+                let rv, ok = string_replace(es, val_unpack(recv_u), val_unpack(a0_u), val_unpack(a1_u), nid == 428);
+                if ok { return val_pack(rv), true, true; }
+                es.exc = v_undef();
+                return PV_UNDEF, false, true;
+            }
+        } else if a0_u >= PV_TAG && ((a0_u >> 32) & 0xFFFF) == VK_OBJ &&
+                  !es.kept_any && world_off(cur_world) == 0 && world_realm(cur_world) == 0 &&
+                  builtin_world(es) == 0 && !child_builtin(es.objs[f]) {
+            let ro: i64 = pv_r(a0_u);
+            if es.objs[ro].cls == OC_REGEXP {
+                let li: i64 = es.objs[ro].first;
+                if li >= 0 && es.props[li].key == A_LAST_INDEX &&
+                   (es.props[li].flags & (PF_ACCESSOR | PF_DELETED | PF_WRITE)) == PF_WRITE &&
+                   es.props[li].v < PV_TAG && regexp_replace_fast_ok(es, ro, nid == 428) {
+                    let prog0 = re_prog(es, ro);
+                    var can_fast = prog0 >= 0 && (es.re_progs[prog0 * RP_STRIDE + 5] & RP_HAS_NAMES) == 0;
+                    if prog0 >= 0 && !can_fast {
+                        can_fast = true;
+                        let rs_st = es.strs[rs];
+                        for ri in rs_st.len { if es.units[rs_st.start + ri] == 36 { can_fast = false; break; } }
+                    }
+                    if can_fast {
+                        let rv, ok = regexp_replace(es, ro, s, val_unpack(a1_u));
+                        if ok { return val_pack(rv), true, true; }
+                        es.exc = v_undef();
+                        return PV_UNDEF, false, true;
+                    }
                 }
             }
         }
@@ -10264,7 +10722,9 @@ fn jit_init_cb_ctx(es: Es&, fw: i64, cb_base_jfp: i64, cb_base_jhp: i64) -> JCal
         iso_node_ok: !es.node_proto_mutated,
         cur_obj_proto: obj_p, cur_arr_proto: arr_p, cur_str_proto: str_p,
         cur_arr_plain: cur_arr_plain,
+        str_plain: jit_realm_str_plain(es, cr, str_p, cur_arr_plain),
         trap_cfp: -1,
+        iter_plain_proto: es.iter_plain_proto, iter_plain_ver: es.iter_plain_ver,
     }, true;
 }
 
@@ -10337,6 +10797,7 @@ recursive fn jit_run_cb_fast(
     ctx.fobj = cb; ctx.outer_env = cb_outer; ctx.this_u = c_this; ctx.argc = cb_argc;
     ctx.turns = JIT_LOOP_TURNS; ctx.world = fw; ctx.osr_env = -1; ctx.osr_base = 0;
     ctx.init_cfp = 0; ctx.jhp = cb_base_jhp;
+    ctx.iter_plain_proto = es.iter_plain_proto; ctx.iter_plain_ver = es.iter_plain_ver;
     let new_cfp, peak_top, fast_ret_u, done_ok = jit_run_call(
         es.jit_ops[..], es.jit_f64s[..], es.jit_consts[..], es.jit_regs[..],
         es.objs[..], es.props[..], es.els[..], es.strs[..], es.units[..], es.nodes[..], es.bytes[..],
@@ -11060,11 +11521,112 @@ fn jit_regexp_getter_u(es: Es&, o: i64, gnid: i64) -> u64, bool {
     return PV_UNDEF, false;
 }
 
+recursive fn jit_try_fast_construct(
+    es: Es&, f: i64, nt_u: u64, arg_ptr: i64, argc: i64,
+    fn_id: i64, jpc: i64, rbase: i64, dst_reg: i64, cur_argc: i64,
+    cur_fobj: i64, cur_world: i64, cur_outer_env: i64&, cur_osr_env: i64&,
+    cur_osr_base: i64, cur_this_u: u64, base_jfp: i64, cur_is_pre: bool, limit: i64
+) -> u64, bool, bool {
+    if es.objs[f].cls != OC_FUNC || !es.objs[f].ctor ||
+       (es.kept_any && cur_is_pre && es.objs[f].seed_idx == (SEED_KEPT as i32)) {
+        return PV_UNDEF, false, true;
+    }
+    let cfn_id = jit_get_fn_for_new_inner(es, f);
+    if cfn_id < 0 || es.fp + (es.jit_fp - base_jfp) + 1 >= MAX_JS_FRAMES || es.depth + es.jit_depth >= MAX_RUNS {
+        return PV_UNDEF, false, true;
+    }
+    let cfn = es.jit_fns[cfn_id];
+    let is_derived = (cfn.flags & (TF_DERIVED as u16)) != 0;
+    let fw = fn_world(es.objs[f].pv);
+    var inst_u: u64 = PV_TDZ;
+    if !is_derived {
+        if nt_u < PV_TAG || ((nt_u >> 32) & 0xFFFF) != VK_OBJ { return PV_UNDEF, false, true; }
+        let nto: i64 = pv_r(nt_u);
+        if es.objs[nto].cls != OC_FUNC || (es.kept_any && es.objs[nto].seed_idx == (SEED_KEPT as i32)) {
+            return PV_UNDEF, false, true;
+        }
+        var pp = own_prop(es, nto, A_PROTOTYPE);
+        if pp < 0 && !fn_mat(es.objs[nto].pv) {
+            materialize(es, nto);
+            pp = own_prop(es, nto, A_PROTOTYPE);
+        }
+        if pp < 0 || (es.props[pp].flags & (PF_ACCESSOR | PF_DELETED)) != 0 {
+            return PV_UNDEF, false, true;
+        }
+        let pv = es.props[pp].v;
+        let proto: i64 = if pv >= PV_TAG && ((pv >> 32) & 0xFFFF) == VK_OBJ {
+            pv_r(pv)
+        } else {
+            intrinsic_in(es, world_realm(fn_world(es.objs[nto].pv)), P_OBJECT)
+        };
+        let inst = obj_new(es, proto, OC_PLAIN);
+        inst_u = pv_tag(VK_OBJ, inst as i32);
+    }
+    var c_outer = es.objs[f].b;
+    if c_outer <= -2 {
+        c_outer = seed_env_for(es, world_realm(fw), -2 - c_outer);
+        es.objs[f].b = c_outer;
+    }
+    let fr = JFrame {
+        fn_id: fn_id as i32, jpc: jpc as i32, rbase: rbase as i32,
+        dst_reg: dst_reg as i16, argc: cur_argc as i16,
+        fobj: cur_fobj as i32, world: cur_world as i32,
+        outer_env: cur_outer_env as i32, osr_env: cur_osr_env as i32,
+        osr_base: cur_osr_base as i32, first: jit_first_frame(es, base_jfp) as i32,
+        this_u: cur_this_u,
+    };
+    if es.jit_fp < es.jit_frames.len { es.jit_frames[es.jit_fp] = fr; }
+    else { es.jit_frames.push(fr); }
+    es.jit_fp += 1;
+
+    let child_rbase = es.jit_sp;
+    let cnregs: i64 = cfn.nregs;
+    jit_ensure_regs(es, child_rbase + cnregs);
+    es.jit_sp = child_rbase + cnregs;
+    let cnslots: i64 = cfn.nslots;
+    for k in cnslots { es.jit_regs[child_rbase + k] = PV_UNDEF; }
+    let f_u = pv_tag(VK_OBJ, f as i32);
+    if (cfn.flags & JF_OWN_ENV) != 0 {
+        c_outer = jit_init_own_env(es, f, fw, cfn, c_outer, inst_u, nt_u, argc, child_rbase, -1, arg_ptr, PV_UNDEF, PV_UNDEF);
+    } else {
+        let ctm = es.tmpls[cfn.tmpl];
+        if cfn.this_slot >= 0 { es.jit_regs[child_rbase + cfn.this_slot] = inst_u; }
+        if ctm.newtarget_slot >= 0 { es.jit_regs[child_rbase + ctm.newtarget_slot] = nt_u; }
+        if ctm.home_slot >= 0 && es.objs[f].c >= 0 { es.jit_regs[child_rbase + ctm.home_slot] = pv_tag(VK_OBJ, es.objs[f].c as i32); }
+        if ctm.func_slot >= 0 { es.jit_regs[child_rbase + ctm.func_slot] = f_u; }
+        if ctm.args_slot >= 0 { es.jit_regs[child_rbase + ctm.args_slot] = jit_make_arguments(es, f, fw, cfn.tmpl, argc, -1, arg_ptr, PV_UNDEF, PV_UNDEF); }
+        if cfn.self_slot >= 0 { es.jit_regs[child_rbase + cfn.self_slot] = f_u; }
+        if cfn.param_start >= 0 {
+            let ncopy = min(argc, cfn.nparams as i64);
+            let ps: i64 = cfn.param_start;
+            for k in ncopy { es.jit_regs[child_rbase + ps + k] = es.jit_regs[arg_ptr + k]; }
+        }
+        if (cfn.flags & JF_HAS_REST) != 0 {
+            let rm = es.jit_ic[cfn.ic_len];
+            es.jit_regs[child_rbase + rm.obj] = jit_make_rest_array(es, fw, rm.ver, argc, -1, arg_ptr, PV_UNDEF, PV_UNDEF);
+        }
+    }
+    es.jit_depth += 1;
+    let nst, nret, _ = jit_exec(
+        es, cfn_id, cfn.code_start, child_rbase, f, fw, c_outer, inst_u, argc, -1, 0, false, limit, true, -1, -1, arg_ptr
+    );
+    es.jit_depth -= 1;
+    jit_clear_regs(es, child_rbase, child_rbase + es.jit_fns[cfn_id].nregs);
+    es.jit_fp -= 1;
+    cur_outer_env = es.jit_frames[es.jit_fp].outer_env;
+    cur_osr_env = es.jit_frames[es.jit_fp].osr_env;
+    es.jit_gc_gen = jit_g_gc_gen;
+    if nst != JIT_DONE_OK { return PV_UNDEF, true, false; }
+    if is_derived { return nret, true, true; }
+    return (if nret >= PV_TAG && ((nret >> 32) & 0xFFFF) == VK_OBJ { nret } else { inst_u }), true, true;
+}
+
 recursive fn jit_exec(
     es: Es&, init_fn_id: i64, init_jpc: i64, init_rbase: i64, init_fobj: i64,
     init_world: i64, init_outer_env: i64, init_this_u: u64, init_argc: i64,
     init_osr_env: i64, init_osr_base: i64, can_pause: bool, limit_in: i64,
-    init_construct: bool = false, init_base_jfp: i64 = -1, init_base_jhp: i64 = -1
+    init_construct: bool = false, init_base_jfp: i64 = -1, init_base_jhp: i64 = -1,
+    init_arg_ptr: i64 = -1
 ) -> i64, u64, i64 {
     let base_jfp = if init_base_jfp >= 0 { init_base_jfp } else { es.jit_fp };
     let prev_nc: u64 = if base_jfp >= 0 && base_jfp < 4096 { (jit_new_at[base_jfp >> 6] >> ((base_jfp & 63) as u64)) & 1 } else { 0 };
@@ -11112,6 +11674,7 @@ recursive fn jit_exec(
     var cur_obj_proto: i32 = P_OBJECT as i32;
     var cur_arr_proto: i32 = P_ARRAY as i32;
     var cur_str_proto: i32 = P_STRING as i32;
+    var cur_fn_proto: i32 = P_FUNCTION as i32;
     var cur_rt0_u: u64 = PV_UNDEF;
     var cur_global_this: u64 = PV_UNDEF;
     var cur_is_pre = false;
@@ -11141,6 +11704,7 @@ recursive fn jit_exec(
             cur_obj_proto = intrinsic_in(es, cr_hdr, P_OBJECT) as i32;
             cur_arr_proto = intrinsic_in(es, cr_hdr, P_ARRAY) as i32;
             cur_str_proto = intrinsic_in(es, cr_hdr, P_STRING) as i32;
+            cur_fn_proto = intrinsic_in(es, cr_hdr, P_FUNCTION) as i32;
             let rthis = realm_this(es, cur_world);
             cur_global_this = if rthis >= 0 { pv_tag(VK_OBJ, rthis as i32) } else { PV_UNDEF };
             let rt0_h = realm_this(es, world_make(cr_hdr, 0));
@@ -11200,6 +11764,8 @@ recursive fn jit_exec(
                 let pb = ((peek_w >> 16) & 255) as! i64;
                 let lu = es.jit_regs[rbase + pb];
                 if lu >= PV_TAG && ((lu >> 32) & 0xFFFF) == VK_OBJ && es.objs[pv_r(lu)].cls == OC_PROXY { skip_kernel = true; }
+            } else if (peek_op == 80 || peek_op == 81 || peek_op == 94) && init_construct && es.jit_fp == base_jfp && (jf.flags & (TF_DERIVED as u16)) != 0 {
+                skip_kernel = true;
             }
         }
         let rc_handles = !skip_kernel && (peek_op <= 68 || peek_op == 70 || peek_op == 71 ||
@@ -11268,11 +11834,17 @@ recursive fn jit_exec(
                (op2 == 47 || op2 == 56 || (op2 >= 59 && op2 <= 63) || (op2 >= 65 && op2 <= 67) ||
                 op2 == 34 || (op2 >= 43 && op2 <= 46) || op2 == 50 || op2 == 51 || op2 == 53 ||
                 (op2 >= 26 && op2 <= 28) || op2 == 102 || op2 == 103 || op2 == 115 || op2 == 116 || op2 == 118 || op2 == 127) {
+                let cr = world_realm(cur_world);
+                let cur_arr_plain = if cr < 64 && jit_rpa_ver[cr] == es.proto_ver && jit_rpa_ap[cr] == cur_arr_proto { jit_rpa_ok[cr] } else { jit_realm_arr_plain(es, cr) };
+                let cur_pa_ok = if cr == 0 { cur_arr_plain } else if jit_rpa_ver[0] == es.proto_ver && jit_rpa_ap[0] == (P_ARRAY as i32) { jit_rpa_ok[0] } else { jit_realm_arr_plain(es, 0) };
                 let njpc, nturns = jit_run_mem(
                     es.jit_ops[..], es.jit_f64s[..], es.jit_consts[..],
                     es.jit_regs[rbase..rbase + self_nregs],
                     es.objs[..], es.props[..], es.els[..], es.strs[..], es.bytes[..], es.jit_ic[..],
-                    jpc, turns, f64_base, const_base, ic_base, es.jit_gc_gen as i32, jit_lver(es, cur_is_pre), cur_global, cur_str_proto
+                    jpc, turns, f64_base, const_base, ic_base, es.jit_gc_gen as i32, jit_lver(es, cur_is_pre), cur_global, cur_str_proto,
+                    if cur_arr_plain { cur_arr_proto } else { -2 as i32 }, if cur_pa_ok { P_ARRAY as i32 } else { -2 as i32 },
+                    es.mapents[..], es.maptabs[..], es.units[..],
+                    jit_realm_str_plain(es, cr, cur_str_proto, cur_arr_plain)
                 );
                 jpc = njpc; turns = nturns;
             }
@@ -11359,13 +11931,16 @@ recursive fn jit_exec(
                 osr_env: cur_osr_env, osr_base: cur_osr_base,
                 gc_gen: es.jit_gc_gen as i32, base_lver: (es.proto_ver * 2) as! i32, kept_any: es.kept_any, init_cfp: init_cfp, max_cfp: cap_cfp,
                 base_jfp: base_jfp, base_jhp: base_jhp, jhp: jhp,
-                can_fast_ret: true, plain_arr_ok: cur_pa_ok,
+                can_fast_ret: !(init_construct && (es.jit_fns[init_fn_id].flags & (TF_DERIVED as u16)) != 0),
+                plain_arr_ok: cur_pa_ok,
                 iso_node_ok: !es.node_proto_mutated,
                 cur_obj_proto: cur_obj_proto,
                 cur_arr_proto: cur_arr_proto,
                 cur_str_proto: cur_str_proto,
                 cur_arr_plain: cur_arr_plain,
+                str_plain: jit_realm_str_plain(es, cr, cur_str_proto, cur_arr_plain),
                 trap_cfp: if es.page_trap >= 0 { es.page_trap - es.fp - 1 } else { -1 },
+                iter_plain_proto: es.iter_plain_proto, iter_plain_ver: es.iter_plain_ver,
             };
             let new_cfp, peak_top, fast_ret_u, done_ok = jit_run_call(
                 es.jit_ops[..], es.jit_f64s[..], es.jit_consts[..], es.jit_regs[..],
@@ -11407,6 +11982,7 @@ recursive fn jit_exec(
                 cur_obj_proto = intrinsic_in(es, cr_post, P_OBJECT) as i32;
                 cur_arr_proto = intrinsic_in(es, cr_post, P_ARRAY) as i32;
                 cur_str_proto = intrinsic_in(es, cr_post, P_STRING) as i32;
+                cur_fn_proto = intrinsic_in(es, cr_post, P_FUNCTION) as i32;
                 let rthis = realm_this(es, cur_world);
                 cur_global_this = if rthis >= 0 { pv_tag(VK_OBJ, rthis as i32) } else { PV_UNDEF };
                 let rt0_p = realm_this(es, world_make(cr_post, 0));
@@ -12017,11 +12593,13 @@ recursive fn jit_exec(
                             if hok { if !jit_truthy_u(es, hres) { jpc = aux; } continue; }
                         }
                     }
+                    if jit_split_test(es, cur_jpc, ic_idx, ou, jit_lver(es, cur_is_pre)) { jpc = cur_jpc; continue; }
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                     let r, ok = get(es, val_unpack(ou), es.jit_ic[ic_idx].key as i64);
                     jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                     if !ok { if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; } jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
-                    if !truthy(es, r) { jpc = aux; }
+                    // The getter can have run this code too, and split the test.
+                    jpc = if truthy(es, r) { cur_jpc + 2 } else { aux };
                 }
             },
             61 => { // JOP_PROP_SEQ_JF miss
@@ -12032,11 +12610,12 @@ recursive fn jit_exec(
                 if hit {
                     if !jit_seq_u(es, v, cv) { jpc = aux; }
                 } else {
+                    if jit_split_test(es, cur_jpc, ic_idx, ou, jit_lver(es, cur_is_pre)) { jpc = cur_jpc; continue; }
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                     let r, ok = get(es, val_unpack(ou), es.jit_ic[ic_idx].key as i64);
                     jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                     if !ok { if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; } jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
-                    if !jit_seq_u(es, val_pack(r), cv) { jpc = aux; }
+                    jpc = if jit_seq_u(es, val_pack(r), cv) { cur_jpc + 2 } else { aux };
                 }
             },
             62 => { // JOP_SET_PROP_IC miss (+ constructor/field-init burst!)
@@ -12604,12 +13183,32 @@ recursive fn jit_exec(
                         let o: i64 = pv_r(es.jit_regs[rbase + ba]);
                         let vu = es.jit_regs[rbase + bb];
                         if es.objs[o].cls == OC_PLAIN {
-                            if (bc == 1 || es.objs[o].count == 0) && es.objs[o].seed_idx == -1 { add_prop(es, o, baux, val_unpack(vu), PF_DEFAULT); }
-                            else { put_prop(es, o, baux, val_unpack(vu), PF_DEFAULT); }
+                            if (bc == 1 || es.objs[o].count == 0) && es.objs[o].seed_idx == -1 {
+                                if !es.objs[o].indexed && es.objs[o].shape < 0 && es.jit_live_props < 0 && es.prop_before.len == 0 {
+                                    proto_touch(es, o);
+                                    let id = es.props.len as i32;
+                                    es.props.push(Prop { key: baux as i32, v: vu, flags: PF_DEFAULT as u8, next: -1 });
+                                    let last = es.objs[o].last;
+                                    if last >= 0 { es.props[last].next = id; } else { es.objs[o].first = id; }
+                                    es.objs[o].last = id;
+                                    es.objs[o].count += 1;
+                                    es.objs[o].absent = es.objs[o].absent & ~key_bit(baux);
+                                } else {
+                                    add_prop(es, o, baux, val_unpack(vu), PF_DEFAULT);
+                                }
+                            } else { put_prop(es, o, baux, val_unpack(vu), PF_DEFAULT); }
                         } else { define_own(es, o, baux, val_unpack(vu), PF_DEFAULT); }
                     } else if bop == 75 {
                         let o: i64 = pv_r(es.jit_regs[rbase + ba]);
-                        el_push(es, o, val_unpack(es.jit_regs[rbase + bb]));
+                        let vu = es.jit_regs[rbase + bb];
+                        if es.objs[o].el_len < es.objs[o].el_cap {
+                            proto_touch(es, o);
+                            let el_len: i64 = es.objs[o].el_len;
+                            es.els[es.objs[o].el_start + el_len] = vu;
+                            es.objs[o].el_len = (el_len + 1) as u32;
+                        } else {
+                            el_push(es, o, val_unpack(vu));
+                        }
                     } else if bop == 126 {
                         var env_for_c: i64 = -1;
                         if bb != 0 {
@@ -12620,7 +13219,18 @@ recursive fn jit_exec(
                                 npad -= 1;
                             }
                         }
-                        let f = closure_in_world(es, baux, env_for_c, cur_world);
+                        let tf = es.tmpls[baux].flags;
+                        var f: i64 = 0;
+                        if (tf & ((TF_GEN | TF_ASYNC) as u16)) == 0 {
+                            f = obj_new(es, cur_fn_proto, OC_FUNC);
+                            es.objs[f].a = baux;
+                            es.objs[f].pv = fn_pv(cur_world, false, 0);
+                            es.objs[f].b = env_for_c;
+                            es.objs[f].callable = true;
+                            es.objs[f].ctor = (tf & ((TF_ARROW | TF_METHOD) as u16)) == 0;
+                        } else {
+                            f = closure_in_world(es, baux, env_for_c, cur_world);
+                        }
                         es.jit_regs[rbase + ba] = pv_tag(VK_OBJ, f as i32);
                     } else if bop == 136 {
                         let n = es.jit_consts[baux] as! i64;
@@ -13206,84 +13816,22 @@ recursive fn jit_exec(
                                 }
                             }
                         }
-                    } else if es.objs[f].cls == OC_FUNC && es.objs[f].ctor &&
-                       (!(es.kept_any && cur_is_pre) || es.objs[f].seed_idx != (SEED_KEPT as i32)) {
-                        let cfn_id = jit_get_fn_for_new_inner(es, f);
-                        if cfn_id >= 0 && rfp == 0 && es.fp + (es.jit_fp - base_jfp) + 1 < MAX_JS_FRAMES && es.depth + es.jit_depth < MAX_RUNS {
-                            var pp = own_prop(es, f, A_PROTOTYPE);
-                            if pp < 0 && !fn_mat(es.objs[f].pv) {
-                                materialize(es, f);
-                                pp = own_prop(es, f, A_PROTOTYPE);
+                    } else if es.objs[f].cls == OC_FUNC && es.objs[f].ctor {
+                        let nret, ran, ok = jit_try_fast_construct(
+                            es, f, fv_u, cb + 1, argc,
+                            fn_id, jpc, rbase, a, cur_argc,
+                            cur_fobj, cur_world, cur_outer_env, cur_osr_env,
+                            cur_osr_base, cur_this_u, base_jfp, cur_is_pre, limit
+                        );
+                        if ran {
+                            cached_fn_id = -1;
+                            fast_new = true;
+                            if !ok {
+                                if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                                jit_unwind(es, base_jfp, base_jsp, init_top);
+                                return JIT_DONE_EXC, PV_UNDEF, cur_bc;
                             }
-                            if pp >= 0 && (es.props[pp].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
-                                let fw = fn_world(es.objs[f].pv);
-                                let pv = es.props[pp].v;
-                                let proto = if pv >= PV_TAG && ((pv >> 32) & 0xFFFF) == VK_OBJ { pv_r(pv) } else { intrinsic_in(es, world_realm(fw), P_OBJECT) };
-                                let inst = obj_new(es, proto, OC_PLAIN);
-                                let inst_u = pv_tag(VK_OBJ, inst as i32);
-                                var c_outer = es.objs[f].b;
-                                if c_outer <= -2 {
-                                    c_outer = seed_env_for(es, world_realm(fw), -2 - c_outer);
-                                    es.objs[f].b = c_outer;
-                                }
-                                let fr = JFrame {
-                                    fn_id: fn_id as i32, jpc: jpc as i32, rbase: rbase as i32,
-                                    dst_reg: a as i16, argc: cur_argc as i16,
-                                    fobj: cur_fobj as i32, world: cur_world as i32,
-                                    outer_env: cur_outer_env as i32, osr_env: cur_osr_env as i32,
-                                    osr_base: cur_osr_base as i32, first: jit_first_frame(es, base_jfp) as i32,
-                                    this_u: cur_this_u,
-                                };
-                                if es.jit_fp < es.jit_frames.len { es.jit_frames[es.jit_fp] = fr; }
-                                else { es.jit_frames.push(fr); }
-                                es.jit_fp += 1;
-
-                                let cfn = es.jit_fns[cfn_id];
-                                let child_rbase = es.jit_sp;
-                                let cnregs: i64 = cfn.nregs;
-                                jit_ensure_regs(es, child_rbase + cnregs);
-                                es.jit_sp = child_rbase + cnregs;
-                                let cnslots: i64 = cfn.nslots;
-                                for k in cnslots { es.jit_regs[child_rbase + k] = PV_UNDEF; }
-                                if (cfn.flags & JF_OWN_ENV) != 0 {
-                                    c_outer = jit_init_own_env(es, f, fw, cfn, c_outer, inst_u, fv_u, argc, child_rbase, -1, cb + 1, PV_UNDEF, PV_UNDEF);
-                                } else {
-                                    let ctm = es.tmpls[cfn.tmpl];
-                                    if cfn.this_slot >= 0 { es.jit_regs[child_rbase + (cfn.this_slot as i64)] = inst_u; }
-                                    if ctm.newtarget_slot >= 0 { es.jit_regs[child_rbase + (ctm.newtarget_slot as i64)] = fv_u; }
-                                    if ctm.home_slot >= 0 && es.objs[f].c >= 0 { es.jit_regs[child_rbase + (ctm.home_slot as i64)] = pv_tag(VK_OBJ, es.objs[f].c as i32); }
-                                    if ctm.func_slot >= 0 { es.jit_regs[child_rbase + (ctm.func_slot as i64)] = fv_u; }
-                                    if ctm.args_slot >= 0 { es.jit_regs[child_rbase + (ctm.args_slot as i64)] = jit_make_arguments(es, f, fw, cfn.tmpl as i64, argc, -1, cb + 1, PV_UNDEF, PV_UNDEF); }
-                                    if cfn.self_slot >= 0 { es.jit_regs[child_rbase + (cfn.self_slot as i64)] = fv_u; }
-                                    if cfn.param_start >= 0 {
-                                        let ncopy = min(argc, cfn.nparams as i64);
-                                        let ps: i64 = cfn.param_start;
-                                        for k in ncopy { es.jit_regs[child_rbase + ps + k] = es.jit_regs[cb + 1 + k]; }
-                                    }
-                                    if (cfn.flags & JF_HAS_REST) != 0 {
-                                        let rm = es.jit_ic[cfn.ic_len];
-                                        es.jit_regs[child_rbase + (rm.obj as i64)] = jit_make_rest_array(es, fw, rm.ver as i64, argc, -1, cb + 1, PV_UNDEF, PV_UNDEF);
-                                    }
-                                }
-                                es.jit_depth += 1;
-                                let nst, nret, _ = jit_exec(
-                                    es, cfn_id, cfn.code_start as i64, child_rbase, f, fw, c_outer, inst_u, argc, -1, 0, false, limit, true
-                                );
-                                es.jit_depth -= 1;
-                                jit_clear_regs(es, child_rbase, child_rbase + (es.jit_fns[cfn_id].nregs as i64));
-                                es.jit_fp -= 1;
-                                cur_outer_env = es.jit_frames[es.jit_fp].outer_env as i64;
-                                cur_osr_env = es.jit_frames[es.jit_fp].osr_env as i64;
-                                es.jit_gc_gen = jit_g_gc_gen;
-                                cached_fn_id = -1;
-                                fast_new = true;
-                                if nst != JIT_DONE_OK {
-                                    if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
-                                    jit_unwind(es, base_jfp, base_jsp, init_top);
-                                    return JIT_DONE_EXC, PV_UNDEF, cur_bc;
-                                }
-                                es.jit_regs[rbase + a] = if nret >= PV_TAG && ((nret >> 32) & 0xFFFF) == VK_OBJ { nret } else { inst_u };
-                            }
+                            es.jit_regs[rbase + a] = nret;
                         }
                     }
                 }
@@ -13301,7 +13849,7 @@ recursive fn jit_exec(
                 }
             },
             80, 81 => { // JOP_RET / JOP_RET_UNDEF
-                let ret_u = if op == 80 { es.jit_regs[rbase + a] } else { PV_UNDEF };
+                var ret_u = if op == 80 { es.jit_regs[rbase + a] } else { PV_UNDEF };
                 if rfp > 0 {
                     let old_top = rbase + self_nregs;
                     rfp -= 1;
@@ -13314,6 +13862,34 @@ recursive fn jit_exec(
                     continue;
                 }
                 if es.jit_fp == base_jfp {
+                    if init_construct && (jf.flags & (TF_DERIVED as u16)) != 0 {
+                        if ret_u < PV_TAG || ((ret_u >> 32) & 0xFFFF) != VK_OBJ {
+                            let caller_r = if base_jfp > 0 { world_realm(es.jit_frames[base_jfp - 1].world) }
+                                           else if es.fp > 0 { world_realm(es.frames[es.fp - 1].world) }
+                                           else { es.realm };
+                            if ret_u != PV_UNDEF {
+                                let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                                es.exc = make_realm_error(es, caller_r, P_TYPE_ERROR, "Derived constructors may only return object or undefined");
+                                jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                                es.jit_ret_stack[382] = base_jhp as! u64;
+                                jit_unwind(es, base_jfp, base_jsp, init_top);
+                                return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                            }
+                            let ts: i64 = jf.this_slot;
+                            let tv = if ts < 0 { PV_TDZ }
+                                     else if (jf.flags & JF_OWN_ENV) != 0 { es.env_vals[es.envs[cur_outer_env].start + ts] }
+                                     else { es.jit_regs[rbase + ts] };
+                            if tv == PV_TDZ {
+                                let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                                es.exc = make_realm_error(es, caller_r, P_REFERENCE_ERROR, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+                                jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                                es.jit_ret_stack[382] = base_jhp as! u64;
+                                jit_unwind(es, base_jfp, base_jsp, init_top);
+                                return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                            }
+                            ret_u = tv;
+                        }
+                    }
                     es.jit_ret_stack[382] = base_jhp as! u64;
                     es.jit_sp = base_jsp;
                     return JIT_DONE_OK, ret_u, 0;
@@ -15139,6 +15715,189 @@ recursive fn jit_exec(
                     }
                 }
             },
+            150 => { // JOP_SUPER_CALL
+                let cb = rbase + b;
+                let self_u = es.jit_regs[cb];
+                let nt_u = es.jit_regs[cb + 1];
+                let argc = c;
+                let parent: i64 = if self_u >= PV_TAG && ((self_u >> 32) & 0xFFFF) == VK_OBJ { es.objs[pv_r(self_u)].proto } else { -1 };
+                if parent < 0 || !es.objs[parent].ctor {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    let _ = throw_type(es, "Super constructor is not a constructor");
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                    jit_unwind(es, base_jfp, base_jsp, init_top);
+                    return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                }
+                var fast_sup = false;
+                if rfp == 0 {
+                    let nret, ran, ok = jit_try_fast_construct(
+                        es, parent, nt_u, cb + 2, argc,
+                        fn_id, jpc, rbase, a, cur_argc,
+                        cur_fobj, cur_world, cur_outer_env, cur_osr_env,
+                        cur_osr_base, cur_this_u, base_jfp, cur_is_pre, limit
+                    );
+                    if ran {
+                        cached_fn_id = -1;
+                        fast_sup = true;
+                        if !ok {
+                            if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                            jit_unwind(es, base_jfp, base_jsp, init_top);
+                            return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                        }
+                        es.jit_regs[rbase + a] = nret;
+                    }
+                }
+                if !fast_sup {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    let sp0 = es.sp;
+                    push(es, v_obj(parent));
+                    push(es, v_undef());
+                    for k in argc { push(es, val_unpack(es.jit_regs[cb + 2 + k])); }
+                    let ok = invoke(es, sp0 + 2, argc, true, val_unpack(nt_u));
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    cached_fn_id = -1;
+                    if !ok {
+                        es.sp = sp0;
+                        if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                        jit_unwind(es, base_jfp, base_jsp, init_top);
+                        return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                    }
+                    es.jit_regs[rbase + a] = val_pack(pop(es));
+                }
+            },
+            151 => { // JOP_SUPER_CALL_SPREAD
+                let cb = rbase + b;
+                let self_u = es.jit_regs[cb];
+                let nt_u = es.jit_regs[cb + 1];
+                let arr_u = es.jit_regs[cb + 2];
+                let parent: i64 = if self_u >= PV_TAG && ((self_u >> 32) & 0xFFFF) == VK_OBJ { es.objs[pv_r(self_u)].proto } else { -1 };
+                if parent < 0 || !es.objs[parent].ctor {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    let _ = throw_type(es, "Super constructor is not a constructor");
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                    jit_unwind(es, base_jfp, base_jsp, init_top);
+                    return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                }
+                let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                let sp0 = es.sp;
+                push(es, v_obj(parent));
+                push(es, v_undef());
+                let arr: i64 = pv_r(arr_u);
+                let argc: i64 = es.objs[arr].el_len;
+                for k in argc { push(es, el_get(es, arr, k)); }
+                let ok = invoke(es, sp0 + 2, argc, true, val_unpack(nt_u));
+                jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                cached_fn_id = -1;
+                if !ok {
+                    es.sp = sp0;
+                    if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                    jit_unwind(es, base_jfp, base_jsp, init_top);
+                    return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                }
+                es.jit_regs[rbase + a] = val_pack(pop(es));
+            },
+            152 => { // JOP_DEFAULT_SUPER
+                let parent: i64 = es.objs[cur_fobj].proto;
+                if parent < 0 || !es.objs[parent].ctor {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    let _ = throw_type(es, "Super constructor is not a constructor");
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                    jit_unwind(es, base_jfp, base_jsp, init_top);
+                    return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                }
+                let nt_slot: i64 = es.tmpls[jf.tmpl].newtarget_slot;
+                let nt_u = if nt_slot >= 0 {
+                    if (jf.flags & JF_OWN_ENV) != 0 { es.env_vals[es.envs[cur_outer_env].start + nt_slot] }
+                    else { es.jit_regs[rbase + nt_slot] }
+                } else { PV_UNDEF };
+                var res_u: u64 = PV_UNDEF;
+                var fast_sup = false;
+                if init_arg_ptr >= 0 && rfp == 0 {
+                    let nret, ran, ok = jit_try_fast_construct(
+                        es, parent, nt_u, init_arg_ptr, cur_argc,
+                        fn_id, jpc, rbase, -1, cur_argc,
+                        cur_fobj, cur_world, cur_outer_env, cur_osr_env,
+                        cur_osr_base, cur_this_u, base_jfp, cur_is_pre, limit
+                    );
+                    if ran {
+                        cached_fn_id = -1;
+                        fast_sup = true;
+                        if !ok {
+                            if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                            jit_unwind(es, base_jfp, base_jsp, init_top);
+                            return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                        }
+                        res_u = nret;
+                    }
+                }
+                if !fast_sup {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    let sp0 = es.sp;
+                    push(es, v_obj(parent));
+                    push(es, v_undef());
+                    let eff_argc = if init_arg_ptr >= 0 { cur_argc } else { 0 };
+                    for k in eff_argc { push(es, val_unpack(es.jit_regs[init_arg_ptr + k])); }
+                    let ok = invoke(es, sp0 + 2, eff_argc, true, val_unpack(nt_u));
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    cached_fn_id = -1;
+                    if !ok {
+                        es.sp = sp0;
+                        if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                        jit_unwind(es, base_jfp, base_jsp, init_top);
+                        return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                    }
+                    res_u = val_pack(pop(es));
+                }
+                let ts: i64 = jf.this_slot;
+                if ts >= 0 {
+                    if (jf.flags & JF_OWN_ENV) != 0 { es.env_vals[es.envs[cur_outer_env].start + ts] = res_u; }
+                    else { es.jit_regs[rbase + ts] = res_u; }
+                }
+                cur_this_u = res_u;
+                if es.objs[cur_fobj].d >= 0 {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    let ok = init_fields(es, cur_fobj, val_unpack(res_u));
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    cached_fn_id = -1;
+                    if !ok {
+                        if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                        jit_unwind(es, base_jfp, base_jsp, init_top);
+                        return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                    }
+                }
+            },
+            153 => { // JOP_INIT_THIS
+                let vu = es.jit_regs[rbase + a];
+                var already = false;
+                if b == 0 {
+                    if es.jit_regs[rbase + aux] != PV_TDZ { already = true; }
+                    else {
+                        es.jit_regs[rbase + aux] = vu;
+                        if aux == jf.this_slot { cur_this_u = vu; }
+                    }
+                } else {
+                    var e = cur_outer_env;
+                    var h = b - 1;
+                    while h > 0 { e = es.envs[e].parent; h -= 1; }
+                    let eslot = es.envs[e].start + aux;
+                    if es.env_vals[eslot] != PV_TDZ { already = true; }
+                    else {
+                        es.env_vals[eslot] = vu;
+                        if b == 1 && (jf.flags & JF_OWN_ENV) != 0 && aux == jf.this_slot { cur_this_u = vu; }
+                    }
+                }
+                if already {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    let _ = throw_ref(es, "Super constructor may only be called once");
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                    jit_unwind(es, base_jfp, base_jsp, init_top);
+                    return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                }
+            },
             _ => {
                 if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
                 jit_unwind(es, base_jfp, base_jsp, init_top);
@@ -15174,9 +15933,20 @@ fn jit_precompile_prelude(es: Es&) {
         let fo: i64 = pv_r(u);
         if es.objs[fo].cls != OC_FUNC { continue; }
         let t = es.objs[fo].a;
-        if t < 0 || t >= es.tmpls.len || es.jit_tmpl_state[t] != 0 { continue; }
+        if t < 0 || t >= es.quiet_tmpls || t >= es.tmpls.len || es.jit_tmpl_state[t] != 0 { continue; }
         let fn_id = jit_compile(es, t);
         es.jit_tmpl_state[t] = if fn_id >= 0 { (JIT_FN_BASE + fn_id) as i32 } else { -1 };
+    }
+    if es.jit_fns.len > 0 {
+        es.jit_pre_tmpls = min(es.quiet_tmpls, es.jit_tmpl_state.len);
+        es.jit_pre_fns = es.jit_fns.len;
+        es.jit_pre_code = es.jit_code.len;
+        es.jit_pre_ops = es.jit_ops.len;
+        es.jit_pre_bc = es.jit_bc.len;
+        es.jit_pre_f64s = es.jit_f64s.len;
+        es.jit_pre_consts = es.jit_consts.len;
+        es.jit_pre_ic = es.jit_ic.len;
+        es.jit_pre_osr = es.jit_osr.len;
     }
 }
 

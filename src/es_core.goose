@@ -115,6 +115,7 @@ const OC_HOST: i64 = 18;     // a typed array, see es_typed
 const OC_WEAKMAP: i64 = 19;
 const OC_WEAKSET: i64 = 20;
 const OC_PROXY: i64 = 21;
+const LIST_TOKENS: i64 = -4; // in c of a proxy: it is a DOMTokenList
 const OC_WEAKREF: i64 = 23; // pv holds a weak target, cleared before slot reuse
 const OC_FINALIZATION: i64 = 24; // pv = callback, elements = triples of target, holdings and token
 const OC_WASM_OBJ: i64 = 25;     // exported WebAssembly GC struct/array object
@@ -748,7 +749,8 @@ struct WebFont { family: i64, lo: f64, hi: f64, slant: i64, face: i64, realm: i6
     wide_lo: f64 = 100.0, wide_hi: f64 = 100.0, lean_lo: f64 = 0.0, lean_hi: f64 = 0.0, // widths in percent and angles in degrees
     auto: i64 = 0,                  // 1: weight, 2: width, 4: style are left to the file
     asc: f64 = -1.0, desc: f64 = -1.0, gap: f64 = -1.0, scale: f64 = 1.0, // overrides, in ems
-    axes: i64 = -1, feats: i64 = -1 } // its variation settings and features, as text
+    axes: i64 = -1, feats: i64 = -1, // its variation settings and features, as text
+    optional: bool = false } // `font-display`: the page may do without it
 // What a style asks of a family.
 struct FontAsk { weight: f64 = 400.0, slant: i64 = 0, lean: f64 = 0.0, width: f64 = 100.0, synthesis: i64 = 3 }
 // A face made for one of those.
@@ -803,6 +805,13 @@ struct LayMemo {
     bw: f64 = 0.0, bh: f64 = 0.0, cbh: f64 = 0.0, ih: f64 = 0.0, edges: BoxEdges = BoxEdges {},
     h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, mb_neg: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
 }
+// What a row that stays gave the layout of its table, and what came of it. run: that layout, if the cells are as it left
+// them; cells: on es.cells_kept, if the widths there are known. shares: a cell was laid out again for a
+// share of its height. Then its height and lines before and after rows are shared out.
+struct RowKept { run: i32 = -1, cells: i32 = -1, n: i32 = 0, shares: bool = false, given: i64 = 0, h: f64 = 0.0, line: f64 = 0.0, under: f64 = 0.0, limit: f64 = 0.0, end_h: f64 = 0.0, end_line: f64 = 0.0 }
+struct CellKept { lo: f64 = 0.0, hi: f64 = 0.0, pct: f64 = 0.0, fixed: bool = false, locked: bool = false, c: i32 = 0, cs: i32 = 0 }
+// A table's es.tinfo, and how it was laid out the last time; its columns are on es.cols_kept.
+struct TableKept { info: i32 = -1, run: i32 = -1, cols: i32 = 0, nc: i32 = -1, cw: f64 = 0.0, sp: f64 = 0.0, vs: f64 = 0.0, known: bool = false, share: bool = false, rtl: bool = false }
 // A node as the last layout found it, and how it differs now (DIRT_*).
 struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0, listed: bool = false }
 struct EdgePut { box: i64, edges: BoxEdges }
@@ -1327,6 +1336,7 @@ struct JFn {
     osr_len: i32 = 0,
     ic_start: i32 = 0,
     ic_len: i32 = 0,
+    leaf: bool = false, // answered by the host in the page's own world, called like others in an isolated one
     short: bool = false, // interpreted when interpreted code calls it
 }
 struct JOsr {
@@ -1342,6 +1352,10 @@ struct JIC {
     ver: i32 = -1,
     gc_gen: i32 = 0,
     kind: i32 = 0,
+    // This object had no such key of its own while this was its last property.
+    none_obj: i32 = -1,
+    none_last: i32 = -1,
+    none_gen: i32 = -1,
 }
 struct JFrame {
     fn_id: i32 = -1,
@@ -1391,7 +1405,7 @@ root struct AwayView {
     shared_at: dictionary<i64, i64> = dictionary<i64, i64> {}, shared_styles: SharedStyle[>..] = [], shared_rules: i64[>..] = [],
     shared_hints: CssHint[>..] = [], caps_st: dictionary<i64, i64> = dictionary<i64, i64> {},
     group_caption_styles: dictionary<i64, i64> = dictionary<i64, i64> {}, feat_of: dictionary<i64, i64> = dictionary<i64, i64> {},
-    feats_used: bool = false, font_axes: dictionary<i64, FontAxes> = dictionary<i64, FontAxes> {}, css_moving: i64[>..] = [],
+    feats_used: bool = false, feats_seen: i64 = 0, feats_at: i64 = -1, font_axes: dictionary<i64, FontAxes> = dictionary<i64, FontAxes> {}, css_moving: i64[>..] = [],
     css_easing: i64[>..] = [], css_discrete: bool = false, root_fs: f64 = 0.0, root_st: i64 = -1, font_unit_used: bool = false, inh_used0: u64 = 0,
     inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, has_zoom: bool = false, kept_fast_mask: i64 = -1, has_vt_rule: bool = false, letter_boxes: bool = false,
     has_told: dictionary<i64, i64> = dictionary<i64, i64> {}, has_keys: i64[>..] = [], has_lists: i64[>..] = [], has_list_seen: dictionary<i64, bool> = dictionary<i64, bool> {},
@@ -1443,7 +1457,7 @@ root struct Es {
     gc_free: i64 = -1, gc_holes: i64 = 0, gc_epoch: u32 = 1,
     gc_base_bigs: i64 = 0, gc_big_live: bool[>..] = [], gc_limb_next: i64 = 0, gc_limb_due: i64 = 8388608,
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
-    gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
+    gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0, gc_text_end: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
     gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
     // Strings from here on, and the recycled IDs in text_given from
@@ -1495,6 +1509,7 @@ root struct Es {
     array_proto_ver: i64 = -1,
     string_iter_ver: i64 = -1,
     string_iter_ok: bool = false,
+    iter_plain_proto: i32 = -1, iter_plain_ver: i32 = -1, // see iter_no_return
     regexp_proto_ver: i64 = -1,
     regexp_proto: i64 = -1,
     regexp_ctor_slot: i64 = -1,
@@ -1736,6 +1751,8 @@ root struct Es {
     radio_roots: dictionary<i64, bool> = dictionary<i64, bool> {}, // those trees
     radio_ver: i64 = -1,
     render_all: i64 = 0,   // last change that may affect any document
+    asked_ver: i64 = -1,   // the version at which `settled` found every document calm
+    asked_at: i64 = 0,     // and when it was asked, in ticks
     scroll_seq: i64 = 0,   // how often anything was scrolled
     render_tree: i64 = 0,  // last mutation in any connected document
     cls_pool: i64[>..] = [],       // elements' class names as atoms
@@ -1992,6 +2009,7 @@ root struct Es {
     anchor_last: dictionary<i64, i64> = dictionary<i64, i64> {}, // name -> its last entry
     anchor_names_kept: bool = false,  // boxes are being placed, so the list stays right
     anchor_names_listed: bool = false,
+    anchor_asked: bool = false, // did a box look for one by its name in this layout?
     anchor_px: AnchorPx[>..] = [],    // what anchors gave the properties of elements that may have transitions
     anchor_px_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // node * 4096 + property -> its place there
     anchor_pass: i64 = 0, anchor_px_clean_pass: i64 = -1,
@@ -2191,7 +2209,9 @@ root struct Es {
     kept: KeptNode[>..] = [], kept_list: i32[>..] = [], kept_full: bool = true, kept_ok: bool = false, kept_ver: i64 = -2, kept_doc: i64 = -1, kept_shown: i64 = -1, kept_vw: f64 = 0.0, kept_vh: f64 = 0.0,
     kept_boxes: i64 = 0, kept_memos: i64 = 0, kept_side: i64 = 0,
     keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [], keep_cut: i32[>..] = [],
-    keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_cols: bool = false, keep_rest: i64 = 0,
+    keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_loose: i32[>..] = [], keep_rest: i64 = 0,
+    row_at: i32[>..] = [], table_at: i32[>..] = [], // of a box: its place on the next two, or -1
+    rows_kept: RowKept[>..] = [], tables_kept: TableKept[>..] = [], cells_kept: CellKept[>..] = [], cols_kept: f64[>..] = [], table_runs: i32 = 0,
     lay_gen: u8 = 1, lay_pass0: i64 = 0, lay_in: i32[>..] = [], // the memo of what is in place in a box
     // The styles of that layout, once a full pass has made new ones, and which of those is the same as an old one, row of
     // values or list of variables.
@@ -2284,6 +2304,7 @@ root struct Es {
     // WebGL ownership is weak. Only the page engine drains the release queue.
     gl_owners: i64[>..] = [], gl_release: i64[>..] = [],
     cv_num: f64[>..] = [], cv_cov: f64[>..] = [], cv_run: f64[>..] = [], cv_pts: f64[>..] = [], // canvas
+    cv_rows: f64[>..] = [], cv_spans: i64[>..] = [], // all zero between uses, and what of it is in use
     gcache: dictionary<i64, i64> = dictionary<i64, i64> {},
     gimgs: GImg[>..] = [],
     gcov: u8[>..] = [],
@@ -2323,7 +2344,7 @@ root struct Es {
     png_bands: PngBand[>..] = [], png_saved: u8[>..] = [],
     png_b64: u8[>..] = [], png_b64_ok: bool = false,
     band_ready: bool = false, band_allow: bool = false, band_has_prev: bool = false, band_prev_ok: bool = false,
-    band_reach: f64 = 0.0, band_line_serial: i64 = 0,
+    band_reach: f64 = 0.0, band_line_serial: i64 = 0, band_now: i64 = -1, // the band whose groups are painted
     band_w: i64 = 0, band_h: i64 = 0, band_bg: i64 = 0, band_count: i64 = 0,
     band_px: f64 = 0.0, band_py: f64 = 0.0,
     band_sig: u64[128] = [0; 128], band_prev_sig: u64[128] = [0; 128], band_dirty: bool[128] = [false; 128],
@@ -2391,6 +2412,8 @@ root struct Es {
     parse_id_atom: i32[1024] = [-1; 1024],
     parse_id_kw: u8[1024] = [0; 1024],
     falls: dictionary<i64, i64> = dictionary<i64, i64> {}, falls_asked: dictionary<i64, i64> = dictionary<i64, i64> {}, fall_list: FileFace[>..] = [], file_faces: FileFace[>..] = [], emojis: Emoji[>..] = [], emoji_at: dictionary<i64, i64> = dictionary<i64, i64> {}, feats_used: bool = false,
+    feats_seen: i64 = 0,        // so many of cvars were looked at for features of fonts
+    feats_at: i64 = -1,         // the one that asks for some
     feats_lang: bool = false,
     font_values: dictionary<i64, i64> = dictionary<i64, i64> {}, // @font-feature-values numbers and @font-palette-values palettes
     cg: f64[>..] = [], cg_x: f64 = 0.0, cg_y: f64 = 0.0, cg_w: i64 = 0, cg_h: i64 = 0, cg_ink: i64 = 0, cg_left: i64 = 0, parts_left: i64 = 0, // the glyph draw_graph paints
@@ -2564,6 +2587,23 @@ root struct Es {
     jit_depth: i64 = 0,      // how many jit_exec run, one within the other
     jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
     jit_ret_kept: u64[>..] = [],
+    jit_pre_tmpls: i64 = 0,
+    jit_pre_fns: i64 = 0,
+    jit_pre_code: i64 = 0,
+    jit_pre_ops: i64 = 0,
+    jit_pre_bc: i64 = 0,
+    jit_pre_f64s: i64 = 0,
+    jit_pre_consts: i64 = 0,
+    jit_pre_ic: i64 = 0,
+    jit_pre_osr: i64 = 0,
+    json_num_scratch: u8[>..] = [],
+    json_proto_ver: i64 = -1,
+    json_proto_gc: i64 = -1,
+    json_proto_kept: bool = false,
+    json_proto_arr: i64 = -1,
+    json_proto_obj: i64 = -1,
+    json_proto_acnt: i32 = -1,
+    json_proto_ocnt: i32 = -1,
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
@@ -2796,7 +2836,11 @@ fn manage_result(es: Es&, id: i64) -> i64 {
     }
     es.strs[slot].managed = true;
     es.gc_candidates.push(slot);
-    es.gc_text_size += es.strs[slot].len + 32;
+    // Strings can share their text, such as the steps of a long one that is
+    // put together piece by piece. Count only text not counted before.
+    let end = es.strs[slot].start + es.strs[slot].len;
+    es.gc_text_size += min(es.strs[slot].len, max(0, end - es.gc_text_end)) + 32;
+    es.gc_text_end = max(es.gc_text_end, end);
     return slot;
 }
 fn text_escape(es: Es&, v: Val) {

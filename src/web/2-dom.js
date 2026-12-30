@@ -29,7 +29,7 @@ const treeState = K.treeState = embedder?.treeState || {
   // How much of the render version comes from animation samples that differ
   // only because time went by.
   clockSteps: 0, anyCustom: 0, anyShadows: false, faceReactions: false,
-  ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), implementations: new WeakMap(),
+  ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), tokenLists: new WeakMap(), implementations: new WeakMap(),
 };
 const PREFIX = $.symbol('prefix');
 
@@ -433,6 +433,24 @@ const nowIn = (el, n) => {
 const customName = el => { const n = $.name(el); return n.includes('-') ? n : $.isName(el) || n; };
 // The text of a style element became shorter or another one.
 const styleChanged = n => { if ($.kind(n) === 1 && $.name(n) === 'style' && $.connected(n)) K.style(n); };
+// Take all children out when nothing but the document itself has to know: what
+// removeNode() looks at for each of them is the same for all.
+const KIDS_MATTER = new Set(['audio', 'optgroup', 'option', 'picture', 'select', 'style', 'textarea', 'video']);
+const removePlain = (parent, list) => {
+  if (K.docs || K.realms || K.shadows || ranges.length || iterators.length || treeState.editLog || treeState.faceReactions || watchCustom()) return false;
+  if ($.kind(parent) !== 1 || KIDS_MATTER.has($.name(parent)) || $.closest(parent, 'select')) return false;
+  const connected = $.connected(parent), act = connected ? $.focus() : null;
+  if (act && $.contains(parent, act)) return false;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i], shown = connected && $.kind(c) === 1;
+    if (shown) K.keepTabPlace(c, false);
+    if (K.pointing) K.pointedRemoved(c);
+    $.remove(c);
+    if (shown) { K.mediaRemoved(); K.framesGone(null, c); K.topGone(); }
+    if (observers.length) watchRemoved(c, parent);
+  }
+  return true;
+};
 const replaceAll = (parent, node) => {
   if (!$.first(parent)) {
     if (node && !simpleAppend(parent, node)) insertInto(parent, node, null, false);
@@ -440,8 +458,8 @@ const replaceAll = (parent, node) => {
   }
   const old = $.kids(parent, false);
   const added = node ? ($.kind(node) === 11 ? $.kids(node, false) : [node]) : [];
-  for (const c of old) removeNode(c, true);
-  if (node) insertInto(parent, node, null, true);
+  if (!removePlain(parent, old)) for (const c of old) removeNode(c, true);
+  if (node) { if (childrenWatched(node) || !$.tryAppend(parent, node)) insertInto(parent, node, null, true); }
   else styleChanged(parent);
   if (observers.length) record('childList', parent, { added, removed: old });
 };
@@ -1069,6 +1087,15 @@ const bodyFor = p => {
   return body;
 };
 const fragmentFrom = (ctxEl, html, asHTML = false) => {
+  // With one document and one registry an HTML element has nothing else to say.
+  const at = ctxEl && $.kind(ctxEl) === 11 ? $.hostOf(ctxEl) : ctxEl;
+  if (!K.docs && !K.xmlDocs && !K.attrGuard && at && $.kind(at) === 1 && $.ns(at) === 0 && !mixedRegistries() && !docInfo(K.document)) {
+    const f = $.create(11), name = $.name(at);
+    $.parse(f, name, html, 0, name !== 'template' && K.may('scripts'), undefined);
+    K.openParsed();
+    K.showChoices(f);
+    return f;
+  }
   const d = ctxEl ? docOf(ctxEl) : G.document, f = fragmentIn(d);
   // The content of a template is in a document of its own.
   const registry = ctxEl && ($.kind(ctxEl) === 1 ? !isTemplate(ctxEl) : isRoot(ctxEl)) && mixedRegistries() ? registryFor(ctxEl) : undefined;
@@ -1238,25 +1265,32 @@ const tokenListValue = list => {
   const { el, attr } = list[TL];
   return $.attr(el, attr) || '';
 };
+// The element and attribute of a list, without the traps of its proxy.
+const tokenSource = list => treeState.tokenLists.get(list) || illegalElement();
+// Adds or removes one token. False if it isn't one, which okTokens() tells about.
+const putToken = (list, t, on) => {
+  const { el, attr } = tokenSource(list), v = $.editToken(el, attr, t, on);
+  if (v === undefined) return false;
+  if (v !== null) setStringAttribute(el, attr, v);
+  return true;
+};
 class DOMTokenList {
   constructor() { illegal(); }
   get length() { checkTokenList(this); return itemsOf(this).length; }
   get value() { return tokenListValue(this); }
   set value(v) { const { el, attr } = this[TL]; el.setAttribute(attr, v); }
   item(i) { need(1, arguments, "'item' on 'DOMTokenList'"); const l = itemsOf(this); i = toULong(i); return i < l.length ? l[i] : null; }
-  contains(t) { need(1, arguments, "'contains' on 'DOMTokenList'"); return itemsOf(this).includes(str(t)); }
-  add(...ts) { const l = itemsOf(this).slice(); for (const t of okTokens(ts)) if (!l.includes(t)) l.push(t); saveTokens(this, l); }
-  remove(...ts) { ts = okTokens(ts); saveTokens(this, itemsOf(this).filter(x => !ts.includes(x))); }
+  contains(t) { if (t === undefined) needCount(1, $.argumentCount(), "'contains' on 'DOMTokenList'"); const of = treeState.tokenLists.get(this); if (!of) illegalElement(); return $.hasToken(of.el, of.attr, typeof t === 'string' ? t : str(t)); }
+  add(...ts) { if (ts.length === 1 && putToken(this, ts[0] = str(ts[0]), true)) return; const l = itemsOf(this).slice(); for (const t of okTokens(ts)) if (!l.includes(t)) l.push(t); saveTokens(this, l); }
+  remove(...ts) { if (ts.length === 1 && putToken(this, ts[0] = str(ts[0]), false)) return; ts = okTokens(ts); saveTokens(this, itemsOf(this).filter(x => !ts.includes(x))); }
   toggle(t, force = undefined) {
     checkTokenList(this);
     need(1, arguments, "'toggle' on 'DOMTokenList'");
-    [t] = okTokens([t]);
-    const l = itemsOf(this).slice(), i = l.indexOf(t);
-    if (i >= 0) { if (force !== undefined && force) return true; l.splice(i, 1); saveTokens(this, l); return false; }
-    if (force !== undefined && !force) return false;
-    l.push(t);
-    saveTokens(this, l);
-    return true;
+    t = str(t);
+    const { el, attr } = tokenSource(this), has = $.hasToken(el, attr, t);
+    if (force !== undefined && !!force === has && $.editToken(el, attr, t, has) !== undefined) return has;
+    if (!putToken(this, t, !has)) okTokens([t]);
+    return !has;
   }
   replace(a, b) {
     need(2, arguments, "'replace' on 'DOMTokenList'");
@@ -1291,10 +1325,12 @@ const tokenList = (el, attr, known) => {
   });
   Reflect.defineProperty(list, TL, { value: { el, attr, known }, configurable: true });
   treeState.liveBrands.set(list, 'DOMTokenList');
+  treeState.tokenLists.set(list, { el, attr });
+  $.tokenList(list);
   return list;
 };
 // A property that is an attribute's token list.
-const tokens = (C, prop, attr, known) => Object.defineProperty(C.prototype, prop, { get() { if (!$.isNode(this) || $.kind(this) !== 1) throw new TypeError('Illegal invocation'); const c = this[CACHE]; return (c && c[prop]) || cached(this, prop, () => tokenList(this, attr, known)); }, set(v) { Reflect.set(this[prop], 'value', v); }, configurable: true, enumerable: true });
+const tokens = (C, prop, attr, known) => Object.defineProperty(C.prototype, prop, { get() { if ($.kind(this) !== 1) illegalElement(); const c = this[CACHE]; return (c && c[prop]) || cached(this, prop, () => tokenList(this, attr, known)); }, set(v) { Reflect.set(this[prop], 'value', v); }, configurable: true, enumerable: true });
 
 // --------------------------------------------------------------- Element
 const CACHE = $.symbol('cache');
@@ -1419,11 +1455,8 @@ class Element extends Node {
   get prefix() { checkElementReceiver(this); return (treeState.prefixes && this[PREFIX]) || null; }
   get localName() { return $.name(this); }
   get tagName() {
-    let n;
-    if (treeState.prefixes) n = qualified(this);
-    else n = $.name(this);
-    if (htmlNames(this)) return uc(n);
-    return n;
+    const n = treeState.prefixes ? qualified(this) : $.name(this);
+    return $.ns(this) || K.xmlDocs && isXML(docOf(this)) ? n : UC_CACHE.get(n) ?? uc(n);
   }
   get id() { if ($.kind(this) !== 1) illegalElement(); return $.attr(this, 'id') || ''; }
   set id(v) { checkElementReceiver(this); setStringAttribute(this, 'id', v); }
@@ -1854,7 +1887,6 @@ const ceStrings = seq => {
   return list;
 };
 // The upgrade candidates are a snapshot in shadow-including tree order.
-// Iterating with a stack also handles deeply nested shadow trees.
 const watchCustom = () => customs.size || treeState.anyCustom > 0;
 const customTree = root => {
   if (!K.shadows && !treeState.anyShadows) {
@@ -1862,18 +1894,7 @@ const customTree = root => {
     if (kind === 1) return $.first(root) ? inclusive(root) : [root];
     return kind === 9 || kind === 11 ? $.query(root, '*', true) : [];
   }
-  const elements = [], stack = [root];
-  while (stack.length) {
-    const n = stack.pop();
-    if ($.kind(n) === 1) elements.push(n);
-    const kids = $.kids(n, true);
-    for (let i=kids.length-1; i>=0; i--) stack.push(kids[i]);
-    if ($.kind(n) === 1) {
-      const shadow = $.shadow(n, false);
-      if (shadow) stack.push(shadow);
-    }
-  }
-  return elements;
+  return $.shadowTree(root);
 };
 // Each element, and each shadow root, has a custom element registry from the
 // start. Three kinds are kept apart:
@@ -2219,8 +2240,7 @@ const innerFragment = v => {
   return f;
 };
 const datasetOf = el => cached(el, 'dataset', () => {
-  const name = k => (typeof k !== 'string' || /-[a-z]/.test(k) ? null : 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()));
-  const at = k => { const n = name(k); if (n === null) return null; const x = findAttrNS(el, null, n); return x ? x.value : null; };
+  const name = k => (typeof k === 'string' ? $.dataName(k) : null), at = k => (typeof k === 'string' ? $.dataValue(el, k) : null);
   const put = (k, v) => {
     const n = name(k);
     if (n === null) fail('SyntaxError', `Failed to set a named property '${k}' on 'DOMStringMap': '${k}' is not a valid property name.`);
@@ -2276,7 +2296,7 @@ class HTMLElement extends Element {
   set style(v) { Reflect.set(this.style, 'cssText', v); }
   get attributeStyleMap() { return cached(this, 'stylemap', () => declaredMap(...inlineBlock(this))); }
   set style(v) { Reflect.set(this.style, 'cssText', v); }
-  get dataset() { return datasetOf(this); }
+  get dataset() { const c = this[CACHE]; return (c && c.dataset) || datasetOf(this); }
   get innerText() { return $.connected(this) ? $.innerText(this) : $.text(this); }
   set innerText(v) {
     replaceAll(this, innerFragment(v));
@@ -2580,7 +2600,7 @@ Object.defineProperty(Element.prototype, 'ariaNotify', {
 });
 
 class SVGElement extends Element {
-  get dataset() { return datasetOf(this); }
+  get dataset() { const c = this[CACHE]; return (c && c.dataset) || datasetOf(this); }
   get style() { return cached(this, 'style', () => inlineStyle(this)); }
   set style(v) { Reflect.set(this.style, 'cssText', v); }
   get attributeStyleMap() { return cached(this, 'stylemap', () => declaredMap(...inlineBlock(this))); }
@@ -2591,7 +2611,7 @@ class SVGElement extends Element {
 }
 tag(SVGElement, 'SVGElement');
 class MathMLElement extends Element {
-  get dataset() { return datasetOf(this); }
+  get dataset() { const c = this[CACHE]; return (c && c.dataset) || datasetOf(this); }
   get style() { return cached(this, 'style', () => inlineStyle(this)); }
   set style(v) { Reflect.set(this.style, 'cssText', v); }
   get attributeStyleMap() { return cached(this, 'stylemap', () => declaredMap(...inlineBlock(this))); }

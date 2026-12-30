@@ -286,6 +286,8 @@ const videoMP4 = (bytes, picture = false, timingOnly = false) => {
 // the response, just as for MP4. Only descend into known containers.
 let webmNext = 0;
 let webmBudget = 0;
+// Each element of a file takes one off. Films of many hours stay below this.
+const WEBM_MOST = 1000000;
 const WEBM_VINT_UNKNOWN = [0, 0x7f, 0x3fff, 0x1fffff, 0x0fffffff, 0x07ffffffff, 0x03ffffffffff, 0x01ffffffffffff];
 const webmCheck = valid => { if (!valid) throw new TypeError('Invalid or unsupported WebM'); };
 // EBML IDs retain the leading length bit, sizes and track numbers do not.
@@ -370,9 +372,21 @@ const webmLabel = (bytes, el) => {
   for (let i = el.at; i < end; i++) s += String.fromCharCode(bytes[i]);
   return s;
 };
+// The engine reads plain blocks. What it stops at is read here. It goes by
+// these numbers, and writes down four for each picture: when it is shown (NaN
+// if never), whether it is a key picture, and where its data starts and ends.
+const FILM_AT = 0, FILM_END = 1, FILM_BASE = 2, FILM_COUNT = 4, FILM_LEFT = 5, FILM_LATEST = 8;
+const filmState = (track, seconds, duration) => Float64Array.of(0, 0, -1, track, 0, 0, seconds, duration, 0);
+const walkBlocks = (bytes, state, table, at, end, base) => {
+  state[FILM_AT] = at;
+  state[FILM_END] = end;
+  state[FILM_BASE] = base;
+  state[FILM_LEFT] = webmBudget;
+  $.filmBlocks(bytes, state, table);
+};
 const webmFile = bytes => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  webmBudget = 100000;
+  webmBudget = WEBM_MOST;
   const file = webmChildren(bytes, 0, bytes.length);
   const ebml = webmField(file, 0x1a45dfa3);
   webmCheck(webmLabel(bytes, webmField(webmChildren(bytes, ebml.at, ebml.end), 0x4282)) === 'webm');
@@ -390,9 +404,14 @@ const webmFile = bytes => {
     duration = (n === 4 ? view.getFloat32(length.at) : view.getFloat64(length.at)) * seconds;
   } else {
     // A recording doesn't know its length. It ends where its last block starts.
+    const state = filmState(-1, seconds, 0), none = new Float64Array(0);
     for (let ci = 0; ci < segment.length; ci++) {
       const cluster = segment[ci];
       if (cluster.id !== 0x1f43b675) continue;
+      if ($.filmBlocks) {
+        walkBlocks(bytes, state, none, cluster.at, cluster.end, -1);
+        if (state[FILM_AT] === cluster.end && state[FILM_BASE] >= 0) { webmBudget = state[FILM_LEFT]; continue; }
+      }
       const blocks = webmChildren(bytes, cluster.at, cluster.end);
       const base = webmUint(bytes, webmField(blocks, 0xe7));
       for (let bi = 0; bi < blocks.length; bi++) {
@@ -405,6 +424,7 @@ const webmFile = bytes => {
         }
       }
     }
+    duration = Math.max(duration, state[FILM_LATEST] * seconds);
   }
   webmCheck(Number.isFinite(duration) && duration > 0);
   const tracksEl = webmField(segment, 0x1654ae6b);
@@ -423,21 +443,28 @@ const webmTracks = bytes => {
   for (let i = 0; i < entries.length; i++) types[i] = webmUint(bytes, webmField(entries[i], 0x83));
   return { types, duration };
 };
-const webmPushBlock = (bytes, at, end, base, track, seconds, duration, group, shown, keys, offsets, ends) => {
+const webmPushBlock = (bytes, at, end, base, film, group) => {
   const number = webmVint(bytes, at, end, false);
   const p = webmNext;
-  if (number !== track) return;
+  if (number !== film.track) return;
   const start = p + 3;
-  if (start >= end || end - start > 4194304 || shown.length >= 36000) throw new TypeError('Invalid or unsupported WebM');
+  if (start >= end || end - start > 4194304) throw new TypeError('Invalid or unsupported WebM');
   const flags = bytes[p + 2];
   if (flags & 6) throw new TypeError('Invalid or unsupported WebM'); // no lacing
   const relTime = ((bytes[p] << 24) >> 16) | bytes[p + 1];
-  const time = (base + relTime) * seconds;
-  if (!(time >= 0 && time <= duration)) throw new TypeError('Invalid or unsupported WebM');
-  shown.push(flags & 8 ? null : time);
-  keys.push(group ? !webmFind(group, 0xfb) : !!(flags & 128));
-  offsets.push(start);
-  ends.push(end);
+  const time = (base + relTime) * film.seconds;
+  if (!(time >= 0 && time <= film.duration)) throw new TypeError('Invalid or unsupported WebM');
+  let { table, state } = film;
+  const row = state[FILM_COUNT]++ * 4;
+  if (row === table.length) {
+    film.table = new Float64Array(row * 2);
+    film.table.set(table);
+    table = film.table;
+  }
+  table[row] = flags & 8 ? NaN : time;
+  table[row + 1] = (group ? !webmFind(group, 0xfb) : flags & 128) ? 1 : 0;
+  table[row + 2] = start;
+  table[row + 3] = end;
 };
 const videoWebM = bytes => {
   const { segment, seconds, duration, entries } = webmFile(bytes);
@@ -457,7 +484,8 @@ const videoWebM = bytes => {
     webmCheck(w && h && w <= 2048 && h <= 2048);
   }
   webmCheck(track);
-  const shown = [], keys = [], offsets = [], ends = [];
+  const state = filmState(track, seconds, duration);
+  const film = { track, seconds, duration, state, table: new Float64Array(4096) };
   for (let ci = 0; ci < segment.length; ci++) {
     const cluster = segment[ci];
     if (cluster.id !== 0x1f43b675) continue;
@@ -465,9 +493,16 @@ const videoWebM = bytes => {
     let p = cluster.at;
     const cend = cluster.end;
     const budgetBefore = webmBudget;
-    const framesBefore = shown.length;
+    const framesBefore = state[FILM_COUNT];
     let base = -1, fallback = false;
     while (p < cend) {
+      if ($.filmBlocks) {
+        walkBlocks(bytes, state, film.table, p, cend, base);
+        p = state[FILM_AT];
+        base = state[FILM_BASE];
+        webmBudget = state[FILM_LEFT];
+        if (p === cend) break;
+      }
       if (--webmBudget < 0) throw new TypeError('Invalid or unsupported WebM');
       const id = webmVint(bytes, p, cend, true);
       const q = webmNext;
@@ -481,17 +516,17 @@ const videoWebM = bytes => {
         if (base < 0) base = webmUintRange(bytes, at, end);
       } else if (id === 0xa3) {
         if (base < 0) { fallback = true; break; }
-        webmPushBlock(bytes, at, end, base, track, seconds, duration, null, shown, keys, offsets, ends);
+        webmPushBlock(bytes, at, end, base, film, null);
       } else if (id === 0xa0) {
         if (base < 0) { fallback = true; break; }
         const group = webmChildren(bytes, at, end);
         const block = webmField(group, 0xa1);
-        webmPushBlock(bytes, block.at, block.end, base, track, seconds, duration, group, shown, keys, offsets, ends);
+        webmPushBlock(bytes, block.at, block.end, base, film, group);
       }
     }
     if (fallback) {
       webmBudget = budgetBefore;
-      shown.length = keys.length = offsets.length = ends.length = framesBefore;
+      state[FILM_COUNT] = framesBefore;
       const blocks = webmChildren(bytes, cluster.at, cend);
       base = webmUint(bytes, webmField(blocks, 0xe7));
       for (let bi = 0; bi < blocks.length; bi++) {
@@ -499,15 +534,28 @@ const videoWebM = bytes => {
         if (item.id !== 0xa3 && item.id !== 0xa0) continue;
         const group = item.id === 0xa0 ? webmChildren(bytes, item.at, item.end) : null;
         const block = group ? webmField(group, 0xa1) : item;
-        webmPushBlock(bytes, block.at, block.end, base, track, seconds, duration, group, shown, keys, offsets, ends);
+        webmPushBlock(bytes, block.at, block.end, base, film, group);
       }
     } else if (base < 0) {
       throw new TypeError('Invalid or unsupported WebM');
     }
   }
+  const { table } = film, count = state[FILM_COUNT];
+  const packet = i => bytes.slice(table[i * 4 + 2], table[i * 4 + 3]).buffer;
+  webmCheck(count && table[1]);
+  if ($.filmTimes) {
+    const times = new Float64Array(count), place = new Int32Array(count), keys = new Uint8Array(count);
+    if ($.filmTimes(table, times, place, keys)) return { w, h, times, order: place, place, keys, duration, codec, packet };
+  }
+  const shown = [], keys = [];
+  for (let i = 0; i < count; i++) {
+    const time = table[i * 4];
+    shown.push(time === time ? time : null);
+    keys.push(!!table[i * 4 + 1]);
+  }
   const { times, order, place } = showOrder(shown);
-  webmCheck(keys[0] && times.length);
-  return { w, h, times, order, place, keys, duration, codec, packet: i => bytes.slice(offsets[i], ends[i]).buffer };
+  webmCheck(times.length);
+  return { w, h, times, order, place, keys, duration, codec, packet };
 };
 
 const MOVIE = $.symbol('media state');
@@ -531,4 +579,4 @@ const videoCanPlay = type => {
   if (/^av01\.[01]\.\d{2}M\.08$/.test(label) && (mask & 16)) return 'probably';
   return '';
 };
-if (K._prejit) K._prejit.push(showOrder, webmCheck, webmVint, webmChildren, webmFind, webmField, webmUintRange, webmUint, webmLabel, webmPushBlock, webmFile, webmTracks, videoWebM, videoMP4, videoCanPlay);
+if (K._prejit) K._prejit.push(showOrder, webmCheck, webmVint, webmChildren, webmFind, webmField, webmUintRange, webmUint, webmLabel, filmState, walkBlocks, webmPushBlock, webmFile, webmTracks, videoWebM, videoMP4, videoCanPlay);
