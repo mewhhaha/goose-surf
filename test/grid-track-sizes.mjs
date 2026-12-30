@@ -100,6 +100,23 @@ try {
     want.split(', ').every((box, j) => box.split(' ').every((v, k) => Math.abs(v - got[i][j][k]) < 0.2)) ? [] :
       [`${style} {${items.join('} {')}}: ${got[i].map(b => b.map(v => +v.toFixed(1)).join(' ')).join(', ')} instead of ${want}`]);
   assert.deepEqual(wrong, []);
+
+  // Items with a ratio have their columns measured again by the rows. Grids
+  // in such items must not double that at each level.
+  const slower = await page.evaluate(() => {
+    const time = (levels, copies) => {
+      let html = 'text';
+      for (let i = 0; i < levels; i++) html = `<div style="display:inline-grid"><div style="aspect-ratio:2">${html}</div><i>x</i></div>`;
+      document.body.innerHTML = html.repeat(copies);
+      const start = performance.now();
+      for (let i = 0; i < 10; i++) { document.body.style.fontSize = 14 + i + 'px'; document.body.offsetHeight; }
+      return performance.now() - start;
+    };
+    const best = (...a) => Math.min(...[1, 2, 3, 4, 5].map(() => time(...a)));
+    return best(12, 10) / best(4, 30);
+  });
+  // As many grids each time. With twice the work at each level it is over 80.
+  assert.ok(slower < 12, `12 levels take ${slower.toFixed(1)} times as long as the same grids in 4 levels`);
   await browser.close();
 } finally {
   host.kill();
