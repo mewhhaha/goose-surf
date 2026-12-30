@@ -1000,8 +1000,39 @@ const putPixels = (id, image, dx, dy, x, y, w, h) => {
 };
 
 // ------------------------------------------------------------ the context
+// The clips of a state: the last one and those before it. States share what is
+// before, so that a clip in each of many saved ones takes no more memory
+// than the clip. A rectangle of whole pixels in another one makes one clip.
+const wholeRect = p => {
+  if (p.length !== 17 || p[1] !== 0 || p[4] !== 1 || p[7] !== 1 || p[10] !== 1 || p[13] !== 4) return null;
+  const l = p[2], t = p[3], r = p[8], b = p[9];
+  if (p[5] !== r || p[6] !== t || p[11] !== l || p[12] !== b || !(r > l && b > t && l > -1e6 && t > -1e6 && r < 1e6 && b < 1e6)) return null;
+  return Number.isInteger(l) && Number.isInteger(t) && Number.isInteger(r) && Number.isInteger(b) ? [l, t, r, b] : null;
+};
+const clippedBy = (up, path) => {
+  let rect = wholeRect(path);
+  if (rect && up?.rect) {
+    const o = up.rect, l = Math.max(o[0], rect[0]), t = Math.max(o[1], rect[1]), r = Math.max(l, Math.min(o[2], rect[2])), b = Math.max(t, Math.min(o[3], rect[3]));
+    rect = [l, t, r, b];
+    path = [0, 0, l, t, 1, r, t, 1, r, b, 1, l, b, 4, 0, l, t];
+    up = up.up;
+  }
+  return { path, rect, up };
+};
+// As the list that the engine takes. Only the last one is kept.
+const NO_CLIPS = [];
+const clipsOf = c => {
+  const top = c.s.clips;
+  if (!top) return NO_CLIPS;
+  if (c.clipTop !== top) {
+    const all = [];
+    for (let k = top; k; k = k.up) all.push(k.path);
+    c.clipTop = top; c.clipList = all.reverse();
+  }
+  return c.clipList;
+};
 const freshState = () => ({
-  m: UNIT, clips: [], fill: [0, 0, 0, 1], stroke: [0, 0, 0, 1], width: 1, cap: 'butt', join: 'miter', miter: 10, dash: [], offset: 0, alpha: 1, op: 'source-over', shadow: [0, 0, 0, 0], blur: 0, sx: 0, sy: 0, filter: 'none',
+  m: UNIT, clips: null, fill: [0, 0, 0, 1], stroke: [0, 0, 0, 1], width: 1, cap: 'butt', join: 'miter', miter: 10, dash: [], offset: 0, alpha: 1, op: 'source-over', shadow: [0, 0, 0, 0], blur: 0, sx: 0, sy: 0, filter: 'none',
   font: parseFont('10px sans-serif'), px: 10, align: 'start', baseline: 'alphabetic', direction: 'inherit', lang: 'inherit', letter: '0px', word: '0px', kerning: 'auto', stretch: 'normal', caps: 'normal', rendering: 'auto', smooth: true, quality: 'low', filters: null,
 });
 const resetContext = x => { const c = x[CV]; c.s = freshState(); c.stack = []; Object.assign(x[PEN], new Pen()); if (!c.opts.alpha && c.canvas.id >= 0) $.draw(c.canvas.id, [0, 0, 0, 1, c.canvas.w, 0, 1, c.canvas.w, c.canvas.h, 1, 0, c.canvas.h, 4], [0, 1, 0, 0, ...UNIT, 0, 0, 0, 1], [], [], []); };
@@ -1081,11 +1112,11 @@ const drawUnfiltered = (c, path, paint, stops, shadow, source, color) => {
   const dst = c.canvas;
   if (dst.sink) drawnOn(dst);
   paintOn(c, path, paint, stops, shadow, source, color);
-  if (!c.opts.alpha && TAKES.has(paint[2])) paintOn({ ...c, s: { ...c.s, clips: [] } }, [0, 0, 0, 1, dst.w, 0, 1, dst.w, dst.h, 1, 0, dst.h, 4], [0, 1, ops.indexOf('destination-over'), 0, ...UNIT, 0, 0, 0, 1], [], []);
+  if (!c.opts.alpha && TAKES.has(paint[2])) paintOn({ ...c, s: { ...c.s, clips: null } }, [0, 0, 0, 1, dst.w, 0, 1, dst.w, dst.h, 1, 0, dst.h, 4], [0, 1, ops.indexOf('destination-over'), 0, ...UNIT, 0, 0, 0, 1], [], []);
 };
 const paintOn = (c, path, paint, stops, shadow, source, color) => {
   const dst = c.canvas;
-  if (!isWide(c)) return $.draw(dst.id, path, paint, stops, c.s.clips, shadow);
+  if (!isWide(c)) return $.draw(dst.id, path, paint, stops, clipsOf(c), shadow);
   const surface = floatSurface(c);
   if (color) paint.push(...convertSpace(color[0], color[1], color[2], 'srgb', dst.space));
   let pixels = source && source.hdr;
@@ -1099,7 +1130,7 @@ const paintOn = (c, path, paint, stops, shadow, source, color) => {
   } else if (pixels === surface) pixels = surface.slice();
   const hue = c.s.shadow.hdr;
   if (shadow.length && hue) shadow.push(...convertSpace(hue[0], hue[1], hue[2], 'srgb', dst.space));
-  $.draw(dst.id, path, paint, stops, c.s.clips, shadow, surface.buffer, pixels?.buffer, SPACES.indexOf(dst.space));
+  $.draw(dst.id, path, paint, stops, clipsOf(c), shadow, surface.buffer, pixels?.buffer, SPACES.indexOf(dst.space));
 };
 const paintPath = (c, list, style, evenodd) => {
   if (c.canvas.id < 0) return;
@@ -1286,7 +1317,7 @@ const methods = {
   beginPath() { ctxOf(this); const p = this[PEN]; p.list = []; p.x = p.y = p.sx = p.sy = 0; },
   fill(a = undefined, b) { const [list, odd] = pathArgs(this, a, b, "Failed to execute 'fill' on 'CanvasRenderingContext2D'"), c = ctxOf(this); paintPath(c, list, c.s.fill, odd); },
   stroke(path = undefined) { const [list] = pathArgs(this, path, undefined, "Failed to execute 'stroke' on 'CanvasRenderingContext2D'"), c = ctxOf(this); paintPath(c, outline(c, list), c.s.stroke, false); },
-  clip(a = undefined, b) { const [list, odd] = pathArgs(this, a, b, "Failed to execute 'clip' on 'CanvasRenderingContext2D'"), c = ctxOf(this); c.s.clips = [...c.s.clips, [odd ? 1 : 0, ...list]]; },
+  clip(a = undefined, b) { const [list, odd] = pathArgs(this, a, b, "Failed to execute 'clip' on 'CanvasRenderingContext2D'"), c = ctxOf(this); c.s.clips = clippedBy(c.s.clips, [odd ? 1 : 0, ...list]); },
   isPointInPath(a, b, d = undefined, e) {
     need(2, arguments, "'isPointInPath' on 'CanvasRenderingContext2D'");
     const own = !(a instanceof Path2D), [list, odd] = pathArgs(this, own ? d : a, own ? undefined : e, "Failed to execute 'isPointInPath' on 'CanvasRenderingContext2D'"), [x, y] = own ? [+a, +b] : [+b, +d];
@@ -1501,7 +1532,7 @@ const methods = {
     if (!(el instanceof G.Element)) throw new TypeError(`Failed to execute ${what}: parameter ${own ? 1 : 2} is not of type 'Element'.`);
     if (!(c.owner instanceof HTMLElement) || c.canvas.id < 0 || G.document.activeElement !== el || !$.contains(c.owner, el)) return;
     const [list] = pathArgs(this, own ? undefined : a, undefined, what);
-    const ring = (width, color) => $.draw(c.canvas.id, $.strokePath(list, [width, 1, 1, 10, ...c.s.m], []), [0, 1, 0, 0, ...UNIT, ...color, 1], [], c.s.clips, []);
+    const ring = (width, color) => $.draw(c.canvas.id, $.strokePath(list, [width, 1, 1, 10, ...c.s.m], []), [0, 1, 0, 0, ...UNIT, ...color, 1], [], clipsOf(c), []);
     ring(3, [1, 1, 1]);
     ring(2, [16 / 255, 16 / 255, 16 / 255]);
   },

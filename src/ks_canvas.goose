@@ -16,7 +16,7 @@ const CV_RADIAL: i64 = 2;
 const CV_CONIC: i64 = 3;
 const CV_IMAGE: i64 = 4;
 const CV_AREA: i64 = 1 << 24; // how many pixels are worked on at a time
-const CV_BLUR: f64 = 532.0; // how far Chromium blurs at most, and the shadows of canvas shapes
+const CV_BLUR: f64 = 532.0; // how far Chromium blurs at most, and the shadows of shapes and text
 const CV_SHAPE_BLUR: f64 = 135.0;
 const CV_SMOOTH: f64 = 0.92; // the cosine of the sharpest turn inside a curve
 
