@@ -1546,10 +1546,10 @@ fn track_spread_at(es: Es&, g: GItem, at: i64, sp: i64, gap: f64, span: i64, ste
                 space -= d;
             }
         }
-        // A row lane can be placed at several starts. Its minimum
+        // An item in a column lane can be placed at several starts. Its minimum
         // must fit at each one, without relying on fixed-minimum
         // neighbours to grow to their provisional limits.
-        if space > 0.0001 && g.lane_axis != 2 {
+        if space > 0.0001 && g.lane_axis == 1 {
             for round in sp + 1 {
                 var open: i64 = 0;
                 for k in at..at + sp {

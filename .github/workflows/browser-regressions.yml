@@ -1825,6 +1825,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/grid-named-lines.mjs
           KS_HOST=out/ks-serve timeout 60s node test/grid-named-lines.mjs
+      - &grid_track_sizes
+        name: Check sizes of tracks and items in small grids on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/grid-track-sizes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/grid-track-sizes.mjs
       - &style_writes
         name: Check inline style writes, computed names and sheet scans on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3106,6 +3114,7 @@ jobs:
       - *layout
       - *grid_placement
       - *grid_named_lines
+      - *grid_track_sizes
       - *gradients
       - *paper
       - *html_parser
