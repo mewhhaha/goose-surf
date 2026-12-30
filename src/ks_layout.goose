@@ -515,6 +515,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.bfc_y = 0.0;
     es.root_box = -1;
     es.keep_taint = 0; es.keep_items = 0; es.keep_loose.clear();
+    es.anchor_asked = false;
     es.cnts.clear();
     es.cnt_mark = 0;
     es.cnt_wall = 0;
@@ -567,7 +568,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     // with the lines of positioned boxes, which are laid out as they are placed
     if !was_reuse && !keep { es.flow_frags = es.frags.len; es.flow_text = es.ltext.len; }
     es.layout_struct_dirty = false;
-    if keep && keep_left_out(es, true) { keep_not(es); return false; }
+    if keep && (es.anchor_asked || keep_left_out(es, true)) { keep_not(es); return false; }
     if !was_reuse { keep_end(es); }
     if !was_reuse && es.doc >= 0 && es.doc != es.trimmed_doc && es.boxes.len >= 512 {
         es.trimmed_doc = es.doc;

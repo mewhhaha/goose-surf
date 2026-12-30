@@ -1,4 +1,5 @@
-// Boxes also stay on pages with containers that are queried, with columns and in tables.
+// Boxes also stay on pages with containers that are queried, with columns, first
+// letters or anchor names, and in tables.
 // Every page here is opened twice and changed step by step in the same way. One
 // of the two has a foreignObject beside its body, with which nothing stays from
 // one layout to the next. Both have to say the same after each step. KS_HOST
@@ -24,6 +25,10 @@ const kinds = {
     @container (min-width:250px){.f4{display:flex;padding:5px}.f5::before{content:"wide "}.f2+*{margin:7px}}
     @container side (max-height:80px){.f4{font-size:20px}.f5{display:none}}@container (max-width:120px){.f0{float:left;width:60%}.f3{position:absolute}}`,
   columns: `.f0{columns:2}.f1{column-width:90px;height:80px}.f2{columns:3;column-gap:4px;max-height:90px}.f3{column-span:all}.f4{break-inside:avoid;break-before:column}.f5{columns:2;column-fill:auto;height:120px;column-rule:2px solid}.f5::before{content:"some words";columns:2;display:block}`,
+  letters: `.f0::first-letter{font-size:2em}.f1::first-letter{float:left;font-size:30px}.f2::first-letter{color:red}.f3>*::first-letter{font-weight:bold;padding:3px}
+    .f4:first-child::first-letter{font-size:9px}.f5::first-letter{margin:4px;text-transform:uppercase}.f5::before{content:"b"}`,
+  anchors: `.f0{anchor-name:--a}.f1{anchor-name:--b}.f2{anchor-name:--a;position:relative}.f4{anchor-name:--b;columns:2}
+    .f3:is(.c1,.c2,.c3){position:absolute;left:anchor(--a right,3px);top:anchor(--b bottom,9px);width:anchor-size(--a width,60px)}`,
   tables: `td{padding:2px}.f0{height:60px}.f1{vertical-align:middle;padding:3%}.f2{width:40%}.f3{height:30%;vertical-align:bottom}.f4{font-size:22px;vertical-align:top}.f5{width:90px;white-space:nowrap}
     table.f0{border-collapse:collapse}table.f1{table-layout:fixed;width:300px}table.f2{direction:rtl}table.f3{height:300px}table.f4{border-spacing:3px 7px}tr.f5{visibility:collapse}col.f0{visibility:collapse}tbody.f1{height:200px}`,
 };
@@ -55,6 +60,20 @@ const cases = {
       'u.showModal()', 't.textContent="longer text"', 'u.lastChild.textContent="b"', 't.textContent="b"', 'u.close()'],
     'columns in what is measured': [`${rows}<div style="display:flex"><div id=u style="columns:2 60px"><p>${text}</p></div><table><tr><td><div style="columns:2"><p>${text}</p></div><td id=t>b</table></div>`,
       't.textContent="longer text"', 'u.append("more")', 't.style.width="90px"', 'u.parentNode.style.display="grid"', 't.textContent=""'],
+  },
+  letters: {
+    'beside a first letter': ['<style>h1::first-letter{font-size:3em}</style><h1 id=u>Title of it</h1><p id=t>a</p><div>some<p>more</p></div>',
+      't.textContent="b"', 'u.textContent="Other"', 't.append("c")', 'u.firstChild.data=""', 'u.append("(new)")', 'u.prepend(document.createElement("b"))', 'u.firstChild.textContent="Q"', 't.before(u.cloneNode(true))'],
+    'only the letter is another': ['<style>.a::first-letter{font-size:3em}.a.b::first-letter{color:red;float:left}p:first-child::first-letter{font-size:9px}</style><div><p id=u>words</p></div><div><p>more</p></div><p id=t>a</p>',
+      't.textContent="b"', 'u.className="a"', 'u.className="a b"', 't.textContent="c"', 'u.className="a"', 'u.className=""', 'u.before("x")', 'u.before(document.createElement("i"))', 'u.previousSibling.remove()', 'document.querySelector("style").sheet.insertRule("#t::first-letter{font-size:40px}")', 't.textContent="d"', 'document.querySelector("style").sheet.deleteRule(0)'],
+    'a letter in a box that stays': ['<style>.a::first-letter{font-size:3em}</style><div class=a><img id=u width=9 height=9><section><p>words in it</p></section></div><p id=t>a</p>',
+      't.textContent="b"', 'u.remove()', 't.textContent="c"', 'document.querySelector("section").before("Z")', 'document.querySelector("section").before(u)', 'document.querySelector(".a").firstChild.remove()', 'document.querySelector("section").prepend("Y")', 'document.querySelector("p").className="a"'],
+  },
+  anchors: {
+    'names that are asked for later': ['<style>.a{anchor-name:--a;width:90px}.b{anchor-name:--a;margin-left:30px;width:50px}.p{position:absolute;left:anchor(--a right);top:anchor(--a top)}</style><p class=a>one</p><p id=u>two</p><p id=t>a</p><i id=v>v</i>',
+      't.textContent="b"', 't.style.height="50px"', 'v.className="p"', 't.style.height="20px"', 'u.className="b"', 'u.style.width="80px"', 'v.className=""', 't.textContent="c"', 'v.className="p"', 'document.querySelector(".a").remove()'],
+    'a place that is a name later': ['<style>.a{anchor-name:--a;width:90px}</style><p class=a>one</p><p id=u class=a style="margin-left:30px">two</p><p id=t>a</p><i id=v style="position:absolute;left:3px;top:4px">v</i>',
+      'document.querySelector("p").textContent="1"', 'document.querySelector("p").before(document.querySelector("p").cloneNode(true))', 'v.style.left="anchor(--a right)"', 'v.style.left="9px"', 'document.querySelector("p").textContent="2"', 'v.style.cssText="position:absolute;position-anchor:--a;position-area:right"', 'u.remove()'],
   },
   tables: {
     'a cell of many': [`<table id=u style="width:400px">${'<tr><td>a</td><td><p style="margin:4px">some words</p></td><td>c</td></tr>'.repeat(9)}</table>`,
@@ -202,7 +221,7 @@ try {
   for (const [kind, list] of Object.entries(cases)) for (const [name, [body, ...changes]] of Object.entries(list)) {
     if (!wanted(kind)) continue;
     count++;
-    await compare(name, body, `{ const t = document.getElementById('t'), u = document.getElementById('u'), out = [['nothing', look()]];
+    await compare(name, body, `{ const t = document.getElementById('t'), u = document.getElementById('u'), v = document.getElementById('v'), out = [['nothing', look()]];
       ${changes.map(c => `${c}; out.push([${JSON.stringify(c)}, look()]);`).join('\n')} out; }`, true);
   }
   for (const [kind, rules] of Object.entries(kinds)) for (let seed = +opt.seed; seed < +opt.seed + +opt.pages; seed++) {
@@ -214,7 +233,7 @@ try {
 
   // One text beside many rows takes a small part of the time of the whole page.
   const times = [];
-  const beside = {containers: '<style>.w{container-type:inline-size}@container (min-width:300px){b{color:red}}</style><div class=w>x</div>', columns: '<div style="columns:2">a<br>b</div>',
+  const beside = {containers: '<style>.w{container-type:inline-size}@container (min-width:300px){b{color:red}}</style><div class=w>x</div>', columns: '<div style="columns:2">a<br>b</div>', letters: '<style>h1::first-letter{font-size:2em}</style><h1>Title</h1>', anchors: '<p style="anchor-name:--a">a</p>',
     tables: `<table>${'<tr><td>name</td><td>a</td><td>some text of a message</td></tr>'.repeat(700)}<tr><td id=t>a</td></tr>${'<tr><td>name</td><td>a</td><td>some text of a message</td></tr>'.repeat(700)}</table>`};
   for (const [kind, body] of Object.entries(beside)) {
     if (!wanted(kind)) continue;

@@ -1999,6 +1999,7 @@ root struct Es {
     anchor_last: dictionary<i64, i64> = dictionary<i64, i64> {}, // name -> its last entry
     anchor_names_kept: bool = false,  // boxes are being placed, so the list stays right
     anchor_names_listed: bool = false,
+    anchor_asked: bool = false, // did a box look for one by its name in this layout?
     anchor_px: AnchorPx[>..] = [],    // what anchors gave the properties of elements that may have transitions
     anchor_px_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // node * 4096 + property -> its place there
     anchor_pass: i64 = 0, anchor_px_clean_pass: i64 = -1,
