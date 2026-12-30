@@ -2382,6 +2382,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/property-notes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/property-notes.mjs
+      - &compiled_builtins
+        name: Check built-in methods in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-builtins.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-builtins.mjs
       - &compiled_elements
         name: Check typed arrays and strings in compiled loops on both hosts
         env:
@@ -3127,6 +3134,7 @@ jobs:
       - *compiled_remainder
       - *iterators_left_early
       - *property_notes
+      - *compiled_builtins
       - *compiled_elements
       - *compiled_dom_calls
       - *forms

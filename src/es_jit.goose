@@ -3752,7 +3752,7 @@ fn jit_get_prop_poly(
             return PV_UNDEF, false;
         }
         max_cnt = 24;
-    } else if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW {
+    } else if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW || cls == OC_DATE {
         max_cnt = 24;
     } else if cls == OC_ARGUMENTS {
         max_cnt = 8;
@@ -5527,6 +5527,13 @@ fn jit_run_call_native(
         let u0 = if argc >= 1 { a0_u } else { PV_UNDEF };
         let is_n = u0 < PV_TAG && binary::f64_of_bits(u0) != binary::f64_of_bits(u0);
         return (if is_n { PV_TRUE } else { PV_FALSE }), true;
+    }
+    if date_getter(nid) {
+        if this_u < PV_TAG || ((this_u >> 32) & 0xFFFF) != VK_OBJ { return PV_UNDEF, false; }
+        let date = ((this_u as! u32) as! i32) as i64;
+        if objs[date].cls != OC_DATE || objs[date].pv >= PV_TAG { return PV_UNDEF, false; }
+        let r = date_get(nid, binary::f64_of_bits(objs[date].pv));
+        return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true;
     }
     if nid == 502 { // Number.isFinite
         let u0 = if argc >= 1 { a0_u } else { PV_UNDEF };
@@ -7442,7 +7449,7 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64, is_pre: bool) -> 
         }
         return PV_UNDEF, false;
     }
-    if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW {
+    if cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_REGEXP || cls == OC_DATAVIEW || cls == OC_DATE {
         let p = own_prop(es, o, key);
         if p >= 0 {
             if (es.props[p].flags & PF_ACCESSOR) == 0 { return es.props[p].v, true; }
