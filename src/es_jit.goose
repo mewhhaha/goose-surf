@@ -3905,6 +3905,33 @@ fn jit_get_prop_fast(
     return jit_get_prop_poly(objs, props, strs, ics, ou, ic_idx, gc_gen, lver_iso, cur_str_proto);
 }
 
+// The rest of reading and writing elements where there is none: in a hole or
+// behind the end. Without properties of its own, the array then depends on its
+// prototype alone, which must be the ordinary one of a realm where no
+// prototype has elements (`plain_a` and `plain_b`, or -2).
+fn jit_elem_plain(objs: const Obj[:], o: i64, plain_a: i32, plain_b: i32) -> bool {
+    return objs[o].count == 0 && (objs[o].proto == plain_a || objs[o].proto == plain_b);
+}
+fn jit_elem_none(objs: const Obj[:], els: const u64[:], o: i64, ku: u64, plain_a: i32, plain_b: i32) -> bool {
+    if ku >= PV_TAG || objs[o].cls != OC_ARRAY || objs[o].seed_idx >= 0 || !jit_elem_plain(objs, o, plain_a, plain_b) { return false; }
+    let idx = f64_to_index(binary::f64_of_bits(ku));
+    if idx < 0 || idx >= (objs[o].el_len as i64) { return idx >= 0; }
+    return objs[o].el_len <= objs[o].el_cap && els[(objs[o].el_start as i64) + idx] == PV_HOLE;
+}
+// For arrays that are not frozen. Only where there is room already.
+fn jit_set_elem_new(objs: Obj[:], els: u64[:], o: i64, idx: i64, vu: u64, plain_a: i32, plain_b: i32) -> bool {
+    let len: i64 = objs[o].el_len;
+    let cap: i64 = objs[o].el_cap;
+    if idx > len || len > cap || !objs[o].extensible || !jit_elem_plain(objs, o, plain_a, plain_b) { return false; }
+    if idx == len {
+        // A length that can't change is noted in the value.
+        if len >= cap || objs[o].pv != PV_UNDEF { return false; }
+        objs[o].el_len = (idx + 1) as u32;
+    }
+    els[(objs[o].el_start as i64) + idx] = vu;
+    return true;
+}
+
 // Where the number at the index ku starts in a typed array, or -1.
 fn jit_typed_at(objs: const Obj[:], o: i64, ku: u64) -> i64 {
     let kind = objs[o].a;
@@ -3955,7 +3982,9 @@ fn jit_run_mem(
     gc_gen: i32,
     lver: i32,
     cur_global: i32,
-    cur_str_proto: i32
+    cur_str_proto: i32,
+    plain_a: i32,
+    plain_b: i32
 ) -> i64, i64 {
     let lver_main = ((-2 as i64) << 32) | ((lver as! u32) as i64);
     let kept_pre = (lver & 1) != 0;
@@ -4514,6 +4543,7 @@ fn jit_run_mem(
                                 if eu != PV_HOLE { regs[a] = eu; jpc += 1; continue; }
                             }
                         }
+                        if jit_elem_none(objs, els, o, ku, plain_a, plain_b) { regs[a] = PV_UNDEF; jpc += 1; continue; }
                     } else if objs[o].cls == OC_HOST {
                         let nu, hit = jit_get_elem_typed(objs, bytes, o, ku);
                         if hit { regs[a] = nu; jpc += 1; continue; }
@@ -4538,6 +4568,7 @@ fn jit_run_mem(
                                 }
                             }
                         }
+                        if jit_elem_none(objs, els, o, ku, plain_a, plain_b) { jpc = aux; continue; }
                     }
                 }
                 return jpc, turns;
@@ -4555,6 +4586,7 @@ fn jit_run_mem(
                             let eslot = (objs[o].el_start as i64) + idx;
                             if els[eslot] != PV_HOLE { els[eslot] = regs[c]; jpc += 1; continue; }
                         }
+                        if idx >= 0 && (idx as f64) == fn_idx && jit_set_elem_new(objs, els, o, idx, regs[c], plain_a, plain_b) { jpc += 1; continue; }
                     } else if objs[o].cls == OC_HOST {
                         if jit_set_elem_typed(objs, bytes, o, ku, regs[c]) { jpc += 1; continue; }
                     }
@@ -5674,6 +5706,8 @@ fn jit_run_call(
     let cur_arr_proto = ctx.cur_arr_proto;
     let cur_str_proto = ctx.cur_str_proto;
     let cur_arr_plain = ctx.cur_arr_plain;
+    let plain_a = if cur_arr_plain { cur_arr_proto } else { -2 as i32 };
+    let plain_b = if plain_arr_ok { P_ARRAY as i32 } else { -2 as i32 };
 
     var cfp: i64 = ctx.init_cfp;
     var ret_u: u64 = PV_UNDEF;
@@ -6346,11 +6380,9 @@ fn jit_run_call(
                                 if idx < el_len && el_len <= (objs[o].el_cap as i64) {
                                     let eu = els[(objs[o].el_start as i64) + idx];
                                     if eu != PV_HOLE { regs[rbase + a] = eu; jpc += 1; continue; }
-                                } else if cls == OC_ARRAY && idx >= el_len && objs[o].count == 0 && objs[o].seed_idx < 0 &&
-                                          ((objs[o].proto == cur_arr_proto && cur_arr_plain) || (objs[o].proto == (P_ARRAY as i32) && plain_arr_ok)) {
-                                    regs[rbase + a] = PV_UNDEF; jpc += 1; continue;
                                 }
                             }
+                            if jit_elem_none(objs, els, o, ku, plain_a, plain_b) { regs[rbase + a] = PV_UNDEF; jpc += 1; continue; }
                         } else if cls == OC_PLAIN || (cls == OC_NODE && objs[o].b <= 0) || (cls == OC_ARRAY && ku >= PV_TAG) {
                             let pv, phit = jit_get_elem_plain_str(objs, props, strs, units, o, ku, (lver & 1) != 0, ctx.iso_realm);
                             if phit { regs[rbase + a] = pv; jpc += 1; continue; }
@@ -6395,6 +6427,7 @@ fn jit_run_call(
                                     }
                                 }
                             }
+                            if jit_elem_none(objs, els, o, ku, plain_a, plain_b) { jpc = aux; continue; }
                         } else if cls == OC_PLAIN || (cls == OC_NODE && objs[o].b <= 0) || (cls == OC_ARRAY && ku >= PV_TAG) {
                             let pv, phit = jit_get_elem_plain_str(objs, props, strs, units, o, ku, (lver & 1) != 0, ctx.iso_realm);
                             if phit {
@@ -6427,6 +6460,7 @@ fn jit_run_call(
                             let eslot = (objs[o].el_start as i64) + idx;
                             if els[eslot] != PV_HOLE { els[eslot] = regs[rbase + c]; jpc += 1; continue; }
                         }
+                        if idx >= 0 && (idx as f64) == fn_idx && jit_set_elem_new(objs, els, o, idx, regs[rbase + c], plain_a, plain_b) { jpc += 1; continue; }
                     } else if cls == OC_PLAIN {
                         if jit_set_elem_plain(objs, props, strs, o, ku, regs[rbase + c]) { jpc += 1; continue; }
                     } else if cls == OC_HOST {
@@ -11368,11 +11402,15 @@ recursive fn jit_exec(
                (op2 == 47 || op2 == 56 || (op2 >= 59 && op2 <= 63) || (op2 >= 65 && op2 <= 67) ||
                 op2 == 34 || (op2 >= 43 && op2 <= 46) || op2 == 50 || op2 == 51 || op2 == 53 ||
                 (op2 >= 26 && op2 <= 28) || op2 == 102 || op2 == 103 || op2 == 115 || op2 == 116 || op2 == 118 || op2 == 127) {
+                let cr = world_realm(cur_world);
+                let cur_arr_plain = if cr < 64 && jit_rpa_ver[cr] == es.proto_ver && jit_rpa_ap[cr] == cur_arr_proto { jit_rpa_ok[cr] } else { jit_realm_arr_plain(es, cr) };
+                let cur_pa_ok = if cr == 0 { cur_arr_plain } else if jit_rpa_ver[0] == es.proto_ver && jit_rpa_ap[0] == (P_ARRAY as i32) { jit_rpa_ok[0] } else { jit_realm_arr_plain(es, 0) };
                 let njpc, nturns = jit_run_mem(
                     es.jit_ops[..], es.jit_f64s[..], es.jit_consts[..],
                     es.jit_regs[rbase..rbase + self_nregs],
                     es.objs[..], es.props[..], es.els[..], es.strs[..], es.bytes[..], es.jit_ic[..],
-                    jpc, turns, f64_base, const_base, ic_base, es.jit_gc_gen as i32, jit_lver(es, cur_is_pre), cur_global, cur_str_proto
+                    jpc, turns, f64_base, const_base, ic_base, es.jit_gc_gen as i32, jit_lver(es, cur_is_pre), cur_global, cur_str_proto,
+                    if cur_arr_plain { cur_arr_proto } else { -2 as i32 }, if cur_pa_ok { P_ARRAY as i32 } else { -2 as i32 }
                 );
                 jpc = njpc; turns = nturns;
             }
