@@ -308,6 +308,7 @@
       b.data = null;
     }
     bindBuffer(target,o){
+      target = toULong(target);
       if (o != null && !(o instanceof WebGLBuffer)) throw new TypeError('Expected WebGLBuffer');
       const s = this[STATE];
       if (target !== C.ARRAY_BUFFER && target !== C.ELEMENT_ARRAY_BUFFER) return error(s,C.INVALID_ENUM);
@@ -320,29 +321,50 @@
       s.bound.set(target,o);
     }
     bufferData(target,data,usage){
-      const s = this[STATE], b = boundBuffer(s,target);
+      const s = this[STATE];
+      target = toULong(target);
+      const isBuf = G.ArrayBuffer.isView(data) || data instanceof G.ArrayBuffer ||
+        (G.SharedArrayBuffer && data instanceof G.SharedArrayBuffer);
+      let size;
+      if (data != null && !isBuf) {
+        const raw = +data;
+        size = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+      }
+      usage = toULong(usage);
+      const b = boundBuffer(s,target);
       if (!b) return;
       if (![C.STREAM_DRAW,C.STATIC_DRAW,C.DYNAMIC_DRAW].includes(usage)) return error(s,C.INVALID_ENUM);
       if (data == null) return error(s,C.INVALID_VALUE);
-      const size = typeof data === 'number' ? data : data.byteLength;
-      if (!Number.isFinite(size) || size < 0 || size > 64*1024*1024) return error(s,C.INVALID_VALUE);
-      const bytes = typeof data === 'number' ? new G.ArrayBuffer(size) : G.ArrayBuffer.isView(data) ?
-        data.buffer.slice(data.byteOffset,data.byteOffset+size) : data.slice(0);
-      b.data = new G.DataView(bytes);
+      if (isBuf) {
+        size = data.byteLength;
+        if (size > 64*1024*1024) return error(s,C.INVALID_VALUE);
+        const bytes = new G.ArrayBuffer(size);
+        if (size) new G.Uint8Array(bytes).set(G.ArrayBuffer.isView(data) ?
+          new G.Uint8Array(data.buffer,data.byteOffset,size) : new G.Uint8Array(data));
+        b.data = new G.DataView(bytes);
+      } else {
+        if (size < 0 || size > 64*1024*1024) return error(s,C.INVALID_VALUE);
+        b.data = new G.DataView(new G.ArrayBuffer(size));
+      }
       b.usage = usage;
     }
     bufferSubData(target,offset,data){
-      const s = this[STATE], b = boundBuffer(s,target);
-      if (!b) return;
-      if (data instanceof G.ArrayBuffer) data = new G.Uint8Array(data);
+      const s = this[STATE];
+      target = toULong(target);
+      const rawOff = +offset, at = Number.isFinite(rawOff) ? Math.trunc(rawOff) : 0;
+      if (data instanceof G.ArrayBuffer || (G.SharedArrayBuffer && data instanceof G.SharedArrayBuffer)) data = new G.Uint8Array(data);
       if (!G.ArrayBuffer.isView(data)) throw new TypeError('Expected an ArrayBuffer or view');
-      const at = Math.trunc(+offset), size = b.data?.byteLength || 0;
-      if (!Number.isFinite(at) || at < 0 || at > size - data.byteLength) return error(s,C.INVALID_VALUE);
+      const b = boundBuffer(s,target);
+      if (!b) return;
+      const size = b.data?.byteLength || 0;
+      if (at < 0 || at > size - data.byteLength) return error(s,C.INVALID_VALUE);
       if (data.byteLength) new G.Uint8Array(b.data.buffer).set(
         new G.Uint8Array(data.buffer,data.byteOffset,data.byteLength), at);
     }
     getBufferParameter(target,name){
       const s = this[STATE];
+      target = toULong(target);
+      name = toULong(name);
       if (target !== C.ARRAY_BUFFER && target !== C.ELEMENT_ARRAY_BUFFER) {
         error(s,C.INVALID_ENUM);
         return null;

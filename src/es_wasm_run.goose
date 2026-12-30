@@ -175,6 +175,10 @@ fn w_ea(es: const Es&, mem: i64, a: u64, off: i64, n: i64) -> i64 {
 fn w_over(a: u64, n: u64, len: i64) -> bool { let l = len as! u64; return n > l || a > l - n; }
 
 // --------------------------------------------------------- tables, memories
+fn w_u64_arg(es: const Es&, v: Val) -> u64 {
+    if v.k == VK_BIG { return big_to_u64(es, v.r); }
+    return max(0.0, v.n) as! u64;
+}
 fn w_table_new(es: Es&, l: WLim, v: u64) -> i64 {
     let n = l.lo as! i64;
     es.w_tabs.push(WTab { t: l.t, start: es.w_te.len, len: n, cap: n, hi: l.hi, has: l.has, big: l.big });
@@ -3227,17 +3231,19 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
             let t = a0.n as! i64;
             let v, ok = w_from_js(es, t, arg(es, ab, argc, 4));
             if !ok { return v_undef(), false; }
-            let tid = w_table_new(es, WLim { t: t, lo: a1.n as! u64, hi: max(0.0, a2.n) as! u64, has: a2.n >= 0.0, big: truthy(es, a3) }, v);
+            let has = a2.k == VK_BIG || (a2.k != VK_UNDEF && a2.n >= 0.0);
+            let hi: u64 = if has { w_u64_arg(es, a2) } else { 0 };
+            let tid = w_table_new(es, WLim { t: t, lo: w_u64_arg(es, a1), hi: hi, has: has, big: truthy(es, a3) }, v);
             return v_int(tid), true;
         },
         1555 => { // wasmTableDo(table, 0 get | 1 set | 2 grow, index, value)
             let t = a0.n as! i64;
-            let i = a2.n as! i64;
-            if a1.n == 0.0 { return w_to_js(es, es.w_tabs[t].t, es.w_te[es.w_tabs[t].start + i]); }
+            let n = w_u64_arg(es, a2);
+            if a1.n == 0.0 { return w_to_js(es, es.w_tabs[t].t, es.w_te[es.w_tabs[t].start + (n as! i64)]); }
             let x, ok = w_from_js(es, es.w_tabs[t].t, a3);
             if !ok { return v_undef(), false; }
-            if a1.n == 1.0 { let s = es.w_tabs[t].start; es.w_te[s + i] = x; return v_undef(), true; }
-            let was = w_table_grow(es, t, i as! u64, x);
+            if a1.n == 1.0 { let s = es.w_tabs[t].start; es.w_te[s + (n as! i64)] = x; return v_undef(), true; }
+            let was = w_table_grow(es, t, n, x);
             return v_int(was), true;
         },
         1556 => { // wasmInfo(kind, thing, what)
@@ -3247,7 +3253,11 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
                 1 => {
                     let t = es.w_tabs[k];
                     if w == 0 { return v_int(t.len), true; }
-                    if w == 1 { if t.has { return v_num(t.hi as f64), true; } return v_int(-1), true; }
+                    if w == 1 {
+                        if !t.has { return v_int(-1), true; }
+                        if t.big { return big_of_u64(es, t.hi, false), true; }
+                        return v_num(t.hi), true;
+                    }
                     if w == 2 { return v_bool(t.big), true; }
                     return v_int(t.t), true;
                 },
@@ -3263,7 +3273,11 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
                         return v_undef(), true;
                     }
                     if w == 0 { return v_int(m.len), true; }
-                    if w == 1 { if m.has { return v_num(m.hi as f64), true; } return v_int(-1), true; }
+                    if w == 1 {
+                        if !m.has { return v_int(-1), true; }
+                        if m.big { return big_of_u64(es, m.hi, false), true; }
+                        return v_num(m.hi), true;
+                    }
                     if w == 2 { return v_bool(m.big), true; }
                     return v_bool(m.shared), true;
                 },
@@ -3323,7 +3337,9 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
             return v_undef(), true;
         },
         1557 => { // wasmMemory(least, most or -1, big, shared)
-            let m = w_mem_new(es, WLim { lo: a0.n as! u64, hi: max(0.0, a1.n) as! u64, has: a1.n >= 0.0, big: truthy(es, a2), shared: truthy(es, a3) });
+            let has = a1.k == VK_BIG || (a1.k != VK_UNDEF && a1.n >= 0.0);
+            let hi: u64 = if has { w_u64_arg(es, a1) } else { 0 };
+            let m = w_mem_new(es, WLim { lo: w_u64_arg(es, a0), hi: hi, has: has, big: truthy(es, a2), shared: truthy(es, a3) });
             let owner = arg(es, ab, argc, 4);
             if owner.k == VK_OBJ && m >= 0 { es.w_mems[m].owner = owner.r; }
             return v_int(m), true;
@@ -3349,7 +3365,7 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
             es.w_mems[m].buf = o;
             return v_obj(o), true;
         },
-        1559 => { let was = w_mem_grow(es, a0.n as! i64, a1.n as! u64); return v_int(was), true; }, // wasmMemoryGrow(memory, pages)
+        1559 => { let was = w_mem_grow(es, a0.n as! i64, w_u64_arg(es, a1)); return v_int(was), true; }, // wasmMemoryGrow(memory, pages)
         1560 => { // wasmTag(types)
             es.v_lt.clear();
             for i in es.objs[a0.r].el_len { let t = el_get(es, a0.r, i); es.v_lt.push(t.n as! i64); }

@@ -303,7 +303,7 @@ const toAddress = (v, big, what) => {
   if (big) {
     v = G.BigInt(typeof v === 'number' ? fail0(what) : v);
     if (v < 0n || v > 18446744073709551615n) throw new TypeError(`${what} must be in the unsigned 64-bit range`);
-    return Number(v);
+    return v;
   }
   if (typeof v === 'bigint' || typeof v === 'symbol') throw new TypeError(`${what} must be convertible to a valid number`);
   v = Number(v);
@@ -326,7 +326,8 @@ const Memory = class Memory {
     let initial = d.initial;
     const hasInit = initial !== undefined;
     if (hasInit) initial = toAddress(initial, address, `${what}: Property 'initial'`);
-    const m = d.maximum, maximum = m === undefined ? -1 : toAddress(m, address, `${what}: Property 'maximum'`);
+    const m = d.maximum, hasMax = m !== undefined;
+    const maximum = hasMax ? toAddress(m, address, `${what}: Property 'maximum'`) : -1;
     const min = d.minimum;
     if (hasInit && min !== undefined) throw new TypeError(`${what}: Cannot specify both 'initial' and 'minimum'`);
     if (!hasInit) {
@@ -334,11 +335,11 @@ const Memory = class Memory {
       initial = toAddress(min, address, `${what}: Property 'minimum'`);
     }
     const shared = !!d.shared;
-    const most = address ? 281474976710656 : 65536;
-    if (initial > most || maximum > most) throw new (address ? RangeError : TypeError)(`${what}: Property value is above the upper bound`);
-    if (maximum >= 0 && maximum < initial) throw new RangeError(`${what}: Property 'maximum': value ${maximum} is below the lower bound ${initial}`);
-    if (shared && maximum < 0) throw new TypeError(`${what}: If shared is true, maximum property should be specified.`);
-    if (initial > 32768) throw new RangeError(`${what}: could not allocate memory`);
+    const most = address ? 281474976710656n : 65536;
+    if (initial > most || (hasMax && maximum > most)) throw new (address ? RangeError : TypeError)(`${what}: Property value is above the upper bound`);
+    if (hasMax && maximum < initial) throw new RangeError(`${what}: Property 'maximum': value ${maximum} is below the lower bound ${initial}`);
+    if (shared && !hasMax) throw new TypeError(`${what}: If shared is true, maximum property should be specified.`);
+    if (initial > (address ? 32768n : 32768)) throw new RangeError(`${what}: could not allocate memory`);
     const memory = Object.create(new.target.prototype);
     const id = $.wasmMemory(initial, maximum, address, shared, memory);
     hide(memory, WASM, {kind:'Memory',id});
@@ -355,14 +356,15 @@ const Memory = class Memory {
   type() {
     const id = wasmThis(this, 'Memory', 'type()'), big = $.wasmInfo(2, id, 2), max = $.wasmInfo(2, id, 1);
     const out = { minimum: givenBack($.wasmInfo(2, id, 0) / 65536, big), shared: !!$.wasmInfo(2, id, 3) };
-    if (max >= 0) out.maximum = givenBack(max, big);
+    if (max !== -1) out.maximum = givenBack(max, big);
     return out;
   }
   toFixedLengthBuffer() { return wasmBuffer(wasmThis(this, 'Memory', 'toFixedLengthBuffer()'), -1); }
   toResizableBuffer() {
     const id = wasmThis(this, 'Memory', 'toResizableBuffer()'), most = $.wasmInfo(2, id, 1);
-    if (most < 0) throw new TypeError('WebAssembly.Memory.toResizableBuffer(): Memory must have a maximum');
-    return wasmBuffer(id, Math.min(most, 65536) * 65536);
+    if (most === -1) throw new TypeError('WebAssembly.Memory.toResizableBuffer(): Memory must have a maximum');
+    const pages = typeof most === 'bigint' ? (most > 65536n ? 65536 : Number(most)) : Math.min(most, 65536);
+    return wasmBuffer(id, pages * 65536);
   }
 };
 const MEMORY_ID = $.symbol('memory id');
@@ -393,15 +395,16 @@ const Table = class Table {
     let initial = d.initial;
     const hasInit = initial !== undefined;
     if (hasInit) initial = toAddress(initial, address, `${what}: Property 'initial'`);
-    const m = d.maximum, maximum = m === undefined ? -1 : toAddress(m, address, `${what}: Property 'maximum'`);
+    const m = d.maximum, hasMax = m !== undefined;
+    const maximum = hasMax ? toAddress(m, address, `${what}: Property 'maximum'`) : -1;
     const min = d.minimum;
     if (hasInit && min !== undefined) throw new TypeError(`${what}: Cannot specify both 'initial' and 'minimum'`);
     if (!hasInit) {
       if (min === undefined) throw new TypeError(`${what}: Property 'initial' is required`);
       initial = toAddress(min, address, `${what}: Property 'minimum'`);
     }
-    if (maximum >= 0 && maximum < initial) throw new RangeError(`${what}: Property 'maximum': value ${maximum} is below the lower bound ${initial}`);
-    if (initial > 10000000) throw new RangeError(`${what}: Property 'initial': value ${initial} is above the upper bound 10000000`);
+    if (hasMax && maximum < initial) throw new RangeError(`${what}: Property 'maximum': value ${maximum} is below the lower bound ${initial}`);
+    if (initial > (address ? 10000000n : 10000000)) throw new RangeError(`${what}: Property 'initial': value ${initial} is above the upper bound 10000000`);
     const v = arguments.length < 2 || (value === undefined && type !== 21) ? (type === 21 ? undefined : null) : value;
     return wasmMark(Object.create(new.target.prototype), 'Table', $.wasmTable(type, initial, maximum, address, v));
   }
@@ -409,7 +412,7 @@ const Table = class Table {
   type() {
     const id = wasmThis(this, 'Table', 'type()'), big = $.wasmInfo(1, id, 2), max = $.wasmInfo(1, id, 1);
     const out = { element: VALUE_TYPE_NAMES[$.wasmInfo(1, id, 3)] || 'funcref', minimum: givenBack($.wasmInfo(1, id, 0), big) };
-    if (max >= 0) out.maximum = givenBack(max, big);
+    if (max !== -1) out.maximum = givenBack(max, big);
     return out;
   }
   grow(delta, value) {
@@ -420,13 +423,13 @@ const Table = class Table {
     return givenBack(was, big);
   }
   get(index) {
-    const id = wasmThis(this, 'Table', 'get()'), i = toAddress(index, $.wasmInfo(1, id, 2), 'WebAssembly.Table.get(): Argument 0');
-    if (i >= $.wasmInfo(1, id, 0)) throw new RangeError(`WebAssembly.Table.get(): invalid address ${i} in table`);
+    const id = wasmThis(this, 'Table', 'get()'), big = $.wasmInfo(1, id, 2), i = toAddress(index, big, 'WebAssembly.Table.get(): Argument 0');
+    if (i >= givenBack($.wasmInfo(1, id, 0), big)) throw new RangeError(`WebAssembly.Table.get(): invalid address ${i} in table`);
     return $.wasmTableDo(id, 0, i);
   }
   set(index, value) {
-    const id = wasmThis(this, 'Table', 'set()'), i = toAddress(index, $.wasmInfo(1, id, 2), 'WebAssembly.Table.set(): Argument 0'), type = $.wasmInfo(1, id, 3);
-    if (i >= $.wasmInfo(1, id, 0)) throw new RangeError(`WebAssembly.Table.set(): invalid address ${i} in table`);
+    const id = wasmThis(this, 'Table', 'set()'), big = $.wasmInfo(1, id, 2), i = toAddress(index, big, 'WebAssembly.Table.set(): Argument 0'), type = $.wasmInfo(1, id, 3);
+    if (i >= givenBack($.wasmInfo(1, id, 0), big)) throw new RangeError(`WebAssembly.Table.set(): invalid address ${i} in table`);
     $.wasmTableDo(id, 1, i, arguments.length < 2 ? (type === 21 ? undefined : null) : value);
   }
 };

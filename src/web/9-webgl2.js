@@ -17,7 +17,7 @@
     return view;
   };
   const bytes = (s, data, offset=0, count=0) => {
-    if (data instanceof G.ArrayBuffer) data = new G.Uint8Array(data);
+    if (data instanceof G.ArrayBuffer || (G.SharedArrayBuffer && data instanceof G.SharedArrayBuffer)) data = new G.Uint8Array(data);
     if (!G.ArrayBuffer.isView(data)) throw new TypeError('Expected an ArrayBuffer or view');
     const size = data.BYTES_PER_ELEMENT || 1, start = (+offset >>> 0)*size;
     const length = count ? (+count >>> 0)*size : data.byteLength-start;
@@ -319,11 +319,23 @@
         }
       }
       bufferData(target, data, usage, offset, count) {
-        const s = this[STATE];
-        if (typeof data === 'number') return send(s,'bufferData',[+target,data,+usage]);
-        if (data == null) return error(s,C.INVALID_VALUE);
-        const view = bytes(s,data,offset,count);
-        if (view) sendBytes(s,'bufferData',[+target,view.byteLength,+usage],view);
+        const s = this[STATE], t = toULong(target);
+        if (!s.webgl1 && arguments.length >= 4) {
+          if (!G.ArrayBuffer.isView(data)) throw new TypeError('Expected an ArrayBufferView');
+          const u = toULong(usage), view = bytes(s, data, offset, count);
+          if (view) sendBytes(s, 'bufferData', [t, view.byteLength, u], view);
+          return;
+        }
+        if (data == null) { toULong(usage); return error(s, C.INVALID_VALUE); }
+        if (G.ArrayBuffer.isView(data) || data instanceof G.ArrayBuffer ||
+            (G.SharedArrayBuffer && data instanceof G.SharedArrayBuffer)) {
+          const u = toULong(usage), view = bytes(s, data);
+          if (view) sendBytes(s, 'bufferData', [t, view.byteLength, u], view);
+          return;
+        }
+        const raw = +data, size = Number.isFinite(raw) ? Math.trunc(raw) : 0, u = toULong(usage);
+        if (size < 0) return error(s, C.INVALID_VALUE);
+        send(s, 'bufferData', [t, size, u]);
       }
       bufferSubData(target, dst, data, offset, count) {
         const s = this[STATE], view = bytes(s,data,offset,count);
