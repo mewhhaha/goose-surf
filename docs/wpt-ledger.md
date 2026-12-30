@@ -44,6 +44,29 @@ Of 53,858 Test262 URLs, 53,828 were unattempted on each host, including the bloc
 and harness-source exclusions. The engine SHA-256 was
 `841d29fa096d9a3ce647c8b1aed5e38394ac147d51684fade90d13d0e7eac2b0`.
 
+## Issue #503 · Form control defaults first attempts
+
+[Local receipts for Issue #503](wpt-ledger-503.json) cover Surf `2526af1c1d6621c913ef605ca6ebf60d72f645c4`
+(tree `37653cf66060ddbac943c2229b95f705f687bb81`) at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`.
+Keep this run separate from the historical sample. Both Surf hosts ran all three `#206` IDs 106–108 URLs
+plus eleven sibling textarea, listbox and select rendering URLs on attempt 1 (`ONCE=1`, `VERIFY_MANIFEST=1`,
+31-second deadline, zero retries, zero lost contexts).
+
+| Host | Selected | Pass | Fail | Timeout or error |
+|---|---:|---:|---:|---:|
+| Node | 14 | 11 | 3 | 0 |
+| Native | 14 | 11 | 3 | 0 |
+| Chromium 1259 (`160.0.8195.19`) | 14 | 8 | 6 | 0 |
+
+Both Surf hosts agreed by name on all 14 URLs: all eleven sibling textarea/listbox/select cases passed,
+while `#206` IDs 106–108 preserved their truthful outcomes matching stock Chromium 1259:
+`resets.html` (`410/411`, shared `<textarea> - overflow` `auto` vs `visible`),
+`select-as-listbox-default-styles.tentative.html` (`151/184` vs Chromium `150/184`, all 33 Surf misses matching Chromium's UA listbox widget defaults),
+and `customizable-combobox-option-attributes.html` (`0/1` on Surf and stock Chromium 1259; `1/1` only under Chromium's experimental `AppearanceBase`/`CustomizableCombobox` flags).
+The engine SHA-256 was `30deba6344dfb95383501d288c966833c65fa3a6deb98e5cd22ffd9cc44b9a24`,
+Node host SHA-256 `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`, and
+native host SHA-256 `6f421c1fe2641713cb2043258a2703f57318e9b8983d5bdd7cdcad1d04ce9c65`.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
