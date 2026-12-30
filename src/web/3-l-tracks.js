@@ -7,27 +7,33 @@ const indexed = (cls, list) => {
   // listener map there before EventTarget methods run on the public proxy.
   if (cls === TextTrackList) hide(o, LIST, new Map());
   const place = (t, k) => typeof k === 'string' && /^\d+$/.test(k) && k in t[TRACK];
-  return new Proxy(o, {
+  const proxy = new Proxy(o, {
     getOwnPropertyDescriptor: (t, k) => place(t, k) ? { value: t[TRACK][k], writable: false, enumerable: true, configurable: true } : Reflect.getOwnPropertyDescriptor(t, k),
     ownKeys: t => [...t[TRACK].keys()].map(String).concat(Reflect.ownKeys(t)),
     get: (t, k) => (typeof k === 'string' && /^\d+$/.test(k) ? t[TRACK][k] : Reflect.get(t, k, o)),
     has: (t, k) => (typeof k === 'string' && /^\d+$/.test(k) ? k in t[TRACK] : k in t),
     set: (t, k, v) => (typeof k === 'string' && /^\d+$/.test(k) ? false : Reflect.set(t, k, v, t)),
   });
+  weakSet(treeState.liveBrands, o, cls.name);
+  weakSet(treeState.liveBrands, proxy, cls.name);
+  return proxy;
 };
-const trackListOf = t => { if (!t || !Array.isArray(t[TRACK])) throw new TypeError('Illegal invocation'); return t[TRACK]; };
+const trackListOf = (t, name) => {
+  if (weakGet(treeState.liveBrands, t) !== name) throw new TypeError('Illegal invocation');
+  return t[TRACK];
+};
 class TextTrackList extends EventTarget {
   constructor() { illegal(); }
-  get length() { return trackListOf(this).length; }
-  getTrackById(id) { const l = trackListOf(this); need(1, arguments, "'getTrackById' on 'TextTrackList'"); id = str(id); return l.find(x => x.id === id) || null; }
+  get length() { return trackListOf(this, 'TextTrackList').length; }
+  getTrackById(id) { const l = trackListOf(this, 'TextTrackList'); need(1, arguments, "'getTrackById' on 'TextTrackList'"); id = str(id); return l.find(x => x.id === id) || null; }
 }
 TextTrackList.prototype[Symbol.iterator] = Array.prototype.values;
 tag(TextTrackList, 'TextTrackList');
 onHandlers(TextTrackList.prototype, ['addtrack', 'change', 'removetrack']);
 class TextTrackCueList {
   constructor() { illegal(); }
-  get length() { return trackListOf(this).length; }
-  getCueById(id) { const l = trackListOf(this); need(1, arguments, "'getCueById' on 'TextTrackCueList'"); id = str(id); return (id && l.find(x => x.id === id)) || null; }
+  get length() { return trackListOf(this, 'TextTrackCueList').length; }
+  getCueById(id) { const l = trackListOf(this, 'TextTrackCueList'); need(1, arguments, "'getCueById' on 'TextTrackCueList'"); id = str(id); return (id && l.find(x => x.id === id)) || null; }
 }
 TextTrackCueList.prototype[Symbol.iterator] = Array.prototype.values;
 tag(TextTrackCueList, 'TextTrackCueList');
@@ -389,8 +395,8 @@ class TextTrack extends EventTarget {
     const l = t.media && t.media[TRACK];
     if (l) setTimeout(() => fireSimple(l, 'change'), 0);
   }
-  addCue(cue) { const t = textTrackOf(this); need(1, arguments, "'addCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); const was = cue.track; if (was) { if (was === this) return; was.removeCue(cue); } cue[TRACK].track = this; placeCue(t.all, cue); cueNow(this, cue); }
-  removeCue(cue) { const t = textTrackOf(this); need(1, arguments, "'removeCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'removeCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); if (cue.track !== this) fail('NotFoundError', "Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues."); const l = t.all; l.splice(l.indexOf(cue), 1); cue[TRACK].track = null; cueNow(this, cue); }
+  addCue(cue) { const t = textTrackOf(this); need(1, arguments, "'addCue' on 'TextTrack'"); if (!cue || !_hasOwn.call(cue, TRACK) || !('align' in cue[TRACK])) throw new TypeError("Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); const was = cue.track; if (was) { if (was === this) return; was.removeCue(cue); } cue[TRACK].track = this; placeCue(t.all, cue); cueNow(this, cue); }
+  removeCue(cue) { const t = textTrackOf(this); need(1, arguments, "'removeCue' on 'TextTrack'"); if (!cue || !_hasOwn.call(cue, TRACK) || !('align' in cue[TRACK])) throw new TypeError("Failed to execute 'removeCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); if (cue.track !== this) fail('NotFoundError', "Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues."); const l = t.all; l.splice(l.indexOf(cue), 1); cue[TRACK].track = null; cueNow(this, cue); }
 }
 for (const k of ['kind', 'label', 'language', 'id']) Object.defineProperty(TextTrack.prototype, k, { get() { const t = textTrackOf(this); return t.of ? (k === 'id' ? t.of.id : k === 'kind' ? t.of.kind : k === 'label' ? t.of.label : t.of.srclang) : t[k]; }, enumerable: true, configurable: true });
 onHandlers(TextTrack.prototype, ['cuechange']);

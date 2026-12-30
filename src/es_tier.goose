@@ -1329,9 +1329,10 @@ fn leaf_truthy_u(es: const Es&, u: u64) -> bool {
     let k = ((u >> 32) & 0xFFFF) as! i64;
     if k == VK_BOOL { return pv_r(u) != 0; }
     if k == VK_UNDEF || k == VK_NULL { return false; }
-    if k == VK_OBJ || k == VK_SYM { return true; }
+    if k == VK_OBJ { return !es.objs[pv_r(u)].html_dda; }
+    if k == VK_SYM { return true; }
     if k == VK_STR { return es.strs[pv_r(u)].len > 0; }
-    return !big_zero(es, pv_r(u));
+    return k == VK_BIG && !big_zero(es, pv_r(u));
 }
 fn leaf_seq_u(es: const Es&, a: u64, b: u64) -> bool {
     if a < PV_TAG {

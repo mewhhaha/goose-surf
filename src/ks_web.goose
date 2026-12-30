@@ -3836,7 +3836,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_undef(), true;
     }
     if id == 2411 {
-        if a0.k == VK_OBJ {
+        if es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl) &&
+           a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY && es.objs[a0.r].callable {
             es.objs[a0.r].html_dda = true;
             es.has_html_dda = true;
         }

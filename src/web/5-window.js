@@ -136,7 +136,18 @@ getter('innerWidth', () => vpIn()[0]); getter('innerHeight', () => vpIn()[1]); g
 getter('scrollX', () => vp()[2]); getter('scrollY', () => vp()[3]); getter('pageXOffset', () => vp()[2]); getter('pageYOffset', () => vp()[3]); getter('devicePixelRatio', () => vpDim()[4]);
 getter('screenX', () => 0); getter('screenY', () => 0); getter('screenLeft', () => 0); getter('screenTop', () => 0); getter('length', () => K.frameCount()); roGetter('closed', () => !!K.left || !!K.closing);
 getter('event', () => K.currentEvent);
-getter('origin', () => K.originHere()); roGetter('isSecureContext', () => /^(https|wss|file):|^http:\/\/(localhost|127\.|\[::1\]|[^/:]*\.localhost[:/])/.test(/^(about|blob|data):/.test(K.url) ? (embedder ? embedder.siteURL() : K.base || 'https:') : K.url));
+getter('origin', () => K.originHere());
+const secureContext = () => {
+  if (embedder && !localPopup && !embedder.secureContext()) return false;
+  let url = K.url;
+  if (/^(about|blob|data):/.test(url)) {
+    if (embedder) return embedder.secureContext();
+    url = K.base || 'https:';
+  }
+  return /^(https|wss|file):|^http:\/\/(?:(?:[^/:]+\.)?localhost\.?|127(?:\.\d+){3}|\[::1\])(?:[:/]|$)/.test(url);
+};
+K.secureContext = secureContext;
+roGetter('isSecureContext', secureContext);
 roGetter('frameElement', () => (K.frameParent && !K.left && sameDomain(K.frameParent) ? K.frameParent.elementAt(K.framePlace) : null));
 getter('opener', () => K.opener && !K.gone.has('opener') ?
   (localPopup && !popupOwner.left ? popupOwner.window() : windowFor('opener', K.opener)) : null);
@@ -809,8 +820,9 @@ class DOMParser {
 tag(DOMParser, 'DOMParser');
 $.proto('DOMParser', DOMParser.prototype, DOMParser);
 class XMLSerializer {
+  constructor() { weakSet(treeState.liveBrands, this, 'XMLSerializer'); }
   serializeToString(n) {
-    if (!(this instanceof XMLSerializer)) throw new TypeError('Illegal invocation');
+    if (weakGet(treeState.liveBrands, this) !== 'XMLSerializer') throw new TypeError('Illegal invocation');
     need(1, arguments, "'serializeToString' on 'XMLSerializer'");
     if (!$.isNode(n)) throw new TypeError("Failed to execute 'serializeToString' on 'XMLSerializer': parameter 1 is not of type 'Node'.");
     return xmlOf(n);
@@ -821,7 +833,7 @@ roGetter('customElements', () => defaultRegistry);
 class Worklet {
   constructor() { illegal(); }
   addModule(moduleURL, options = undefined) {
-    if (!(this instanceof Worklet)) return Promise.reject(new TypeError('Illegal invocation'));
+    if (weakGet(treeState.liveBrands, this) !== 'Worklet') return Promise.reject(new TypeError('Illegal invocation'));
     try {
       need(1, arguments, "'addModule' on 'Worklet'");
       usv(moduleURL);
@@ -852,27 +864,30 @@ expose('Option', ctorFor('HTMLOptionElement', 'Option', (t, v, d, s) => { const 
 expose('Audio', ctorFor('HTMLAudioElement', 'Audio', s => { const a = document.createElement('audio'); $.setAttr(a, 'preload', 'auto'); if (s !== undefined) a.setAttribute('src', str(s)); return a; }));
 
 // ------------------------------------------------- storage and cookies
-const STORE_LOCAL = $.symbol('store local'), STORE_BRAND = $.symbol('storage');
+const storageObjects = [];
 const makeStorage = kind => {
   const m = localPopup && kind === 'sessionStorage' ? new Map(popupOwner.stores[kind]) :
     embedder ? embedder.stores[kind] : new Map();
   K.stores[kind] = m;
   const api = Object.create(Storage.prototype);
-  hide(api, STORE_BRAND, true);
-  hide(api, '_m', m);
-  if (embedder && !localPopup) hide(api, STORE_LOCAL, kind);
-  return new Proxy(api, Object.assign(Object.create(null), {
+  const proxy = new Proxy(api, Object.assign(Object.create(null), {
     get: (t, k, r) => (typeof k === 'symbol' || k in t ? Reflect.get(t, k, r) : m.has(k) ? m.get(k) : undefined),
     set: (t, k, v, r) => { if (typeof k === 'symbol') return Reflect.set(t, k, v, r); t.setItem(k, v); return true; },
     has: (t, k) => k in t || (typeof k === 'string' && m.has(k)),
     deleteProperty: (t, k) => { if (typeof k === 'symbol') return Reflect.deleteProperty(t, k); t.removeItem(k); return true; },
     defineProperty: (t, k, d) => { if (typeof k === 'symbol') return Reflect.defineProperty(t, k, d); if ('get' in d || 'set' in d) return false; t.setItem(k, d.value); return true; },
-    ownKeys: t => [...m.keys(), ...Reflect.ownKeys(t).filter(k => k !== '_m' && k !== STORE_LOCAL && k !== STORE_BRAND)],
-    getOwnPropertyDescriptor: (t, k) => (typeof k === 'symbol' ? (k === STORE_LOCAL || k === STORE_BRAND ? undefined : Reflect.getOwnPropertyDescriptor(t, k)) : m.has(k) ? { value: m.get(k), enumerable: true, configurable: true, writable: true } : undefined),
+    ownKeys: t => [...m.keys(), ...Reflect.ownKeys(t)],
+    getOwnPropertyDescriptor: (t, k) => (typeof k === 'symbol' ? Reflect.getOwnPropertyDescriptor(t, k) : m.has(k) ? { value: m.get(k), enumerable: true, configurable: true, writable: true } : undefined),
   }));
+  storageObjects.push({ api, proxy, kind, m });
+  return proxy;
 };
-const checkStorage = t => { if (!t || !t[STORE_BRAND]) throw new TypeError('Illegal invocation'); return t._m; };
-const saveStorage = (t, key, value) => { if (t[STORE_LOCAL]) $.post('storage', JSON.stringify({ kind: t[STORE_LOCAL], key, value })); };
+const checkStorage = t => {
+  const store = weakGet(treeState.storage, t);
+  if (!store) throw new TypeError('Illegal invocation');
+  return store.m;
+};
+const saveStorage = (t, key, value) => { const {kind} = weakGet(treeState.storage, t); $.post('storage', JSON.stringify({ kind, key, value })); };
 class Storage {
   constructor() { illegal(); }
   get length() { return checkStorage(this).size; }
@@ -904,7 +919,6 @@ K.storageNow = ({kind, key, oldValue, newValue, url, apply, entries}) => {
 tag(Storage, 'Storage');
 K.stores = {};
 expose('localStorage', makeStorage('localStorage')); expose('sessionStorage', makeStorage('sessionStorage'));
-hide(Storage.prototype, STORE_LOCAL, '');
 let cookies = new Map();
 K.cookieGet = () => [...cookies].map(([k, v]) => (k ? k + '=' + v : v)).join('; ');
 K.cookiesNow = list => { cookies = new Map(list); };
@@ -1211,6 +1225,7 @@ K.runURL = (url, initial = false) => {
         $.post('replaceInitial', '{}');
         document = K.document = $.document(true);
         K.located(document);
+        bindDocument(document);
       }
       if (K.contentType !== 'text/html') {
         // What it says is HTML, whatever was here before.
@@ -1305,18 +1320,15 @@ const changeFragment = (href, replace) => {
   K.revealFragment(updateFragmentTarget(href));
   if (href !== old) queueTask(() => fire(G, new HashChangeEvent('hashchange', { oldURL: old, newURL: href })));
 };
-const LOC_BRAND = $.symbol('location');
-const checkLoc = t => { if (!t || !t[LOC_BRAND]) throw new TypeError('Illegal invocation'); };
 let ancestorList = null;
 class Location {
   constructor() { illegal(); }
-  get href() { checkLoc(this); return K.url; } set href(v) { checkLoc(this); goTo(v); }
-  assign(u) { checkLoc(this); need(1, arguments, "'assign' on 'Location'"); goTo(u); }
-  replace(u) { checkLoc(this); need(1, arguments, "'replace' on 'Location'"); goTo(u, true); }
-  reload() { checkLoc(this); checkLocationNavigation(); if (K.initialBlank && K.frameParent) { if (!K.frameParent.lazyFrame(K.framePlace)) K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); }
-  toString() { checkLoc(this); return K.url; }
+  get href() { return K.url; } set href(v) { goTo(v); }
+  assign(u) { need(1, arguments, "'assign' on 'Location'"); goTo(u); }
+  replace(u) { need(1, arguments, "'replace' on 'Location'"); goTo(u, true); }
+  reload() { checkLocationNavigation(); if (K.initialBlank && K.frameParent) { if (!K.frameParent.lazyFrame(K.framePlace)) K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); }
+  toString() { return K.url; }
   get ancestorOrigins() {
-    checkLoc(this);
     const list = K.left ? [] : K.ancestors || [];
     if (!ancestorList || ancestorList.of !== list && (list.length || ancestorList.of.length)) ancestorList = { of:list, names:domStrings(list) };
     return ancestorList.names;
@@ -1330,11 +1342,11 @@ const locState = () => {
 };
 {
   const defLoc = (p, get, ro = false) => {
-    const g = function () { checkLoc(this); return get(); };
+    const g = function () { return get(); };
     _defProp(g, 'name', { value: 'get ' + p, configurable: true });
     let s;
     if (!ro) {
-      s = function (v) { checkLoc(this); const u = new URL(K.url); const was = u.hash; u[p] = v; if (p !== 'hash') goTo(u.href); else if (u.hash !== was) { checkLocationNavigation(); hashTo(u.href); } };
+      s = function (v) { const u = new URL(K.url); const was = u.hash; u[p] = v; if (p !== 'hash') goTo(u.href); else if (u.hash !== was) { checkLocationNavigation(); hashTo(u.href); } };
       _defProp(s, 'name', { value: 'set ' + p, configurable: true });
     }
     Object.defineProperty(Location.prototype, p, {
@@ -1357,7 +1369,7 @@ const locState = () => {
 }
 tag(Location, 'Location');
 const location = Object.create(Location.prototype);
-hide(location, LOC_BRAND, true);
+const bindLocation = realmMembers(Location.prototype, 'Location');
 for (const k of Object.getOwnPropertyNames(Location.prototype)) {
   if (k === 'constructor') continue;
   const d = Object.getOwnPropertyDescriptor(Location.prototype, k);
@@ -1419,23 +1431,19 @@ const classicState = h => {
   if (h === hist[histAt]) currentState = {entry:h,value};
   return value;
 };
-const HIST_BRAND = $.symbol('history');
-const checkHist = t => { if (!t || !t[HIST_BRAND]) throw new TypeError('Illegal invocation'); };
 class History {
   constructor() { illegal(); }
-  get length() { checkHist(this); return K.opener && K.initialBlank ? 0 : K.historyGroup.length; } get state() { checkHist(this); return classicState(hist[histAt]); } get scrollRestoration() { checkHist(this); return hist[histAt].restoration; }
+  get length() { return K.opener && K.initialBlank ? 0 : K.historyGroup.length; } get state() { return classicState(hist[histAt]); } get scrollRestoration() { return hist[histAt].restoration; }
   set scrollRestoration(v) {
-    checkHist(this);
     if (v === 'auto' || v === 'manual') {
       hist[histAt].restoration = v;
       scrollDirty = true; $.stir();
     }
   }
-  pushState(s, t, u = undefined) { checkHist(this); need(2, arguments, "'pushState' on 'History'"); const url = historyURL(u, 'pushState'); sameDoc(url, s === null ? null : wire(serialize(s, [], 'History', true)), true); }
-  replaceState(s, t, u = undefined) { checkHist(this); need(2, arguments, "'replaceState' on 'History'"); const url = historyURL(u, 'replaceState'); sameDoc(url, s === null ? null : wire(serialize(s, [], 'History', true)), false); }
+  pushState(s, t, u = undefined) { need(2, arguments, "'pushState' on 'History'"); const url = historyURL(u, 'pushState'); sameDoc(url, s === null ? null : wire(serialize(s, [], 'History', true)), true); }
+  replaceState(s, t, u = undefined) { need(2, arguments, "'replaceState' on 'History'"); const url = historyURL(u, 'replaceState'); sameDoc(url, s === null ? null : wire(serialize(s, [], 'History', true)), false); }
   // History.go takes a Web IDL long, not an arbitrary JavaScript value.
   go(n = 0) {
-    checkHist(this);
     n |= 0;
     if (n === 0) { location.reload(); return; }
     if (!K.tabHistory && hist[histAt+n]) {
@@ -1444,8 +1452,8 @@ class History {
       setTimeout(() => K.traverse(n,{position:histAt+n}),0);
     } else { K.lookForSwap(); $.post('history', JSON.stringify({delta:n})); }
   }
-  back() { checkHist(this); this.go(-1); }
-  forward() { checkHist(this); this.go(1); }
+  back() { this.go(-1); }
+  forward() { this.go(1); }
 }
 K.traverse = (n,{request,same=true,position,reason} = {}) => {
   if (K.left || K.leaving) return false;
@@ -1481,7 +1489,7 @@ const traverseHistory = (n, changed, intercepted = false, position) => {
 };
 tag(History, 'History');
 const historyObj = Object.create(History.prototype);
-hide(historyObj, HIST_BRAND, true);
+const bindHistory = realmMembers(History.prototype, 'History');
 roGetter('history', () => historyObj);
 
 // -------------------------------------------------------- stylesheets & resource hints
@@ -3423,6 +3431,7 @@ K.start = (url, html, o) => {
   }
   K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; } if (o.frame) K.enterFrame(o.frame); if (o.worker) { K.enterWorker(o); return; } K.serviceClient(o.service); K.statusCode = o.status ?? (/^https?:/.test(url) ? 200 : 0); K.setPolicies(o.csp ?? (embedder && /^about:/.test(url) ? embedder.policyList() : []), o.endpoints); if (o.links) headerLinks(o.links); K.times.domLoading = 0;
   K.times.url = K.url;
+  if (!o.initialWindow) K.visibilityEntry(0);
   if (o.times) K.navigationTimes(o.times);
   K.localLoad = o.frame?.localLoad;
   K.isSubframe = !!o.frame;
@@ -3442,15 +3451,9 @@ K.start = (url, html, o) => {
   if (K.url.includes('#')) $.target(fragmentId(K.url.slice(K.url.indexOf('#') + 1)) || null); else $.target(null);
   for (const [k, v] of o.cookies || []) cookies.set(k, v);
   if (!embedder || localPopup) for (const kind of ['localStorage', 'sessionStorage']) {
-    const s = G[kind];
     const restore = localPopup && kind === 'sessionStorage' && o.sessionStorage;
-    if (restore) s._m.clear();
-    if (!embedder || restore) for (const [k, v] of (o[kind] || [])) s._m.set(k, v);
-    hide(s, STORE_LOCAL, kind);
-    const sp = Object.getPrototypeOf(s);
-    if (!Object.prototype.hasOwnProperty.call(sp, STORE_LOCAL)) {
-      Object.defineProperty(sp, STORE_LOCAL, { value: '', writable: true, configurable: true });
-    }
+    if (restore) K.stores[kind].clear();
+    if (!embedder || restore) for (const [k, v] of (o[kind] || [])) K.stores[kind].set(k, v);
   }
   K.stillHidden = o.blockHiddenPlayback;
   K.fullscreenAllowed = o.fullscreenAllowed ?? embedder?.fullscreenAllowed ?? true;
@@ -3476,6 +3479,16 @@ K.start = (url, html, o) => {
       }
     }
     K.setToolMeta?.({ frameId: K.frameId || '', docId: 0, pageId: embedder.pageId || '', toolsAllowed: allowOk, initialPending: !!o.initialPending });
+  }
+  bindDocument(document);
+  bindWindow(G);
+  bindHistory(historyObj);
+  bindLocation(location);
+  bindNavigator(navigatorObj);
+  bindExternal(external_);
+  for (const store of storageObjects) {
+    weakSet(treeState.storage, store.proxy, store);
+    weakSet(treeState.storage, store.api, store);
   }
   if (!K.may('same-origin') && !embedder) seal();
   for (const k of ['window', 'document', 'location', 'top']) {

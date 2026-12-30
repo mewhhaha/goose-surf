@@ -29,7 +29,37 @@ const treeState = K.treeState = embedder?.treeState || {
   // How much of the render version comes from animation samples that differ
   // only because time went by.
   clockSteps: 0, anyCustom: 0, anyShadows: false, faceReactions: false,
-  ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), tokenLists: new WeakMap(), implementations: new WeakMap(),
+  ranges: [], iterators: [], editLog: null, bindings: new WeakMap(), storage: new WeakMap(), liveBrands: new WeakMap(), tokenLists: new WeakMap(), implementations: new WeakMap(),
+};
+// A borrowed operation must execute with the receiver's document, history,
+// etc. Save the original implementations before page code can replace them.
+// Register instances at start (after frame seed replay), never in the seed.
+const applyMember = Reflect.apply;
+const weakGet = Function.prototype.call.bind(WeakMap.prototype.get);
+const weakSet = Function.prototype.call.bind(WeakMap.prototype.set);
+const realmMembers = (proto, type, names = Object.getOwnPropertyNames(proto)) => {
+  const local = { type, ops: [] };
+  for (const name of names) {
+    if (name === 'constructor') continue;
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    for (const key of ['get', 'set', 'value']) {
+      const op = d[key];
+      if (typeof op !== 'function') continue;
+      const slot = local.ops.push(op) - 1;
+      const fn = { [name](...args) {
+        const owner = weakGet(treeState.bindings, this);
+        if (owner && owner.type === type) return applyMember(owner.ops[slot], this, args);
+        // Inert documents and isolated globals use the normal receiver checks.
+        if (type === 'Document' || type === 'Window') return applyMember(op, this, args);
+        throw new TypeError('Illegal invocation');
+      } }[name];
+      _defProp(fn, 'name', { value: op.name, configurable: true });
+      _defProp(fn, 'length', { value: op.length, configurable: true });
+      d[key] = fn;
+    }
+    _defProp(proto, name, d);
+  }
+  return instance => weakSet(treeState.bindings, instance, local);
 };
 const PREFIX = $.symbol('prefix');
 
@@ -1335,7 +1365,7 @@ const tokens = (C, prop, attr, known) => Object.defineProperty(C.prototype, prop
 // --------------------------------------------------------------- Element
 const CACHE = $.symbol('cache');
 K.domCacheSym = CACHE;
-const cached = (el, key, make) => { const c = el[CACHE] || hide(el, CACHE, {}); return c[key] || (c[key] = make()); };
+const cached = (el, key, make) => { const c = el[CACHE] || hide(el, CACHE, {}); return c[key] ?? (c[key] = make()); };
 const byTag = (root, qn) => {
   qn = str(qn);
   if (qn === '*') return cached(root, 'tag *', () => collection(() => $.query(root, '*', true)));
@@ -2125,7 +2155,7 @@ const upgradeTree = (root, registry = undefined) => {
   for (const el of customTree(root)) if (mayBeCustom(el) && (registry === undefined || registryFor(el) === registry)) upgrade(el, $.connected(el));
 };
 const checkCERegistry = r => {
-  if (!r || !r[CE_DATA]) throw new TypeError('Illegal invocation');
+  if (!r || !_hasOwn.call(r, CE_DATA)) throw new TypeError('Illegal invocation');
   return r[CE_DATA];
 };
 class CustomElementRegistry {
@@ -2314,9 +2344,30 @@ class HTMLElement extends Element {
     checkHtmlEl(this);
     replaceAll(this, innerFragment(v));
   }
-  get writingSuggestions() { checkHtmlEl(this); const v = $.attr(this, 'writingsuggestions'); return v !== null && lc(v) === 'false' ? 'false' : 'true'; }
+  get writingSuggestions() {
+    checkHtmlEl(this);
+    for (let e = this; e && $.kind(e) === 1; e = $.parent(e)) {
+      if ($.ns(e) !== 0) continue;
+      const v = $.attr(e, 'writingsuggestions');
+      if (v !== null) {
+        if (lc(v) === 'false') return 'false';
+        break;
+      }
+    }
+    return 'true';
+  }
   set writingSuggestions(v) { checkHtmlEl(this); this.setAttribute('writingsuggestions', str(v)); }
-  get autocorrect() { checkHtmlEl(this); const v = $.attr(this, 'autocorrect'); return v === null || lc(v) !== 'off'; }
+  get autocorrect() {
+    checkHtmlEl(this);
+    const tag = $.name(this);
+    if (tag === 'input' && /^(email|password|url)$/.test(inputType($.attr(this, 'type')))) return false;
+    let v = $.attr(this, 'autocorrect');
+    if (v === null && /^(button|fieldset|input|output|select|textarea)$/.test(tag)) {
+      const form = formOf(this);
+      if (form) v = $.attr(form, 'autocorrect');
+    }
+    return v === null || lc(v) !== 'off';
+  }
   set autocorrect(v) { checkHtmlEl(this); this.setAttribute('autocorrect', v ? 'on' : 'off'); }
   get hidden() { const v = $.attr(this, 'hidden'); return v !== null && lc(v) === 'until-found' ? 'until-found' : v !== null; }
   set hidden(v) { if (typeof v === 'string' && lc(v) === 'until-found') this.setAttribute('hidden', 'until-found'); else if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden'); }

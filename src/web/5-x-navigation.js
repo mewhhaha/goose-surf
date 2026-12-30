@@ -36,6 +36,7 @@
     if (!h) return null;
     if (!h.object) {
       h.object = target(NavigationHistoryEntry);
+      bindEntry(h.object);
       hide(h.object,N,h);
       if (!h.id) {
         h.key = h.key || makeID();
@@ -427,17 +428,15 @@
     // Is there something for the host to wait for?
     return !!t && vtRunning.get(t[TRANSITION].root) === t;
   };
-  const navSelf = t => { if (!t || t !== nav) throw new TypeError('Illegal invocation'); };
   class Navigation extends EventTarget {
     constructor() { illegal(); }
-    get currentEntry() { navSelf(this); return current(); }
-    entries() { navSelf(this); return enabled() ? hist.map(entry) : []; }
-    get canGoBack() { navSelf(this); return enabled() && histAt > 0; }
-    get canGoForward() { navSelf(this); return enabled() && histAt + 1 < hist.length; }
-    get transition() { navSelf(this); return transition; }
-    get activation() { navSelf(this); return activation; }
+    get currentEntry() { return current(); }
+    entries() { return enabled() ? hist.map(entry) : []; }
+    get canGoBack() { return enabled() && histAt > 0; }
+    get canGoForward() { return enabled() && histAt + 1 < hist.length; }
+    get transition() { return transition; }
+    get activation() { return activation; }
     updateCurrentEntry(options) {
-      navSelf(this);
       if (!options || !('state' in options)) throw new TypeError('A state is required');
       const from=current();
       if (!from) fail('InvalidStateError','No current entry');
@@ -447,7 +446,6 @@
       change(from,null);
     }
     navigate(input,options = undefined) {
-      navSelf(this);
       need(1,arguments,"'navigate' on 'Navigation'");
       return method(observer => {
         let url;
@@ -466,7 +464,6 @@
       });
     }
     reload(options = undefined) {
-      navSelf(this);
       return method(observer => {
         const state = options?.state;
         start({type:'reload',url:K.url,observer,info:options?.info,
@@ -474,21 +471,23 @@
       });
     }
     traverseTo(key,options = undefined) {
-      navSelf(this);
       need(1,arguments,"'traverseTo' on 'Navigation'");
       key=str(key);
       return traverse(hist.find(h => h.key===key), options);
     }
-    back(options = undefined) { navSelf(this); return traverse(hist[histAt-1],options); }
-    forward(options = undefined) { navSelf(this); return traverse(hist[histAt+1],options); }
+    back(options = undefined) { return traverse(hist[histAt-1],options); }
+    forward(options = undefined) { return traverse(hist[histAt+1],options); }
   }
   for (const cls of [Navigation,NavigationPrecommitController,NavigationHistoryEntry,NavigationDestination,NavigationActivation,NavigationTransition,NavigationCurrentEntryChangeEvent,NavigateEvent])
     tag(cls,cls.name);
+  const bindNavigation = realmMembers(Navigation.prototype, 'Navigation');
+  const bindEntry = realmMembers(NavigationHistoryEntry.prototype, 'NavigationHistoryEntry');
   onHandlers(Navigation.prototype,['navigate','navigatesuccess','navigateerror','currententrychange']);
   onHandlers(NavigationHistoryEntry.prototype,['dispose']);
   getter('navigation',() => {
     if (!nav) {
       nav=target(Navigation);
+      bindNavigation(nav);
       K.navigate=start;
       K.abortNavigation=() => { if (active) failJob(active,abortError(),true); };
       K.navigationFocus=() => { if (active?.intercepted) active.focusChanged=true; };

@@ -227,7 +227,7 @@ el('HTMLSlotElement', 'slot', 'name', {
 const INSLOT = $.symbol('manual slot');
 el('HTMLDetailsElement', 'details', 'open:b name');
 el('HTMLDialogElement', 'dialog', 'open:b');
-el('HTMLIFrameElement', 'iframe', 'src:u srcdoc name width height allow loading csp', { get contentDocument() { checkHtmlTag(this, 'iframe'); return K.frameDocument(this); }, get contentWindow() { checkHtmlTag(this, 'iframe'); return K.frameWindow(this); }, getSVGDocument() { checkHtmlTag(this, 'iframe'); return this.contentDocument; } });
+el('HTMLIFrameElement', 'iframe', 'src:u srcdoc name width height allow loading csp', { get contentDocument() { checkHtmlTag(this, 'iframe'); return K.frameDocument(this); }, get contentWindow() { checkHtmlTag(this, 'iframe'); return K.frameWindow(this); }, getSVGDocument() { checkHtmlTag(this, 'iframe'); const d = K.frameDocument(this); return d && d.contentType === 'image/svg+xml' ? d : null; } });
 el('HTMLStyleElement', 'style', 'media type', { get sheet() { return sheetOf(this); }, get disabled() { const s = sheetOf(this); return !!s && s.disabled; }, set disabled(v) { const s = sheetOf(this); if (s) s.disabled = v; } });
 el('HTMLLinkElement', 'link', 'href:u rel type media as crossOrigin:s:crossorigin integrity hreflang', { get sheet() { return sheetOf(this); }, get disabled() { return this.hasAttribute('disabled'); }, set disabled(v) { if (!v && this.hasAttribute('disabled')) hide(this, K.ENABLED, true); this.toggleAttribute('disabled', !!v); } });
 el('HTMLScriptElement', 'script', 'src:u type defer:b charset crossOrigin:s:crossorigin integrity noModule:b', { get text() { return childText(this); }, set text(v) { giveScript(this, v, 'text'); }, get textContent() { return $.text(this); }, set textContent(v) { giveScript(this, v, 'textContent'); }, get innerText() { return $.connected(this) ? $.innerText(this) : $.text(this); }, set innerText(v) { giveScript(this, v, 'innerText'); }, get async() { return $.attr(this, 'async') !== null || forcedAsync(this); }, set async(v) { hide(this, FORCE_ASYNC, false); this.toggleAttribute('async', !!v); } });
@@ -574,8 +574,11 @@ class Document extends Node {
       const items = () => itemsOf(self);
       const get = k => {
         if (k === '') return null;
-        const hits = items().filter(e => $.attr(e, 'id') === k || ($.ns(e) === 0 && ALL_NAMED.has($.name(e)) && $.attr(e, 'name') === k));
-        return hits.length === 0 ? null : hits.length === 1 ? hits[0] : collection(() => hits);
+        const matches = () => items().filter(e => $.attr(e, 'id') === k || ($.ns(e) === 0 && ALL_NAMED.has($.name(e)) && $.attr(e, 'name') === k));
+        const hits = matches();
+        if (!hits.length) return null;
+        if (hits.length === 1) return hits[0];
+        return collection(matches);
       };
       const all = () => {
         const out = [];
@@ -643,6 +646,12 @@ Object.defineProperty(Document.prototype, 'ariaNotify', {
   },
 });
 tag(Document, 'Document');
+const bindDocument = realmMembers(Document.prototype, 'Document', [
+  'URL', 'location', 'domain', 'referrer', 'cookie', 'lastModified', 'readyState',
+  'currentScript', 'defaultView', 'hidden', 'activeElement', 'hasFocus', 'all',
+  'open', 'write', 'writeln', 'close', 'execCommand', 'queryCommandEnabled',
+  'queryCommandIndeterm', 'queryCommandState', 'queryCommandSupported', 'queryCommandValue',
+]);
 unscopable(Document, ...PARENT, 'fullscreen');
 class HTMLDocument extends Document { constructor() { illegal(); } }
 tag(HTMLDocument, 'HTMLDocument');

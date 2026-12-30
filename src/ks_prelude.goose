@@ -47,6 +47,8 @@ fn encode_props(es: const Es&, o: const Obj&, origin_old: i64, out: u8[>..]&) {
 }
 
 fn prelude_encode_heap(es: Es&, base: PreludeBase, sec3: u8[>..]&) -> bool {
+    // Only page code may trigger the lazy HTMLAllCollection getter.
+    if es.has_html_dda { return prelude_error("live document.all"); }
     // Strict invariant checks on post-GC realm-0 state before emitting snapshot.
     if es.timers.len != 0 || es.page_tasks.len != 0 || es.jobs.len != 0 || es.promises.len != 0 || es.susp.len != 0 { return prelude_error("async state"); }
     if es.gc_templates.len != 0 || es.global_lex_env != -1 || es.leaves.len != 0 { return prelude_error("gc_templates/lex/leaves"); }

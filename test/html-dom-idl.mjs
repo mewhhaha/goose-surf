@@ -116,26 +116,54 @@ try {
     const issues = [];
     const check = (cond, msg) => { if (!cond) issues.push(msg); };
 
-    // HTMLAllCollection & [[IsHTMLDDA]] (both cold and hot loop!)
-    const all = document.all;
-    check(typeof all === 'undefined', 'typeof document.all must be undefined');
-    check(Boolean(all) === false && !all === true, 'document.all must be falsy');
-    check(all == null && all == undefined && !(all != null) && !(all != undefined), 'document.all == null/undefined must be true');
-    check(all !== null && all !== undefined, 'document.all === null/undefined must be false');
-    check(Object.getPrototypeOf(all) === HTMLAllCollection.prototype, 'document.all prototype must be HTMLAllCollection.prototype');
-    check(String(all) === '[object HTMLAllCollection]', 'String(document.all) must be [object HTMLAllCollection]');
-    check(all.length > 0 && all(0) === document.documentElement && all('d') === document.getElementById('d'), 'document.all must be callable');
-    check(isTE(() => HTMLAllCollection.prototype.item.call({})), 'HTMLAllCollection.item on {} must throw TypeError');
-    check(isTE(() => HTMLAllCollection.prototype.namedItem.call({}, 'd')), 'HTMLAllCollection.namedItem on {} must throw TypeError');
-    // Warm loop to verify JIT consistency with [[IsHTMLDDA]]
-    function probeDda(x) { return [typeof x, !x, x == null, x == undefined, x === undefined]; }
+    // Warm both the ordinary call and a callback before document.all exists.
+    function probe(x) {
+      let branch = 0;
+      if (x) branch = 1;
+      return [typeof x, Boolean(x), !x, x == null, x == undefined, null == x, undefined == x,
+        x != null, x != undefined, x === null, x === undefined, x ? 1 : 2,
+        (x && 1) === x, (x || 2) === 2, (x ?? 2) === x, Object(x) === x, branch];
+    }
+    function types(rows) { return rows.map(row => typeof row.value); }
+    function sum(rows) {
+      let result = 0;
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i].flag) result += rows[i].value;
+      }
+      return result;
+    }
+    const warm = [{value: () => {}}, {value: () => {}}];
+    for (let i = 0; i < 1000; i++) { probe(warm); types(warm); }
+    const flip = [{get value() { flip[1].value = document.all; return 0; }}, {value: 1}];
+    check(types(flip).join() === 'number,undefined', 'first access during a compiled map callback');
+    const all = flip[1].value;
+    check(document.all === all && all === document.all, 'document.all identity');
+    check(typeof (() => {}) === 'function' && typeof new Proxy(all, {}) === 'function', 'ordinary callables unaffected');
+    check(typeof __ks === 'undefined' && !('htmlDda' in globalThis) && typeof $ === 'undefined', 'private prelude hooks');
+    function cold(x) { if (x) return 1; return 2; }
+    function field(o) { if (o.key) return 1; return 2; }
+    check(cold(all) === 2 && field({key: all}) === 2, 'cold branches must treat document.all as false');
+    const expected = ['undefined',false,true,true,true,true,true,false,false,false,false,2,true,true,true,true,0];
     for (let i = 0; i < 300; i++) {
-      const r = probeDda(all);
-      if (r[0] !== 'undefined' || !r[1] || !r[2] || !r[3] || r[4]) {
-        issues.push(`JIT probeDda mismatch at iter ${i}: ${JSON.stringify(r)}`);
+      const result = probe(all);
+      if (result.some((v, j) => v !== expected[j])) {
+        issues.push(`compiled document.all conversion at ${i}: ${JSON.stringify(result)}`);
         break;
       }
     }
+    check(sum(Array(2000).fill({flag: all, value: 1})) === 0, 'conditional sum');
+    check(Object.getPrototypeOf(all) === HTMLAllCollection.prototype, 'HTMLAllCollection prototype');
+    check(String(all) === '[object HTMLAllCollection]', 'HTMLAllCollection string');
+    check(all.length > 0 && all(0) === document.documentElement && all('d') === document.getElementById('d'), 'document.all callable');
+    check(isTE(() => HTMLAllCollection.prototype.item.call({})), 'HTMLAllCollection.item on {}');
+    check(isTE(() => HTMLAllCollection.prototype.namedItem.call({}, 'd')), 'HTMLAllCollection.namedItem on {}');
+    const duplicate = document.createElement('span');
+    duplicate.id = 'd';
+    document.body.appendChild(duplicate);
+    const matches = all('d');
+    check(matches.length === 2, 'named collection');
+    duplicate.remove();
+    check(matches.length === 1, 'named collection stays live');
 
     // HTMLElement attributes & methods
     const div = document.createElement('div');
@@ -145,6 +173,15 @@ try {
     check(div.autocorrect === true, 'autocorrect default true');
     div.autocorrect = false;
     check(div.autocorrect === false && div.getAttribute('autocorrect') === 'off', 'autocorrect set false');
+    const form = document.createElement('form'), input = document.createElement('input');
+    form.appendChild(input);
+    form.writingSuggestions = 'false';
+    form.autocorrect = false;
+    check(input.writingSuggestions === 'false' && !input.autocorrect, 'inherited writing settings');
+    input.autocorrect = true;
+    check(input.autocorrect, 'control overrides form');
+    input.type = 'password';
+    check(!input.autocorrect, 'autocorrection disabled for passwords');
     check(HTMLElement.prototype.onmouseenter === undefined && HTMLElement.prototype.onmouseleave === undefined, 'HTMLElement lenient event handlers');
     check(HTMLElement.prototype.focus.length === 0, 'HTMLElement.focus.length === 0');
     check(isTE(() => Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'outerText').get.call({})), 'outerText getter brand');
@@ -221,6 +258,16 @@ try {
   });
   assert.deepEqual(group2, [], 'Group 2 (HTML elements): ' + group2.join('; '));
 
+  const session = await context.newCDPSession(page);
+  await page.evaluate(() => { window.savedAll = document.all; });
+  await session.send('HeapProfiler.collectGarbage');
+  assert.equal(await page.evaluate(() => {
+    const all = window.savedAll;
+    delete window.savedAll;
+    return all === document.all && typeof all === 'undefined' && !all && all == null && (all ?? 2) === all;
+  }), true, 'collection retained through GC');
+  await session.detach();
+
   // Group 3: Other HTML-exposed interfaces
   const group3 = await page.evaluate(async () => {
     const isTE = fn => { try { fn(); return false; } catch (e) { return e instanceof TypeError; } };
@@ -253,6 +300,14 @@ try {
       check(isTE(() => Object.getOwnPropertyDescriptor(NotRestoredReasons.prototype, k).get.call({})), `NotRestoredReasons.${k}`);
     }
     check(isTE(() => NotRestoredReasons.prototype.toJSON.call({})), 'NotRestoredReasons.toJSON');
+
+    const visibility = performance.getEntriesByType('visibility-state')[0];
+    check(visibility instanceof VisibilityStateEntry && visibility.name === document.visibilityState &&
+      visibility.duration === 0 && visibility.startTime === 0, 'initial visibility entry');
+    const observer = new PerformanceObserver(() => {});
+    observer.observe({type: 'visibility-state', buffered: true});
+    check(observer.takeRecords()[0] === visibility, 'buffered visibility entry');
+    observer.disconnect();
 
     // DOMStringList, TextTrack*, CustomElementRegistry, CanvasRenderingContext2D
     check(isTE(() => location.ancestorOrigins.item()) && isTE(() => location.ancestorOrigins.contains()), 'DOMStringList required args');
@@ -360,10 +415,81 @@ try {
     check(Object.getOwnPropertyDescriptor(Document.prototype, 'readyState').get.call(idoc) === 'complete', 'cross-realm Document.readyState');
     iw.sessionStorage.setItem('crossFrameKey', 'ok');
     check(sessionStorage.getItem('crossFrameKey') === 'ok', 'cross-frame sessionStorage.setItem');
+    const descriptor = Object.getOwnPropertyDescriptor;
+    const throwsType = fn => { try { fn(); } catch (e) { return e.name === 'TypeError'; } return false; };
+    check(ifr.getSVGDocument() === null, 'HTML frame is not an SVG document');
+    for (const [from, to] of [[window, iw], [iw, window]]) {
+      const d = to.document;
+      for (const key of ['window', 'document', 'location', 'top', 'customElements']) {
+        check(descriptor(from, key).get.call(to) === to[key], 'borrowed window.' + key);
+        if (key !== 'customElements') check(!Reflect.deleteProperty(to, key), 'cannot delete window.' + key);
+      }
+      for (const key of ['URL', 'defaultView', 'referrer', 'readyState', 'all']) {
+        check(descriptor(from.Document.prototype, key).get.call(d) === d[key], 'borrowed document.' + key);
+      }
+      check(typeof d.all === 'undefined' && !d.all && d.all == null && (d.all ?? 2) === d.all, 'realm document.all');
+      check(descriptor(from.document, 'location').get.call(d) === to.location, 'borrowed document.location');
+      check(descriptor(from.location, 'href').get.call(to.location) === to.location.href, 'borrowed location.href');
+      check(descriptor(from.Navigator.prototype, 'language').get.call(to.navigator) === to.navigator.language, 'borrowed navigator');
+      check(descriptor(from.Navigation.prototype, 'currentEntry').get.call(to.navigation) === to.navigation.currentEntry, 'borrowed navigation');
+      check(from.XMLSerializer.prototype.serializeToString.call(new to.XMLSerializer(), d.body).includes('body'), 'borrowed serializer');
+      check(from.External.prototype.AddSearchProvider.call(to.external) === undefined, 'borrowed external');
+      check(from.DOMStringList.prototype.item.call(to.location.ancestorOrigins, 0) === to.location.ancestorOrigins.item(0), 'borrowed DOMStringList');
+      const transfer = new to.DataTransfer();
+      from.DataTransfer.prototype.setData.call(transfer, 'text/plain', 'ok');
+      check(transfer.getData('text/plain') === 'ok', 'borrowed DataTransfer');
+      const video = d.createElement('video'), track = video.addTextTrack('subtitles');
+      check(from.TextTrackList.prototype.getTrackById.call(video.textTracks, 'missing') === null, 'borrowed TextTrackList');
+      check(throwsType(() => from.TextTrackList.prototype.getTrackById.call(track.cues, 'a')), 'wrong track list');
+      const entry = to.performance.getEntriesByType('visibility-state')[0];
+      check(descriptor(from.VisibilityStateEntry.prototype, 'name').get.call(entry) === d.visibilityState, 'borrowed visibility');
+      for (const kind of ['localStorage', 'sessionStorage']) {
+        const proto = from.Storage.prototype, store = to[kind];
+        proto.setItem.call(store, '_m', 'value');
+        check(store._m === 'value' && proto.getItem.call(store, '_m') === 'value', 'storage keys and borrowed methods');
+        check(throwsType(() => proto.getItem.call(Object.create(store), '_m')), 'inherited Storage receiver');
+        check(throwsType(() => proto.getItem.call(new Proxy(store, {}), '_m')), 'wrapped Storage receiver');
+        proto.removeItem.call(store, '_m');
+      }
+      const callback = () => {};
+      for (const [C, target, key] of [[from.Document, d, 'onreadystatechange'],
+        [from.HTMLElement, d.body, 'onmouseenter'], [from.HTMLElement, d.body, 'onmouseleave']]) {
+        const handler = descriptor(C.prototype, key);
+        handler.set.call(target, callback);
+        check(handler.get.call(target) === callback && target[key] === callback, 'borrowed ' + key);
+        const invalid = d === target ? d.body : d;
+        handler.set.call(invalid, callback);
+        check(handler.get.call(invalid) === undefined, 'lenient ' + key);
+        handler.set.call(target, null);
+      }
+    }
+    History.prototype.replaceState.call(iw.history, 77, '');
+    check(descriptor(History.prototype, 'state').get.call(iw.history) === 77 && history.state === null, 'borrowed history receiver');
+    Document.prototype.open.call(idoc);
+    Document.prototype.write.call(idoc, '<!doctype html><title>reopened</title><p>child</p>');
+    Document.prototype.close.call(idoc);
+    check(idoc === iw.document && idoc.title === 'reopened' && document.title === 'IDL Test', 'document.open receiver');
+    for (const key of ['window', 'document', 'location', 'top']) {
+      check(!descriptor(iw, key).configurable, 'locked after document.open ' + key);
+    }
+    await new Promise(resolve => { ifr.onload = resolve; ifr.src = '/navigated'; });
+    const next = ifr.contentWindow;
+    check(next.document === ifr.contentDocument && next.document.title === 'IDL Test', 'navigated frame');
+    for (const key of ['window', 'document', 'location', 'top']) {
+      check(!descriptor(next, key).configurable, 'locked after navigation ' + key);
+    }
     ifr.remove();
     return issues;
   });
   assert.deepEqual(workerAndFrame, [], 'Worker/iframe checks: ' + workerAndFrame.join('; '));
+
+  for (const host of ['insecure.test', 'localhost.invalid', '127.example.test']) {
+    const url = 'http://' + host + '/';
+    await page.route(url, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><iframe></iframe>' }));
+    await page.goto(url);
+    assert.deepEqual(await page.evaluate(() => [isSecureContext, 'Worklet' in window, 'Worklet' in frames[0]]),
+      [false, false, false], 'insecure window and inherited about:blank frame at ' + url);
+  }
 
   console.log('html-dom-idl ok (' + (reference ? 'chromium' : native ? 'native' : 'node') + ')');
 } finally {

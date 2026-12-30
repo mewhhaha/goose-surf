@@ -351,9 +351,9 @@ class IDBTransaction extends EventTarget {
 }
 tag(IDBTransaction, 'IDBTransaction');
 onHandlers(IDBTransaction.prototype, ['abort', 'complete', 'error']);
-const domStrings = l => { const o = Object.create(DOMStringList.prototype); hide(o, '_l', l); for (let i = 0; i < l.length; i++) Object.defineProperty(o, i, { value: l[i], enumerable: true, configurable: true }); return o; };
+const domStrings = l => { const o = Object.create(DOMStringList.prototype); treeState.liveBrands.set(o, 'DOMStringList'); hide(o, '_l', l); for (let i = 0; i < l.length; i++) Object.defineProperty(o, i, { value: l[i], enumerable: true, configurable: true }); return o; };
 const idbNames = list => domStrings([...new Set(list)].sort());
-const stringListOf = t => { if (!(t instanceof DOMStringList) || !Array.isArray(t._l)) throw new TypeError('Illegal invocation'); return t._l; };
+const stringListOf = t => { if (treeState.liveBrands.get(t) !== 'DOMStringList' || !Array.isArray(t._l)) throw new TypeError('Illegal invocation'); return t._l; };
 class DOMStringList {
   constructor() { illegal(); }
   get length() { return stringListOf(this).length; }

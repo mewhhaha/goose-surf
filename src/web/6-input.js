@@ -2480,9 +2480,9 @@ const hover = (t, p) => {
   if (!t || $.connected(t)) mouseCrosses(t, p);
 };
 const DT_ITEM = $.symbol('dt item'), DT_LIST = $.symbol('dt list'), DT_DATA = $.symbol('dt data');
-const dtItemOf = t => { if (!(t instanceof DataTransferItem) || !t[DT_ITEM]) throw new TypeError('Illegal invocation'); return t[DT_ITEM]; };
-const dtListOf = t => { if (!(t instanceof DataTransferItemList) || !t[DT_LIST]) throw new TypeError('Illegal invocation'); return t; };
-const dtDataOf = t => { if (!(t instanceof DataTransfer) || !t[DT_DATA]) throw new TypeError('Illegal invocation'); return t[DT_DATA]; };
+const dtItemOf = t => { if (!t || !_hasOwn.call(t, DT_ITEM)) throw new TypeError('Illegal invocation'); return t[DT_ITEM]; };
+const dtListOf = t => { if (!t || !_hasOwn.call(t, DT_LIST)) throw new TypeError('Illegal invocation'); return t; };
+const dtDataOf = t => { if (!t || !_hasOwn.call(t, DT_DATA)) throw new TypeError('Illegal invocation'); return t[DT_DATA]; };
 const makeDTItem = (kind, type, v) => {
   const o = Object.create(DataTransferItem.prototype);
   hide(o, DT_ITEM, { kind, type });

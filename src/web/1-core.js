@@ -33,7 +33,7 @@ const isGlobal = t => t === G || (typeof t === 'object' && t !== null && $.class
 ));
 const checkGlobal = t => { if (t === G || t === undefined || t === null || isGlobal(t)) return G; throw new TypeError('Illegal invocation'); };
 // The same for what may be called on the window of another frame too.
-const checkWindow = t => { if (t !== undefined && t !== null && !isGlobal(t) && !keeperOf(t)) throw new TypeError('Illegal invocation'); };
+const checkWindow = t => { if (t !== undefined && t !== null && !isGlobal(t) && weakGet(treeState.bindings, t)?.type !== 'Window') throw new TypeError('Illegal invocation'); };
 const exposeMethods = methods => { for (const name of Object.keys(methods)) expose(name, methods[name]); };
 const checkET = t => {
   if (t === undefined || t === null || isGlobal(t)) return G;
@@ -484,9 +484,10 @@ class BeforeUnloadEvent extends Event {
   constructor(k, type, init) {
     if (k !== BEFORE_UNLOAD_KEY) illegal();
     super(type, init);
+    this[EV].beforeUnload = true;
   }
-  get returnValue() { if (!(this instanceof BeforeUnloadEvent) || !this[EV]) throw new TypeError('Illegal invocation'); return this[EV].returns || ''; }
-  set returnValue(v) { if (!(this instanceof BeforeUnloadEvent) || !this[EV]) throw new TypeError('Illegal invocation'); this[EV].returns = str(v); }
+  get returnValue() { if (!this?.[EV]?.beforeUnload) throw new TypeError('Illegal invocation'); return this[EV].returns || ''; }
+  set returnValue(v) { if (!this?.[EV]?.beforeUnload) throw new TypeError('Illegal invocation'); this[EV].returns = str(v); }
 }
 Object.defineProperty(BeforeUnloadEvent, 'length', { value: 0, configurable: true });
 tag(BeforeUnloadEvent, 'BeforeUnloadEvent');
@@ -1049,6 +1050,16 @@ const onHandlers = (proto, names, types = handlerTypes) => {
   const isGlobalProto = proto === G || (K.WorkerGlobalScope && proto === K.WorkerGlobalScope.prototype);
   const isNodeProto = !isGlobalProto && !!G.Node && G.Node.prototype.isPrototypeOf(proto);
   const owns = isGlobalProto ? null : Object.prototype.isPrototypeOf;
+  // A foreign document or element has its own prototype. Check the node
+  // interface before forwarding a lenient attribute to its owning window.
+  const lenientNode = t => {
+    if (!$.isNode(t)) return false;
+    if (proto === Document.prototype) return $.kind(t) === 9;
+    if ($.kind(t) !== 1) return false;
+    if (proto === HTMLElement.prototype) return $.ns(t) === 0;
+    if (proto === SVGElement.prototype) return $.ns(t) === 1;
+    return proto === MathMLElement.prototype && $.ns(t) === 2;
+  };
   for (const n of names) {
     const type = types[n] || n;
     const lenient = n === 'mouseenter' || n === 'mouseleave' || (n === 'readystatechange' && proto === G.Document?.prototype);
@@ -1058,12 +1069,13 @@ const onHandlers = (proto, names, types = handlerTypes) => {
           if (this !== undefined && this !== null && !isGlobal(this)) { if (lenient) return undefined; throw new TypeError('Illegal invocation'); }
           return handlerOf(G, type) || null;
         }
+        if (lenient && isNodeProto && !lenientNode(this)) return undefined;
         if (isNodeProto && K.realms && $.isNode(this)) {
           // What an attribute says is a function of the window that shows it.
           const other = docOf(this)[KEEPER];
           if (other && other !== K && other.handlerOf) return other.handlerOf(this, type) || null;
         }
-        if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return undefined; throw new TypeError('Illegal invocation'); }
+        if (!(lenient && isNodeProto) && ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this)))) { if (lenient) return undefined; throw new TypeError('Illegal invocation'); }
         return handlerOf(handlerTarget(this, n), type) || null;
       },
       set ['on' + n](v) {
@@ -1072,7 +1084,9 @@ const onHandlers = (proto, names, types = handlerTypes) => {
           if (this !== undefined && this !== null && !isGlobal(this)) { if (lenient) return; throw new TypeError('Illegal invocation'); }
           target = G;
         } else {
-          if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return; throw new TypeError('Illegal invocation'); }
+          if (lenient && isNodeProto) {
+            if (!lenientNode(this)) return;
+          } else if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return; throw new TypeError('Illegal invocation'); }
           target = handlerTarget(this, n);
         }
         if (target !== G) { anyNodeListeners = true; if (!watches.anyNodeListeners && $.isNode(target)) { watches.anyNodeListeners = true; $.walkNext(null, null, -5); } }
@@ -1344,7 +1358,7 @@ const liveList = (proto, compute, names, owner) => {
   let seen = -1, items = null, list;
   let t;
   if (proto === HTMLAllCollection.prototype) {
-    t = (n = undefined) => list.item(n);
+    t = (n = undefined) => allItem(list, n);
     delete t.length;
     delete t.name;
     Object.setPrototypeOf(t, proto);
@@ -1368,7 +1382,7 @@ const liveList = (proto, compute, names, owner) => {
       proto === HTMLOptionsCollection.prototype) treeState.liveBrands.set(list, 'HTMLCollection');
   if (proto === HTMLAllCollection.prototype) {
     treeState.liveBrands.set(list, 'HTMLAllCollection');
-    if ($.htmlDda) $.htmlDda(list);
+    $.htmlDda(list);
   }
   return list;
 };
@@ -1406,17 +1420,17 @@ class HTMLCollection {
 const checkAllCollection = t => {
   if (treeState.liveBrands.get(t) !== 'HTMLAllCollection') throw new TypeError('Illegal invocation');
 };
+const allItem = (list, n) => {
+  if (n === undefined) return null;
+  n = str(n);
+  const i = indexKey(n);
+  if (i >= 0) return itemsOf(list)[i] || null;
+  return list[NAMES].get(n);
+};
 class HTMLAllCollection {
   constructor() { illegal(); }
   get length() { checkAllCollection(this); return itemsOf(this).length; }
-  item(n = undefined) {
-    checkAllCollection(this);
-    if (n === undefined) return null;
-    n = str(n);
-    const i = indexKey(n);
-    if (i >= 0) return itemsOf(this)[i] || null;
-    return this[NAMES] ? this[NAMES].get(n) : null;
-  }
+  item(n = undefined) { checkAllCollection(this); return allItem(this, n); }
   namedItem(n) { checkAllCollection(this); need(1, arguments, "'namedItem' on 'HTMLAllCollection'"); return this[NAMES] ? this[NAMES].get(str(n)) : null; }
 }
 const ARRAY = own({}, Array.prototype);

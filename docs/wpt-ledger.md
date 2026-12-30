@@ -29,6 +29,7 @@ These are URL outcomes. The aggregate included the core 824 Node and 800 native 
 For [#508](https://github.com/mewhhaha/goose-surf/issues/508), [build `23b2a25c`](https://github.com/mewhhaha/goose-surf/commit/23b2a25cc9c8bc1772547e010cd002616ac8a02b) eliminated all 333 Surf-only failures across the three pinned HTTPS HTML IDL variants on Node (508 to 167 total failing assertions, with 0 Surf-only failures remaining across `?include=(Document|Window)` 296/298, `?include=HTML.+` 3908/3979, and `?exclude=(Document|Window|HTML.+)` 1784/1878 versus Chromium 1259 at 296/298, 3815/3979, and 1777/1878), and passed `/html/dom/idlharness.any.worker.html` (808/808) on both Node and native hosts on the first attempt. URL-level HTTPS receipts remain `fail` because 167 Chromium-shared assertions still fail; native HTTPS remains unrun pending `#480`.
 
 The [five Surf receipts](wpt-ledger-508.json) belong to a separate local run at the pinned revision below. Run the ledger with `--receipts docs/wpt-ledger-508.json` in a fresh output directory. The [original shard results](wpt-shards.md) and historical counts above remain unchanged.
+
 ## Issue #515 · Test262 first attempts
 
 [Local receipts for PR #522](wpt-ledger-522.json) cover Surf `c80dd91021bfd4cccd7f974768c3f3b56a400d61`
