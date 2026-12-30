@@ -1995,6 +1995,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/small-dom-calls.mjs
           KS_HOST=out/ks-serve timeout 60s node test/small-dom-calls.mjs
+      - &shadow_replaced
+        name: Check who reacts when elements with shadow trees are replaced on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/shadow-replaced.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/shadow-replaced.mjs
       - &radio_groups
         name: Check one of many radio buttons
         env:
@@ -3269,6 +3277,7 @@ jobs:
       - *form_lookups
       - *form_image_names
       - *small_dom_calls
+      - *shadow_replaced
       - *radio_groups
       - *frame_switch
       - *values_from_parts

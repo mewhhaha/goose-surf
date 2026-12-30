@@ -1088,8 +1088,9 @@ const bodyFor = p => {
 };
 const fragmentFrom = (ctxEl, html, asHTML = false) => {
   // With one document and one registry an HTML element has nothing else to say.
-  if (!K.docs && !K.xmlDocs && !K.attrGuard && ctxEl && $.kind(ctxEl) === 1 && $.ns(ctxEl) === 0 && !mixedRegistries() && !docInfo(K.document)) {
-    const f = $.create(11), name = $.name(ctxEl);
+  const at = ctxEl && $.kind(ctxEl) === 11 ? $.hostOf(ctxEl) : ctxEl;
+  if (!K.docs && !K.xmlDocs && !K.attrGuard && at && $.kind(at) === 1 && $.ns(at) === 0 && !mixedRegistries() && !docInfo(K.document)) {
+    const f = $.create(11), name = $.name(at);
     $.parse(f, name, html, 0, name !== 'template' && K.may('scripts'), undefined);
     K.openParsed();
     K.showChoices(f);
@@ -1889,7 +1890,6 @@ const ceStrings = seq => {
   return list;
 };
 // The upgrade candidates are a snapshot in shadow-including tree order.
-// Iterating with a stack also handles deeply nested shadow trees.
 const watchCustom = () => customs.size || treeState.anyCustom > 0;
 const customTree = root => {
   if (!K.shadows && !treeState.anyShadows) {
@@ -1897,18 +1897,7 @@ const customTree = root => {
     if (kind === 1) return $.first(root) ? inclusive(root) : [root];
     return kind === 9 || kind === 11 ? $.query(root, '*', true) : [];
   }
-  const elements = [], stack = [root];
-  while (stack.length) {
-    const n = stack.pop();
-    if ($.kind(n) === 1) elements.push(n);
-    const kids = $.kids(n, true);
-    for (let i=kids.length-1; i>=0; i--) stack.push(kids[i]);
-    if ($.kind(n) === 1) {
-      const shadow = $.shadow(n, false);
-      if (shadow) stack.push(shadow);
-    }
-  }
-  return elements;
+  return $.shadowTree(root);
 };
 // Each element, and each shadow root, has a custom element registry from the
 // start. Three kinds are kept apart:

@@ -1031,6 +1031,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "dataValue", 2163);
     web_fn(es, o, "dataName", 2164);
     web_fn(es, o, "tokenList", 2165);
+    web_fn(es, o, "shadowTree", 2166);
     web_fn(es, o, "isProxy", 1704);
     web_fn(es, o, "guardEval", 1705);
     web_fn(es, o, "guardAttrs", 1706);
@@ -2988,7 +2989,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852, 2160, 2161, 2162, 2163, 2164, 2165 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852, 2160, 2161, 2162, 2163, 2164, 2165, 2166 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -5213,6 +5214,33 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id == 2165 { // tokenList(the proxy of a new one)
         if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY { es.objs[a0.r].c = LIST_TOKENS; }
         return v_undef(), true;
+    }
+    if id == 2166 { // shadowTree(n): the elements in it and in the shadow trees there, each of these after its host
+        let root = node_of(es, a0);
+        if root < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+        let l = array_new(es);
+        // Where to go on once a shadow tree is done.
+        var tops: i64[>..] = [root];
+        var hosts: i64[>..] = [];
+        var c = root;
+        while c >= 0 {
+            var next: i64 = -1;
+            var host: i64 = -1;
+            if es.nodes[c].kind == NK_ELEMENT {
+                el_push(es, l, v_node(es, c));
+                host = c;
+                next = nd_shadow(es, c);
+            }
+            if next >= 0 { hosts.push(host); tops.push(next); c = next; continue; }
+            next = node_next(es, c, tops[tops.len - 1]);
+            while next < 0 && hosts.len > 0 {
+                host = hosts[hosts.len - 1];
+                hosts.resize(hosts.len - 1); tops.resize(tops.len - 1);
+                next = node_next(es, host, tops[tops.len - 1]);
+            }
+            c = next;
+        }
+        return v_obj(l), true;
     }
     if id >= 2161 && id <= 2164 {
         if id == 2164 { return data_name(es, a0.r), true; }
