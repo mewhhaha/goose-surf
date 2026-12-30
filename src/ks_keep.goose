@@ -119,7 +119,7 @@ fn keep_begin(es: Es&) -> bool {
     }
     // With so much new, little stays, and the new boxes would only take more memory beside the old ones.
     // But starting over looks at all nodes, also those of earlier pages: not for a small part of them.
-    if changed > es.kept_boxes && changed * 2 > es.nodes.len { es.keep_notes.clear(); old_styles_free(es); return false; }
+    if changed > es.kept_boxes && changed * 8 > es.nodes.len { es.keep_notes.clear(); old_styles_free(es); return false; }
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
