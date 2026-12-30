@@ -1307,7 +1307,7 @@ const showSelection = () => {
         if ($.kind(x) !== 1 && $.kind(x) !== 11) return;
         if (['img', 'canvas', 'video'].includes($.name(x)) && cmpComposed(c.sc, c.so, x, 0) <= 0 && cmpComposed(x, 0, c.ec, c.eo) <= 0) { list.push([x, 0, 1]); return; }
         const sh = $.kind(x) === 1 ? $.shadow(x, false) : null;
-        const l = sh ? $.kids(sh, false) : $.name(x) === 'slot' ? x.assignedNodes() : [];
+        const l = sh ? $.kids(sh, false) : isSlot(x) ? slotted(x) : [];
         for (const k of l.length || sh ? l : $.kids(x, false)) visit(k);
       };
       visit(document.documentElement);
@@ -1345,7 +1345,8 @@ const selectFrom = (s, a, ao, b, bo) => {
 };
 const selAnchor = s => { const { c, back } = s[SEL]; return back ? [c.ec, c.eo] : [c.sc, c.so]; };
 // Words, lines and characters, over the text of a document as it is shown.
-const UNSEEN = ['script', 'style', 'head', 'template', 'title', 'textarea', 'select', 'option'];
+const UNSEEN = ['template', 'textarea', 'select', 'option'];
+const SEARCH_UNSEEN = ['script', 'style', 'head', 'title'];
 // Caret movement and editing commands must agree on which subtrees
 // have editable contents. An object can switch to its fallback children.
 const isAtomicEditChild = (n, reading = false) => {
@@ -1367,20 +1368,37 @@ const isAtomicEditChild = (n, reading = false) => {
 // Hidden text that a search may find, and then shows.
 const isUntilFound = n => $.ns(n) === 0 && lc($.attr(n, 'hidden') || '') === 'until-found';
 // What a node is in the text of a document: 'text', 'atom', an element's display
-// value, or '' if it has no part in it.
+// value, '' for omitted content or null for a break without text.
 const runKind = (n, visible, editing) => {
   const k = $.kind(n);
-  if (k === 3) return visible && $.style($.parent(n), 'visibility') !== 'visible' ? '' : 'text';
+  let parent = $.parent(n);
+  // A rendered head participates alongside the body. Keep stray siblings
+  // outside both the full text walk and single-step movement.
+  if (parent && $.name(parent) === 'html' && parent === document.documentElement &&
+      document.body && n !== document.body && n !== document.head) return '';
+  if (k === 3) {
+    if ($.kind(parent) === 11) parent = $.hostOf(parent);
+    if (visible && parent && $.style(parent, 'visibility') !== 'visible') return '';
+    return 'text';
+  }
   if (k !== 1) return '';
   const atom = editing && isAtomicEditChild(n, editing === 'reading');
   if (!atom && UNSEEN.includes($.name(n))) return '';
+  // SVG metadata has no rendered text even when its display is inline.
+  if ($.ns(n) === 1 && ['defs', 'title', 'desc', 'metadata', 'script', 'style'].includes($.name(n))) return '';
+  if (visible === 'found' && SEARCH_UNSEEN.includes($.name(n))) return '';
   const d = $.style(n, 'display');
-  if (d === 'none' || visible && $.style(n, 'content-visibility') === 'hidden' && !(visible === 'found' && isUntilFound(n))) return '';
+  if (d === 'none') return '';
+  // A locked block still separates the words before and after it.
+  if (visible && $.style(n, 'content-visibility') === 'hidden' && !(visible === 'found' && isUntilFound(n))) {
+    if (d === 'inline' || d === 'contents') return '';
+    return null;
+  }
   return atom ? 'atom' : d;
 };
 // Do not join the words on either side of replaced content, and
 // never expose a descendant of a nested shadow tree as an endpoint.
-const runCloses = n => $.shadow(n, false) || /^(audio|video|img|canvas|iframe|input)$/.test($.name(n));
+const runCloses = n => $.shadow(n, false) || (isSlot(n) && slotted(n).length > 0) || /^(audio|video|img|canvas|iframe|input)$/.test($.name(n));
 const textRun = (root = document, visible = false, editing = false) => {
   const list = [], starts = new Map(), extents = new Map(), breaks = new Set([0]), parts = [];
   let size = 0;
@@ -1388,6 +1406,7 @@ const textRun = (root = document, visible = false, editing = false) => {
   const take = s => { parts.push(s); size += s.length; };
   const visit = n => {
     const d = runKind(n, visible, editing);
+    if (d === null) breaks.add(size);
     if (!d) return;
     starts.set(n, size);
     if (d === 'text') { const s = $.data(n); list.push({ n, at: size, len: s.length, text: true }); take(s); return; }
@@ -1410,7 +1429,7 @@ const textRun = (root = document, visible = false, editing = false) => {
     extents.set(n, [from, size]);
   };
   if ($.kind(root) === 9) {
-    if (root.documentElement && $.style(root.documentElement, 'display') !== 'none') visit(root.body || root.documentElement);
+    if (root.documentElement) visit(root.documentElement);
   } else {
     starts.set(root, 0);
     for (let c = $.first(root); c; c = $.next(c)) visit(c);
@@ -1433,8 +1452,8 @@ const runHolds = (root, n, editing) => {
   let top = root;
   if ($.kind(root) === 9) {
     const all = root.documentElement;
-    if (!all || $.style(all, 'display') === 'none') return false;
-    top = root.body || all;
+    if (!all || !runKind(all, true, editing)) return false;
+    top = all;
   } else if (n === root) return true;
   if (!runKind(n, true, editing)) return false;
   for (let e = n; e !== top;) {
@@ -1562,7 +1581,7 @@ const characterEdge = (text, offset, forward, deleting = false) => {
 const expandRange = (range, unit) => {
   const {sc, so, ec, eo} = range[R];
   if (!['word','sentence','block','document'].includes(unit) || !$.connected(sc)) return;
-  const run = textRun($.root(sc));
+  const run = textRun($.root(sc), true);
   const start = runPlace(run, sc, so), end = runPlace(run, ec, eo);
   if (start < 0 || end < 0) return;
   // Adjacent blocks share a string offset. A caret at the end of one
@@ -1605,15 +1624,14 @@ const wordPoint = (root, n, o, forward, editing) => {
   let top = root;
   if ($.kind(root) === 9) {
     const all = root.documentElement;
-    if (n === root || !all || $.style(all, 'display') === 'none') return;
-    top = root.body || all;
+    if (n === root || !all) return;
+    top = all;
   }
   const inText = $.kind(n) === 3;
   if (inText && !runKind(n, true, editing)) return;
   for (let e = inText ? $.parent(n) : n; e !== root; e = $.parent(e)) {
     if (!e || !runOpens(e, runKind(e, true, editing))) return;
     if (e === top) break;
-    if (e === root.documentElement) return;
   }
   const beside = (n, ahead) => {
     for (; n !== top; n = $.parent(n)) { const s = ahead ? $.next(n) : $.prev(n); if (s) return s; }
@@ -1955,7 +1973,28 @@ class Selection {
     this[SEL].inlinePosition = inlinePosition;
   }
   deleteFromDocument() { const r = selRange0(isSelection(this)); if (r) r.deleteContents(); }
-  containsNode(n, part = false) { isSelection(this); need(1, arguments, "'containsNode' on 'Selection'"); rangeNode(n, 'containsNode'); const r = selRange0(this); if (!r || !ours(n)) return false; const q = $.parent(n); if (!q) return n === r.commonAncestorContainer && part; const i = indexOf(n), p = r[R]; const s = cmpPoint(p.sc, p.so, q, i), e = cmpPoint(p.ec, p.eo, q, i + 1); if (part) return cmpPoint(q, i, p.ec, p.eo) < 0 && cmpPoint(q, i + 1, p.sc, p.so) > 0; return s <= 0 && e >= 0; }
+  containsNode(n, part = false) {
+    isSelection(this);
+    need(1, arguments, "'containsNode' on 'Selection'");
+    rangeNode(n, 'containsNode');
+    const r = selRange0(this);
+    if (!r || !ours(n)) return false;
+    // A DOM range may enclose unassigned light children or displaced
+    // slot fallback. Neither participates in the displayed selection.
+    if (K.shadows) {
+      for (let child = n; child; child = flatUp(child)) {
+        const parent = $.parent(child);
+        if (!parent || $.kind(parent) !== 1) continue;
+        if ($.shadow(parent, false) && !slotOf(child)) return false;
+        if (isSlot(parent) && slotted(parent).length) return false;
+      }
+    }
+    const q = $.parent(n);
+    if (!q) return n === r.commonAncestorContainer && part;
+    const i = indexOf(n), p = r[R];
+    if (part) return cmpPoint(q, i, p.ec, p.eo) < 0 && cmpPoint(q, i + 1, p.sc, p.so) > 0;
+    return cmpPoint(p.sc, p.so, q, i) <= 0 && cmpPoint(p.ec, p.eo, q, i + 1) >= 0;
+  }
   toString() {
     const a = $.focus(), r = selRange0(isSelection(this));
     if (a && a.value !== undefined && a[SELR] && (!r || r.collapsed)) return (K.rawValue ? K.rawValue(a) : a.value).slice(a[SELR].start, a[SELR].end);
@@ -1964,19 +2003,7 @@ class Selection {
       if (lc0[SELR].start < lc0[SELR].end) return (K.rawValue ? K.rawValue(lc0) : lc0.value).slice(lc0[SELR].start, lc0[SELR].end);
     }
     if (!r || r.collapsed) return '';
-    if ($.root(r.startContainer) !== document || K.inFrame) return rangeTexts(r).filter(([n]) => !blocked(n)).map(([n, s, e]) => $.data(n).slice(s, e)).join('');
-    if (K.shadows) {
-      // Keep the shadow/slot path when the selection involves a host.
-      // An unrelated root must not turn hidden or unselectable text
-      // elsewhere in the document into part of the selected string.
-      const scope = r.commonAncestorContainer;
-      for (let n = scope; n; n = $.parent(n)) {
-        if ($.kind(n) === 1 && $.shadow(n, false)) return r.toString();
-      }
-      for (let n = $.first(scope); n; n = following(n, scope)) {
-        if ($.kind(n) === 1 && $.shadow(n, false)) return r.toString();
-      }
-    }
+    // Use the same rendered text and block boundaries in every tree.
     showSelection();
     // Scope a selection enclosed by one table cell to that cell.
     // Neighbouring cells should not add rendered table separators.
