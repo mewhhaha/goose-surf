@@ -81,3 +81,53 @@ T(() => strictResult('"use strict"; var { let: x, static: y } = { let: 6, static
 T(() => strictResult('"use strict"; class C { let = 8; static static = 9; yield() { return 10; } } new C().let + C.static + new C().yield()'));
 T(() => strictResult('"use strict"; let a = 1; const b = 2; a + b'));
 T(() => strictResult('"use strict"; function* g() { yield 12; } g().next().value'));
+
+// Writes fail before any code runs, including writes hidden in patterns.
+for (const name of ['eval', 'arguments', '\\u0065val']) {
+  for (const target of [
+    'var #', 'let #', 'const # = 1', 'function f(#) {}', 'try {} catch ({a: #}) {}',
+    '# = 1', '(#) += 1', '# ||= 1', '++#', '(#)--', 'delete (#)',
+    '({a: #} = {})', '({# = 1} = {})', '[...#] = []', 'var {a: [#]} = {}',
+    'for (# in {}) {}', 'for ({a: #} of []) {}', 'function nested() { # = 1; }',
+  ]) {
+    T(() => strictResult('"use strict"; count++; ' + target.replace('#', name)));
+  }
+}
+T(() => strictResult('"use strict"; typeof eval + typeof arguments'));
+T(() => strictResult('"use strict"; let o = { eval: 1 }; ++o.eval; ({x: o.arguments} = {x: 2}); o.eval + o.arguments'));
+T(() => strictResult('"use strict"; const {eval: x, arguments: y} = {eval: 1, arguments: 2}; x + y'));
+
+// A directive rejects non-simple parameters even when strictness is inherited.
+for (const header of [
+  'function f(x = 0)', 'function f(...x)', 'function f({a: x})', 'function f(\\u006cet)',
+  '({a: let}) =>', 'async let =>', 'async (x = 0) =>', '(arguments) =>',
+]) {
+  T(() => strictResult('count++; ' + header + ' { "first"; "use strict"; }'));
+}
+T(() => strictResult('"use strict"; count++; function f(x = 1) { "use strict"; }'));
+T(() => strictResult('"use strict"; function f(x = 1) { return x; } f()'));
+T(() => strictResult('count++; ({set x(let) { "use strict"; }})'));
+T(() => strictResult('count++; ({m({x}) { "use strict"; }})'));
+T(() => strictResult('({m(eval, arguments) {return eval + arguments}}).m(1, 2)'));
+T(() => strictResult('({set x(eval) {count = eval}}).x = 2'));
+T(() => strictResult('function f(let, eval, arguments) {return let + eval + arguments} f(1, 2, 3)'));
+T(() => strictResult('let: break let; \\u006cet: while (false) continue let; 1'));
+T(() => strictResult('"use strict"; count++; \\u006cet: ;'));
+T(() => strictResult('try {throw 3} catch (let) {let}'));
+
+for (const body of [
+  'm(eval) {}', 'static { eval = 1; }', 'static { arguments; }', 'x = arguments',
+  'x = () => arguments', 'x = ({arguments})', 'static x = let', 'set x(static) {}',
+]) T(() => strictResult('count++; class C { ' + body + ' }'));
+T(() => strictResult('class C { x = function() {return arguments[0]} } new C().x(4)'));
+T(() => strictResult('class C { m() {return arguments[0]} } new C().m(5)'));
+
+// Generator expressions bind their name inside, declarations bind it outside.
+for (const source of [
+  'function* g(yield) {}', 'function* g(x = yield 1) {}', '(function* yield() {})',
+  'function* g() {var yield}', 'function* g() {({yield})}', 'function* g() {yield: ;}',
+  'function* g() {(yield) => 0}', 'function* g() {function yield() {}}',
+  'function* g() {var \\u0079ield}', 'function* g() {var x = 1 + yield}',
+]) T(() => strictResult('count++; ' + source));
+T(() => strictResult('function* yield() { yield 3 } yield().next().value'));
+T(() => strictResult('function* g() {function f(yield){return yield} yield f(7)} g().next().value'));

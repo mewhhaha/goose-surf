@@ -12,7 +12,7 @@ const T_TEMPLATE: i64 = 5;   // complete template chunk; flags: tail
 const T_REGEX: i64 = 6;
 const T_PRIVATE: i64 = 7;
 
-// Keyword codes (1..36 = ECMAScript reserved words; 37..51 = contextual).
+// Keyword codes (1..36 = ECMAScript reserved words; 37..48 = contextual; 49..57 = strict).
 const KW_NONE: u8 = 0;
 const KW_BREAK: u8 = 1;
 const KW_CASE: u8 = 2;
@@ -246,9 +246,10 @@ const FN_SCRIPT: i64 = 256;
 const FN_EXPR_BODY: i64 = 512;
 const FN_DECL: i64 = 1024;
 const FN_STRICT: i64 = 2048;
-const FN_FIELD_INIT: i64 = 4096; // synthetic class-field initializer
+const FN_FIELD_INIT: i64 = 4096; // class initializer, also inherited by arrows for arguments
 const FN_EXPR: i64 = 8192;       // named function expression
 const FN_MODULE: i64 = 16384;    // in_func_flags: the top level of a module
+const FN_PARAMS: i64 = 131072; // parser only, forbids yield expressions in parameters
 const FN_STATIC_BLOCK: i64 = 65536; // parser only, reserves await
 const FN_MODULE_BODY: i64 = 32768; // runs a module's statements in the scope around it
 
@@ -1657,18 +1658,32 @@ fn lex_template_cont(p: Ps&, es: Es&) {
 inline fn is_p(p: const Ps&, code: i64) -> bool { return p.tok.t == T_PUNCT && p.tok.p == code; }
 inline fn is_kw_code(p: const Ps&, k: u8) -> bool { return p.tok.t == T_IDENT && p.tok.kw == k; }
 inline fn is_res_kw(k: u8) -> bool { return k >= 1 && k <= KW_RES_MAX; }
-inline fn is_strict_res_kw(k: u8) -> bool { return k >= KW_STRICT_MIN; }
-fn strict_reserved_atom(es: const Es&, a: i64) -> bool {
-    if a < 0 { return false; }
-    for k in (KW_STRICT_MIN as i64)..58 {
-        if a == es.kw_atom[k] { return true; }
+// Escapes never introduce syntax, but identifier restrictions use the decoded name.
+fn atom_keyword(es: const Es&, a: i64) -> u8 {
+    if a >= 0 {
+        for k in 1..es.kw_atom.len {
+            if a == es.kw_atom[k] { return k as! u8; }
+        }
     }
-    return false;
+    return KW_NONE;
 }
-inline fn is_strict_reserved_tok(p: const Ps&, es: const Es&) -> bool {
-    if !p.strict { return false; }
-    if is_strict_res_kw(p.tok.kw) { return true; }
-    return p.tok.escaped && strict_reserved_atom(es, p.tok.sv);
+inline fn ident_code(es: const Es&, tok: const Tok&) -> u8 {
+    if tok.escaped { return atom_keyword(es, tok.sv); }
+    return tok.kw;
+}
+fn check_ident(p: Ps&, kw: u8, gen: bool) {
+    if is_res_kw(kw) || (gen && kw == KW_YIELD) {
+        ps_error(p, "Unexpected reserved word");
+    } else if p.strict && kw >= KW_STRICT_MIN {
+        ps_error(p, "Unexpected strict mode reserved word");
+    }
+}
+inline fn check_strict_name(p: Ps&, a: i64) {
+    if a == A_EVAL || a == A_ARGUMENTS { ps_error(p, "Unexpected eval or arguments in strict mode"); }
+}
+fn check_binding(p: Ps&, es: const Es&, gen: bool) {
+    check_ident(p, ident_code(es, p.tok), gen);
+    if p.strict { check_strict_name(p, p.tok.sv); }
 }
 fn is_kw(p: const Ps&, es: const Es&, w: const u8[:]) -> bool {
     return p.tok.t == T_IDENT && !p.tok.escaped && p.tok.kw != 0 && str_eq_ascii(es, p.tok.sv, w);
@@ -1731,38 +1746,14 @@ inline fn take_list(p: Ps&, mark: i64) -> i64, i64 {
     return start, n;
 }
 
-fn reserved_word(es: const Es&, a: i64) -> bool {
-    let s = es.strs[a];
-    if s.len < 2 || s.len > 10 { return false; }
-    return str_eq_ascii(es, a, "break") || str_eq_ascii(es, a, "case") || str_eq_ascii(es, a, "catch")
-        || str_eq_ascii(es, a, "class") || str_eq_ascii(es, a, "const") || str_eq_ascii(es, a, "continue")
-        || str_eq_ascii(es, a, "debugger") || str_eq_ascii(es, a, "default") || str_eq_ascii(es, a, "delete")
-        || str_eq_ascii(es, a, "do") || str_eq_ascii(es, a, "else") || str_eq_ascii(es, a, "export")
-        || str_eq_ascii(es, a, "extends") || str_eq_ascii(es, a, "finally") || str_eq_ascii(es, a, "for")
-        || str_eq_ascii(es, a, "function") || str_eq_ascii(es, a, "if") || str_eq_ascii(es, a, "import")
-        || str_eq_ascii(es, a, "in") || str_eq_ascii(es, a, "instanceof") || str_eq_ascii(es, a, "new")
-        || str_eq_ascii(es, a, "return") || str_eq_ascii(es, a, "super") || str_eq_ascii(es, a, "switch")
-        || str_eq_ascii(es, a, "this") || str_eq_ascii(es, a, "throw") || str_eq_ascii(es, a, "try")
-        || str_eq_ascii(es, a, "typeof") || str_eq_ascii(es, a, "var") || str_eq_ascii(es, a, "void")
-        || str_eq_ascii(es, a, "while") || str_eq_ascii(es, a, "with") || str_eq_ascii(es, a, "null")
-        || str_eq_ascii(es, a, "true") || str_eq_ascii(es, a, "false") || str_eq_ascii(es, a, "enum");
-}
-
 fn binding_ident(p: Ps&, es: Es&) -> i64 {
-    if p.tok.t != T_IDENT || is_res_kw(p.tok.kw) || (p.tok.escaped && reserved_word(es, p.tok.sv)) {
-        ps_error(p, "Unexpected token");
-        return node(p, N_IDENT, p.tok.start);
-    }
-    if is_strict_reserved_tok(p, es) {
-        ps_error(p, "Unexpected strict mode reserved word");
-        return node(p, N_IDENT, p.tok.start);
-    }
     let pos = p.tok.start;
-    let a = p.tok.sv;
-    if p.strict && (a == A_EVAL || a == A_ARGUMENTS) {
-        ps_error(p, "Unexpected eval or arguments in strict mode");
+    if p.tok.t != T_IDENT {
+        ps_error(p, "Unexpected token");
         return node(p, N_IDENT, pos);
     }
+    check_binding(p, es, in_gen(p));
+    let a = p.tok.sv;
     next(p, es);
     let id = node(p, N_IDENT, pos);
     p.nodes[id].a = a as i32;
@@ -1939,6 +1930,10 @@ recursive fn parse_assign(p: Ps&, es: Es&) -> i64 {
         let kw = p.tok.kw;
         // yield
         if kw == KW_YIELD && in_gen(p) {
+            if (p.in_func_flags & FN_PARAMS) != 0 {
+                ps_error(p, "Yield expression not allowed in formal parameter");
+                return node(p, N_UNDEF_LIT, pos);
+            }
             p.fn_scan = p.fn_scan | 1;
             next(p, es);
             let id = node(p, N_YIELD, pos);
@@ -1973,7 +1968,7 @@ recursive fn parse_assign(p: Ps&, es: Es&) -> i64 {
             }
             restore(p, st);
         }
-        if (if p.tok.escaped { !reserved_word(es, p.tok.sv) } else { !is_res_kw(kw) }) && p.pos < p.src_len {
+        if !is_res_kw(kw) && p.pos < p.src_len {
             let nb = es.src[p.base + p.pos];
             if nb == ' ' || nb == '=' || nb == '\t' || nb == '/' || nb == '<' || nb == '\r' || nb >= 0x80 || nb == 11 || nb == 12 {
                 let pa = peek_arrow_same_line(p, es);
@@ -2011,12 +2006,21 @@ recursive fn parse_assign(p: Ps&, es: Es&) -> i64 {
                 next(p, es);
                 var target = left;
                 if op == 0 { target = to_pattern(p, left, false); }
+                else { check_write(p, left); }
                 let right = parse_assign(p, es);
                 return node3(p, N_ASSIGN, pos, op, target, right);
             }
         }
     }
     return left;
+}
+
+// Parentheses preserve a reference. A member write does not write its base.
+fn check_write(p: Ps&, id: i64) {
+    if !p.strict { return; }
+    var x = id;
+    while p.nodes[x].k == N_PAREN { x = p.nodes[x].a; }
+    if p.nodes[x].k == N_IDENT { check_strict_name(p, p.nodes[x].a); }
 }
 
 // Convert an expression node to an assignment/binding pattern in place.
@@ -2055,6 +2059,7 @@ recursive fn to_pattern(p: Ps&, id: i64, binding: bool) -> i64 {
             } else if kind == PK_SHORTHAND_INIT {
                 // value b is ident target, d is default
                 let t = p.nodes[pr].b;
+                check_write(p, t);
                 let dflt = p.nodes[pr].d;
                 let ap = node2(p, N_ASSIGN_PAT, p.nodes[t].pos, t, dflt);
                 p.nodes[pr].b = ap as i32;
@@ -2079,7 +2084,8 @@ recursive fn to_pattern(p: Ps&, id: i64, binding: bool) -> i64 {
     if k == N_PAREN {
         return to_pattern(p, p.nodes[id].a, binding);
     }
-    if k == N_IDENT || k == N_ASSIGN_PAT || k == N_ARRAY_PAT || k == N_OBJ_PAT { return id; }
+    if k == N_IDENT { check_write(p, id); return id; }
+    if k == N_ASSIGN_PAT || k == N_ARRAY_PAT || k == N_OBJ_PAT { return id; }
     if !binding && (k == N_DOT || k == N_INDEX) { return id; }
     ps_error(p, "Invalid left-hand side in assignment");
     return id;
@@ -2092,8 +2098,9 @@ recursive fn parse_arrow(p: Ps&, es: Es&, pos: i64, flags: i64) -> i64 {
     let saved = p.in_func_flags;
     let saved_scan = p.fn_scan;
     p.fn_scan = 0;
-    // Parameters are parsed in the enclosing context except await/yield rules.
-    p.in_func_flags = (saved & ~(FN_ASYNC | FN_GEN | FN_MODULE | FN_STATIC_BLOCK)) | (flags & FN_ASYNC);
+    // Arrow parameters inherit Yield. The body starts a new yield context.
+    let arrow_flags = flags | (saved & FN_FIELD_INIT);
+    p.in_func_flags = arrow_flags | (saved & FN_GEN);
     let mark = p.stk.len;
     if p.tok.t == T_IDENT {
         p.stk.push(binding_ident(p, es));
@@ -2106,6 +2113,7 @@ recursive fn parse_arrow(p: Ps&, es: Es&, pos: i64, flags: i64) -> i64 {
     p.funcs[fi].nparams = pn;
     let tmp_8 = param_length(p, ps, pn);
     p.funcs[fi].length = tmp_8;
+    p.in_func_flags = arrow_flags;
     if !is_p(p, P_ARROW) || p.tok.nl { ps_error(p, "Unexpected token"); }
     next(p, es);
     if is_p(p, P_LBRACE) {
@@ -2139,6 +2147,7 @@ fn param_length(p: const Ps&, ps: i64, pn: i64) -> i64 {
 
 // Parses formal parameters into p.stk until closing code (consumed).
 recursive fn parse_params_until(p: Ps&, es: Es&, close: i64) {
+    p.in_func_flags = p.in_func_flags | FN_PARAMS;
     while !is_p(p, close) && p.tok.t != T_EOF {
         let pos = p.tok.start;
         if eat(p, es, P_ELLIPSIS) {
@@ -2156,6 +2165,7 @@ recursive fn parse_params_until(p: Ps&, es: Es&, close: i64) {
         if !eat(p, es, P_COMMA) { break; }
     }
     expect(p, es, close);
+    p.in_func_flags = p.in_func_flags & ~FN_PARAMS;
 }
 
 recursive fn parse_binding_target(p: Ps&, es: Es&) -> i64 {
@@ -2228,10 +2238,7 @@ recursive fn parse_unary(p: Ps&, es: Es&) -> i64 {
         let kw = p.tok.kw;
         if kw == 0 {
             let a = p.tok.sv;
-            if p.tok.escaped {
-                if reserved_word(es, a) { ps_error(p, "Unexpected token"); return node(p, N_UNDEF_LIT, pos); }
-                if p.strict && strict_reserved_atom(es, a) { ps_error(p, "Unexpected strict mode reserved word"); return node(p, N_UNDEF_LIT, pos); }
-            }
+            if p.tok.escaped { check_ident(p, atom_keyword(es, a), in_gen(p)); }
             next(p, es);
             e = node(p, N_IDENT, pos);
             p.nodes[e].a = a;
@@ -2243,6 +2250,9 @@ recursive fn parse_unary(p: Ps&, es: Es&) -> i64 {
             if op == 202 {
                 var target = x;
                 while p.nodes[target].k == N_PAREN || p.nodes[target].k == N_CHAIN { target = p.nodes[target].a; }
+                if p.strict && p.nodes[target].k == N_IDENT && p.nodes[target].a != p_atom_meta {
+                    ps_error(p, "Delete of an unqualified identifier in strict mode");
+                }
                 if p.nodes[target].k == N_INDEX {
                     let k = p.nodes[p.nodes[target].b];
                     if k.k == N_IDENT && (k.f & IDENT_PRIVATE) != 0 { ps_error(p, "Private fields cannot be deleted"); }
@@ -2286,6 +2296,7 @@ recursive fn parse_unary(p: Ps&, es: Es&) -> i64 {
         if c == P_INC || c == P_DEC {
             next(p, es);
             let x = parse_unary(p, es);
+            check_write(p, x);
             let id = node2(p, N_UPDATE, pos, c, x);
             p.nodes[id].f = 1;
             return id;
@@ -2299,6 +2310,7 @@ recursive fn parse_unary(p: Ps&, es: Es&) -> i64 {
     }
     if p.tok.t == T_PUNCT && (p.tok.p == P_INC || p.tok.p == P_DEC) && !p.tok.nl {
         let c = p.tok.p;
+        check_write(p, e);
         next(p, es);
         return node2(p, N_UPDATE, pos, c, e);
     }
@@ -2548,7 +2560,10 @@ recursive fn parse_property_name(p: Ps&, es: Es&) -> i64, bool {
 
 recursive fn parse_method(p: Ps&, es: Es&, pos: i64, flags: i64, name: i64) -> i64 {
     let fi = p.funcs.len;
-    p.funcs.push(FnRec { flags: flags | FN_METHOD, name: name, src_start: pos + p.base });
+    // Only class methods are unconditionally strict. Object methods inherit it.
+    var method_flags = flags | FN_METHOD;
+    if p.strict { method_flags = method_flags | FN_STRICT; }
+    p.funcs.push(FnRec { flags: method_flags, name: name, src_start: pos + p.base });
     let saved = p.in_func_flags;
     let saved_scan = p.fn_scan;
     p.fn_scan = 0;
@@ -2639,17 +2654,12 @@ recursive fn parse_object(p: Ps&, es: Es&) -> i64 {
             p.nodes[pr].b = tmp_13 as i32;
         } else if key_tok_t == T_IDENT && !computed {
             // shorthand
-            if is_res_kw(key_kw) || (key_escaped && reserved_word(es, key_atom)) {
-                ps_error(p, "Unexpected token");
-                break;
-            }
-            if p.strict && (is_strict_res_kw(key_kw) || (key_escaped && strict_reserved_atom(es, key_atom))) {
-                ps_error(p, "Unexpected strict mode reserved word");
-                break;
-            }
+            var kw = key_kw;
+            if key_escaped { kw = atom_keyword(es, key_atom); }
+            check_ident(p, kw, in_gen(p));
             let ident = node(p, N_IDENT, key_pos);
             p.nodes[ident].a = key_atom as i32;
-            if key_atom == A_ARGUMENTS { p.fn_scan = p.fn_scan | 2; }
+            note_name(p, key_atom);
             p.nodes[pr].b = ident as i32;
             p.nodes[pr].f = PF_SHORTHAND as i32;
             if is_p(p, P_ASSIGN) {
@@ -2676,14 +2686,11 @@ recursive fn parse_function_expr(p: Ps&, es: Es&, pos: i64, flags: i64, decl: bo
     var fl = flags;
     if eat(p, es, P_STAR) { fl = fl | FN_GEN; }
     var name: i64 = -1;
-    if p.tok.t == T_IDENT && !is_p(p, P_LPAREN) {
-        if is_res_kw(p.tok.kw) || (p.tok.escaped && reserved_word(es, p.tok.sv)) {
-            ps_error(p, "Unexpected token");
-        } else if is_strict_reserved_tok(p, es) {
-            ps_error(p, "Unexpected strict mode reserved word");
-        } else if p.strict && (p.tok.sv == A_EVAL || p.tok.sv == A_ARGUMENTS) {
-            ps_error(p, "Unexpected eval or arguments in strict mode");
-        }
+    if p.tok.t == T_IDENT {
+        // Declarations bind outside the function, named expressions inside it.
+        var gen = (fl & FN_GEN) != 0;
+        if decl { gen = in_gen(p); }
+        check_binding(p, es, gen);
         name = p.tok.sv;
         next(p, es);
     }
@@ -2727,33 +2734,29 @@ fn record_directive(p: Ps&, es: const Es&, fi: i64, stmt: i64) -> bool {
     let sl = es.src[p.base + expr.pos..p.base + expr.end];
     if sl == "\"use strict\"" || sl == "'use strict'" {
         p.strict = true;
+        if (p.funcs[fi].flags & FN_SCRIPT) == 0 { check_strict_fn_header(p, es, fi); }
         p.funcs[fi].flags = p.funcs[fi].flags | FN_STRICT;
     }
     return true;
 }
 
-recursive fn check_strict_pattern(p: Ps&, es: const Es&, id: i64) {
-    if id < 0 || p.err { return; }
-    let n = p.nodes[id];
-    match n.k {
-        N_IDENT => {
-            if strict_reserved_atom(es, n.a) { ps_error(p, "Unexpected strict mode reserved word"); }
-            else if n.a == A_EVAL || n.a == A_ARGUMENTS { ps_error(p, "Unexpected eval or arguments in strict mode"); }
-        },
-        N_ASSIGN_PAT, N_REST => { check_strict_pattern(p, es, n.a); },
-        N_ARRAY_PAT => { for i in n.b { check_strict_pattern(p, es, p.lists[n.a + i]); } },
-        N_OBJ_PAT => { for i in n.b { check_strict_pattern(p, es, p.nodes[p.lists[n.a + i]].b); } },
-        _ => {},
-    }
-}
-
+// An explicit directive forbids every non-simple parameter list, even
+// when strictness was already inherited from the enclosing scope.
 fn check_strict_fn_header(p: Ps&, es: const Es&, fi: i64) {
     let fr = p.funcs[fi];
-    if (fr.flags & (FN_METHOD | FN_ARROW | FN_SCRIPT)) == 0 && fr.name >= 0 {
-        if strict_reserved_atom(es, fr.name) { ps_error(p, "Unexpected strict mode reserved word"); return; }
-        if fr.name == A_EVAL || fr.name == A_ARGUMENTS { ps_error(p, "Unexpected eval or arguments in strict mode"); return; }
+    if (fr.flags & (FN_METHOD | FN_ARROW)) == 0 && fr.name >= 0 {
+        check_ident(p, atom_keyword(es, fr.name), false);
+        check_strict_name(p, fr.name);
     }
-    for i in fr.nparams { check_strict_pattern(p, es, p.lists[fr.params + i]); }
+    for i in fr.nparams {
+        let n = p.nodes[p.lists[fr.params + i]];
+        if n.k != N_IDENT {
+            ps_error(p, "Illegal 'use strict' directive in function with non-simple parameter list");
+            return;
+        }
+        check_ident(p, atom_keyword(es, n.a), false);
+        check_strict_name(p, n.a);
+    }
 }
 
 recursive fn parse_function_body(p: Ps&, es: Es&, fi: i64) {
@@ -2763,18 +2766,11 @@ recursive fn parse_function_body(p: Ps&, es: Es&, fi: i64) {
     p.no_in = false;
     var directive = true;
     let prev_strict = p.strict;
-    var checked_header = prev_strict;
     let prev_using = p.allow_using;
     while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
         p.allow_using = true;
         let stmt = parse_statement(p, es);
-        if directive {
-            directive = record_directive(p, es, fi, stmt);
-            if !checked_header && p.strict {
-                checked_header = true;
-                check_strict_fn_header(p, es, fi);
-            }
-        }
+        if directive { directive = record_directive(p, es, fi, stmt); }
         p.stk.push(stmt);
     }
     p.strict = prev_strict;
@@ -2793,13 +2789,7 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
     next(p, es); // class
     var name: i64 = -1;
     if p.tok.t == T_IDENT && !is_kw_code(p, KW_EXTENDS) {
-        if is_res_kw(p.tok.kw) || (p.tok.escaped && reserved_word(es, p.tok.sv)) {
-            ps_error(p, "Unexpected token");
-        } else if is_strict_reserved_tok(p, es) {
-            ps_error(p, "Unexpected strict mode reserved word");
-        } else if p.tok.sv == A_EVAL || p.tok.sv == A_ARGUMENTS {
-            ps_error(p, "Unexpected eval or arguments in strict mode");
-        }
+        check_binding(p, es, false);
         name = p.tok.sv;
         next(p, es);
     }
@@ -2824,10 +2814,10 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
             else if is_p(p, P_LBRACE) {
                 // static block
                 let fi = p.funcs.len;
-                p.funcs.push(FnRec { flags: FN_METHOD, src_start: mpos + p.base });
+                p.funcs.push(FnRec { flags: FN_METHOD | FN_STRICT, src_start: mpos + p.base });
                 let saved_scan = p.fn_scan;
                 p.fn_scan = 0;
-                p.in_func_flags = FN_METHOD | FN_STATIC_BLOCK;
+                p.in_func_flags = FN_METHOD | FN_STATIC_BLOCK | FN_FIELD_INIT;
                 parse_function_body(p, es, fi);
                 p.funcs[fi].scan = p.fn_scan;
                 p.fn_scan = saved_scan | 1;
@@ -2887,10 +2877,10 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
             p.nodes[m].c = CM_FIELD as i32;
             if eat(p, es, P_ASSIGN) {
                 let fi = p.funcs.len;
-                p.funcs.push(FnRec { flags: FN_METHOD | FN_FIELD_INIT | FN_EXPR_BODY, src_start: p.tok.start + p.base });
+                p.funcs.push(FnRec { flags: FN_METHOD | FN_STRICT | FN_FIELD_INIT | FN_EXPR_BODY, src_start: p.tok.start + p.base });
                 let saved_scan = p.fn_scan;
                 p.fn_scan = 0;
-                p.in_func_flags = FN_METHOD;
+                p.in_func_flags = FN_METHOD | FN_FIELD_INIT;
                 let e = parse_assign(p, es);
                 p.funcs[fi].scan = p.fn_scan;
                 p.fn_scan = saved_scan | 1;
@@ -2973,26 +2963,10 @@ recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
                     p.nodes[id].a = h as i32;
                     return id;
                 },
-                _ => {
-                    if is_res_kw(kw) {
-                        ps_error(p, "Unexpected token");
-                        return node(p, N_UNDEF_LIT, pos);
-                    }
-                    if p.strict && is_strict_res_kw(kw) {
-                        ps_error(p, "Unexpected strict mode reserved word");
-                        return node(p, N_UNDEF_LIT, pos);
-                    }
-                },
+                _ => { check_ident(p, kw, in_gen(p)); },
             }
         } else if p.tok.escaped {
-            if reserved_word(es, a) {
-                ps_error(p, "Unexpected token");
-                return node(p, N_UNDEF_LIT, pos);
-            }
-            if p.strict && strict_reserved_atom(es, a) {
-                ps_error(p, "Unexpected strict mode reserved word");
-                return node(p, N_UNDEF_LIT, pos);
-            }
+            check_ident(p, atom_keyword(es, a), in_gen(p));
         }
         next(p, es);
         let id = node(p, N_IDENT, pos);
@@ -3113,7 +3087,7 @@ fn using_starts_decl(p: Ps&, es: Es&, in_for: bool) -> bool {
     // current token is unescaped 'using'
     let st = save(p);
     next(p, es);
-    if p.tok.t != T_IDENT || p.tok.nl || (reserved_word(es, p.tok.sv) && !p.tok.escaped) {
+    if p.tok.t != T_IDENT || p.tok.nl || is_res_kw(p.tok.kw) {
         restore(p, st);
         return false;
     }
@@ -3136,7 +3110,7 @@ fn await_using_starts_decl(p: Ps&, es: Es&, in_for: bool) -> bool {
         return false;
     }
     next(p, es);
-    let r = p.tok.t == T_IDENT && !p.tok.nl && (!reserved_word(es, p.tok.sv) || p.tok.escaped);
+    let r = p.tok.t == T_IDENT && !p.tok.nl && !is_res_kw(p.tok.kw);
     let _f = in_for;
     restore(p, st);
     return r;
@@ -3199,7 +3173,7 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
         }
         if p.tok.p == P_SEMI { next(p, es); return node(p, N_EMPTY, pos); }
     }
-    if p.tok.t == T_IDENT && !p.tok.escaped {
+    if p.tok.t == T_IDENT {
         let a = p.tok.sv;
         let kw = p.tok.kw;
         if kw != 0 {
@@ -3245,8 +3219,8 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
                     let is_break = kw == KW_BREAK;
                     next(p, es);
                     var label: i64 = -1;
-                    if p.tok.t == T_IDENT && !p.tok.nl && (if p.tok.escaped { !reserved_word(es, p.tok.sv) } else { !is_res_kw(p.tok.kw) }) {
-                        if is_strict_reserved_tok(p, es) { ps_error(p, "Unexpected strict mode reserved word"); }
+                    if p.tok.t == T_IDENT && !p.tok.nl {
+                        check_ident(p, ident_code(es, p.tok), in_gen(p));
                         label = p.tok.sv;
                         next(p, es);
                     }
@@ -3392,10 +3366,7 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
                 let st = save(p);
                 next(p, es);
                 if is_p(p, P_COLON) {
-                    if p.strict && is_strict_res_kw(kw) {
-                        ps_error(p, "Unexpected strict mode reserved word");
-                        return node(p, N_EMPTY, pos);
-                    }
+                    check_ident(p, ident_code(es, st.tok), in_gen(p));
                     next(p, es);
                     if is_kw_code(p, KW_FUNCTION) && !p.strict {
                         let f = parse_statement(p, es);
@@ -3580,7 +3551,10 @@ fn parse_import(p: Ps&, es: Es&) {
 fn A_DEFAULT_NAME(es: Es&) -> i64 { return es.kw_atom[KW_DEFAULT as i64]; }
 // Text given to eval can use the function's arguments object and make closures.
 inline fn note_name(p: Ps&, a: i64) {
-    if a == A_ARGUMENTS { p.fn_scan = p.fn_scan | 2; }
+    if a == A_ARGUMENTS {
+        if (p.in_func_flags & FN_FIELD_INIT) != 0 { ps_error(p, "Unexpected arguments in class initializer"); }
+        p.fn_scan = p.fn_scan | 2;
+    }
     if a == A_EVAL { p.fn_scan = p.fn_scan | 3; }
 }
 // Export the local binding `local` as `name`.
@@ -3628,7 +3602,9 @@ recursive fn parse_export(p: Ps&, es: Es&, pos: i64) -> i64 {
     }
     if eat(p, es, P_LBRACE) {
         let mark = p.exps.len;
+        var has_string_local = false;
         while !is_p(p, P_RBRACE) && p.tok.t != T_EOF && !p.err {
+            if p.tok.t == T_STR { has_string_local = true; }
             let local = module_export_name(p, es);
             var name = local;
             if eat_kw_code(p, es, KW_AS) { name = module_export_name(p, es); }
@@ -3640,11 +3616,11 @@ recursive fn parse_export(p: Ps&, es: Es&, pos: i64) -> i64 {
             let dep = module_request(p, es);
             for i in mark..p.exps.len { p.exps[i].dep = dep; }
         } else {
+            if has_string_local { ps_error(p, "Expected identifier for local export"); }
             let end = p.exps.len;
             for i in mark..end {
                 let e = p.exps[i];
-                if reserved_word(es, e.imported) { ps_error(p, "Unexpected token"); }
-                else if strict_reserved_atom(es, e.imported) { ps_error(p, "Unexpected strict mode reserved word"); }
+                check_ident(p, atom_keyword(es, e.imported), false);
                 export_local(p, e.name, e.imported, pos);
             }
             // the records just added replace the provisional ones
