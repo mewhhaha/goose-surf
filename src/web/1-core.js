@@ -797,7 +797,8 @@ const dispatchAlone = (target, ev, e) => {
     e.target = target;
     e.path = [target];
     e.plain = true;
-    if (!e.stop) hearAt(ev, e, target, 2, true, false);
+    const map = target[LIST], arr = map && map.get(e.type);
+    if (!e.stop && (LEGACY[e.type] || arr && hasPhase(arr, true))) hearAt(ev, e, target, 2, true, false);
     if (!e.stop) hearAt(ev, e, target, 2, false, false);
     completed = true;
     return !e.prevented;

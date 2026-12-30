@@ -1524,7 +1524,8 @@ class EventSource extends EventTarget {
       if (first) { first = false; if (bytes.startsWith('\xef\xbb\xbf')) { bytes = bytes.slice(3); cut -= 3; } }
       const ready = unutf8(bytes.slice(0, cut + 1));
       bytes = bytes.slice(cut + 1);
-      for (const l of ready.replace(/\r\n?/g, '\n').split('\n').slice(0, -1)) { line(l); if (s.state === 2) return; }
+      const lines = (ready.includes('\r') ? ready.replace(/\r\n?/g, '\n') : ready).split('\n');
+      for (let i = 0; i < lines.length - 1; i++) { line(lines[i]); if (s.state === 2) return; }
     });
   }
   close() { const s = this._s; if (s.state === 2) return; s.state = 2; clearTimeout(s.timer); inflight.delete(s.id); $.post('cancel', JSON.stringify({ id: s.id })); }

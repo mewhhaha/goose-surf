@@ -63,7 +63,11 @@ const cloneBuffer = source => {
 // They take objects of any class for plain ones, so look at the prototypes.
 const plainly = work => {
   const prototypes = [], made = work(prototypes);
-  return prototypes.some(p => PLATFORM.has(p) || foreignPlatform(p) || isPlatform(p)) ? undefined : made;
+  for (let i = 0; i < prototypes.length; i++) {
+    const p = prototypes[i];
+    if (p !== Object.prototype && (PLATFORM.has(p) || foreignPlatform(p) || isPlatform(p))) return undefined;
+  }
+  return made;
 };
 
 // A record of a value that deserialize() makes copies of: every object is an
@@ -73,6 +77,12 @@ const plainly = work => {
 // 'away' the bytes are for another process, and hold all if only buffers move.
 const serialize = (value, transfer = [], what = '', forStorage = false, packs = false) => {
   cloning = what;
+  const away = packs === 'away', texts = [], alone = packs && transfer.length === 0;
+  // Most messages are plain data that nothing moves along with.
+  if (alone) {
+    const bytes = plainly(prototypes => $.packPlain(value, prototypes, [], away ? undefined : texts));
+    if (bytes) return { root: undefined, list: [], ports: [], bytes, texts };
+  }
   const list = [], seen = new Map(), moving = [];
   for (const t of transfer) {
     const kind = $.classOf(t) === CLS.buffer && !$.bufferInfo(t, 1) ? 'Y' :
@@ -91,8 +101,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false, packs = 
     moving.push([t, kind]);
     list.push(null);
   }
-  const away = packs === 'away', texts = [];
-  const bytes = packs && !(away && moving.some(([, kind]) => kind !== 'Y')) ? plainly(prototypes => $.packPlain(value, prototypes, away ? [] : moving.map(([t]) => t), away ? undefined : texts)) : undefined;
+  const bytes = packs && !alone && !(away && moving.some(([, kind]) => kind !== 'Y')) ? plainly(prototypes => $.packPlain(value, prototypes, away ? [] : moving.map(([t]) => t), away ? undefined : texts)) : undefined;
   const root = bytes ? undefined : recorder(list, seen, forStorage)(value), ports = [];
   moving.forEach(([t, kind], i) => {
     if (kind === 'Y') {
@@ -209,6 +218,7 @@ const recorder = (list, seen, forStorage) => {
 const mapEntries = Map.prototype.entries, setValues = Set.prototype.values;
 // A record's value, with the ports that came with it.
 const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false) => {
+  if (bytes && !list.length && !ports.length) return { value: $.unpackPlain(bytes, [], texts), ports: [] };
   const made = [];
   const val = r => {
     if (!Array.isArray(r)) return r;
