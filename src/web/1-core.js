@@ -901,7 +901,11 @@ const hearing = type => {
 };
 const fireSimple = (target, type, bubbles, cancelable) => fire(target, new Event(type, { bubbles: !!bubbles, cancelable: !!cancelable }));
 
+// What a document hears when another takes its place. The host waits for it
+// then, so it has to know of a listener, whose requests are still to go out.
+K.watchForLeave = () => { K.watchLeave = true; $.post('watchLeave', '{}'); };
 const listOf = (t, key) => {
+  if (!K.watchLeave && !K.worker && (key === 'pagehide' || key === 'visibilitychange')) K.watchForLeave();
   if (key === 'pageswap' && t === G && !K.watchSwap) {
     K.watchSwap = true;
     $.post('watchSwap','{}');

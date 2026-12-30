@@ -2290,7 +2290,7 @@ export class Page {
         await this.#applyFonts();
         return {};
       case 'Page.setBypassCSP': this.bypassCSP = p.enabled; return {};
-      case 'Page.close': this.browser.closePage(this); return {};
+      case 'Page.close': if (this.main.hearsLeave()) await this.main.tellLeave(); this.browser.closePage(this); return {};
       case 'Host.print': throw new Error('Internal print command');
       case 'Page.printToPDF': {
         const result = await this.#printPDF(p);

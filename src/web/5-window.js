@@ -415,10 +415,12 @@ expose('postMessage', function postMessage(message, options) {
   }, 'postMessage');
 });
 const dialog = (kind, m, d) => { K.inputHeld?.(); const from = K.now(), v = $.dialog(kind, m, d); K.paused?.(K.now() - from); return v; };
+// A document that goes away can't hold up the next one.
+const mayAsk = () => K.may('modals') && !K.leaving;
 exposeMethods({
-  alert(m) { checkWindow(this); if (K.may('modals')) dialog('alert', m === undefined ? '' : str(m), ''); },
-  confirm(m) { checkWindow(this); return K.may('modals') && dialog('confirm', m === undefined ? '' : str(m), '') !== null; },
-  prompt(m, d) { checkWindow(this); return K.may('modals') ? dialog('prompt', m === undefined ? '' : str(m), d === undefined ? '' : str(d)) : null; },
+  alert(m) { checkWindow(this); if (mayAsk()) dialog('alert', m === undefined ? '' : str(m), ''); },
+  confirm(m) { checkWindow(this); return mayAsk() && dialog('confirm', m === undefined ? '' : str(m), '') !== null; },
+  prompt(m, d) { checkWindow(this); return mayAsk() ? dialog('prompt', m === undefined ? '' : str(m), d === undefined ? '' : str(d)) : null; },
 });
 expose('print', function print() { checkGlobal(this); });
 expose('stop', function stop() { checkGlobal(this); K.stopLoading(); });
@@ -3276,6 +3278,7 @@ const finishLoad = () => {
   if (!K.revealed && hasWinListener('pagereveal')) scheduleFrame();
   // Nothing is worked out for this alone, since most pages have no use for it.
   K.lookForSwap(true);
+  if (!K.watchLeave && !K.left && hasWinListener('pagehide')) K.watchForLeave();
   if (K.loaded) armRefresh();
 };
 // One resource finished; fire load when nothing is outstanding.
