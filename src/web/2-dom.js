@@ -1455,11 +1455,8 @@ class Element extends Node {
   get prefix() { checkElementReceiver(this); return (treeState.prefixes && this[PREFIX]) || null; }
   get localName() { return $.name(this); }
   get tagName() {
-    let n;
-    if (treeState.prefixes) n = qualified(this);
-    else n = $.name(this);
-    if (htmlNames(this)) return uc(n);
-    return n;
+    const n = treeState.prefixes ? qualified(this) : $.name(this);
+    return $.ns(this) || K.xmlDocs && isXML(docOf(this)) ? n : UC_CACHE.get(n) ?? uc(n);
   }
   get id() { if ($.kind(this) !== 1) illegalElement(); return $.attr(this, 'id') || ''; }
   set id(v) { checkElementReceiver(this); setStringAttribute(this, 'id', v); }

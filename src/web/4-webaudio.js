@@ -4,6 +4,7 @@
 (() => {
   const AUDIO = $.symbol('web audio'), TOKEN = {};
   const F32 = Float32Array, F64 = Float64Array, I16 = Int16Array, I32 = Int32Array, DV = DataView, U8 = Uint8Array, dateNow = G.Date.now;
+  const BUFFER = ArrayBuffer.prototype;
   const Q = 128, MAXF = 3.4028234663852886e38;
   const slot = (o, kind) => {
     const s = o === null || typeof o !== 'object' || !hasOwn(o, AUDIO) ? undefined : o[AUDIO];
@@ -240,10 +241,7 @@
 
   // ------------------------------------------------------------------ mixing
   // Adds one signal into another, up- or down-mixing by speaker layout.
-  const add = (out, at, src, from, k, n) => {
-    const a = out[at], b = src[from];
-    for (let i = 0; i < n; i++) a[i] += b[i] * k;
-  };
+  const add = (out, at, src, from, k, n) => $.audioMix(out[at], src[from], k, n);
   const mixInto = (out, src, interpretation, n) => {
     const from = src.length, to = out.length, h = Math.sqrt(0.5);
     const speakers = interpretation === 'speakers' && [1, 2, 4, 6].includes(from) && [1, 2, 4, 6].includes(to) && from !== to;
@@ -263,7 +261,7 @@
     } else if (from === 4) { put(0, 0, 1); put(1, 1, 1); put(4, 2, 1); put(5, 3, 1); }
     else { put(0, 0, 1, 2, h); put(1, 1, 1, 2, h); put(2, 4, 1); put(3, 5, 1); }
   };
-  const silence = count => { const out = []; for (let i = 0; i < count; i++) out[i] = new F32(Q); return out; };
+  const silence = count => { const out = []; for (let i = 0; i < count; i++) out[i] = $.typed(6, $.buffer(Q * 4, BUFFER), 0, Q, F32.prototype); return out; };
   // The summed signal of one of a node's inputs, or null when everything
   // feeding it is silent. The caller may write to it.
   const inputOf = (node, frame, n, input = 0) => {
@@ -354,7 +352,7 @@
     if (signals.length) {
       const mono = silence(1);
       for (const s of signals) mixInto(mono, s, 'speakers', n);
-      for (let i = 0; i < n; i++) out[i] += mono[0][i];
+      $.audioMix(out, mono[0], 1, n);
       if (p.automationRate === 'k-rate') out.fill(out[0]);
     }
     for (let i = 0; i < n; i++) { const v = out[i]; if (v !== v) out[i] = p.defaultValue; else if (v < p.min || v > p.max) out[i] = clamp(p, v); }
@@ -477,9 +475,9 @@
       const c = contextArg(arguments, context, 'GainNode'), o = dict(options);
       super(TOKEN);
       const s = initNode(this, c, o, { process: (node, frame, n) => {
-        const input = inputOf(node, frame, n), gain = paramValues(node.gain, frame, n);
+        const input = inputOf(node, frame, n), gain = paramSpan(node.gain, frame, n);
         if (!input) return null;
-        for (const channel of input) for (let i = 0; i < n; i++) channel[i] *= gain[i];
+        for (const channel of input) $.audioScale(channel, gain, n);
         return input;
       } }, 'gain');
       s.gain = makeParam(s, 1);
@@ -621,20 +619,10 @@
     const frequency = paramSpan(s.frequency, frame, n), detune = paramSpan(s.detune, frame, n), q = paramSpan(s.Q, frame, n), gain = paramSpan(s.gain, frame, n);
     const fixed = [frequency, detune, q, gain].every(v => typeof v === 'number');
     const at = i => biquad(s.type, cutoff(s, valueOf(frequency, i), valueOf(detune, i)), valueOf(q, i), valueOf(gain, i));
-    const steps = [];
-    for (let i = 0; i < (fixed ? 1 : n); i++) steps[i] = at(i);
+    const steps = new F64(fixed ? 5 : 5 * n);
+    for (let i = 0; i < (fixed ? 1 : n); i++) steps.set(at(i), 5 * i);
     s.memory.length = Math.min(s.memory.length, out.length);
-    for (let c = 0; c < out.length; c++) {
-      const data = out[c], memory = s.memory[c] || (s.memory[c] = [0, 0, 0, 0]);
-      let [x1, x2, y1, y2] = memory, [b0, b1, b2, a1, a2] = steps[0];
-      for (let i = 0; i < n; i++) {
-        if (!fixed) [b0, b1, b2, a1, a2] = steps[i];
-        const x = data[i], y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-        x2 = x1; x1 = x; y2 = y1; y1 = y;
-        data[i] = y;
-      }
-      memory[0] = x1; memory[1] = x2; memory[2] = y1; memory[3] = y2;
-    }
+    for (let c = 0; c < out.length; c++) $.audioFilter(out[c], s.memory[c] || (s.memory[c] = new F64(4)), steps, n);
     return out;
   };
   class BiquadFilterNode extends AudioNode {
@@ -813,36 +801,13 @@
     }
     return t;
   };
-  const transform = (re, im) => {
-    const size = re.length, { cos, sin } = turnsOf(size);
-    for (let half = size >> 1, step = 1; half; half >>= 1, step <<= 1)
-      for (let j = 0; j < half; j++) {
-        const wr = cos[j * step], wi = sin[j * step];
-        for (let a = j; a < size; a += 2 * half) {
-          const b = a + half, ar = re[a], ai = im[a], br = re[b], bi = im[b], x = ar - br, y = ai - bi;
-          re[a] = ar + br; im[a] = ai + bi;
-          re[b] = x * wr + y * wi; im[b] = y * wr - x * wi;
-        }
-      }
-  };
-  const untransform = (re, im) => {
-    const size = re.length, { cos, sin } = turnsOf(size);
-    for (let half = 1, step = size >> 1; step; half <<= 1, step >>= 1)
-      for (let j = 0; j < half; j++) {
-        const wr = cos[j * step], wi = sin[j * step];
-        for (let a = j; a < size; a += 2 * half) {
-          const b = a + half, ar = re[a], ai = im[a], br = re[b], bi = im[b], x = br * wr - bi * wi, y = br * wi + bi * wr;
-          re[a] = ar + x; im[a] = ai + y;
-          re[b] = ar - x; im[b] = ai - y;
-        }
-      }
-  };
+  const transform = (re, im, back = false) => { const { cos, sin } = turnsOf(re.length); $.audioTurn(re, im, cos, sin, back); };
   // The spectrum of `size` frames of two real signals, one in each part of a
   // complex number, followed by as many zeros.
   const spectrum = (left, right, from, size) => {
     const re = new Float64Array(2 * size), im = new Float64Array(2 * size);
-    if (left) for (let i = Math.min(size, left.length - from) - 1; i >= 0; i--) re[i] = left[from + i];
-    if (right) for (let i = Math.min(size, right.length - from) - 1; i >= 0; i--) im[i] = right[from + i];
+    if (left) re.set(left.subarray(from, from + size));
+    if (right) im.set(right.subarray(from, from + size));
     transform(re, im);
     return { re, im };
   };
@@ -894,12 +859,12 @@
     let any = false;
     for (let k = 0; k < r.past.length; k++)
       for (const name of Object.keys(r.past[k])) {
-        const x = r.past[k][name], h = parts[k][name], xr = x.re, xi = x.im, hr = h.re, hi = h.im;
+        const x = r.past[k][name], h = parts[k][name];
         any = true;
-        for (let i = 0; i < 2 * size; i++) { const a = xr[i], b = xi[i], c = hr[i], d = hi[i]; re[i] += a * c - b * d; im[i] += a * d + b * c; }
+        $.audioTimes(re, im, x.re, x.im, h.re, h.im);
       }
     if (!any) return;
-    untransform(re, im);
+    transform(re, im, true);
     const { left, right } = run, mask = left.length - 1, from = end - size + start, scale = 1 / (2 * size);
     for (let i = 0; i < 2 * size; i++) { const at = (from + i) & mask; left[at] += re[i] * scale; right[at] += im[i] * scale; }
   };
@@ -915,7 +880,7 @@
       if (input.length > 1) run.stereoUntil = run.until;
       for (const r of run.stages) {
         const to = at % r.stage.size;
-        for (let i = 0; i < Q; i++) { r.inL[to + i] = inL[i]; r.inR[to + i] = inR[i]; }
+        r.inL.set(inL, to); r.inR.set(inR, to);
         r.heard = true;
         if (input.length > 1) r.wide = true;
       }
@@ -924,11 +889,9 @@
     run.frame += Q;
     for (const r of run.stages) if (run.at % r.stage.size === 0) convolveBlock(run, r, run.at);
     const out = silence(response.channels > 1 || at < run.stereoUntil ? 2 : 1), from = at & (run.left.length - 1);
-    for (let i = 0; i < Q; i++) {
-      out[0][i] = run.left[from + i];
-      if (out.length > 1) out[1][i] = run.right[from + i];
-      run.left[from + i] = run.right[from + i] = 0;
-    }
+    out[0].set(run.left.subarray(from, from + Q));
+    if (out.length > 1) out[1].set(run.right.subarray(from, from + Q));
+    run.left.fill(0, from, from + Q); run.right.fill(0, from, from + Q);
     return out;
   };
   const loudness = b => {
@@ -1033,7 +996,7 @@
   const acquire = s => {
     if (s.startTime === null || !s.buffer) return;
     const b = slot(s.buffer, 'buffer');
-    s.data = b.data.map(c => { const copy = new F32(b.length); for (let i = 0; i < c.length; i++) copy[i] = c[i]; return copy; });
+    s.data = b.data.map(c => { const copy = new F32(b.length); copy.set(c); return copy; });
     s.bufferRate = b.rate;
   };
   const playBuffer = (s, frame, n) => {
@@ -1058,27 +1021,13 @@
       s.position = p + (Math.abs(late) < 1e-6 ? 0 : late);
       s.played = 0;
     }
-    let done = false;
-    for (let i = w.first; i < w.last; i++) {
-      let p = s.position;
-      if (s.loop && to > from) {
-        if (step >= 0 && p >= to) p = from + (p - from) % (to - from);
-        else if (step < 0 && p < from) p = to - (from - p) % (to - from);
-        s.position = p;
-      }
-      if (p >= length || p < 0 || s.played >= limit - 1e-7) {
-        if (!(p === length && step < 0)) { done = true; break; }
-      }
-      let k = Math.floor(p + 1e-7), x = p - k;
-      if (x < 1e-7) x = 0;
-      if (k >= length) { k = length - 1; x = 0; }
-      let next = k + 1;
-      if (s.loop && next >= to) next = Math.floor(from);
-      else if (next >= length) next = k;
-      for (let c = 0; c < data.length; c++) out[c][i] = x ? data[c][k] + (data[c][next] - data[c][k]) * x : data[c][k];
-      s.position = p + step;
-      s.played += Math.abs(step);
+    let done = false, head;
+    for (let c = 0; c < data.length; c++) {
+      head = new F64(2);
+      head[0] = s.position; head[1] = s.played;
+      done = $.audioPlay(out[c], data[c], w.first, w.last, head, step, from, to, limit, s.loop);
     }
+    s.position = head[0]; s.played = head[1];
     const past = !s.loop && (step > 0 ? s.position >= length - 1e-7 : step < 0 && s.position < 0);
     if (done || past || s.played >= limit - 1e-7 || w.stopped) endSource(s);
     return out;
@@ -1162,39 +1111,30 @@
       real = real || new Array(length).fill(0);
       imag = imag || new Array(length).fill(0);
       if (o.real === undefined && o.imag === undefined) imag[1] = 1;
+      real = new F64(real); imag = new F64(imag);
       let scale = 1;
       if (!o.disableNormalization) {
         let peak = 0;
-        for (let i = 0; i < 2048; i++) peak = Math.max(peak, Math.abs(harmonics(real, imag, i / 2048)));
+        for (let i = 0; i < 2048; i++) peak = Math.max(peak, Math.abs($.audioHarmonics(real, imag, i / 2048)));
         if (peak > 0) scale = 1 / peak;
       }
       mark(this, { real, imag, scale }, 'wave');
     }
   }
-  const harmonics = (real, imag, phase) => {
-    let v = 0;
-    for (let k = 1; k < real.length; k++) { const a = 2 * Math.PI * k * phase; v += real[k] * Math.cos(a) + imag[k] * Math.sin(a); }
-    return v;
-  };
   Object.defineProperty(PeriodicWave, 'length', { value: 1, configurable: true });
   tag(PeriodicWave, 'PeriodicWave');
 
-  const WAVES = {
-    sine: p => Math.sin(2 * Math.PI * p),
-    square: p => (p < 0.5 ? 1 : -1),
-    sawtooth: p => (p < 0.5 ? 2 * p : 2 * p - 2),
-    triangle: p => (p < 0.25 ? 4 * p : p < 0.75 ? 2 - 4 * p : 4 * p - 4),
-  };
   const playOscillator = (s, frame, n) => {
     const w = schedule(s, frame, n);
     if (!w) return null;
-    const frequency = paramValues(s.frequency, frame, n), detune = paramValues(s.detune, frame, n);
+    const frequency = paramSpan(s.frequency, frame, n), detune = paramSpan(s.detune, frame, n);
     if (w.first >= w.last) { if (w.stopped) endSource(s); return null; }
     const out = silence(1), rate = s.context.rate, wave = s.wave;
-    const shape = s.type === 'custom' ? p => harmonics(wave.real, wave.imag, p) * wave.scale : WAVES[s.type];
-    for (let i = w.first; i < w.last; i++) {
-      out[0][i] = shape(s.phase);
-      let p = s.phase + frequency[i] * (detune[i] ? Math.pow(2, detune[i] / 1200) : 1) / rate;
+    if (s.type !== 'custom') s.phase = $.audioWave(out[0], w.first, w.last, s.phase, frequency, detune, rate, TYPES.indexOf(s.type));
+    else for (let i = w.first; i < w.last; i++) {
+      out[0][i] = $.audioHarmonics(wave.real, wave.imag, s.phase) * wave.scale;
+      const cents = valueOf(detune, i);
+      let p = s.phase + valueOf(frequency, i) * (cents ? Math.pow(2, cents / 1200) : 1) / rate;
       p -= Math.floor(p);
       s.phase = p > 1 - 1e-9 ? 0 : p;
     }
@@ -1454,7 +1394,7 @@
       // Reading one split delay's input can bring in another.
       for (const d of c.writes) writeDelay(d, frame, n);
       c.writes.length = 0;
-      if (signal) for (let ch = 0; ch < out.length; ch++) { const to = out[ch], from = signal[ch]; for (let i = 0; i < n; i++) to[frame + i] = from[i]; }
+      if (signal) for (let ch = 0; ch < out.length; ch++) { out[ch].set(n === Q ? signal[ch] : signal[ch].subarray(0, n), frame); }
       c.frame += Q;
     }
     c.live.clear();

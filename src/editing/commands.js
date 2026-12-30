@@ -8506,6 +8506,26 @@ function splitAround(range, outer) {
     }
 }
 
+// Blocks pasted into a paragraph have to leave it. Move all but the last of
+// a run of them at once. One by one, each would split the paragraph again.
+// The last one can take the end of the paragraph with it, and goes alone.
+function splitParentOfBlocks(first, pasted) {
+    var parent_ = first.parentNode;
+    if (!isEditable(parent_) || !isBlockNode(parent_)) return;
+    var blocks = [];
+    for (var node = first; node && node.nextSibling && pasted.has(node) && isProhibitedParagraphChild(node)
+    && isEditable(node) && isBlockNode(node) && !isAllowedChild(node, parent_)
+    && isAllowedChild(node, parent_.parentNode); node = node.nextSibling) {
+        blocks.push(node);
+    }
+    if (blocks.length < 2) return;
+    var values = recordValues(blocks);
+    splitParent(blocks);
+    // Splitting for each of them would have done this after each.
+    blocks.slice(1).forEach(removeExtraneousLineBreaksBefore);
+    restoreValues(values);
+}
+
 commands.inserthtml = {
     preservesOverrides: true,
     action: function(value) {
@@ -8536,6 +8556,7 @@ commands.inserthtml = {
         var range = getActiveRange();
         if (replaceEmptyListItem(frag, range)) return true;
         var descendants = getDescendants(frag);
+        var pasted = new Set(frag.childNodes);
         var hasElements = !!frag.firstElementChild;
 
         // A style wrapper left around an atomic object after replacement
@@ -8614,6 +8635,9 @@ commands.inserthtml = {
 
         // "Fix disallowed ancestors of each member of descendants."
         for (var i = 0; i < descendants.length; i++) {
+            if (pasted.has(descendants[i])) {
+                splitParentOfBlocks(descendants[i], pasted);
+            }
             fixDisallowedAncestors(descendants[i]);
         }
 

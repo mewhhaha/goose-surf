@@ -2915,14 +2915,26 @@ recursive fn iter_step(es: Es&, it: Val, nx: Val) -> Val, bool, bool {
 }
 var NATIVE_GEN_NEXT_OBJ: i64 = -1;
 
+// Whether a built-in iterator has no return method, as ordinary ones do not:
+// leaving a loop early then keeps the rest for the next reader. The last
+// prototype this was found for is noted for compiled code.
+recursive fn iter_no_return(es: Es&, it: i64) -> bool {
+    if es.objs[it].cls != OC_ITER || own_prop(es, it, A_RETURN) >= 0 { return false; }
+    let proto: i64 = es.objs[it].proto;
+    if proto < 0 { return true; }
+    if cached_proto_prop(es, A_RETURN, proto, A_RETURN) != -1 { return false; }
+    es.iter_plain_proto = proto as i32;
+    es.iter_plain_ver = lookup_ver(es);
+    return true;
+}
 recursive fn iter_close(es: Es&, it: Val) -> bool {
-    if it.k != VK_OBJ { return true; }
-    let cls = es.objs[it.r].cls;
-    if cls == OC_ITER { es.objs[it.r].a = ITK_DONE; return true; }
+    if it.k != VK_OBJ || iter_no_return(es, it.r) { return true; }
     let m, ok = get(es, it, A_RETURN);
     if !ok { return false; }
-    if !is_callable(es, m) { return true; }
+    if m.k == VK_UNDEF || m.k == VK_NULL { return true; }
+    if !is_callable(es, m) { return throw_type(es, "The iterator's 'return' method is not callable"); }
     let r, ok2 = call0(es, m, it);
+    if ok2 && r.k != VK_OBJ { return throw_type(es, "Iterator result is not an object"); }
     return ok2;
 }
 
