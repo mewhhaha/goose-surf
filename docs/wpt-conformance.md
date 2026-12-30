@@ -41,7 +41,7 @@ The denominator in each row is the named selection, including its failures and t
 | #204 all completed comparisons | 394/455 (86.59%) | 394/455 (86.59%) | — |
 | [#205 / #210 Test262 adapter](wpt-test262.md), `0ae20867` | 17/24 (70.83%) | 17/24 (70.83%) | — |
 | [#206 triage](wpt-206.md), `fbc7dd47` → `af00b5ea` | 43 → 46/175 | 43 → 46/175 | 42 → 42/175 |
-| [#491 Grid follow-up](grid-acceptance.md#first-attempt-wpt-206-ids-19-audit), #206 IDs 1–9, `6fc337be` | 0/9 | 0/9 | 0/9 |
+| [#491 Grid follow-up](grid-acceptance.md#intrinsic-track-sizing-content-baselines-and-orthogonal-subgrids), #206 IDs 1–9, `4ddb735c` | 0/9 | 0/9 | 0/9 |
 | #491 adjacent controls, same build | 5/5 | 5/5 | 4/5 |
 | #206 HTML worker IDL after [#400](https://github.com/mewhhaha/goose-surf/issues/400), assertions | 808/808 | 808/808 | 800/808 |
 

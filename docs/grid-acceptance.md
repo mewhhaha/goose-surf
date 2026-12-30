@@ -159,7 +159,7 @@ Goose native and Chromium headless shell 1259 (`160.0.8195.19`) with
 ### What changed after review
 
 The [geometry and paint tests](../test/grid-content-baseline.mjs) cover 16
-hand-calculated layouts, 34 comparisons against explicit padding and 12
+hand-calculated layouts, 36 comparisons against explicit padding and 12
 independent controls on both hosts. The comparisons use transparent inline
 markers so a black marker cannot conceal a missing content-box background.
 They check every rectangle and every RGB channel.
@@ -176,6 +176,11 @@ They check every rectangle and every RGB channel.
   intervening subgrids. Keep this adjustment out of intrinsic sizing.
   A cyclic percentage width still uses the
   [Grid fallback](https://www.w3.org/TR/css-grid-1/#alignment).
+- **Overflow and auto margins.** An auto margin can absorb free space
+  until the item overflows. If overflow moves the participating edge
+  away from the alignment edge, skip the adjustment. Check both the
+  original box and the box with the proposed padding, as required by
+  [CSS Align §5.4](https://www.w3.org/TR/css-align-3/#baseline-align-content).
 - **Nested writing modes.** Each subgrid takes track positions from its
   parent. Baseline offsets come from the ancestor that owns the tracks.
   Compose the axis changes separately from RTL line numbering. When a
@@ -185,7 +190,7 @@ They check every rectangle and every RGB channel.
 
 ### First-attempt WPT #206 IDs 1–9 audit
 
-The review reran the selection at `fcd548db` and `6fc337be` with the
+The review reran the selection at `fcd548db` and `4ddb735c` with the
 pinned Kitesurf runner `7c050cb21480ae52cc9a811806bcdf9bc76f69be`.
 The two Surf builds returned identical results for every URL.
 All nine pinned URLs retain strict `FAIL` on Goose Node, Goose native
