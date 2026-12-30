@@ -4334,6 +4334,10 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id == 1852 { // defineModuleNS(ns, namesMap): install sorted enumerable getters and prevent extensions
         if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PLAIN && a1.k == VK_OBJ && es.objs[a1.r].cls == OC_MAP && es.objs[a1.r].a >= 0 {
             let ns = a0.r;
+            if es.objs[ns].proto >= 0 || !es.objs[ns].extensible || es.objs[ns].count != 1 ||
+               own_prop(es, ns, key_sym(SYM_TO_STRING_TAG)) < 0 {
+                return v_undef(), throw_type(es, "Invalid module namespace");
+            }
             let tab = es.objs[a1.r].a;
             let sz: i64 = es.maptabs[tab].size;
             if sz > 0 {
@@ -4347,7 +4351,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                     let ent = es.mapents[e];
                     if ent.live && pv_k(ent.key) == VK_STR {
                         keys[n] = intern(es, pv_r(ent.key));
-                        gets[n] = if pv_k(ent.v) == VK_OBJ { pv_r(ent.v) } else { -1 };
+                        if !is_callable(es, val_unpack(ent.v)) { return v_undef(), throw_type(es, "Invalid module binding"); }
+                        gets[n] = pv_r(ent.v);
                         n += 1;
                     }
                     e = ent.next;
@@ -4395,28 +4400,17 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                         end -= 1;
                     }
                 }
-                var fresh_ns = true;
-                var pp: i64 = es.objs[ns].first;
-                while pp >= 0 {
-                    if (es.props[pp].flags & PF_DELETED) == 0 && !key_is_sym(es.props[pp].key) {
-                        fresh_ns = false;
-                        break;
-                    }
-                    pp = es.props[pp].next;
-                }
                 for i in n {
-                    if fresh_ns {
-                        let p = add_prop(es, ns, keys[i], v_undef(), PF_ENUM | PF_ACCESSOR);
-                        set_access(es, p, gets[i], -1);
-                    } else {
-                        put_own_accessor(es, ns, keys[i], gets[i], -1, PF_ENUM);
-                    }
+                    let p = add_prop(es, ns, keys[i], v_undef(), PF_ENUM | PF_ACCESSOR);
+                    set_access(es, p, gets[i], -1);
                 }
             }
             proto_touch(es, ns);
+            es.objs[ns].cls = OC_MODULE as i8;
             es.objs[ns].extensible = false;
+            return v_undef(), true;
         }
-        return v_undef(), true;
+        return v_undef(), throw_type(es, "Invalid module namespace");
     }
     if id == 1445 {
         // document.open can replace an unfinished network parser.

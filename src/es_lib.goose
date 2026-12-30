@@ -786,6 +786,18 @@ recursive fn from_property_descriptor(es: Es&, o: i64, key: i64) -> Val, bool {
     let p = own(es, o, key);
     if p < 0 { return v_undef(), true; }
     let pr = es.props[p];
+    // Internal getters keep bindings live. Reflection exposes the binding's
+    // current value as a data property, never the implementation getter.
+    if cls == OC_MODULE && !key_is_sym(key) {
+        let v, ok = get_from(es, o, key, v_obj(o));
+        if !ok { return v_undef(), false; }
+        let desc = plain_obj(es);
+        add_prop(es, desc, A_VALUE, v, PF_DEFAULT);
+        add_prop(es, desc, A_WRITABLE, v_bool(true), PF_DEFAULT);
+        add_prop(es, desc, A_ENUMERABLE, v_bool(true), PF_DEFAULT);
+        add_prop(es, desc, A_CONFIGURABLE, v_bool(false), PF_DEFAULT);
+        return v_obj(desc), true;
+    }
     let d = plain_obj(es);
     if (pr.flags & PF_ACCESSOR) != 0 {
         var gv = v_undef();
@@ -932,6 +944,14 @@ recursive fn apply_descriptor(es: Es&, o: i64, key: i64, d: Val[6]) -> bool, boo
     let has_w = d[3].k != VK_HOLE;
     let has_get = d[4].k != VK_HOLE;
     let has_set = d[5].k != VK_HOLE;
+    if es.objs[o].cls == OC_MODULE && !key_is_sym(key) {
+        if own_prop(es, o, key) < 0 { return false, true; }
+        let v, ok = get_from(es, o, key, v_obj(o));
+        if !ok { return false, false; }
+        return !has_get && !has_set && !(has_c && truthy(es, d[1])) &&
+            (!has_e || truthy(es, d[0])) && (!has_w || truthy(es, d[3])) &&
+            (!has_value || same_value(es, v, d[2])), true;
+    }
     // existing property flags
     var flags: i64 = 0;
     let cls = es.objs[o].cls;
@@ -1140,6 +1160,7 @@ fn is_frozen(es: Es&, o: i64, check_write: bool) -> bool {
         if unseen_key(es, es.props[p].key) { p = es.props[p].next; continue; }
         let fl = es.props[p].flags;
         if (fl & PF_CONF) != 0 { return false; }
+        if check_write && es.objs[o].cls == OC_MODULE && !key_is_sym(es.props[p].key) { return false; }
         if check_write && (fl & PF_ACCESSOR) == 0 && (fl & PF_WRITE) != 0 { return false; }
         p = es.props[p].next;
     }
@@ -1706,6 +1727,9 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         112, 114 => {
             if a0.k == VK_OBJ {
                 if es.objs[a0.r].cls == OC_WASM_OBJ { return v_undef(), throw_type(es, "Cannot prevent extensions"); }
+                if id == 112 && es.objs[a0.r].cls == OC_MODULE && !is_frozen(es, a0.r, true) {
+                    return v_undef(), throw_type(es, "Cannot freeze module bindings");
+                }
                 freeze_obj(es, a0.r, id == 112);
             }
             return a0, true;

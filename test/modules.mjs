@@ -55,6 +55,25 @@ try {
   const tag = (src, more = '') => `<script type=module src="${src}" ${more} onload="log.push('load')" onerror="log.push('error')"></script>`;
   const sent = path => asked.find(a => a.path === path);
 
+  // ECMAScript 10.4.6 sorts all export names as strings. V8 still puts
+  // integer names first in numeric order when running the comparison.
+  let exportOrder = '10,2,inc,x';
+  if (process.env.COMPARE_CHROMIUM) exportOrder = '2,10,inc,x';
+  check('namespace keys and live data descriptors', await load(`<script type=module>
+    import * as ns from './bindings.js';
+    const keys = Reflect.ownKeys(ns);
+    const before = Object.getOwnPropertyDescriptor(ns, 'x');
+    ns.inc();
+    log.push(keys.slice(0, -1).join(), keys.at(-1) === Symbol.toStringTag,
+      Object.isExtensible(ns), Object.isSealed(ns), Object.isFrozen(ns),
+      before.value, before.writable, before.enumerable, before.configurable,
+      Object.getOwnPropertyDescriptor(ns, 'x').value, Reflect.set(ns, 'x', 9),
+      Reflect.defineProperty(ns, 'x', {value: 2}), Reflect.defineProperty(ns, 'x', {value: 3}));
+    try { Object.freeze(ns); } catch (e) { log.push(e.name); }
+  </script>`, {
+    '/bindings.js': 'export let x = 1; export function inc() { x++; } export { x as "2", x as "10" };',
+  }), [exportOrder, true, false, true, false, 1, true, true, false, 2, false, true, false, 'TypeError']);
+
   // Variables of a loop at the top of a module are new each time round.
   check('closures in loops', await load(`<script type=module>
     const all = []; for (const [k, v] of Object.entries({a: 1, b: 2})) all.push(() => k + v); for (let i = 0; i < 3; i++) all.push(() => i);

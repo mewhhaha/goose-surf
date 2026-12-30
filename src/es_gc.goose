@@ -864,7 +864,7 @@ fn gc_roots(es: Es&) {
     for i in floor_end..es.objs.len {
         let cls = es.objs[i].cls;
         if cls <= OC_FUNC { continue; } // OC_PLAIN(0), OC_ARRAY(1), OC_FUNC(2), or dead(-1)
-        if cls == OC_ARGUMENTS || cls == OC_ITER || cls == OC_ERROR || cls == OC_DATE || cls == OC_STRING ||
+        if cls == OC_MODULE || cls == OC_ARGUMENTS || cls == OC_ITER || cls == OC_ERROR || cls == OC_DATE || cls == OC_STRING ||
             cls == OC_BOOLEAN || cls == OC_NUMBER || cls == OC_SYMBOL || cls == OC_RAW_JSON ||
             cls == OC_PROXY || cls == OC_BOUND || cls == OC_GENERATOR || cls == OC_WEAKREF || cls == OC_FINALIZATION ||
             cls == OC_NODE || cls == OC_BUFFER || cls == OC_HOST || cls == OC_DATAVIEW || cls == OC_PROMISE || cls == OC_REGEXP ||

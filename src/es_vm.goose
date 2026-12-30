@@ -1389,7 +1389,7 @@ recursive fn own_keys_prefix(es: Es&, obj: i64, strings: bool, symbols: bool, en
         while p >= 0 {
             let pr = es.props[p];
             if !key_is_sym(pr.key) && (!enum_only || (pr.flags & PF_ENUM) != 0) {
-                if str_index(es, pr.key) >= 0 { es.ktmp.push(pr.key); }
+                if cls != OC_MODULE && str_index(es, pr.key) >= 0 { es.ktmp.push(pr.key); }
             }
             p = pr.next;
         }
@@ -1407,7 +1407,7 @@ recursive fn own_keys_prefix(es: Es&, obj: i64, strings: bool, symbols: bool, en
         p = head;
         while p >= 0 {
             let pr = es.props[p];
-            if !key_is_sym(pr.key) && (!enum_only || (pr.flags & PF_ENUM) != 0) && str_index(es, pr.key) < 0 {
+            if !key_is_sym(pr.key) && (!enum_only || (pr.flags & PF_ENUM) != 0) && (cls == OC_MODULE || str_index(es, pr.key) < 0) {
                 es.ktmp.push(pr.key);
             }
             p = pr.next;
