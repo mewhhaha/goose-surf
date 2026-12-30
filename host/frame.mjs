@@ -964,9 +964,9 @@ export class Frame {
     else if (!first && !object && !fromInitial && method !== 'POST' && child.#fragment(url,replace))
       this.engine?.fetched(-1, {frameLoaded:key, stopped:true});
     else {
-      const asked = this.askedBy({ from, policy });
-      const go = () => child.navigate(url, { ...asked, replace: first || fromInitial || replace, object, method, body, contentType, form, timed }).catch(() => {});
-      if (first || fromInitial) go(); else child.#soon(go, this); // in turn with what the frame asked for itself
+      const asked = this.askedBy({ from, policy }), stops = child.#stops;
+      const go = () => { if (stops === child.#stops) child.navigate(url, { ...asked, replace: first || fromInitial || replace, object, method, body, contentType, form, timed }).catch(() => {}); };
+      if (first) go(); else child.#soon(go, this); // in turn with what the frame asked for itself
     }
   }
   // Takes the history of the frame that this place had. True if that

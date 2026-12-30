@@ -364,6 +364,8 @@ const loadFrame = (n, url, html, o, quiet) => {
   // The initial document invokes beforeunload itself before delegating
   // a navigation to the parent while it has no host context.
   if (!o?.fromInitial && !byScript && f[INNER] && (!f[INNER].beforeUnload() || frameOf(n) !== f)) return;
+  f[INNER]?.dropURL?.();
+  if (f.dropForm) { const drop = f.dropForm; f.dropForm = null; drop(); }
   f.size = size;
   if (url.startsWith('blob:') && blobs.has(url.split('#')[0])) { const b = blobs.get(url.split('#')[0]); html = unutf8(b[BLOB_BYTES]); o = { ...o, mime: b.type }; }
   // Its text comes with the frame, so what the policies say about it has to.
@@ -602,6 +604,7 @@ const discardFrame = (f, told = false) => {
   if (f.svgSize || f.natural) $.natural(f.el, null);
   if (focusOwner.current?.frameParent === K && focusOwner.current.remoteKey === key) focusOwner.current = K;
   if (lazyFrames.delete(f.el)) lazyWatch.unobserve(f.el);
+  f.dropForm = null;
   frames.delete(key);
   syncFrameIndices();
   // No script runs while a frame is removed, except for an update from the parser.
@@ -681,6 +684,13 @@ K.replaceFrame = (place, url, html) => {
   if (el) loadFrame(el, url, html, {replace:true, byScript:true});
 };
 K.frameKeeper = name => { const n = K.frameElements().find(x => K.namesFrame(x, name)), k = n && frameOf(n)?.[INNER]; return k && !k.left ? k : null; };
+K.planFrameForm = (name, drop) => {
+  const n = K.frameElements().find(x => K.namesFrame(x, name)), f = n && frameOf(n);
+  if (!f) return false;
+  if (f[INNER] && !f[INNER].left) f[INNER].planForm(drop);
+  else f.dropForm = drop;
+  return true;
+};
 // The frame a link or form targets by name; with a URL, also loads it there.
 K.frameNamed = (name, url, o, source = null, user = false, entries = null) => {
   const n = K.frameElements().find(x => K.namesFrame(x, name));

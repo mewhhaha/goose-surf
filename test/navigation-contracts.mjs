@@ -337,3 +337,205 @@ export const lazyFrameReload = async ({ page }) => {
     return f.contentWindow.location.pathname;
   }), '/late');
 };
+
+// Competing JavaScript and hyperlink/scripted frame navigations: a later
+// cross-document navigation, reload, or stop supersedes queued javascript:
+// URLs and planned form submissions, preserving replacement vs push semantics
+// and post-navigation message delivery.
+export const competingFrameNavigations = async ({ page }) => {
+  const routes = {
+    '/host': '<!doctype html><body>',
+    '/initial': '<!doctype html><p>initial</p>',
+    '/click': '<!doctype html><script>parent.postMessage("click", "*");</script>',
+    '/slow-href': '<!doctype html><script>parent.postMessage("href", "*");</script>href',
+    '/parent-mid': '<!doctype html><iframe src="/parent-child"></iframe>',
+    '/parent-child': `<!doctype html><a target="_parent" onclick="parent.location='javascript:top.postMessage(\\'click-side\\',\\'*\\');\\'<script>top.postMessage(\\&quot;click-doc\\&quot;,\\&quot;*\\&quot;)<\\/script>\\''" href="/slow-href">go</a><script>onload=()=>document.querySelector('a').click();</script>`,
+  };
+  const server = createServer((req, res) => {
+    const path = new URL(req.url, 'http://x').pathname;
+    const body = routes[path];
+    if (!body) { res.writeHead(404); res.end('missing'); return; }
+    const send = () => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(body); };
+    if (path === '/slow-href') setTimeout(send, 80);
+    else send();
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await page.goto(base + '/host');
+    const got = await page.evaluate(async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      const collect = async (setup, ms = 220) => {
+        const msgs = [];
+        const onMsg = e => msgs.push([e.data, e.origin === location.origin, e.source === frame?.contentWindow]);
+        addEventListener('message', onMsg);
+        document.body.innerHTML = '';
+        let frame = null;
+        try {
+          frame = await setup();
+          await wait(ms);
+          return { msgs, url: frame?.contentWindow?.location?.pathname ?? null, href: frame?.contentWindow?.location?.href ?? null };
+        } finally {
+          removeEventListener('message', onMsg);
+        }
+      };
+
+      // 1. WPT navigating-across-documents/007.html: onclick javascript: URL vs href on initial blank iframe.
+      const h0 = history.length;
+      let loads007 = 0;
+      const r007 = await collect(() => {
+        document.body.innerHTML = `<iframe id=test name=test></iframe><a target=test onclick="document.getElementById('test').contentWindow.location='javascript:\\'abc<script>parent.postMessage(&quot;click&quot;,&quot;*&quot;)<\\/script>\\'';" href="/slow-href">Test</a>`;
+        const f = document.getElementById('test');
+        f.onload = () => loads007++;
+        document.querySelector('a').click();
+        return f;
+      });
+      const hAfter007 = history.length;
+
+      // 2. Non-initial complete iframe: hyperlink cancels side-effect + string javascript: URL and pushes history.
+      const hBeforeLoaded = history.length;
+      const rLoaded = await collect(async () => {
+        document.body.innerHTML = `<iframe id=test name=test src="/initial"></iframe><a target=test onclick="document.getElementById('test').contentWindow.location='javascript:parent.postMessage(\\'click-side\\',\\'*\\');\\'<script>parent.postMessage(\\&quot;click-doc\\&quot;,\\&quot;*\\&quot;)<\\/script>\\'';" href="/slow-href">Test</a>`;
+        const f = document.getElementById('test');
+        await new Promise(r => { f.onload = r; });
+        document.querySelector('a').click();
+        return f;
+      });
+      const hAfterLoaded = history.length;
+
+      // 3. Competing javascript: URL vs location, src, srcdoc, stop, reload, and form submission.
+      const jsBoth = `javascript:parent.postMessage('js-side','*');'<script>parent.postMessage("js-doc","*")<\\/script>'`;
+      const rLoc = await collect(() => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.contentWindow.location = jsBoth;
+        f.contentWindow.location = '/slow-href';
+        return f;
+      });
+      const rSrc = await collect(() => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.contentWindow.location = jsBoth;
+        f.src = '/slow-href';
+        return f;
+      });
+      const rSrcdoc = await collect(() => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.contentWindow.location = jsBoth;
+        f.srcdoc = '<script>parent.postMessage("srcdoc","*")<\/script>';
+        return f;
+      });
+      const rStop = await collect(() => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.contentWindow.location = jsBoth;
+        f.contentWindow.stop();
+        return f;
+      }, 100);
+      let reloadLoads = 0;
+      const rReload = await collect(async () => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.src = '/initial';
+        await new Promise(r => { f.onload = r; });
+        f.onload = () => reloadLoads++;
+        f.contentWindow.location = jsBoth;
+        f.contentWindow.location.reload();
+        return f;
+      }, 160);
+      const rFormThenLoc = await collect(() => {
+        document.body.innerHTML = '<iframe id=test name=test></iframe><form target=test action="/click"></form>';
+        document.forms[0].submit();
+        const f = document.getElementById('test');
+        f.contentWindow.location = '/slow-href';
+        return f;
+      });
+      const rSelfNavInitial = await collect(() => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.contentWindow.location = `javascript:location.href='/slow-href';'<script>parent.postMessage("bad","*")<\\/script>'`;
+        return f;
+      });
+      const rSrcThenLoc = await collect(() => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.src = '/click';
+        f.contentWindow.location = '/slow-href';
+        return f;
+      });
+
+      // 4. Two javascript: URLs: first returning string drops second; undefined lets both run.
+      const rDoubleStr = await collect(() => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.contentWindow.location = `javascript:parent.postMessage('js1-s','*');'<script>parent.postMessage("js1-d","*")<\\/script>'`;
+        f.contentWindow.location = `javascript:parent.postMessage('js2-s','*');'<script>parent.postMessage("js2-d","*")<\\/script>'`;
+        return f;
+      }, 120);
+      const rDoubleUndef = await collect(() => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.contentWindow.location = `javascript:parent.postMessage('u1','*');void 0`;
+        f.contentWindow.location = `javascript:parent.postMessage('u2','*');void 0`;
+        return f;
+      }, 120);
+
+      // 5. Fragment link and prevented navigate event do not drop queued javascript: URL.
+      const rFrag = await collect(async () => {
+        document.body.innerHTML = `<iframe id=test name=test src="/initial"></iframe><a target=test onclick="document.getElementById('test').contentWindow.location='javascript:parent.postMessage(\\'frag-js\\',\\'*\\');void 0'" href="/initial#part">go</a>`;
+        const f = document.getElementById('test');
+        await new Promise(r => { f.onload = r; });
+        document.querySelector('a').click();
+        return f;
+      }, 120);
+      const rPrevented = await collect(async () => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.src = '/initial';
+        await new Promise(r => { f.onload = r; });
+        f.contentWindow.navigation.addEventListener('navigate', e => e.preventDefault());
+        f.contentWindow.location = `javascript:parent.postMessage('kept','*');void 0`;
+        f.contentWindow.location = '/slow-href';
+        return f;
+      }, 120);
+
+      // 6. _parent hyperlink supersedes parent javascript: URL and pushes history.
+      const hBeforeParent = history.length;
+      const rParent = await collect(() => {
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.src = '/parent-mid';
+        return f;
+      }, 280);
+      const hAfterParent = history.length;
+
+      return {
+        r007: [r007.msgs, loads007, r007.url, hAfter007 - h0],
+        rLoaded: [rLoaded.msgs, rLoaded.url, hAfterLoaded - hBeforeLoaded],
+        rLoc: [rLoc.msgs.map(m => m[0]), rLoc.url],
+        rSrc: [rSrc.msgs.map(m => m[0]), rSrc.url],
+        rSrcdoc: [rSrcdoc.msgs.map(m => m[0]), rSrcdoc.href],
+        rStop: [rStop.msgs, rStop.href],
+        rReload: [rReload.msgs, reloadLoads, rReload.url],
+        rFormThenLoc: [rFormThenLoc.msgs.map(m => m[0]), rFormThenLoc.url],
+        rSelfNavInitial: [rSelfNavInitial.msgs.map(m => m[0]), rSelfNavInitial.url],
+        rSrcThenLoc: [rSrcThenLoc.msgs.map(m => m[0]), rSrcThenLoc.url],
+        rDoubleStr: rDoubleStr.msgs.map(m => m[0]),
+        rDoubleUndef: rDoubleUndef.msgs.map(m => m[0]),
+        rFrag: [rFrag.msgs.map(m => m[0]), rFrag.href.endsWith('/initial#part')],
+        rPrevented: [rPrevented.msgs.map(m => m[0]), rPrevented.url],
+        rParent: [rParent.msgs.map(m => m[0]), rParent.url, hAfterParent - hBeforeParent],
+      };
+    });
+    assert.deepEqual(got, {
+      r007: [[['href', true, true]], 1, '/slow-href', 0],
+      rLoaded: [[['href', true, true]], '/slow-href', 1],
+      rLoc: [['href'], '/slow-href'],
+      rSrc: [['href'], '/slow-href'],
+      rSrcdoc: [['srcdoc'], 'about:srcdoc'],
+      rStop: [[], 'about:blank'],
+      rReload: [[], 1, '/initial'],
+      rFormThenLoc: [['href'], '/slow-href'],
+      rSelfNavInitial: [['href'], '/slow-href'],
+      rSrcThenLoc: [['href'], '/slow-href'],
+      rDoubleStr: ['js1-s', 'js1-d'],
+      rDoubleUndef: ['u1', 'u2'],
+      rFrag: [['frag-js'], true],
+      rPrevented: [['kept'], '/initial'],
+      rParent: [['href'], '/slow-href', 1],
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+};

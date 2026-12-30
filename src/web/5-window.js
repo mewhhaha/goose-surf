@@ -665,10 +665,27 @@ const openedAs = t => named.has(t) && !K.gone.has(named.get(t)) ? windows.get(na
 const openWindow = (url, t, f, by = null, sent = null, user = false, entries = null) => {
   const noopener = by ? opensAlone(by, t) : /\bno(opener|referrer)\b/.test(str(f === undefined ? '' : f));
   const policy = by ? linkPolicy(by) : f !== undefined && /\bnoreferrer\b/.test(str(f)) ? 'no-referrer' : undefined;
-  if (t === '_self' || (!K.inFrame && (t === '_top' || t === '_parent'))) { goTo(url,false,null,false,true); return G; }
+  if (t === '_self' || (!K.inFrame && (t === '_top' || t === '_parent'))) {
+    if (entries) K.navigateTarget(url, sent, by, user, entries);
+    else goTo(url, !!sent?.replace, by, user, true);
+    return G;
+  }
   if (K.inFrame && K.sandbox && (t === '_top' || t === '_parent') &&
       (!mayNavigateTop(K) || t === '_parent' && G.parent !== G.top)) return null;
-  if (t === '_top' || t === '_parent') { G[t.slice(1)].location = url; return G[t.slice(1)]; }
+  if (t === '_top' || t === '_parent') {
+    const w = G[t.slice(1)];
+    let k = null;
+    if (t === '_parent') k = K.frameParent && !K.frameParent.left ? K.frameParent : null;
+    else {
+      let p = K;
+      while (p.frameParent && !p.frameParent.left) p = p.frameParent;
+      if (!p.inFrame) k = p;
+    }
+    if (k) k.navigateTarget(url, sent, by, user, entries);
+    else if (sent?.method === 'POST') $.post('window', JSON.stringify({ to: t.slice(1), type: 'navigate', url, ...sent, policy, userActivation: K.userActive() }));
+    else w.location = url;
+    return w;
+  }
   const near = windowNear(t);
   if (near === K) { if (url !== 'about:blank') goTo(url,false,null,false,true); return G; }
   if (near) { if (url !== 'about:blank') near.navigateTarget(url, null, null, false, null); return near.window(); }
@@ -955,6 +972,7 @@ K.beforeUnload = () => {
     flushHistoryScroll();
     if (!K.left && K.tabHistory && K.loadComplete) { const kept = K.controlsToKeep(); if (kept) saveHistoryScroll(hist[histAt], kept); }
     if (K.readyState !== 'complete') stopParsing();
+    K.dropURL();
     return true;
   } finally { unloading = false; }
 };
@@ -994,10 +1012,10 @@ const loadDocument = (url, o) => {
   if (!K.beforeUnload()) return;
   // The host may not have assigned a context to an initial empty
   // document yet. Send its navigation through the embedding frame.
+  K.navigating = true;
   if (K.initialBlank && K.frameParent?.navigateInitialFrame(K.framePlace, url, o)) return;
   if (K.frameParent) K.frameParent.frameNavigating(K.framePlace);
   K.lookForSwap();
-  K.navigating = true;
   $.post('navigate', JSON.stringify({ url, ...o }));
 };
 // Scroll offsets belong to individual entries. Coalesce movement until
@@ -1150,25 +1168,30 @@ const writeHistory = (url, state, push, navState) => {
 // A string completion replaces the document. An initial empty frame
 // keeps its Window (and queued messages) across this first navigation.
 let initialScript = false;
-let scriptPlanned = -1;
-// A form sent here goes before a javascript: URL that hasn't run.
-K.dropURL = () => { if (scriptPlanned === loadGeneration) { loadGeneration++; scriptPlanned = -1; } };
+let scriptGeneration = 0;
+let plannedForm = null;
+// A later navigation, form submission, stop, or document.open() supersedes
+// queued javascript: URLs and any planned form targeting this window.
+K.planForm = drop => { plannedForm = drop; };
+K.dropURL = () => {
+  scriptGeneration++;
+  if (plannedForm) { const drop = plannedForm; plannedForm = null; drop(); }
+};
 K.runURL = (url, initial = false) => {
   K.abortNavigation?.();
   if (initial) { initialScript = true; loadGeneration++; }
-  // document.open() supersedes a queued javascript: navigation.
-  const generation = scriptPlanned = loadGeneration;
+  // A later navigation, stop, or document.open() supersedes a queued javascript: URL.
+  const generation = scriptGeneration;
   queueTask(() => {
-    if (K.left || generation !== loadGeneration) return;
-    scriptPlanned = -1;
+    if (K.left || generation !== scriptGeneration) return;
     let code = url.slice(11), v;
     if (K.may('scripts')) {
       const planned = plannedForms.get(G);
       K.navigating = false;
       try { code = decodeURIComponent(code); } catch {}
       try { v = $.run(code); } catch (e) { report(e); }
-      // A form it submitted or an address it went to goes before the text it returned.
-      if (plannedForms.get(G) !== planned || K.navigating) v = undefined;
+      // A form it submitted, navigation, stop, or document.open() goes before the text it returned.
+      if (K.left || generation !== scriptGeneration || plannedForms.get(G) !== planned || K.navigating) v = undefined;
     }
     if (typeof v === 'string') {
       if (K.frameParent && !initial) {
@@ -1198,7 +1221,7 @@ K.runURL = (url, initial = false) => {
       K.open(document, initial);
       K.write(document, v.toWellFormed());
       K.close(document);
-    } else if (initial) finishLoad();
+    } else if (initial && !K.left && generation === scriptGeneration && !K.navigating) finishLoad();
   });
 };
 // A same-origin child may have a reference to another window's popup.
@@ -1280,7 +1303,7 @@ const changeFragment = (href, replace) => {
   if (href !== old) queueTask(() => fire(G, new HashChangeEvent('hashchange', { oldURL: old, newURL: href })));
 };
 let ancestorList = null;
-class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { checkLocationNavigation(); if (K.initialBlank && K.frameParent) { if (!K.frameParent.lazyFrame(K.framePlace)) K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() {
+class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { checkLocationNavigation(); if (K.initialBlank && K.frameParent) { if (!K.frameParent.lazyFrame(K.framePlace)) { K.navigating = true; K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); } return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else { K.dropURL(); K.navigating = true; $.post('reload', '{}'); } } toString() { return K.url; } get ancestorOrigins() {
   const list = K.left ? [] : K.ancestors || [];
   if (!ancestorList || ancestorList.of !== list && (list.length || ancestorList.of.length)) ancestorList = { of:list, names:domStrings(list) };
   return ancestorList.names;
@@ -2631,6 +2654,7 @@ const stopParsing = () => {
 K.stopLoading = () => {
   K.navigating = false;
   plannedForms.delete(G);
+  K.dropURL();
   if (K.abortNavigation) K.abortNavigation();
   cancelRefresh();
   const loading = K.readyState !== 'complete';
@@ -3193,6 +3217,7 @@ K.open = (d, keepWindow = false) => {
   Object.assign(parser, { on: true, busy: false, between: false, closing: false, cr: false, lines: 0, rest: '', later: [], written: '', closed: false, network: null, wait: null, style: null, deferred: [], shadows: new Set() });
   $.parseOpen(d, replacing, K.srcdoc);
   loadGeneration++;
+  K.dropURL();
   K.parsed = false; K.loadedSoon = false; K.loaded = K.loadComplete = false;
   K.readyState = 'loading';
   // The initial empty document reports no load of its own. The one that
@@ -3312,6 +3337,7 @@ K.start = (url, html, o) => {
     // The document itself is replaced. Keep references to its old tree
     // valid and cancel any deferred load of the empty document.
     loadGeneration++;
+    K.dropURL();
     cancelRefresh();
     hide(document, DOC, {url:K.url, type:K.contentType, charset:K.charset, quirks:$.quirks()});
     document = K.document = $.document(true);

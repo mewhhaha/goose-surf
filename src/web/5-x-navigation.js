@@ -278,7 +278,7 @@
       else if (job.fragment) changeFragment(job.url, job.type !== 'push');
       else if (job.type==='reload') {
         // Reloading an empty lazy frame must not race the pending src.
-        if (!initial() || !K.frameParent?.lazyFrame(K.framePlace)) $.post('reload','{}');
+        if (!initial() || !K.frameParent?.lazyFrame(K.framePlace)) { K.dropURL(); K.navigating = true; $.post('reload','{}'); }
       }
       else loadDocument(job.url,job.request);
       return;
@@ -332,7 +332,7 @@
       return;
     } else if (!sameDocument) {
       if (to || job.frameRequest) return true;
-      else if (type==='reload') { if (K.beforeUnload()) $.post('reload','{}'); }
+      else if (type==='reload') { if (K.beforeUnload()) { K.navigating = true; $.post('reload','{}'); } }
       else loadDocument(url,job.request);
       return;
     }
