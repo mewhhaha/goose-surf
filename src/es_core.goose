@@ -1432,7 +1432,7 @@ root struct Es {
     // The most that the large arrays have held since memory was last given back,
     // how much that was, and when it can be again, see tidy_arrays.
     held_peak: i64 = 0, tidied: i64 = 0, tidy_at: i64 = 0, tidy_wait: i64 = 0,
-    gc_retired: i64 = 0, gc_finish: bool = false, gc_all_code: bool = false,
+    gc_retired: i64 = 0, gc_finish: bool = false,
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,

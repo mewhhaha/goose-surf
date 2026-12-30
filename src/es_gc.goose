@@ -2258,7 +2258,7 @@ fn script_bytes(a: ScriptMark, b: ScriptMark) -> i64 {
 // Trim the suffix of unused scripts without moving any live data. Answers the
 // size of those before it, which gc_pack_scripts can remove. It finds in
 // gc_index which templates are in use.
-fn gc_scripts(es: Es&) -> i64 {
+fn gc_scripts(es: Es&, force: bool) -> i64 {
     if es.scripts.len == 0 { return 0; }
     let base = es.scripts[0].tmpl;
     es.gc_index.clear();
@@ -2278,11 +2278,10 @@ fn gc_scripts(es: Es&) -> i64 {
         var live = start.tmpl < es.quiet_tmpls;
         for t in start.tmpl..end.tmpl { if es.gc_index[t - base] >= 0 { live = true; break; } }
         if live { es.scripts[i].idle = 0; continue; }
-        let again = !es.gc_host && !es.gc_all_code && start.entry >= 0 && end.src - start.src >= KEEP_FROM && es.srcs[start.files].url >= 0;
+        let again = !es.gc_host && !force && start.entry >= 0 && end.src - start.src >= KEEP_FROM && es.srcs[start.files].url >= 0;
         es.scripts[i].idle = if again { min(start.idle, KEEP_COLLECTIONS) + 1 } else { KEEP_COLLECTIONS + 1 };
         if again && start.idle < KEEP_COLLECTIONS { kept += script_bytes(start, end); }
     }
-    es.gc_all_code = false;
     // Too much: those used last stay.
     if kept > KEEP_BYTES {
         kept = 0;
@@ -2598,11 +2597,11 @@ fn arrays_held(es: const Es&) -> i64 {
 }
 // To be called when they are about to shrink, with what else is let go.
 fn note_held(es: Es&, more: i64) { es.held_peak = max(es.held_peak, arrays_held(es) + more); }
-fn gc_collect(es: Es&) -> bool {
+fn gc_collect(es: Es&, force: bool = false) -> bool {
     // The collector itself needs a word for each of these.
     note_held(es, max(mapents_len(es), es.units.len / 64) * 8);
     let before = gc_weight(es);
-    if !gc_reclaim(es) { return false; }
+    if !gc_reclaim(es, force) { return false; }
     // Keep what the lists of the collector hold for the next one, unless a
     // large document, script, frame group or host burst has gone away.
     let trim_at = if before >= 33554432 { max(16777216, before / 4) } else { 4194304 };
@@ -2815,8 +2814,9 @@ fn gc_regexps(es: Es&) {
     // New frames get copies of these.
     for i in es.seed_objs.len { if es.seed_objs[i].cls == OC_REGEXP { es.seed_objs[i].c = -1; } }
 }
-fn gc_reclaim(es: Es&) -> bool {
+fn gc_reclaim(es: Es&, force: bool = false) -> bool {
     if es.fp != 0 || es.jit_fp != 0 || es.depth != 0 || es.sp != 0 || es.in_jobs || es.w_fp != 0 || es.w_sp != 0 { return false; }
+    if force { es.gc_finish = true; } // Collect text too, however little there is.
     jit_flush_spares(es);
     // At a command boundary there is no unwinding call. Caught values
     // are already in their actual owners (bindings, promises, handles).
@@ -2841,7 +2841,7 @@ fn gc_reclaim(es: Es&) -> bool {
         es.handles.resize(kept);
     }
     gc_suspensions(es);
-    let waste = gc_scripts(es);
+    let waste = gc_scripts(es, force);
     if !es.gc_host && es.gc_floor > 0 && (es.scripts.len >= es.gc_pack_at || waste >= PACK_BYTES) {
         gc_pack_scripts(es, waste);
         es.gc_pack_at = es.scripts.len + 128;
