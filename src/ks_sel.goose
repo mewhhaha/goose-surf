@@ -49,6 +49,7 @@ var sel_nth2_target: i64 = -1;
 var sel_nth2_hit: bool = false;
 
 // mode: 1 inside :has(), 2 a single compound, 4 without pseudo-elements.
+const SP_SELECTOR: i64 = 256; // selector identifiers allow non-ASCII >= U+0080
 const SP_DOM_NAME: i64 = 128; // custom property name serialized from a DOMString
 const SP_PICKER: i64 = 64; // in SelP.mode: inside of a :not() or :is() on ::picker(select)
 struct SelP { pos: i64, end: i64, err: bool = false, mode: i64 = 0 }
@@ -84,6 +85,13 @@ fn is_css_non_ascii_ident(c: i64) -> bool {
 // code point or U+FFFD, both allowed. sp_push_unit consumes the pair once.
 fn is_css_ident_start(c: i64) -> bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '\\' || c == 0 || (c >= 0x80 && (is_css_non_ascii_ident(c) || c >= 0xD800 && c <= 0xDFFF)); }
 fn is_css_ident(c: i64) -> bool { return is_css_ident_start(c) || (c >= '0' && c <= '9') || c == '-'; }
+fn sp_is_ident_start(sp: const SelP&, c: i64) -> bool {
+    if (sp.mode & SP_SELECTOR) != 0 && c >= 0x80 { return true; }
+    return is_css_ident_start(c);
+}
+fn sp_is_ident(sp: const SelP&, c: i64) -> bool {
+    return sp_is_ident_start(sp, c) || (c >= '0' && c <= '9') || c == '-';
+}
 fn is_css_nl(c: i64) -> bool { return c == 10 || c == 12 || c == 13; }
 fn css_hex(c: i64) -> i64 {
     if c >= '0' && c <= '9' { return c - '0'; }
@@ -126,7 +134,7 @@ fn sp_escape(es: const Es&, sp: SelP&, out: u16[>..]&) {
         }
         if v == 0 || v >= 0xD800 && v <= 0xDFFF {
             // CSSOM keys can contain units that CSS source cannot express.
-            if sp.mode == SP_DOM_NAME { out.push(v as! u16); return; }
+            if (sp.mode & SP_DOM_NAME) != 0 { out.push(v as! u16); return; }
             v = 0xFFFD;
         }
         if v > 0x10FFFF { v = 0xFFFD; }
@@ -147,9 +155,9 @@ fn sp_name(es: Es&, sp: SelP&, lower: bool, class_name: bool) -> i64 {
     let c0 = sp_unit(es, sp, 0);
     if c0 == '-' {
         let c1 = sp_unit(es, sp, 1);
-        if !is_css_ident_start(c1) && c1 != '-' { return -1; }
+        if !sp_is_ident_start(sp, c1) && c1 != '-' { return -1; }
         if c1 == '\\' && is_css_nl(sp_unit(es, sp, 2)) { return -1; }
-    } else if !is_css_ident_start(c0) || (c0 == '\\' && is_css_nl(sp_unit(es, sp, 1))) { return -1; }
+    } else if !sp_is_ident_start(sp, c0) || (c0 == '\\' && is_css_nl(sp_unit(es, sp, 1))) { return -1; }
     sp_ident_rest(es, sp, b, lower);
     if class_name {
         let id = traced_atom(es, b[..]);
@@ -161,7 +169,7 @@ fn sp_name(es: Es&, sp: SelP&, lower: bool, class_name: bool) -> i64 {
 fn sp_ident_rest(es: const Es&, sp: SelP&, b: u16[>..]&, lower: bool) {
     loop {
         let c = sp_unit(es, sp, 0);
-        if c < 0 || !is_css_ident(c) { break; }
+        if c < 0 || !sp_is_ident(sp, c) { break; }
         if c == '\\' {
             if is_css_nl(sp_unit(es, sp, 1)) { break; }
             sp.pos += 1;
@@ -501,7 +509,7 @@ recursive fn sp_nth(es: Es&, sp: SelP&, kind: i64) -> i64 {
         } else if any { b = sign * v; }
         else { sp.err = true; }
         // `1of` is one word.
-        if is_css_ident(sp_unit(es, sp, 0)) { let last = es.units[sp.pos - 1] as i64; if last >= '0' && last <= '9' { sp.err = true; } }
+        if sp_is_ident(sp, sp_unit(es, sp, 0)) { let last = es.units[sp.pos - 1] as i64; if last >= '0' && last <= '9' { sp.err = true; } }
     }
     var of: i64 = -1;
     sp_ws(es, sp);
@@ -526,7 +534,7 @@ fn sp_digits(es: const Es&, sp: SelP&, any: bool&) -> i64 {
 fn sp_word(es: const Es&, sp: SelP&, w: const u8[:]) -> bool {
     for j in w.len { if fold_unit(sp_unit(es, sp, j), true) != (w[j] as i64) { return false; } }
     let c = sp_unit(es, sp, w.len);
-    if c >= 0 && is_css_ident(c) { return false; }
+    if c >= 0 && sp_is_ident(sp, c) { return false; }
     sp.pos += w.len;
     return true;
 }
@@ -703,7 +711,7 @@ const VT_ONLY: i64 = 2;
 const VT_ACTIVE: i64 = 3;
 const VT_TYPE: i64 = 4;
 fn sp_transition(es: Es&, lo: i64, hi: i64) -> i64 {
-    var q = SelP { pos: lo, end: hi };
+    var q = SelP { pos: lo, end: hi, mode: SP_SELECTOR };
     sp_ws(es, q);
     var spec: i64 = 0;
     if sp_unit(es, q, 0) == '*' { q.pos += 1; }
@@ -757,8 +765,8 @@ fn sel_pe_arg(es: const Es&, nm: i64, lo0: i64, hi0: i64) -> bool {
         if c == 92 && i < hi { i += 1; start = false; }
         else if c == '*' { if i - 1 != lo { return false; } start = false; }
         else if c == '.' { if !trans || i - 1 > lo && start { return false; } start = true; }
-        else if start { if !is_css_ident_start(c) && c != '-' { return false; } start = false; }
-        else if es.units[lo] as i64 == '*' && i - 2 == lo || !is_css_ident_start(c) && c != '-' && !(c >= '0' && c <= '9') { return false; }
+        else if start { if !is_css_ident_start(c) && c < 0x80 && c != '-' { return false; } start = false; }
+        else if es.units[lo] as i64 == '*' && i - 2 == lo || !is_css_ident_start(c) && c < 0x80 && c != '-' && !(c >= '0' && c <= '9') { return false; }
     }
     if !trans {
         const WAYS = " * up down left right next prev block-start block-end inline-start inline-end ";
@@ -917,7 +925,7 @@ recursive fn sel_parse_complex(es: Es&, sp: SelP&, nested: bool, relative: bool)
                 if sp_unit(es, sp, 0) == '|' && sp_unit(es, sp, 1) != '=' {
                     sp.pos += 1;
                     let z = sp_unit(es, sp, 0);
-                    if z != '*' && !is_css_ident_start(z) && z != '-' { sp.err = true; return -1; }
+                    if z != '*' && !sp_is_ident_start(sp, z) && z != '-' { sp.err = true; return -1; }
                     if z == '*' { sp.pos += 1; } else { let t = sp_type(es, sp); if t < 0 { sp.err = true; return -1; } spec += 1; continue; }
                 }
                 else if es.sel_ns_any >= 0 { sp_simple(es, SK_NS, es.sel_ns_any, 0, 0, 0); }
@@ -1201,7 +1209,7 @@ recursive fn sel_parse_complex(es: Es&, sp: SelP&, nested: bool, relative: bool)
                     spec += 1000;
                 }
             }
-            else if is_css_ident_start(u) || u == '-' || u == '|' {
+            else if sp_is_ident_start(sp, u) || u == '-' || u == '|' {
                 if es.ktmp.len != smark { sp.err = true; return -1; }
                 if u == '|' {
                     // of no namespace
@@ -1293,7 +1301,7 @@ fn sel_compile(es: Es&, str: i64) -> i64 {
         if hit { return hit; }
     }
     let s = es.strs[key];
-    var sp = SelP { pos: s.start, end: s.start + s.len };
+    var sp = SelP { pos: s.start, end: s.start + s.len, mode: SP_SELECTOR };
     let mark = es.ktmp.len;
     var l = sel_parse_list(es, sp, false, false, false);
     es.ktmp.resize(mark);

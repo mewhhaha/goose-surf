@@ -995,7 +995,7 @@ T.identifierBoundaries = async ({page,reference}) => {
     });
     // Cross-surface checks (HTML style attr, stylesheet rule, selector, querySelector,
     // getElementsByClassName, custom property) on key boundary, gap, and surrogate code points.
-    const surfaceCps = [...points, 0xdbff, 0xdc00, 0xdfff, 0x1f600, 0x10ffff];
+    const surfaceCps = [...points, 0x00a0, 0x2003, 0xdbff, 0xdc00, 0xdfff, 0x1f600, 0x10ffff];
     const surfaces = surfaceCps.map(cp => {
       const ch = String.fromCodePoint(cp);
       const raw = 'f' + ch + 'oo';
@@ -1089,7 +1089,29 @@ T.identifierBoundaries = async ({page,reference}) => {
       st.remove(); target.remove();
       return [value, ...got];
     });
-    return {accepted, surrogate, fullTable, surfaces, ranges, units, escapes, names, tags, sourceNames, animations};
+    // ParentNode-querySelector-escapes.html: non-ASCII IDs (including U+2003 EM SPACE
+    // and U+00A0 NBSP), supplementary plane, and NUL -> U+FFFD must match across
+    // querySelector(), stylesheet rules, CSSOM cssRules, and CSS.supports(selector()).
+    const idSelectors = [
+      ['\u2003', '#\u2003'], ['\u00a0', '#\u00a0'], ['\u1234', '#\u1234'],
+      ['\u{12345}', '#\u{12345}'], ['\ufffd', '#\0'], ['ab\ufffdc', '#ab\0c'],
+    ].map(([id, sel]) => {
+      const box = document.body.appendChild(document.createElement('div'));
+      const child = box.appendChild(document.createElement('span'));
+      child.id = id;
+      const st = document.head.appendChild(document.createElement('style'));
+      st.textContent = `${sel} { color: rgb(4, 5, 6); }`;
+      const row = [
+        sel,
+        box.querySelector(sel) === child,
+        st.sheet.cssRules.length,
+        getComputedStyle(child).color,
+        CSS.supports(`selector(${sel})`),
+      ];
+      st.remove(); box.remove();
+      return row;
+    });
+    return {accepted, surrogate, fullTable, surfaces, ranges, units, escapes, names, tags, sourceNames, animations, idSelectors};
   });
   assert.equal(result.surrogate,'f\ufffdoo');
   if (reference) assert.deepEqual(result.accepted,Array(10).fill(true));
@@ -1105,10 +1127,14 @@ T.identifierBoundaries = async ({page,reference}) => {
     assert.deepEqual(s.attrVal, [wantAnim, wantAnim], 'attr U+' + s.cp.toString(16));
     assert.deepEqual(s.declVal, [wantAnim, wantAnim], 'decl U+' + s.cp.toString(16));
     assert.deepEqual(s.customVal, valid ? ['42px', '42px', '42px'] : ['', '', '10px'], 'custom U+' + s.cp.toString(16));
-    assert.equal(s.selRules, valid ? 1 : 0, 'selRules U+' + s.cp.toString(16));
-    assert.equal(s.selColor, valid ? 'rgb(1, 2, 3)' : 'rgb(0, 0, 0)', 'selColor U+' + s.cp.toString(16));
+    // Selectors keep all non-ASCII >= U+0080 (ParentNode-querySelector-escapes.html, Chromium, Firefox).
+    assert.equal(s.selRules, 1, 'selRules U+' + s.cp.toString(16));
+    assert.equal(s.selColor, 'rgb(1, 2, 3)', 'selColor U+' + s.cp.toString(16));
     assert.equal(s.byClass, 1, 'byClass U+' + s.cp.toString(16));
-    assert.equal(s.qsel, valid ? 'MATCH' : 'SyntaxError', 'qsel U+' + s.cp.toString(16));
+    assert.equal(s.qsel, 'MATCH', 'qsel U+' + s.cp.toString(16));
+  }
+  for (const [sel, matched, rules, color, supported] of result.idSelectors) {
+    assert.deepEqual([matched, rules, color, supported], [true, 1, 'rgb(4, 5, 6)', true], 'idSelector ' + JSON.stringify(sel));
   }
   for (const [raw, ...row] of result.units) {
     // Chromium 1259 keeps lone surrogates in quoted attribute selectors.
