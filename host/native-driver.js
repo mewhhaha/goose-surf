@@ -38,7 +38,9 @@ function openClient(id, text) {
   clients.set(id, browser);
   if (text) browser.openStartupPage();
 }
+let held = null; // bytes that last until the next event
 globalThis.dispatch = (kind, id, text, raw) => {
+  if (held) { held.gone = true; held = null; }
   switch (kind) {
     case 1: openClient(id, text); break;
     case 2: clients.get(id)?.receive(text); break;
@@ -54,6 +56,7 @@ globalThis.dispatch = (kind, id, text, raw) => {
     case 5: engines.get(id)?.exit(); engines.delete(id); break;
     case 6: case 7: case 14: case 15: case 17: case 19: case 20: fetched(kind, id, text); break;
     case 18: slowCryptoDone(id, text); break;
+    case 22: slowCryptoDone(id, {bytes:held = new EventBytes(raw)}); break;
     case 9: case 10: case 11: case 12: case 13: channels.get(id)?.dispatch(kind, text); break;
   }
 };

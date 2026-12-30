@@ -57,7 +57,7 @@ class Process {
   }
   writeFetchedRaw(headerJson, bytes) {
     if (bytes instanceof EventBytes && bytes.untouched) bridge(60, this.id, headerJson + '\n');
-    else bridge(35, this.id, headerJson, bytes.bytes);
+    else bridge(35, this.id, headerJson, bytes.raw ?? bytes.bytes);
   }
   writeCdpExprCached(handle, headerJson) { return bridge(36, this.id, handle + headerJson) >= 0; }
   writeDocumentStream(loaderId, text, end) { return bridge(37, this.id * 4 + (end ? 1 : 0), loaderId + '\n' + text) >= 0; }
@@ -110,15 +110,16 @@ function answer(network, frame, o, client = frame.engine) {
     case 'hash': return {hash:bridge(24, Number(o.bits), btoa($.utf8(o.text)))};
     case 'cryptoCapabilities': return o.query ? { supported: false } : { native: true, keys: !!bridge(26) };
     case 'crypto': {
+      if (o.bytes instanceof Buffer) o.args = o.args.map(v => v?.raw ? {bytes:o.bytes} : v);
       if (o.method !== 'digest') return nativeKeyOperation(frame.page.context, client, o);
       const [alg, bytes] = o.args;
       const match = /^sha-(1|256|384|512)$/i.exec(typeof alg === 'string' ? alg : alg.name);
       if (!match) return {error:'NotSupportedError', message:'Unrecognized digest algorithm'};
       const bits = Number(match[1]);
-      const digest = () => bridge(24, bits, bytes.z);
-      if (bytes.z.length <= MANY_BYTES) return {value:{z:digest()}};
-      return runSlowly(frame.page.context, client, bits + ' ' + bytes.z, digest).then(z =>
-        z ? {value:{z}} : {error:'OperationError', message:'Operation failed'});
+      if (!bytes.bytes) return {value:{z:bridge(24, bits, bytes.z)}};
+      const request = JSON.stringify({method:'digest', bits});
+      return workOnBytes(frame.page.context, client, request, bytes.bytes).then(made =>
+        made ? {value:{z:made.slice(1)}} : {error:'OperationError', message:'Operation failed'});
     }
     case 'encoding': return encodingOf(o.label);
     case 'declared': return inMeta(o.text);
@@ -228,23 +229,29 @@ class Buffer {
 }
 const EMPTY_BUF = new Buffer('');
 // Bytes that a page sent behind a line. Sent on while that event is handled,
-// they never become a string here. Who needs them later calls keep().
+// they never become a string here. Who needs them later calls keep(), which
+// leaves many bytes in a buffer (`raw`) that the bridge takes as it is.
 class EventBytes extends Buffer {
-  constructor(length) { super(''); this._bytes = null; this.length = length; this.gone = false; }
-  get untouched() { return this._bytes === null && !this.gone; }
+  constructor(length) { super(''); this._bytes = this._kept = null; this.length = length; this.gone = false; }
+  get untouched() { return this._bytes === null && this._kept === null && !this.gone; }
   get bytes() {
     if (this._bytes === null) {
-      if (this.gone) throw new Error('The bytes of a past event are gone');
-      this._bytes = bridge(61, 0);
+      if (this._kept !== null) this._bytes = bridge(65, 0, this._kept);
+      else if (this.gone) throw new Error('The bytes of a past event are gone');
+      else this._bytes = bridge(61, 0);
     }
     return this._bytes;
   }
-  keep() { void this.bytes; }
+  get raw() { return this._kept ?? this.bytes; }
+  keep() {
+    if (this.length < 65536) void this.bytes;
+    else if (this.untouched) this._kept = bridge(64, 0);
+  }
 }
 // As the constructor makes them, which runs much slower.
 const eventBytes = length => {
   const b = Object.create(EventBytes.prototype);
-  b._bytes = null;
+  b._bytes = b._kept = null;
   b.length = length;
   b.gone = false;
   return b;
@@ -304,7 +311,7 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, u
       }
       reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs});
     }
-    const id = body ? bridge(8, 0, reqJson, body.bytes) : bridge(8, 0, reqJson);
+    const id = body ? bridge(8, 0, reqJson, body.raw ?? body.bytes) : bridge(8, 0, reqJson);
     if (id < 0) return reject(new Error('Only loopback fixtures are supported'));
     signal.addEventListener('abort', () => bridge(9, id));
     requests.set(id, {resolve, reject});
@@ -499,7 +506,7 @@ class WebSocket {
   }
   send(data) {
     if (typeof data === 'string') bridge(17, this.id, data);
-    else bridge(18, this.id, '', data.bytes);
+    else bridge(18, this.id, '', data.raw ?? data.bytes);
   }
   close(code = 1000, reason = '') {
     if (this.readyState >= 2) return;

@@ -1,6 +1,6 @@
 // A frame of a page: one engine process, the document in it, and what that
 // document asks of the host. Frames inside it are engines of their own.
-import { Engine, Seat } from './engine.mjs';
+import { Engine, Seat, sendAnswer } from './engine.mjs';
 import { site } from './cookies.mjs';
 import { displayable, isMedia, refererFor, referrerPolicyOf } from './network.mjs';
 import { Worker, SharedWorkers } from './worker.mjs';
@@ -775,7 +775,7 @@ export class Frame {
       try { r = await services.request(this,data); }
       catch (err) { r = {error:err.message}; }
     } else r = await answer(this.page.network, this, data);
-    if (!this._closed && base === this.base && engine === this.engine) engine?.fetched(data.id, { answer: r });
+    if (!this._closed && base === this.base && engine === this.engine) { if (engine) sendAnswer(engine, data.id, r); }
   }
   _fetch(data) {
     if (!(data.kind === 'image' && data.url === this.url && this._imageResponse) &&

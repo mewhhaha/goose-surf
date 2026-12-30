@@ -912,13 +912,13 @@ fn incoming_latin1(es: Es&) -> Val {
     copy_payload_u16(es.units[start..start + n]);
     return v_str(js_tail(es, start));
 }
-// The line of an event 21. The bytes behind it stay in raw_payload.
-fn incoming_line(es: Es&) -> Val {
-    let nl = position(cur_payload[..], '\n');
-    let start = es.units.len;
-    utf8_to_units(es.units, cur_payload[..nl]);
-    raw_payload.append(cur_payload[nl + 1..]);
-    return v_str(js_tail(es, start));
+// The bytes of the current event as a buffer that lasts as long as it is used.
+fn keep_raw(es: Es&) -> Val {
+    let o = obj_new(es, -1, OC_BUFFER);
+    es.objs[o].a = es.bytes.len;
+    es.objs[o].b = raw_payload.len;
+    es.bytes.append(raw_payload[..]);
+    return v_obj(o);
 }
 fn host_append_json_str(es: const Es&, sid: i64, out: u8[>..]&, quote: bool) -> bool {
     let s = es.strs[sid];
@@ -964,7 +964,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     let op = arg(es, ab, argc, 0).n as! i64;
     let channel = arg(es, ab, argc, 1).n as! i64;
     let data = arg(es, ab, argc, 2);
-    let large = if argc > 3 && (op == 8 || op == 13 || op == 18 || op == 35) && arg(es, ab, argc, 3).k == VK_STR { arg(es, ab, argc, 3) } else { data }; // raw-body ops put a short head in arg 2
+    let large = if argc > 3 && (op == 8 || op == 13 || op == 18 || op == 35 || op == 62 || op == 63) && arg(es, ab, argc, 3).k == VK_STR { arg(es, ab, argc, 3) } else { data }; // raw-body ops put a short head in arg 2
     if es.units.len > EVENT_UNITS_MAX && (op == 15 || large.k == VK_STR && es.strs[large.r].len >= 65536) {
         end_sender();
         throw_range(es, "The message needs too much memory");
@@ -1393,6 +1393,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             return v_int(res), true;
         }
     }
+    if op == 64 { return keep_raw(es), true; }
+    if op == 65 { // a buffer's bytes as text
+        let b = es.objs[data.r];
+        let start = es.units.len;
+        es.units.resize(start + b.b, 0);
+        for u, i in es.bytes[b.a..b.a + b.b] { es.units[start + i] = u; }
+        return v_str(js_tail(es, start)), true;
+    }
     if op == 34 && channel == 3 {
         if data.k != VK_NUM { return v_int(0), true; }
         return v_int(cache_body_from_raw(data.n as! i64)), true;
@@ -1404,11 +1412,18 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     host_out_buf.clear();
     if data.k == VK_STR {
-        if (op == 37 && (channel & 2) != 0) || op == 39 || op == 13 || op == 18 || (op == 8 || op == 35) && argc > 3 {
+        if (op == 37 && (channel & 2) != 0) || op == 39 || op == 13 || op == 18 || (op == 8 || op == 35 || op == 62 || op == 63) && argc > 3 {
             str_utf8(es, data.r, host_out_buf);
-            host_out_buf.push(10);
             let raw = arg(es, ab, argc, 3);
-            if raw.k == VK_STR {
+            if op == 8 && raw.k == VK_OBJ {
+                let b = es.objs[raw.r];
+                return v_int(ks_http1::send_request_json(host_out_buf[..], es.bytes[b.a..b.a + b.b], true)), true;
+            }
+            host_out_buf.push(10);
+            if raw.k == VK_OBJ {
+                let b = es.objs[raw.r];
+                host_out_buf.append(es.bytes[b.a..b.a + b.b]);
+            } else if raw.k == VK_STR {
                 let rs = es.strs[raw.r];
                 let base = host_out_buf.len;
                 host_out_buf.resize(base + rs.len, 0);
@@ -1629,15 +1644,16 @@ fn main() {
         while kind > 0 {
             // The heap check above predates this event. Finish large messages
             // separately so their temporary text is released before the next one.
-            collect = payload_size() >= LARGE_MIN || (ev_taken >= EVENTS_COLLECT && litter);
-            let msg = if kind == 21 { incoming_line(es) }
-                      else if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
+            collect = payload_size() + raw_payload.len >= LARGE_MIN || (ev_taken >= EVENTS_COLLECT && litter);
+            let msg = if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
                       else if kind == 2 || kind == 4 || kind == 6 { incoming_json(es, kind) }
                       else { incoming(es) };
             let result, success = call4(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg, v_int(raw_payload.len));
             if kind == 21 { ks_linux::discard(raw_payload[..]); raw_payload.clear(); }
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
+            // The answer to a page is made of these after a few promises.
+            if kind == 22 { ks_linux::discard(raw_payload[..]); raw_payload.clear(); }
             burst += 1;
             if collect || burst >= 32 { break; }
             kind = transport(31, 0, "");

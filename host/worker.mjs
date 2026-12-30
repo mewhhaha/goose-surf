@@ -1,6 +1,6 @@
 // All worker kinds use a separate engine without a document. Dedicated
 // workers also have a target of their own for the clients of their page.
-import { Engine, matchesTargetFilter, DebugSupport } from './engine.mjs';
+import { Engine, matchesTargetFilter, DebugSupport, sendAnswer } from './engine.mjs';
 import { newId } from './common.mjs';
 import { Sockets } from './socket.mjs';
 import { answer, scriptHash } from './encoding.mjs';
@@ -207,7 +207,7 @@ export class Worker {
       : data.what === 'indexedDB' ? await this.context.indexedDB.ask(this.#engine, this.#origin, data)
       : this.#service && data.what === 'service' ? await this.#service.request(data)
       : await answer(this.#frame.page.network, this.#frame, data, this.#engine, this.#asker(data));
-    if (!this.#closed) this.#engine.fetched(data.id, { answer: r });
+    if (!this.#closed) sendAnswer(this.#engine, data.id, r);
   }
   // Whose request this is, where that isn't the frame's. What a module worker
   // imports before it runs, its creator asks for.

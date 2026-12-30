@@ -1181,7 +1181,7 @@ fn signature(k: const Key&, obj: json::Node?, hash: i64, data: const u8[:], veri
     if verify && !read_point(c,k.point[..k.len],p) { return false; }
     return ecdsa(c,p,decode<Short>(k.d[..k.width]),buf[..h],verify,sig);
 }
-fn run(obj: json::Node?, out: u8[>..]&) -> bool {
+fn run(obj: json::Node?, raw: const u8[:], out: u8[>..]&) -> bool {
     let op = text(obj,"op");
     let kind = text(obj,"type");
     let made = op == "generate";
@@ -1220,7 +1220,7 @@ fn run(obj: json::Node?, out: u8[>..]&) -> bool {
     } else {
         let hash,_ = json::as_i64(json::member(obj,"bits"));
         var input: u8[>..] = [];
-        if !ks_sha::field(obj,"input",input) { return false; }
+        if !ks_sha::input_of(obj,raw,input) { return false; }
         if op == "verify" || op == "sign" {
             let verify = op == "verify";
             if verify == secret { return false; }

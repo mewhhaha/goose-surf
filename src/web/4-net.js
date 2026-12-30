@@ -754,23 +754,32 @@ const bodyStream = b => {
   return b.stream;
 };
 const unpackIn = (s, w) => { const a = new (w ? w.Uint8Array : Uint8Array)(s.length); $.unlatin1(s, a.buffer); return a; };
-// All the bytes of a stream.
+// All the bytes of a stream, in parts. A byte stream took over the buffer of
+// what was put into it, so nothing can change such a part any more.
 const readAll = (stream, outRef) => {
-  const reader = acquireReader(stream), d = pledge(), parts = [];
+  const reader = acquireReader(stream), d = pledge(), parts = [], ours = stream[ST].ctl[ST].kind === 'byte controller';
   if (outRef) outRef.reader = reader;
   const next = () => readDefault(reader, {
-    chunk: c => { if (!(c instanceof Uint8Array)) { const e = new TypeError('Received non-Uint8Array chunk'); d.reject(e); cancelReadable(stream, e); return; } parts.push(pack(c)); next(); },
-    close: () => d.resolve(parts.join('')),
+    chunk: c => { if (!(c instanceof Uint8Array)) { const e = new TypeError('Received non-Uint8Array chunk'); d.reject(e); cancelReadable(stream, e); return; } parts.push(ours ? c : new Uint8Array(c)); next(); },
+    close: () => d.resolve(parts),
     error: e => d.reject(e),
   });
   next();
   return d.promise;
 };
+const joinParts = parts => {
+  let size = 0, at = 0;
+  for (const p of parts) size += p.length;
+  const a = new Uint8Array(size);
+  for (const p of parts) { a.set(p, at); at += p.length; }
+  return a;
+};
+// Bytes are a string with a unit for each, or a Uint8Array.
 const consume = (b, f) => {
   if (b && 'abortError' in b && !(b.stream && readableLocked(b.stream))) return rejectedWith(b.abortError);
   if (bodyBusy(b)) return rejectedWith(new TypeError('body stream already read'));
   if (!b) { try { return resolvedWith(f('')); } catch (e) { return rejectedWith(e); } }
-  if (b.stream) return then(readAll(b.stream), f);
+  if (b.stream) return then(readAll(b.stream), parts => f(joinParts(parts)));
   b.used = true;
   return then(resolvedWith(b.bytes), f);
 };
@@ -782,20 +791,30 @@ const cloneBody = b => {
   b.bytes = null;
   return { bytes: null, stream: two, used: false };
 };
+const latinBody = d => (typeof d === 'string' ? d : pack(d));
+const bodyText = d => (typeof d === 'string' ? unbom(d) : decodeAll(d[0] === 0xef && d[1] === 0xbb && d[2] === 0xbf ? new Uint8Array(d.buffer, 3) : d, 'UTF-8'));
+const bodyBytes = (d, w) => {
+  if (typeof d === 'string') return unpackIn(d, w);
+  if (!w) return d;
+  const a = new w.Uint8Array(d.length);
+  a.set(d);
+  return a;
+};
 const bodyMembers = {
-  arrayBuffer: (d, h, w) => unpackIn(d, w).buffer,
-  blob: (d, h, w) => { const m = mimeOf(h), b = makeBlob(d, m ? mimeText(m) : ''); if (w && w.Blob) Object.setPrototypeOf(b, w.Blob.prototype); return b; },
-  bytes: (d, h, w) => unpackIn(d, w),
+  arrayBuffer: (d, h, w) => bodyBytes(d, w).buffer,
+  blob: (d, h, w) => { const m = mimeOf(h), b = makeBlob(latinBody(d), m ? mimeText(m) : ''); if (w && w.Blob) Object.setPrototypeOf(b, w.Blob.prototype); return b; },
+  bytes: (d, h, w) => bodyBytes(d, w),
   formData: (d, h, w) => {
     const m = mimeOf(h), f = new FormData();
+    d = latinBody(d);
     if (m && m.essence === 'multipart/form-data') f._l = parseMultipart(d, m.params.get('boundary'));
     else if (m && m.essence === 'application/x-www-form-urlencoded') f._l = parseQSBytes(d);
     else throw new TypeError('Could not parse content as FormData.');
     if (w && w.FormData) Object.setPrototypeOf(f, w.FormData.prototype);
     return f;
   },
-  json: (d, h, w) => (w ? w.JSON : JSON).parse(unbom(d)),
-  text: d => unbom(d),
+  json: (d, h, w) => (w ? w.JSON : JSON).parse(bodyText(d)),
+  text: bodyText,
 };
 const makeBodyMethod = k => ({
   [k]() {
@@ -1054,8 +1073,8 @@ const postBytes = (kind, o, name) => {
 };
 const tracedFetchCb = (wrapped, trace) => r => queueTask(() => wrapped(r), trace);
 const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? tracedFetchCb(wrapped, trace) : wrapped); postBytes('fetch', { id, ...o, initiator: undefined, veiled: undefined }, 'body'); return id; };
-// Asks the host something, for a promise.
-K.hostAsk = (what, o) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => res(r.answer)); $.post('ask', JSON.stringify({ id, what, ...o })); });
+// Asks the host something, for a promise. `part` is a buffer whose bytes go along, where they start and how many.
+K.hostAsk = (what, o, part = []) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => { if (r.bytes) r.answer.value = Object.setPrototypeOf(r.bytes, G.ArrayBuffer.prototype); res(r.answer); }); $.post('ask', JSON.stringify({ id, what, ...o }), ...part); });
 const cancelLoad = id => { if (id && inflight.delete(id) | follows.delete(id)) $.post('cancel', JSON.stringify({ id })); };
 K.fetched = (id, r) => { if (r.documentStream) return K.documentChunk(r); if (r.navigationTimes) K.navigationTimes(r.navigationTimes, r.stream); if (r.revokeBlob) { blobs.delete(r.revokeBlob); ownedURLs?.delete(r.revokeBlob); } if (r.storage) K.storageNow(r.storage); if (r.cookies) K.cookiesNow(r.cookies); if (r.offline !== undefined) { const next = !!r.offline; if (next !== !!K.offline) { K.offline = next; fire(G, new Event(next ? 'offline' : 'online')); } } if (r.window) K.windowEvent(r.window); if (r.frameLoaded) K.frameLoaded(r.frameLoaded, r.stopped, r.failed); if (r.frameTimed) K.frameTimed(...r.frameTimed); if (r.frameRemote) K.frameRemote(r.frameRemote); if (r.frameIntrinsic) K.frameIntrinsic(r.frameIntrinsic, r.size); if (r.service) K.serviceEvent(r.service); if (r.worker) K.workerEvent(r.worker, r.bytes); if (r.port) K.portEvent(r.port, r.bytes); if (r.broadcast) K.broadcast(r.broadcast, r.bytes); if (r.message !== undefined) K.workerMessage(r.message, r.bytes); if (r.run) K.workerRun(r.run); const cb = inflight.get(id); if (cb) { if (r.more === undefined) { inflight.delete(id); follows.delete(id); } cb(r); } };
 // The host knows nothing yet of what the first empty document of a frame asked for.
@@ -1170,10 +1189,10 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
         keptBytes += kept = body.length;
       }
       const list = r.headers[HL].list.map(e => [e[2] || e[0], e[1]]);
-      id = loadURL({ kind: 'fetch', initiator, stream: true, url: r.url, blob: r.blob, method: r.method, headers: list, body, redirect: r.redirect, credentials: r.credentials, mode: r.mode, referrer: r.referrer, policy: r.referrerPolicy, cache: r.cache, integrity: r.integrity, keepalive: r.keepalive, bodySourceNull }, x => {
+      id = loadURL({ kind: 'fetch', initiator, stream: 'buffer', url: r.url, blob: r.blob, method: r.method, headers: list, body, redirect: r.redirect, credentials: r.credentials, mode: r.mode, referrer: r.referrer, policy: r.referrerPolicy, cache: r.cache, integrity: r.integrity, keepalive: r.keepalive, bodySourceNull }, x => {
         if (over) return;
         if (x.error) { if (isOpaque) { stop(); return; } if (ctl) { stop(); errorBytes(ctl, new TypeError('network error')); } else bad(); return; }
-        if (x.chunk !== undefined) { if (!isOpaque) enqueueBytes(ctl, unpack(x.chunk)); return; }
+        if (x.chunk !== undefined) { if (!isOpaque) enqueueBytes(ctl, typeof x.chunk === 'string' ? unpack(x.chunk) : new Uint8Array(x.chunk)); return; }
         if (x.end) { stop(); if (!isOpaque && ctl) { closeBytes(ctl); if (ctl[ST].into.length) respondWith(ctl, 0); } return; }
         if (x.opaque) { isOpaque = true; if (x.more === undefined) stop(); res(newResponse({ type: 'opaque', status: 0 }, 'immutable')); return; }
         const o = { status: x.status, statusText: x.statusText, url: x.url.split('#')[0], redirected: !!x.redirected, type: x.cors ? 'cors' : 'basic', headers: lowerHeaders(x.cors ? exposedHeaders(x.headers, r.credentials) : x.headers) };
@@ -1193,7 +1212,7 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
     // and no network request will consume it or acquire a reader.
     if (r.url.startsWith('data:')) start(null);
     else if (r.body && r.body.stream) {
-      then(readAll(r.body.stream, reqReadRef), b => { reqReadRef.reader = null; start(b); }, e => { reqReadRef.reader = null; if (!over) { stop(); rej(e instanceof TypeError ? e : new TypeError('Failed to fetch')); } });
+      then(readAll(r.body.stream, reqReadRef), parts => { reqReadRef.reader = null; start(pack(joinParts(parts))); }, e => { reqReadRef.reader = null; if (!over) { stop(); rej(e instanceof TypeError ? e : new TypeError('Failed to fetch')); } });
     }
     else start(r.body ? r.body.bytes : null);
   });
