@@ -17056,6 +17056,31 @@ T.runtimeFastPaths = async ({ page, context }) => {
   });
   assert.ok(zeros);
 
+  const headers = await page.evaluate(() => {
+    let calls = 0;
+    class Problem extends Error {
+      get name() { calls++; this.message = 'changed'; return 'Problem'; }
+    }
+    const e = new Problem('original');
+    function capture() {
+      const o = {name: 'N', message: 'M'};
+      Error.captureStackTrace(o, capture);
+      return o.stack.includes('at capture (');
+    }
+    const out = [calls, e.stack.split('\n')[0], calls, e.message, capture()];
+    const d = Object.getOwnPropertyDescriptor(Error.prototype, 'name');
+    try {
+      Error.prototype.name = '';
+      out.push(new Error('message').stack.split('\n')[0]);
+      Object.defineProperty(Error.prototype, 'name', {get() { throw 7; }});
+      out.push(new Error().stack.split('\n')[0]);
+    } finally {
+      Object.defineProperty(Error.prototype, 'name', d);
+    }
+    return out;
+  });
+  assert.deepEqual(headers, [0, 'Problem: original', 1, 'changed', false, 'message', '<error>']);
+
   // 1. Hot JIT DOM host_leaf getters/setters/methods, prototype/own shadowing, MutationObserver,
   //    live NodeList/HTMLCollection, XML/multiple documents, SVG className, and scoped registries.
   const domRes = await page.evaluate(() => {

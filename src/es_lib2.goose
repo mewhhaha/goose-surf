@@ -2548,6 +2548,24 @@ fn utf8_complete(b: const u8[:]) -> bool {
 // ---------------------------------------------------------------------------
 // Errors
 
+recursive fn error_title(es: Es&, this: Val, original: i64) -> Val, bool {
+    let nv, ok = get(es, this, A_NAME);
+    if !ok { return v_undef(), false; }
+    var name = atom(es, "Error");
+    if nv.k != VK_UNDEF { let s, ok2 = to_string(es, nv); if !ok2 { return v_undef(), false; } name = s; }
+    var msg = original;
+    if msg < 0 {
+        let mv, ok3 = get(es, this, A_MESSAGE);
+        if !ok3 { return v_undef(), false; }
+        msg = A_EMPTY;
+        if mv.k != VK_UNDEF { let s, ok4 = to_string(es, mv); if !ok4 { return v_undef(), false; } msg = s; }
+    }
+    if es.strs[name].len == 0 { return v_str(msg), true; }
+    if es.strs[msg].len == 0 { return v_str(name), true; }
+    let parts: i64[3] = [name, atom(es, ": "), msg];
+    return v_str(concat_parts(es, parts[..])), true;
+}
+
 recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     if id == 762 || id == 763 {
         if this.k != VK_OBJ { throw_type(es, "Error stack requires an object"); return v_undef(), false; }
@@ -2555,6 +2573,20 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
             // The original trace is internal. Do not look through proxies or
             // inherit a trace from another Error on the prototype chain.
             if es.objs[this.r].cls != OC_ERROR { return v_undef(), true; }
+            let prefix = es.objs[this.r].b;
+            if prefix >= 0 {
+                // Capture frames at construction, but never call a page getter
+                // until stack is read. Mark it formatted before re-entering JS.
+                let trace = pv_r(es.objs[this.r].pv);
+                es.objs[this.r].b = -1;
+                let original = if prefix > 0 { str_slice(es, trace, 0, prefix - 1) } else { -1 };
+                let frames = str_slice(es, trace, max(0, prefix - 1), es.strs[trace].len);
+                let saved = es.exc;
+                let title, ok = error_title(es, this, original);
+                es.exc = saved;
+                let name = if ok { title.r as i64 } else { atom(es, "<error>") };
+                es.objs[this.r].pv = val_pack(v_str(str_concat(es, name, frames)));
+            }
             return val_unpack(es.objs[this.r].pv), true;
         }
         let value = arg(es, ab, argc, 0);
@@ -2629,60 +2661,42 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
             put_prop(es, o, atom(es, "error"), arg(es, ab, argc, 0), PF_HIDDEN);
             put_prop(es, o, atom(es, "suppressed"), arg(es, ab, argc, 1), PF_HIDDEN);
         }
-        // stack: "Name: message\n    at ..."
-        var nm = v_undef();
-        var got_nm = false;
-        var ms = v_undef();
-        var got_ms = false;
-        if own_msg >= 0 {
-            ms = v_str(own_msg);
-            got_ms = true;
-        }
+        // A stock error with string data properties needs no user code.
+        var name: i64 = -1;
+        var message = own_msg;
         if !es.kept_any && fast_proto >= 0 {
             let np = own_prop(es, fast_proto, A_NAME);
-            if np >= 0 && (es.props[np].flags & PF_ACCESSOR) == 0 {
-                nm = val_unpack(es.props[np].v);
-                got_nm = true;
+            if np >= 0 && (es.props[np].flags & PF_ACCESSOR) == 0 && pv_k(es.props[np].v) == VK_STR {
+                name = pv_r(es.props[np].v);
             }
-            if !got_ms {
+            if message < 0 {
                 let mp = own_prop(es, fast_proto, A_MESSAGE);
-                if mp >= 0 && (es.props[mp].flags & PF_ACCESSOR) == 0 {
-                    ms = val_unpack(es.props[mp].v);
-                    got_ms = true;
+                if mp >= 0 && (es.props[mp].flags & PF_ACCESSOR) == 0 && pv_k(es.props[mp].v) == VK_STR {
+                    message = pv_r(es.props[mp].v);
                 }
             }
         }
-        if !got_nm {
-            let v, _ = get(es, v_obj(o), A_NAME);
-            nm = v;
-            got_ms = false;
-        }
-        if !got_ms {
-            let v, _ = get(es, v_obj(o), A_MESSAGE);
-            ms = v;
-        }
         es.ubuf.clear();
-        if nm.k == VK_STR && es.strs[nm.r].len > 0 { es.ubuf.append(str_units(es, nm.r)); }
-        if ms.k == VK_STR && es.strs[ms.r].len > 0 { push_ascii(es.ubuf, ": "); es.ubuf.append(str_units(es, ms.r)); }
+        if name >= 0 && message >= 0 {
+            es.ubuf.append(str_units(es, name));
+            if es.ubuf.len > 0 && es.strs[message].len > 0 { push_ascii(es.ubuf, ": "); }
+            es.ubuf.append(str_units(es, message));
+        } else {
+            // Keep the original message in the traced string alongside the
+            // frames. Zero means no own message, otherwise length plus one.
+            es.objs[o].b = 0;
+            if own_msg >= 0 {
+                es.ubuf.append(str_units(es, own_msg));
+                es.objs[o].b = es.ubuf.len + 1;
+            }
+        }
         push_stack(es, es.ubuf, es.fp - 1);
         es.objs[o].pv = val_pack(v_str(js_units(es, es.ubuf[..])));
         return v_obj(o), true;
     }
     if id == 760 {
         if this.k != VK_OBJ { throw_type(es, "Error.prototype.toString called on non-object"); return v_undef(), false; }
-        let nv, ok = get(es, this, A_NAME);
-        if !ok { return v_undef(), false; }
-        var name = atom(es, "Error");
-        if nv.k != VK_UNDEF { let s, ok2 = to_string(es, nv); if !ok2 { return v_undef(), false; } name = s; }
-        let mv, ok3 = get(es, this, A_MESSAGE);
-        if !ok3 { return v_undef(), false; }
-        var msg = A_EMPTY;
-        if mv.k != VK_UNDEF { let s, ok4 = to_string(es, mv); if !ok4 { return v_undef(), false; } msg = s; }
-        if es.strs[name].len == 0 { return v_str(msg), true; }
-        if es.strs[msg].len == 0 { return v_str(name), true; }
-        let mark = es.ktmp.len;
-        es.ktmp.push(name); es.ktmp.push(atom(es, ": ")); es.ktmp.push(msg);
-        return v_str(concat_ktmp(es, mark)), true;
+        return error_title(es, this, -1);
     }
     if id == 761 {
         let a0 = arg(es, ab, argc, 0);
@@ -2691,7 +2705,13 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
             if ok && s.k == VK_STR {
                 es.ubuf.clear();
                 if es.strs[s.r].len > 0 { es.ubuf.append(str_units(es, s.r)); }
-                push_stack(es, es.ubuf, es.fp - 1);
+                var from = es.fp - 1;
+                let skip = arg(es, ab, argc, 1);
+                if is_callable(es, skip) {
+                    while from >= 0 && es.frames[from].fobj != skip.r { from -= 1; }
+                    from -= 1;
+                }
+                if from >= 0 { push_stack(es, es.ubuf, from); }
                 put_prop(es, a0.r, A_STACK, v_str(js_units(es, es.ubuf[..])), PF_HIDDEN);
             }
         }
