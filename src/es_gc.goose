@@ -2261,7 +2261,7 @@ fn script_end(es: const Es&, i: i64) -> ScriptMark {
     return if i + 1 < es.scripts.len { es.scripts[i + 1] } else { script_mark(es, es.src.len) };
 }
 fn script_bytes(a: ScriptMark, b: ScriptMark) -> i64 {
-    return b.src - a.src + (b.code - a.code) * 2 + (b.wide - a.wide) * 4 + (b.tmpl - a.tmpl) * 58 + (b.marks - a.marks) * 16 +
+    return b.src - a.src + (b.code - a.code) * 2 + (b.wide - a.wide) * 4 + (b.tmpl - a.tmpl) * 58 + (b.marks - a.marks) * 8 +
         (b.constants - a.constants) * 8 + (b.debug_scopes - a.debug_scopes) * 36 + (b.debug_binds - a.debug_binds) * 16;
 }
 // Trim the suffix of unused scripts without moving any live data. Answers the

@@ -1553,8 +1553,8 @@ root struct Es {
     // some of their code, in order.
     srcs: Src[>..] = [],
     src_nl: i64[>..] = [],    // where lines end, of the scripts that has been asked for
-    mark_pc: i64[>..] = [],
-    mark_pos: i64[>..] = [],
+    mark_pc: i32[>..] = [],
+    mark_pos: i32[>..] = [],
     src_url: i64 = -1,        // of the script to be compiled next
     src_line: i64 = 1,
     syntax_error: i64 = -1,   // what was thrown over the last script that didn't parse

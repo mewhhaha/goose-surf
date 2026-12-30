@@ -148,8 +148,8 @@ fn gc_move_script(es: Es&, src: ScriptMark, end: ScriptMark, dst: ScriptMark&, m
         dst.tmpl += 1;
     }
     for i in src.marks..end.marks {
-        es.mark_pc[dst.marks] = es.mark_pc[i] - dp;
-        es.mark_pos[dst.marks] = es.mark_pos[i] - ds;
+        es.mark_pc[dst.marks] = (es.mark_pc[i] - dp) as i32;
+        es.mark_pos[dst.marks] = (es.mark_pos[i] - ds) as i32;
         dst.marks += 1;
     }
     for i in src.files..end.files {

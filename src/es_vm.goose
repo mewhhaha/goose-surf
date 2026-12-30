@@ -101,7 +101,7 @@ fn code_pos(es: const Es&, t: i64, pc: i64) -> i64 {
         return -1;
     }
     let idx = lo - 1;
-    let res = es.mark_pos[idx];
+    let res: i64 = es.mark_pos[idx];
     code_pos_cache[slot] = CodePosCache {
         tmpl: t as i32, mark_idx: idx as i32, code_start: es.tmpls[t].code_start,
         pc: pc, pos: res, gc_gen: es.collections,
