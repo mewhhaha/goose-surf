@@ -44,6 +44,29 @@ Of 53,858 Test262 URLs, 53,828 were unattempted on each host, including the bloc
 and harness-source exclusions. The engine SHA-256 was
 `841d29fa096d9a3ce647c8b1aed5e38394ac147d51684fade90d13d0e7eac2b0`.
 
+## Issue #481 · Print-reftest first attempts
+
+[Local receipts for #481](wpt-ledger-481.json) (version 2 normalized envelope) cover Surf
+`0333be347cbd9c7324bb6a8b17cac3589bc2aa0b` (tree `deb451f75470f22319567d81e713b5812644ecc2`)
+at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Keep this run separate from the historical
+#204 sample (`docs/print-ledger.md`). With scripted `testdriver.js` support in
+[`test/print-testdriver.mjs`](../test/print-testdriver.mjs) and version 4 receipts in
+[`tools/print-ledger.py`](../tools/print-ledger.py), all 456 pinned `print-reftest` URLs
+executed on both hosts with 456/456 identical PDFs, 96 dpi rasters, and verdicts.
+
+| Host | Selected | Exercised | Pass | Fail | Unsupported | Timeout or error |
+|---|---:|---:|---:|---:|---:|---:|
+| Node | 456 | 456 | 395 | 61 | 0 | 0 |
+| Native | 456 | 456 | 395 | 61 | 0 | 0 |
+
+`/infrastructure/reftest/testdriver-print.html` passed on both hosts (`2` vs `2` pages,
+identical PDF SHA-256 `1ca6328858b51b39b981d1cba2ae15285666cfac1e06c7f6a4ca4544e9ab6fe3`).
+Both deliberate infrastructure negative controls (`reftest_match_fail-print.html` and
+`reftest_mismatch_fail-print.html`) remained `FAIL`. See [the #481 print report](print-ledger-481.md),
+[current-tree non-pass differences](print-reftest-differences-481.tsv), and
+[per-URL PDF digests](print-evidence-481.tsv). The engine SHA-256 was
+`845b3a2e2b9ea8a7c5eaef2a40d90fa477a6d738d282b6f657eaf275b11b967f`.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
@@ -149,7 +172,7 @@ Repeat `--pair`, `--archive`, `--shards`, `--print`, `--test262`, `--manual`, `-
 |---|---|---|
 | `--pair RESULTS SUMMARY` / `--archive ZIP SHA256` | Primary (`testharness`, `reftest`, `crashtest`) | Surf `test/wpt-suite.mjs` reports and CI ZIP archives. Verifies `pin`, `commit`, `manifest.ok`, `coverage`, `actual`, and first-attempt provenance. |
 | `--shards REPORT` (optional `--shards-plan DIR`) | Primary (`testharness`, `reftest`, `crashtest`) | Rebuilds the full size-five plan by default. Supply `--shards-plan` for other sizes or selections. Checks the plan digest, every shard file when supplied, membership, deferred URLs and mode, runner and host totals. |
-| `--print RECEIPT` | `print-reftest` | `tools/print-ledger.py` v2/v3 host `results.json` or audited `--local` report JSON. Replays page selection, counts, geometry, RGB hash comparisons, fuzzy bounds, capability exclusions and verdicts. For independent PDF and pixel verification run `print-ledger.py --local` against the original PDFs first. |
+| `--print RECEIPT` | `print-reftest` | `tools/print-ledger.py` v2/v3/v4 host `results.json` or audited `--local` report JSON. Replays page selection, counts, geometry, RGB hash comparisons, fuzzy bounds, capability exclusions and verdicts. For independent PDF and pixel verification run `print-ledger.py --local` against the original PDFs first. |
 | `--test262 RECEIPT` | `test262` | `tools/wpt-test262.mjs` host adapter receipt JSON. Checks source blobs, selection, negative controls, exclusions, harness scripts, totals and first-attempt trace classification. Supply `--test262-plan out/test262-full.json` for shards beyond 0 and 1. |
 | `--manual AUDIT` / `--manual-evidence AUDIT DIR` | `manual`, `visual` | `tools/manual_wpt.py` card audit JSON or `--summary` JSON for pending, blocked or absent results. Reviewed verdicts require `--manual-evidence` with the card audit, `attempt.json`, original PNGs and a human `review.json` bound to the attempt. Pending captures stay `manual-required`. |
 | `--wdspec RECEIPT` | `wdspec` | Version-1 `wdspec` receipt JSON (`runner`: `"wptrunner-pytest"` or `"unsupported"`). Rejects local Classic smoke and CDP; `pass`/`fail` requires `wptrunner-pytest` and matching `subtests` counts. |
