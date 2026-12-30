@@ -5725,6 +5725,8 @@ fn style_all(es: Es&) {
     style_row_gen += 1;
     font_cache_gen += 1;
     es.feats_used = false;
+    es.feats_seen = 0;
+    es.feats_at = -1;
     es.feat_of.clear();
     es.font_axes.clear();
     es.caps_st.clear();
@@ -12964,6 +12966,8 @@ fn css_var_add(es: Es&, entry: CssVar) {
 // Drop the entries from `len` on, which only a passing scope had.
 fn css_vars_cut(es: Es&, len: i64) {
     es.cvars.resize(len);
+    es.feats_seen = min(es.feats_seen, len);
+    if es.feats_at >= len { es.feats_at = -1; }
     if es.own_vars >= len { es.own_vars = -1; }
 }
 // Index the declarations that win in a list that goes on at `stop`, if it is
