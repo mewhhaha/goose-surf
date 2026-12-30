@@ -1,6 +1,7 @@
 # Profiling tools
 
-The third run starts at [RUN3.md](RUN3.md). The tools were last used on `1e64e64` and may need repairs on `main`.
+The third run starts at [RUN3.md](RUN3.md). All six tools work on `5cd6e63` (30 December 2026). The checks that come with js and
+memory pass; native, render and host were tried on their sample pages, scaling through its cases.
 
 Start from the question you have. PAGE is an HTML file or a URL. Each tool's own README has its options and limits.
 

@@ -106,7 +106,7 @@ for file, name, statement in spec['note']:
 
 # trim_memory belongs to the runtime, so rename its calls instead.
 trims = 0
-for file in ('es_gc', 'ks_layout', 'ks_paint'):
+for file in ('es_gc', 'ks_engine', 'ks_layout', 'ks_paint'):
     path = src / (file + '.goose')
     texts[path], n = re.subn(r'(let _trimmed = )trim_memory\(\)', r'\1st_trim_memory()', load(path))
     trims += n

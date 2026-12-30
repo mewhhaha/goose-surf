@@ -10,6 +10,9 @@ for item in *; do
   case "$item" in out|src|build.sh) ;; *) ln -s "$root/$item" "$tree/$item" ;; esac
 done
 cp -r src build.sh "$tree/"
+# Lines stay where they are in src/web.
+[[ $(grep -c '| python3 -B tools/minify-js.py' "$tree/build.sh") == 1 ]]
+sed -i 's/| python3 -B tools\/minify-js.py//' "$tree/build.sh"
 cp tools/perf/js/es_prof.goose "$tree/src/es_prof.goose"
 (cd "$tree" && patch -s -p1 < "$root/tools/perf/js/hooks.patch")
 cc="${CC:-cc}"

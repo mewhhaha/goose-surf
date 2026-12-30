@@ -6,9 +6,9 @@ problems [OPEN.md](findings/OPEN.md), the shared checks [check/](check).
 
 ## Rounds
 
-1. **Prepare.** `bfw/p3-base` is `main`, unchanged. `bfw/p3-kit` is that plus `tools/perf/`. The tools were last repaired
-   for 1e64e64: `js/hooks.patch` no longer applies, the others are untested. One session repairs them (stop after
-   15 minutes a tool) and then runs the repros of [OPEN.md](findings/OPEN.md) again, so that nobody fixes what is gone.
+1. **Prepare.** `bfw/p3-base` is `main`, unchanged. `bfw/p3-kit` is that plus `tools/perf/`. The tools were repaired
+   for 5cd6e63. After a move of main, build them again; a missing anchor stops the build and names itself. One session does
+   that (stop after 15 minutes a tool) and then runs the repros of [OPEN.md](findings/OPEN.md) again, so that nobody fixes what is gone.
 2. **Profile.** One session an area, about an hour. Areas of the second run: automation, layout, editors, frameworks,
    DOM, calls, data, modules, media, capture, long sessions, benchmarks. Open problems with a known cause need no new
    profile: fix them from the start.

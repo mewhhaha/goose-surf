@@ -14,10 +14,9 @@ const PLANTED = {
   leakClosure: ['m (internal field).get(*)[*]', 'leakClosure:'], leakCache: ['cache.users.get(*)', 'class User'],
   leakNumbers: ['app.times', 'leakNumbers:', 'grown'], leakList: ['app.newest', 'leakList:'], leakTimer: ['a waiting timer', 'leakTimer:'],
   leakPromise: ['app.times[*]', 'async function waiting'], leakHost: ['the host.get(*) (internal field).localStorage.get(*).get(*)', '', 'hostGroups', 100],
-  attribute: ['NOTHING owns it and the collector does not watch it: never freed', 'const text ='],
   keptFrame: ['windows[*]', '', 'groups', 10], worker: ['a[*]', '', 'workerGroups', 50],
 };
-const CLEAN = ['churnObjects', 'map', 'json', 'promise', 'listener', 'timer', 'observer', 'frame', 'innerHTML'];
+const CLEAN = ['churnObjects', 'map', 'json', 'promise', 'listener', 'timer', 'observer', 'frame', 'innerHTML', 'attribute'];
 const run = (name, iters) => new Promise(ok => {
   const file = join(out, name + '.json');
   execFile(process.execPath, [join(here, 'mem.mjs'), 'case:' + name, '--why', '--iters', iters, '--json', file], { maxBuffer: 1e8 }, (e, text, err) => {

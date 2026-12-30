@@ -130,13 +130,13 @@ core = replace(core, '        es.strs[slot] = es.strs[id];\n        str_pop(es);
 for name in ('el_expand(es: Es&, obj: i64, n: i64) {', 'el_reserve(es: Es&, obj: i64, n: i64) {'):
     core = replace(core, f'fn {name}\n', f'fn {name}\n    mp_grows(es, obj);\n')
 core_file.write_text(core)
-edit('ks_dom.goose', ('        if name == A_USE { use_noted(es, n); }\n        return n;', '        if name == A_USE { use_noted(es, n); }\n        mp_made(es, MP_NODES, n);\n        return n;'),
+edit('ks_dom.goose', ('        if name == A_USE { use_noted(es, n); }\n        keep_listed(es, n);\n', '        if name == A_USE { use_noted(es, n); }\n        mp_made(es, MP_NODES, n);\n        keep_listed(es, n);\n'),
      ('    if name == A_USE { use_noted(es, id); }\n', '    if name == A_USE { use_noted(es, id); }\n    mp_made(es, MP_NODES, id);\n'))
 # While tracking, the debugger's step mode keeps compiled code away, and its check notes the position.
 edit('es_vm.goose', ('fn debug_step_check(es: Es&, fi: i64, pc: i64) -> bool {\n', 'fn debug_step_check(es: Es&, fi: i64, pc: i64) -> bool {\n    if es.mp_track { es.frames[fi].pc = pc + 1; return false; }\n'),
      ('if es.debug_step != 0 && !es.debug_silent &&', 'if es.debug_step != 0 && (es.mp_track || !es.debug_silent) &&'))
-edit('es_compile.goose', ('    es.tmpl_tier.push(0);', '    es.tmpl_tier.push(if es.mp_track { -1 } else { 0 });', 5))
-edit('es_lib.goose', ('    if es.realms.len < 2 || id >= 1400 || f < 0 ||', '''    if es.mp_track {
+edit('es_compile.goose', ('    es.tmpl_tier.push(0);', '    es.tmpl_tier.push(if es.mp_track { -1 } else { 0 });', 6))
+edit('es_lib.goose', ('    // Host/DOM natives are the most frequent native_call target:', '''    if es.mp_track {
         let was = es.mp_native; let was_id = es.mp_native_id; let was_fp = es.mp_native_fp;
         es.mp_native = f; es.mp_native_id = id; es.mp_native_fp = es.fp;
         let r, ok = mp_native_call(es, id, f, this, ab, argc, construct, nt);
@@ -146,7 +146,7 @@ edit('es_lib.goose', ('    if es.realms.len < 2 || id >= 1400 || f < 0 ||', ''' 
     return mp_native_call(es, id, f, this, ab, argc, construct, nt);
 }
 recursive fn mp_native_call(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
-    if es.realms.len < 2 || id >= 1400 || f < 0 ||'''))
+    // Host/DOM natives are the most frequent native_call target:'''))
 edit('es_jit.goose', ('fn jit_on_gc() {', 'fn jit_on_gc() { ks_mp_moved();'))
 
 gc_file = src / 'es_gc.goose'
@@ -178,9 +178,10 @@ if new.count('mp_lap(') < 8:
 gc = replace(gc, old, new)
 old = function('gc_collect')
 new = replace(old, 'let before = gc_weight(es);', 'mp_begin(es, 0);\n    let before = gc_weight(es);')
-new = replace(new, 'if !gc_reclaim(es) { return false; }', 'if !gc_reclaim(es) { es.mp_on = false; return false; }')
+new = replace(new, 'if !gc_reclaim(es, force) { return false; }', 'if !gc_reclaim(es, force) { es.mp_on = false; return false; }')
 new = replace(new, '    es.collections += 1;\n', '    es.collections += 1;\n    mp_lap(es, 11);\n    mp_end(es);\n')
 gc = replace(gc, old, new)
+gc = replace(gc, 'if force { es.gc_finish = true; }', 'if force { es.gc_finish = true; es.mp_why = 1024; }')
 gc = replace(gc, '    let _collected = gc_collect(es);', '''    es.mp_why = mp_reason(es, used, text_limit);
     let _collected = gc_collect(es);''')
 gc = replace(gc, 'fn gc_idle(es: Es&) {', (HERE / 'probes-gc.goose').read_text() + 'fn gc_idle(es: Es&) {')
@@ -275,7 +276,6 @@ gc_file.write_text(gc + report)
 edit('ks_engine.goose',
      ('out(es, ",\\"cssSlotCount\\":"); out_int(es, es.css_slot.count);',
       'out(es, ",\\"cssSlotCount\\":"); out_int(es, es.css_slot.count);\n        mp_report(es);\n        mp_ask(es, es.mp_want); es.mp_want = 0;'),
-     ('es.gc_finish = true;   // text too, however little there is', 'es.gc_finish = true; es.mp_why = 1024;'),
      ('            heap_report(es, id, true, param_true(', '            es.mp_want = param_num(es, param(es, msg, "params"), "mp", 0.0) as! i64;\n            heap_report(es, id, true, param_true('),
      ('    let m = if cdp { param_str(es, msg, "method") } else { -1 };\n',
       '    let m = if cdp { param_str(es, msg, "method") } else { -1 };\n    if es.mp_track { es.mp_command = intern(es, if cdp && m >= 0 { m } else { t }); }\n'),
@@ -292,8 +292,9 @@ edit('ks_host.goose',
     }
     host_out_buf.clear();
     if data.k == VK_STR {'''),
-     ('        } else if kind == 0 || gc_spins >= 32 {\n            gc_idle(es);', '''        } else if kind == 0 || gc_spins >= 32 || es.mp_want > 0 {
+     ('        } else if kind == 0 || gc_spins >= 128 {\n            let cols = es.collections;\n            gc_idle(es);', '''        } else if kind == 0 || gc_spins >= 128 || es.mp_want > 0 {
             if es.mp_want > 0 && es.mp_want != 5 { es.gc_finish = true; }
+            let cols = es.collections;
             gc_idle(es);
             if es.mp_want > 0 {
                 es.out.clear();

@@ -12,6 +12,10 @@ adds them to the build's copy, and `build.sh` stops if it no longer fits. There 
 everything runs in the plain interpreter, so compare lines with each other and not with other runs. A C compiler is needed for
 the sampler only.
 
+Since 5cd6e63 whole trees of calls run in `jit_run_call`, which has hooks of its own. What it does natively without leaving
+that loop counts for the function that called it. The profiler's build leaves out `tools/minify-js.py`, so that lines in
+`src/web` are the real ones, and `--no-inline` also turns off the engine's inlining.
+
 ```sh
 npm ci --prefix examples            # once
 bash tools/perf/js/build.sh         # about 30 s, into out/js-profile/out

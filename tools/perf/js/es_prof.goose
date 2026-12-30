@@ -93,6 +93,8 @@ fn prof_resume(es: Es&, t: i64) { prof_sync(es); ks_prof_resume(t, es.fp - 1); p
 fn prof_jit(es: Es&, t: i64, osr: bool) -> i64 { prof_sync(es); let mark = ks_prof_jit(t, if osr { 1 } else { 0 }); prof_flush(es); return mark; }
 fn prof_jit_in(es: Es&, t: i64) { prof_sync(es); ks_prof_jit_in(t, es.jit_fp - 1); prof_flush(es); }
 fn prof_jit_out(es: const Es&) { ks_prof_jit_out(es.jit_fp); }
+fn prof_call_in(t: i64, jfp: i64) { ks_prof_jit_in(t, jfp); }
+fn prof_call_out(jfp: i64) { ks_prof_jit_out(jfp); }
 fn prof_mid(t: i64) { ks_prof_mid(t); }
 fn prof_ns() -> i64 { return ks_prof_ns(); }
 fn prof_compiled(es: Es&, t: i64, since: i64) { if es.jit_tmpl_state[t] >= 0 { ks_prof_compiled(t, since); } prof_flush(es); }
