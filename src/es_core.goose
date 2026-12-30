@@ -1744,6 +1744,8 @@ root struct Es {
     radio_roots: dictionary<i64, bool> = dictionary<i64, bool> {}, // those trees
     radio_ver: i64 = -1,
     render_all: i64 = 0,   // last change that may affect any document
+    asked_ver: i64 = -1,   // the version at which `settled` found every document calm
+    asked_at: i64 = 0,     // and when it was asked, in ticks
     scroll_seq: i64 = 0,   // how often anything was scrolled
     render_tree: i64 = 0,  // last mutation in any connected document
     cls_pool: i64[>..] = [],       // elements' class names as atoms

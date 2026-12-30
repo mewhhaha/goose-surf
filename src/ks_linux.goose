@@ -378,6 +378,12 @@ fn stdin_read_line(out: u8[>..]&) -> bool {
     return any;
 }
 
+// Is there another whole line that no system call is needed for?
+fn stdin_has_line() -> bool {
+    for p in stdin_pos..stdin_len { if stdin_buf[p] == 10 { return true; } }
+    return false;
+}
+
 fn stdin_read_exact(out: u8[>..]&, count: i64) -> bool {
     var rem = count;
     while rem > 0 {

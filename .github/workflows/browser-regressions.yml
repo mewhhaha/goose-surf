@@ -153,6 +153,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/worker-bytes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/worker-bytes.mjs
+      - &message_events
+        name: Check the events of small messages on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/message-events.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/message-events.mjs
       - &class_static_order
         name: Check the order of static class members on both hosts
         env:
@@ -3297,6 +3304,7 @@ jobs:
       - *queue_operations
       - *structured_clones
       - *worker_bytes
+      - *message_events
       - *class_static_order
       - *many_properties
       - *node_regressions

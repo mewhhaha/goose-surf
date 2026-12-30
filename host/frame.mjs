@@ -616,6 +616,7 @@ export class Frame {
       case 'tabOn': page.tabOn(this, data); break;
       case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
       case 'port': page.context.ports.post(data, this.engine); break;
+      case 'workerMessage': this.workers.get(data.id)?.message(data); break;
       case 'broadcast': page.browser.broadcast(this, this.engine, data); break;
       default: this._postOther(type, data); break;
     }
@@ -724,7 +725,6 @@ export class Frame {
         (page.context.shared ??= new SharedWorkers()).connect(this,data);
         break;
       case 'worker': this.workers.set(data.id, new Worker(this, data)); break;
-      case 'workerMessage': this.workers.get(data.id)?.message(data); break;
       case 'workerGone': this.workers.get(data.id)?.close(); this.workers.delete(data.id); break;
     }
   }

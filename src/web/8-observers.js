@@ -20,10 +20,12 @@ K.frameComing = () => frameTimer && !idleFrame && frameDue <= K.now();
 // A command can change layout after wake, with no further host input.
 const settledFrames = K.settled;
 // Whether asking again tells nothing new until the page runs or changes:
-// this document for 1, any of its tree for 2.
+// this document for 1, any of its tree for 2. A worker says 3: it is asked
+// again, but has nothing that can't wait for the next of many messages.
 // What makes this false outside the document's own tasks calls $.stir().
-const calm = () => !watchingDom && !inspectingStyles && !K.updateAX && !K.syncGL && !K.renderHeld && !scrollDirty &&
-  !clockDriven && !live.size && !painted.size && !fireSoon.length && !waitingPlayback.size && !!G.document;
+const nothingWaits = () => !watchingDom && !inspectingStyles && !K.updateAX && !K.syncGL && !K.renderHeld && !scrollDirty &&
+  !clockDriven && !live.size && !painted.size && !fireSoon.length && !waitingPlayback.size;
+const calm = () => nothingWaits() && !!G.document;
 K.settled = () => {
   // The host settles every realm after draining its due timers. Release
   // the timeline here so sampling it never schedules another wake-up.
@@ -31,7 +33,8 @@ K.settled = () => {
   if (scrollDirty) flushHistoryScroll();
   K.fixFocusSoon();
   if (K.syncGL) K.syncGL();
-  if (!G.document || (!K.lastMouse && !K.anchoring && !permissionControls.size && !sizeWatchers.size && !sightWatchers.size && !(K.hasSightFrames && K.hasSightFrames()) && !$.skips() && !$.partInfo() && !$.hasScrollSnap() && !K.watchingPaints && $.drawsContent() === false)) return calm() && 1;
+  if (!G.document) return nothingWaits() && 3;
+  if ((!K.lastMouse && !K.anchoring && !permissionControls.size && !sizeWatchers.size && !sightWatchers.size && !(K.hasSightFrames && K.hasSightFrames()) && !$.skips() && !$.partInfo() && !$.hasScrollSnap() && !K.watchingPaints && $.drawsContent() === false)) return calm() && 1;
   // Observations can cross frames, but parsing a detached tree cannot
   // change any target's geometry.
   const version = $.renderVersion(2), page = version - treeState.clockSteps;
