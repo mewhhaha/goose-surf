@@ -103,6 +103,18 @@ The root-relative v9 manifest must have SHA-256 `eafdc124a9e848c038ea79d281224b6
 | Historical join | summary.json | `a1c428f0071c84625f2440746c7c39576965c36a1fa2626940cd120a7c61ef83` |
 | Historical join | receipts.json | `596d0d2f5aad52a49ba7b28be38c5cadc55d12729ceb245419968df4b6b181b3` |
 
+## Issue #516 · Accessible names
+
+On Surf `def2eb31758446a8d9ea3917464728627876e415` at WPT
+`ed5a113c628a2fe255aad1861b2b6e6c230b1817`, the first local
+[browser pilot](wpt-accessibility-mappings.md#local-browser-pilot) on each
+host matched Chromium 1259 on 21/21 roles, 21/21 names and 21/21 descriptions.
+Both CDP and Classic returned `From hostLabel 1` for `adjacent-inline`.
+
+Neither host ran any of the 301 `aamtest` URLs. All 301 remain
+`unavailable-platform-api` per host, with zero passes and no change to
+the historical totals.
+
 ## Schema and accounting
 
 - `coverage.jsonl` contains one UTF-8 object per exact URL in sorted order. Each has `url`, `source`, `type`, `feature`, `global`, `protocol` and `hosts`. Features use the top-level directory, or the first two components for CSS. Global labels follow the shard planner's wrapper names. The manifest type distinguishes non-browser tests. Protocol labels follow WPT filename and query flags, including service workers, HTTP/2 and WebSocket HTTP/3.
