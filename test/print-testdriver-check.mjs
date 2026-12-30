@@ -281,12 +281,25 @@ try {
   const syncClick = await printPage(browser, '/click-sync.html', { testdriver: true });
   assert.equal(syncClick.meta.trustedClick, true, 'click event must be trusted');
   assert.equal(syncClick.executed, 1, 'expected 1 executed testdriver click');
+  assert.deepEqual(syncClick.pdf, ref.pdf);
   const syncPdf = pdfPages(workDir, 'click-sync', syncClick.pdf);
   const refPdf = pdfPages(workDir, 'ref', ref.pdf);
   assert.equal(syncPdf.count, 2, 'click-sync PDF should have 2 pages');
   assert.equal(refPdf.count, 2, 'reference PDF should have 2 pages');
   assert(syncPdf.text.includes('page 1') && syncPdf.text.includes('page 2'), 'missing printed pages');
   assert(!syncPdf.text.includes('Add a page'), 'button must be removed before print');
+
+  // With no automation input the wait marker remains and the second sheet is absent.
+  const skipped = await browser.newPage();
+  try {
+    await skipped.goto(new URL('/click-sync.html', 'http://127.0.0.1:' + server.address().port).href);
+    assert(await skipped.evaluate(() => document.documentElement.classList.contains('reftest-wait')));
+    const diagnostic = pdfPages(workDir, 'no-click', await skipped.pdf(PAPER));
+    assert.equal(diagnostic.count, 1);
+    assert(diagnostic.text.includes('Add a page'));
+  } finally {
+    await skipped.close();
+  }
 
   // 2. test_driver.click triggered on TestRendered.
   const renderedClick = await printPage(browser, '/click-on-rendered.html', { testdriver: true });
@@ -346,12 +359,24 @@ try {
   assert.throws(() => resolveKey('invalid'));
   await assert.rejects(page.evaluate(() => test_driver.set_test_context({})), /Invalid test context/);
 
+  // The host and the child use different loopback origins here.
+  const cross = new URL('/frame.html', url);
+  cross.hostname = 'localhost';
+  await frame.goto(cross.href);
+  await assert.rejects(frame.evaluate(() => test_driver.set_test_context(parent)));
+  await assert.rejects(frame.evaluate(() => test_driver.click(document.querySelector('button'))));
+  assert.equal(td.executed, 4);
+
   await page.evaluate(() => {
+    window.rejected = 0;
     test_driver.action_sequence([{ type: 'key', id: 'k', actions: [{ type: 'bad' }] }])
-      .catch(() => { window.rejected = true; });
+      .catch(() => { window.rejected++; });
+    test_driver.send_keys(document.querySelector('#a'), 'never')
+      .catch(() => { window.rejected++; });
   });
   await assert.rejects(td.drain(), /Unsupported action/);
-  assert.equal(await page.evaluate(() => window.rejected), true);
+  assert.equal(await page.evaluate(() => window.rejected), 2);
+  assert.equal(await page.evaluate(() => document.querySelector('#a').value), 'first');
   await td.dispose();
   await page.goto(url);
   assert.equal(await page.evaluate(() => test_driver_internal.in_automation), false);

@@ -318,6 +318,14 @@ def verify_content(data):
         payload = {k: v for k, v in data.items() if k != 'contentSha256'}
         require(data.get('contentSha256') == sha256(canonical(payload)).hexdigest(),
                 'changed print receipt content')
+        # A local replay must not drop retry flags or contradictory claims
+        # while converting host results into the joined report.
+        fields = {'version', 'pin', 'manifestSha256', 'dpi', 'paper'}
+        if 'results' in payload:
+            fields.update(('commit', 'tree', 'mode', 'run', 'build', 'selection', 'results'))
+        else:
+            fields.update(('rows', 'snapshot', 'totals'))
+        require(payload.keys() == fields, 'unexpected print receipt fields')
 
 
 def record(directory, output, capture):

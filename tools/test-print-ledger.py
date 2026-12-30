@@ -266,6 +266,9 @@ class PrintLedger(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'changed PDF'):
                 ledger.current(raw, [(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())])
             bad = json.loads(v4_path.read_bytes())
+            bad_v4.write_text(json.dumps(ledger.seal(bad | dict(retried=True))))
+            with self.assertRaisesRegex(ValueError, 'unexpected print receipt fields'):
+                ledger.current(raw, [(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())])
             bad['results'][0]['test']['count'] = True
             bad_v4.write_text(json.dumps(ledger.seal(bad)))
             with self.assertRaisesRegex(ValueError, 'changed PDF'):

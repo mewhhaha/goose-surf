@@ -268,15 +268,22 @@ const DRAIN_EXPRESSION = `(() => {
   return JSON.stringify(t.queue.splice(0));
 })()`;
 
-function settleExpression(id, error) {
-  let tail = 'p.resolve()';
-  if (error) tail = `p.reject(new Error(${JSON.stringify(error)}))`;
+function resolveExpression(id) {
   return `(() => {
     const t = globalThis.__ks_print_td;
     const p = t && t.pending[${id}];
-    if (!p) return;
+    if (!p) throw new Error('Lost testdriver request');
     delete t.pending[${id}];
-    ${tail};
+    p.resolve();
+  })()`;
+}
+
+function rejectAllExpression(message) {
+  return `(() => {
+    const t = globalThis.__ks_print_td;
+    if (!t) return;
+    delete globalThis.__ks_print_td;
+    for (const p of Object.values(t.pending)) p.reject(new Error(${JSON.stringify(message)}));
   })()`;
 }
 
@@ -567,11 +574,10 @@ export async function attachPrintTestdriver(page) {
           executed++;
         } catch (err) {
           const message = 'testdriver ' + item.action + ' failed: ' + err.message;
-          if (!signal.aborted) await evaluate(settleExpression(item.id, message));
           throw new Error(message, { cause: err });
         }
         signal.throwIfAborted();
-        await evaluate(settleExpression(item.id));
+        await evaluate(resolveExpression(item.id));
       }
     }
   }
@@ -580,8 +586,9 @@ export async function attachPrintTestdriver(page) {
     if (signal.aborted) return Promise.reject(signal.reason);
     if (failure) return Promise.reject(failure);
     if (!draining) {
-      draining = pump().catch(err => {
+      draining = pump().catch(async err => {
         failure = err;
+        if (!signal.aborted) await evaluate(rejectAllExpression(err.message)).catch(() => {});
         throw err;
       }).finally(() => { draining = null; });
     } else {
@@ -602,6 +609,7 @@ export async function attachPrintTestdriver(page) {
     session.off('Runtime.bindingCalled', onBinding);
     cleanup = (async () => {
       if (!page.isClosed()) {
+        await evaluate(rejectAllExpression('Print testdriver disposed')).catch(() => {});
         await session.send('Runtime.removeBinding', { name: TESTDRIVER_BINDING_NAME }).catch(() => {});
         if (script) await session.send('Page.removeScriptToEvaluateOnNewDocument', script).catch(() => {});
       }
