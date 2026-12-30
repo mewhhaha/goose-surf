@@ -2564,6 +2564,15 @@ root struct Es {
     jit_depth: i64 = 0,      // how many jit_exec run, one within the other
     jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
     jit_ret_kept: u64[>..] = [],
+    jit_pre_tmpls: i64 = 0,
+    jit_pre_fns: i64 = 0,
+    jit_pre_code: i64 = 0,
+    jit_pre_ops: i64 = 0,
+    jit_pre_bc: i64 = 0,
+    jit_pre_f64s: i64 = 0,
+    jit_pre_consts: i64 = 0,
+    jit_pre_ic: i64 = 0,
+    jit_pre_osr: i64 = 0,
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
