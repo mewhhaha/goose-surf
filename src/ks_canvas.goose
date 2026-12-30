@@ -873,8 +873,8 @@ inline fn cv_index(v: f64) -> i64 { return (f64_bits(v + 4503599627370496.0) & 0
 inline fn cv_byte(v: f64) -> u8 {
     return (cv_index(floor(max(0.0, min(255.0, v + 0.5)))) & 255) as! u8;
 }
-// What cv_paint works out from an image paint, once for all pixels. Between
-// l, t and r, b no neighbour lies outside the image or its part.
+// What cv_paint works out from an image paint, once for all pixels. l, t, r and
+// b are the sides of the image, or of the part of it that is drawn.
 struct CvPicture { l: i64 = 0, t: i64 = 0, r: i64 = 0, b: i64 = 0, at: i64 = 0, w: i64 = 0, h: i64 = 0, m: f64[6] = [0.0; 6], smooth: bool = false, grid: i64 = 0 }
 fn cv_picture(es: const Es&, q: i64) -> CvPicture {
     let o = q + 10;
@@ -897,7 +897,6 @@ fn cv_picture_run(es: Es&, p: const CvPicture&, q: i64, op: i64, k: f64, x0: i64
     let ux = p.m[2] * dy; let vx = p.m[3] * dy;
     let dst = es.ipix[to..to + (x1 - x0) * 4];
     let src = es.ipix[p.at..p.at + p.w * p.h * 4];
-    let left = p.l as f64; let top = p.t as f64;
     // One sample between four pixels, or four samples of one pixel each. Near
     // the sides of the image cv_paint does it.
     let soft = p.smooth && p.grid == 1;
