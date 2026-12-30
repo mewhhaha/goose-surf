@@ -2,7 +2,7 @@
 
 [Issue #481](https://github.com/mewhhaha/goose-surf/issues/481) completes scripted
 `testdriver.js` execution for the pinned 456-URL `print-reftest` cohort and
-records two-host PDF evidence on the reviewed branch based on `8c888052` (unblocking
+records two-host PDF evidence on the reviewed branch based on `ce054939` (unblocking
 [#517](https://github.com/mewhhaha/goose-surf/issues/517)–[#521](https://github.com/mewhhaha/goose-surf/issues/521)).
 
 The earlier #204 artifacts ([`docs/print-ledger.md`](print-ledger.md) and
@@ -37,8 +37,8 @@ ledger retains first attempts and source hashes. It cannot regenerate PDFs.
 
 ## Current-tree 456-URL results
 
-Both hosts ran against Surf commit `dc13c36294f936c9709c165cb0133f2109da2af2`
-(Git tree `9d9699cf3cb4bc66bef9ea797e67e4f551de7380`) at pinned WPT commit
+Both hosts ran against Surf commit `d276e609edc17f11853c78b3d5e419a5efbb8335`
+(Git tree `ef066ebb7fae544f12f0073d35c82d6372f0b749`) at pinned WPT commit
 `ed5a113c628a2fe255aad1861b2b6e6c230b1817` (v9 manifest SHA-256
 `eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4`), using Node
 26.7.0, Playwright Core 1.65.1, qpdf 12.4.3, and Poppler 26.12.0.
@@ -49,7 +49,7 @@ comparisons**. Each host printed **913** PDF documents with **2,173** physical
 pages (**151** blank) and recorded **1,137** ordered page pairs. There were zero
 `UNSUPPORTED`, `MALFORMED`, `ERROR`, or `TIMEOUT` outcomes.
 
-| Per host | Before (#204, `bfb698ef`, v3) | After (#481, `dc13c362`, v4) |
+| Per host | Before (#204, `bfb698ef`, v3) | After (#481, `d276e609`, v4) |
 | --- | ---: | ---: |
 | Ordinary (`448` URLs) | 389 PASS / 59 FAIL / 0 UNSUPPORTED | 389 PASS / 59 FAIL / 0 UNSUPPORTED |
 | Infrastructure (`8` URLs) | 5 PASS / 2 FAIL / 1 UNSUPPORTED | 6 PASS / 2 FAIL / 0 UNSUPPORTED |
@@ -88,13 +88,15 @@ pages (**151** blank) and recorded **1,137** ordered page pairs. There were zero
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `out/ks-engine` | `845b3a2e2b9ea8a7c5eaef2a40d90fa477a6d738d282b6f657eaf275b11b967f` |
+| `out/ks-engine` | `2538372ff8f08e52ba192ccd0350fd0b336d0d249b8da86cbb0591ddd35dfd02` |
 | `host/ks-serve.mjs` (Node) | `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081` |
 | `out/ks-serve` (native) | `6f421c1fe2641713cb2043258a2703f57318e9b8983d5bdd7cdcad1d04ce9c65` |
-| Node local receipt (`results.json`) | `a01fa057793574e120af5c329a248410ea28a0c8492dafcaaa4114d8bbd8d802` |
-| Native local receipt (`results.json`) | `e850f53b13d329dfc786f73765480d863ad6561e52a12b46e59ac8c76db70a05` |
-| Joined offline replay (`print-replay.json`) | `6d449248e6f1aeaaa86ef3786a041400adf98fe074b87152d244f3e3c99c8093` |
-| Checked-in [`docs/wpt-ledger-481.json`](wpt-ledger-481.json) | `c2ddef7b672b4f931286f9d10663e6079d7a828a896703868127e32d410e46da` |
+| Web prelude (`out/assets/web.js`) | `806f390fb2144c2102de8bc017cfb9ccdbebb54d8c6239568092411ffbece368` |
+| Native host bundle (`out/assets/host.js`) | `c5578ffcc9f846eac75a3bfe00bbb2bd43fb4fd3062dd71a20b7b956a150b496` |
+| Node local receipt (`results.json`) | `042a0f2f66f8f78cb1d1962d839ecf35216a9debdb17772a89638beb5cf9b595` |
+| Native local receipt (`results.json`) | `1a9e93c8a575af05edd59a804dc7baf9403af65a8c582e780032312b264da14d` |
+| Joined offline replay (`print-replay.json`) | `b39a252f78e9da900d0556bf4c4ced98784465708395ce7ece6cd60d65443b5c` |
+| Checked-in [`docs/wpt-ledger-481.json`](wpt-ledger-481.json) | `f7b68846bc54e692df379bf37ad09237dcfef0a642b3d86e48e22bf5cb46862c` |
 | Checked-in [`docs/print-reftest-differences-481.tsv`](print-reftest-differences-481.tsv) | `1c7c1a504bf01051039e3fafd6fa000646ae31727247b5dc1126c22bfa826127` |
 | Checked-in [`docs/print-evidence-481.tsv`](print-evidence-481.tsv) | `bb26690edd088f1b96ec8f370c9500fbd62df49d7dbf33785340eb5b1d9bb34a` |
 

@@ -53,7 +53,7 @@ and harness-source exclusions. The engine SHA-256 was
 ## Issue #481 · Print-reftest first attempts
 
 [Local receipts for #481](wpt-ledger-481.json) (version 2 normalized envelope) cover Surf
-`dc13c36294f936c9709c165cb0133f2109da2af2` (tree `9d9699cf3cb4bc66bef9ea797e67e4f551de7380`)
+`d276e609edc17f11853c78b3d5e419a5efbb8335` (tree `ef066ebb7fae544f12f0073d35c82d6372f0b749`)
 at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Keep this run separate from the
 historical #204 sample (`docs/print-ledger.md`). With scripted `testdriver.js` support in
 [`test/print-testdriver.mjs`](../test/print-testdriver.mjs) and version 4 receipts in
@@ -71,7 +71,7 @@ Both deliberate infrastructure negative controls (`reftest_match_fail-print.html
 `reftest_mismatch_fail-print.html`) remained `FAIL`. See [the #481 print report](print-ledger-481.md),
 [current-tree non-pass differences](print-reftest-differences-481.tsv), and
 [per-URL PDF digests](print-evidence-481.tsv). The engine SHA-256 was
-`845b3a2e2b9ea8a7c5eaef2a40d90fa477a6d738d282b6f657eaf275b11b967f`.
+`2538372ff8f08e52ba192ccd0350fd0b336d0d249b8da86cbb0591ddd35dfd02`.
 
 ## Reproduce the inventory and historical join
 
