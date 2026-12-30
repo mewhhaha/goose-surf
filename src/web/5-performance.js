@@ -83,7 +83,8 @@ Object.defineProperty(PerformanceResourceTiming.prototype, 'toJSON', { value: en
 const PerformanceNavigationTiming = entryClass('PerformanceNavigationTiming', ['unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd', 'type', 'redirectCount', 'criticalCHRestart', 'notRestoredReasons', 'confidence'], PerformanceResourceTiming);
 Object.defineProperty(PerformanceNavigationTiming.prototype, 'toJSON', { value: entryToJSON(PerformanceNavigationTiming), writable: true, enumerable: true, configurable: true });
 
-let perfLog = [];
+const perfResources = [], perfMarks = [], perfMeasures = [], perfOther = [];
+let perfOrder = 0;
 // The broker delivers a complete resource, or headers and streamed chunks.
 // Publish once at completion, before a link's load event. Transport phases
 // that the broker cannot measure remain zero.
@@ -101,7 +102,7 @@ const drainResourceOverflow = () => {
         fireSimple(G.performance, 'resourcetimingbufferfull');
       const count = Math.min(resourceOverflow.length, Math.max(0, resourceLimit - resourceCount));
       if (!count) break;
-      for (const entry of resourceOverflow.splice(0, count)) perfLog.push(entry);
+      for (const entry of resourceOverflow.splice(0, count)) { entry[PERF]._seq = ++perfOrder; perfResources.push(entry); }
       resourceCount += count;
       if (resourceOverflow.length >= pending) break;
     }
@@ -118,7 +119,8 @@ const heldBy = new Set();
 K.holdsRender = url => {
   if (heldBy.has(url)) return;
   heldBy.add(url);
-  for (const e of [...perfLog, ...resourceOverflow]) if (e.entryType === 'resource' && e.name === url) e[PERF].renderBlockingStatus = 'blocking';
+  for (let i = 0; i < perfResources.length; i++) { const d = perfResources[i][PERF]; if (d.name === url) d.renderBlockingStatus = 'blocking'; }
+  for (let i = 0; i < resourceOverflow.length; i++) { const d = resourceOverflow[i][PERF]; if (d.name === url) d.renderBlockingStatus = 'blocking'; }
 };
 const OPAQUE = { pass:false, readable:false };
 // `t` is what the host says of the request, in milliseconds after it began.
@@ -171,7 +173,29 @@ K.timeResource = (kind, name, done, o) => {
 K.veiledSheets = new Set();
 K.sheetFrom = (url, r) => { const at = r.url || url; if (/^https?:/.test(at) && !r.cors && new URL(at).origin !== pageOrigin()) K.veiledSheets.add(at); return at; };
 const perfObservers = new Set();
-const byStart = l => l.map((e, i) => [e, i]).sort((a, b) => a[0].startTime - b[0].startTime || a[1] - b[1]).map(x => x[0]);
+const byStart = l => {
+  const n = l.length;
+  if (n <= 1) return l.slice();
+  const indexed = new Array(n);
+  for (let i = 0; i < n; i++) indexed[i] = [l[i], i];
+  indexed.sort((a, b) => a[0][PERF].startTime - b[0][PERF].startTime || a[1] - b[1]);
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) out[i] = indexed[i][0];
+  return out;
+};
+const byStartSeq = (l, nav) => {
+  const out = nav ? [nav] : [];
+  for (let i = 0; i < l.length; i++) out.push(l[i]);
+  if (out.length <= 1) return out;
+  out.sort((a, b) => {
+    const da = a[PERF], db = b[PERF];
+    if (da.startTime !== db.startTime) return da.startTime - db.startTime;
+    const sa = a === nav ? 0 : da._seq;
+    const sb = b === nav ? 0 : db._seq;
+    return sa - sb;
+  });
+  return out;
+};
 let tellingDue = false;
 const tellObservers = () => {
   tellingDue = false;
@@ -189,15 +213,32 @@ const tellObservers = () => {
 };
 const tellSoon = () => { if (!tellingDue) { tellingDue = true; setTimeout(tellObservers, 0); } };
 const queueForObservers = e => {
-  for (const o of perfObservers) if (o._types.has(e.entryType) && (e.entryType !== 'event' || e.duration >= o._least)) { o._q.push(e); tellSoon(); }
+  if (!perfObservers.size) return;
+  const d = e[PERF], et = d.entryType;
+  for (const o of perfObservers) if (o._types.has(et) && (et !== 'event' || d.duration >= o._least)) { o._q.push(e); tellSoon(); }
 };
 K.entry = (cls, fields, hidden) => {
   const e = cls === 'mark' ? fields : madeEntry(cls === 'PerformanceResourceTiming' ? PerformanceResourceTiming : G[cls], fields);
-  if (!hidden) perfLog.push(e);
+  if (!hidden) {
+    const d = e[PERF];
+    d._seq = ++perfOrder;
+    const et = d.entryType;
+    if (et === 'resource') perfResources.push(e);
+    else if (et === 'mark') perfMarks.push(e);
+    else if (et === 'measure') perfMeasures.push(e);
+    else perfOther.push(e);
+  }
   queueForObservers(e);
   return e;
 };
-const picked = (l, name, type) => l.filter(e => (name === undefined || e.name === name) && (type === undefined || e.entryType === type));
+const picked = (l, name, type) => {
+  const out = [];
+  for (let i = 0; i < l.length; i++) {
+    const e = l[i], d = e[PERF];
+    if ((name === undefined || d.name === name) && (type === undefined || d.entryType === type)) out.push(e);
+  }
+  return out;
+};
 class PerformanceObserverEntryList {
   constructor() { illegal(); }
   getEntries() { if (!this?.[PERF]) throw new TypeError('Illegal invocation'); return this[PERF].slice(); }
@@ -333,7 +374,15 @@ const navigationEntry = () => {
 K.finishNavigationTiming = () => {
   if (perfObservers.size) queueForObservers(navigationEntry());
 };
-const allEntries = () => byStart(G.document ? [navigationEntry(), ...perfLog] : perfLog);
+const allEntries = () => {
+  const nav = G.document ? navigationEntry() : null;
+  const combined = [];
+  for (let i = 0; i < perfResources.length; i++) combined.push(perfResources[i]);
+  for (let i = 0; i < perfMarks.length; i++) combined.push(perfMarks[i]);
+  for (let i = 0; i < perfMeasures.length; i++) combined.push(perfMeasures[i]);
+  for (let i = 0; i < perfOther.length; i++) combined.push(perfOther[i]);
+  return byStartSeq(combined, nav);
+};
 // The time a mark's name, or a number, stands for.
 const markTime = (m, what) => {
   if (typeof m === 'number') { asDouble(m, what); if (m < 0) throw new TypeError(`${what}: The provided time value cannot be negative.`); return m; }
@@ -344,9 +393,11 @@ const markTime = (m, what) => {
     if (!at) fail('InvalidAccessError', `${what}: '${m}' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.`);
     return at - K.origin;
   }
-  const e = picked(perfLog, m, 'mark').pop();
-  if (!e) fail('SyntaxError', `${what}: The mark '${m}' does not exist.`);
-  return e.startTime;
+  for (let i = perfMarks.length - 1; i >= 0; i--) {
+    const d = perfMarks[i][PERF];
+    if (d.name === m) return d.startTime;
+  }
+  fail('SyntaxError', `${what}: The mark '${m}' does not exist.`);
 };
 const PERFORMANCE = $.symbol('performance');
 const checkPerformance = self => {
@@ -378,17 +429,64 @@ class Performance extends EventTarget {
     const s = start !== undefined ? markTime(start, what) : long !== undefined ? e - long : !o && startOrOptions !== undefined && startOrOptions !== null ? markTime(str(startOrOptions), what) : 0;
     return K.entry('PerformanceMeasure', { name, entryType: 'measure', startTime: s, duration: e - s, detail: detailOf(detail) });
   }
-  clearMarks(name = undefined) { checkPerformance(this); perfLog = perfLog.filter(e => e.entryType !== 'mark' || (name !== undefined && e.name !== str(name))); }
-  clearMeasures(name = undefined) { checkPerformance(this); perfLog = perfLog.filter(e => e.entryType !== 'measure' || (name !== undefined && e.name !== str(name))); }
-  clearResourceTimings() { checkPerformance(this); resourceCount = 0; perfLog = perfLog.filter(e => e.entryType !== 'resource'); }
+  clearMarks(name = undefined) {
+    checkPerformance(this);
+    const target = name === undefined ? undefined : str(name);
+    if (!perfMarks.length) return;
+    if (target === undefined) { perfMarks.length = 0; return; }
+    let w = 0;
+    for (let i = 0; i < perfMarks.length; i++) {
+      const e = perfMarks[i];
+      if (e[PERF].name !== target) perfMarks[w++] = e;
+    }
+    perfMarks.length = w;
+  }
+  clearMeasures(name = undefined) {
+    checkPerformance(this);
+    const target = name === undefined ? undefined : str(name);
+    if (!perfMeasures.length) return;
+    if (target === undefined) { perfMeasures.length = 0; return; }
+    let w = 0;
+    for (let i = 0; i < perfMeasures.length; i++) {
+      const e = perfMeasures[i];
+      if (e[PERF].name !== target) perfMeasures[w++] = e;
+    }
+    perfMeasures.length = w;
+  }
+  clearResourceTimings() { checkPerformance(this); resourceCount = 0; perfResources.length = 0; }
   setResourceTimingBufferSize(size) {
     checkPerformance(this);
     need(1, arguments, "'setResourceTimingBufferSize' on 'Performance'");
     resourceLimit = toULong(size);
   }
   getEntries() { checkPerformance(this); K.watchPaints?.('paint', true); return allEntries(); }
-  getEntriesByType(type) { checkPerformance(this); need(1, arguments, "'getEntriesByType' on 'Performance'"); type = str(type); if (type === 'paint') K.watchPaints?.(type, true); return picked(allEntries(), undefined, type); }
-  getEntriesByName(name, type = undefined) { checkPerformance(this); need(1, arguments, "'getEntriesByName' on 'Performance'"); name = str(name); if (name.startsWith('first-')) K.watchPaints?.('paint', true); return picked(allEntries(), name, type === undefined ? type : str(type)); }
+  getEntriesByType(type) {
+    checkPerformance(this);
+    need(1, arguments, "'getEntriesByType' on 'Performance'");
+    type = str(type);
+    if (type === 'paint') K.watchPaints?.(type, true);
+    if (type === 'mark') return byStartSeq(perfMarks, null);
+    if (type === 'measure') return byStartSeq(perfMeasures, null);
+    if (type === 'resource') return byStartSeq(perfResources, null);
+    if (type === 'navigation') return G.document ? [navigationEntry()] : [];
+    return byStartSeq(picked(perfOther, undefined, type), null);
+  }
+  getEntriesByName(name, type = undefined) {
+    checkPerformance(this);
+    need(1, arguments, "'getEntriesByName' on 'Performance'");
+    name = str(name);
+    if (name.startsWith('first-')) K.watchPaints?.('paint', true);
+    const t = type === undefined ? undefined : str(type);
+    if (t === 'mark') return byStartSeq(picked(perfMarks, name, undefined), null);
+    if (t === 'measure') return byStartSeq(picked(perfMeasures, name, undefined), null);
+    if (t === 'resource') return byStartSeq(picked(perfResources, name, undefined), null);
+    if (t === 'navigation') {
+      if (!G.document) return [];
+      const nav = navigationEntry();
+      return nav[PERF].name === name ? [nav] : [];
+    }
+    return picked(allEntries(), name, t);
+  }
   toJSON() { checkPerformance(this); return G.document ? { timeOrigin: this.timeOrigin, timing: this.timing, navigation: this.navigation } : { timeOrigin: this.timeOrigin }; }
 }
 onHandlers(Performance.prototype, ['resourcetimingbufferfull']);
@@ -407,3 +505,4 @@ Object.defineProperty(G, 'performance', Object.getOwnPropertyDescriptor({
   get performance() { if (this !== undefined && this !== null && this !== G && !(G.Window && this instanceof G.Window)) throw new TypeError('Illegal invocation'); return perfObject; },
   set performance(v) { if (this !== undefined && this !== null && this !== G && !(G.Window && this instanceof G.Window)) throw new TypeError('Illegal invocation'); Object.defineProperty(this || G, 'performance', { value: v, writable: true, enumerable: true, configurable: true }); },
 }, 'performance'));
+if (K._prejit) K._prejit.push(madeEntry, queueForObservers, picked, markTime, byStart, byStartSeq, Performance.prototype.now, Performance.prototype.mark, Performance.prototype.measure, Performance.prototype.clearMarks, Performance.prototype.clearMeasures);

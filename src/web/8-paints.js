@@ -59,13 +59,13 @@ const loadedAt = (n, kind, url, now) => {
   if (url.startsWith('data:')) return now;
   let at = 0;
   if ((kind === SHOWN_IMAGE || kind === SHOWN_VIDEO && $.attr(n, 'poster')) && n[imageInfo]) { at = n[imageInfo].at; if (!at) return now; }
-  for (const e of perfLog) if (e.entryType === 'resource' && e.name === url) at = Math.max(at, e[PERF].responseEnd);
+  for (let i = 0; i < perfResources.length; i++) { const d = perfResources[i][PERF]; if (d.name === url) at = Math.max(at, d.responseEnd); }
   return at && at < now ? at : now;
 };
 // How large the file of a picture is, or Infinity when that isn't known.
 const pictureBytes = url => {
   if (url.startsWith('data:')) { const n = url.length - url.indexOf(',') - 1; return /;\s*base64\s*,/i.test(url.slice(0, 200)) ? n * 0.75 : n; }
-  for (const e of perfLog) if (e.entryType === 'resource' && e.name === url && e[PERF].decodedBodySize) return e[PERF].decodedBodySize;
+  for (let i = 0; i < perfResources.length; i++) { const d = perfResources[i][PERF]; if (d.name === url && d.decodedBodySize) return d.decodedBodySize; }
   return Infinity;
 };
 const addressOf = (n, kind, url) => {

@@ -98,7 +98,7 @@ const WEAK_RECORDS: i64 = -2;
 const OC_FUNC: i64 = 2;      // a = template, b = env, c = home object, d = fields/class info
 const OC_NATIVE: i64 = 3;    // a = native id, b/c/d = data
 const OC_BOUND: i64 = 4;     // a = target, elements = [this, ...args]
-const OC_ERROR: i64 = 5;    // pv = captured stack, a = 1 after successful stack deletion
+const OC_ERROR: i64 = 5;    // pv = captured stack, a = 1 after deletion, b = original message, c = 0 once formatted, d = prepared name
 const OC_BOOLEAN: i64 = 6;   // prim in pv
 const OC_NUMBER: i64 = 7;
 const OC_STRING: i64 = 8;
@@ -1499,7 +1499,15 @@ root struct Es {
     regexp_proto: i64 = -1,
     regexp_ctor_slot: i64 = -1,
     regexp_exec_slot: i64 = -1,
+    regexp_match_slot: i64 = -1,
+    regexp_replace_slot: i64 = -1,
+    regexp_flags_ver: i64 = -1,
+    regexp_flags_proto: i64 = -1,
+    re_flags_atoms: i32[>..] = [],
+    re_flags_gc: i64 = -1,
+    re_flags_floor: i64 = -1,
     exec_atom: i32 = -1,
+    obj_ctor_atom: i32 = -1,
     bound_empty_atom: i32 = -1,
     obj_tag_atom: i32 = -1,
     arr_tag_atom: i32 = -1,
@@ -3611,7 +3619,13 @@ fn num_to_units(out: u16[>..]&, n: f64, scratch: u8[>..]&) {
         for c in scratch { out.push(c as u16); }
     }
 }
-fn push_ascii(out: u16[>..]&, s: const u8[:]) { for c in s { out.push(c as u16); } }
+fn push_ascii(out: u16[>..]&, s: const u8[:]) {
+    let n = s.len;
+    if n == 0 { return; }
+    let base = out.len;
+    out.resize(base + n, 0);
+    for i in n { out[base + i] = s[i]; }
+}
 
 fn num_to_str(es: Es&, n: f64) -> i64 { return number_text(es, n, false); }
 fn number_text(es: Es&, n: f64, js: bool) -> i64 {
@@ -3761,6 +3775,14 @@ fn to_integer_f(n: f64) -> f64 {
     if n != n { return 0.0; }
     if n - n != 0.0 { return n; }
     return trunc_f(n);
+}
+
+// Function.prototype.bind only counts numeric own lengths. Convert
+// before subtracting the bound arguments and normalize negative zero.
+fn bound_length(n: f64, bound: i64) -> f64 {
+    let len = to_integer_f(n) - bound;
+    if len <= 0.0 { return 0.0; }
+    return len;
 }
 
 // ---------------------------------------------------------------------------

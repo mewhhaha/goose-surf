@@ -185,7 +185,7 @@ const scriptHost = (url, { credentials, policy, nonce }, muted = false) => {
 };
 const PLAIN = { credentials: 'same-origin', policy: undefined };
 const runningScript = () => scriptHosts[$.scriptHost() >> 1] || { url: K.baseURL(), ...PLAIN };
-const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], byName: null, stars: null, origins: null, starMap: null, starDone: false, body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
+const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], byName: null, stars: null, origins: null, starMap: null, starDone: false, body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined, settled: false });
 const isJsMime = e => e === 'text/javascript' || e === 'application/javascript' || /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/.test(e);
 const essenceOfCT = ct => {
   if (ct === null) return '';
@@ -367,152 +367,194 @@ const fetchModule = (url, type, by = PLAIN, integrity = importMap.integrity.get(
       if (hdr[1]) m.policy = hdr[1];
       fillModule(m, r.body || '', type, essence);
     }
+    m.settled = true;
     done();
   }));
   return m;
 };
 const inlineModule = (text, line, options) => { const m = newModule(K.baseURL(), options); m.line = line; fillModule(m, text); return m; };
-// Waits for a module and everything it imports, then links them. What went
-// wrong is thrown as {e}, with `fetch` if some of it could not be had. That
-// comes before any mistake in the source, and that before a missing export.
-const loadGraph = async m => {
-  if (m.ready) return;
-  const all = new Set();
-  const walk = async x => {
-    if (x.ready || all.has(x)) return;
-    all.add(x);
-    if (x.loaded) await x.loaded;
-    if (x.failure?.fetch) throw x.failure;
-    const deps = x.deps;
-    if (deps.length === 1) await walk(deps[0]);
-    else if (deps.length > 1) await Promise.all(deps.map(walk));
-  };
-  await walk(m);
-  const order = [], fresh = [], seen = new Set(); // each after what it imports
-  const visit = x => {
-    if (x.ready || seen.has(x)) return;
-    seen.add(x);
-    if (x.failure) throw x.failure;
-    const deps = x.deps;
-    for (let i = 0; i < deps.length; i++) visit(deps[i]);
-    order.push(x);
-    if (!x.linked) fresh.push(x);
-  };
-  visit(m);
-  for (let fi = 0; fi < fresh.length; fi++) {
-    const x = fresh[fi];
-    x.linked = true;
-    if (x.isWasm) {
-      x.names = new Map();
-      x.body = () => {
-        const importObj = Object.create(null);
-        for (let i = 0; i < x.deps.length; i++) {
-          const spec = x.reqs[i * 2], dep = x.deps[i];
-          importObj[spec] = dep.isWasm ? dep.wasmInst.exports : dep.ns;
-        }
-        x.wasmInst = new G.WebAssembly.Instance(x.wasmMod, importObj);
-        K.wasmNSInst?.set(x.ns, x.wasmInst);
-      };
-      for (const exp of x.wasmExports) {
-        const name = exp.name, kind = exp.kind;
-        x.names.set(name, () => {
-          if (!x.wasmInst) throw new ReferenceError(`Cannot access '${name}' before initialization`);
-          const val = x.wasmInst.exports[name];
-          if (kind === 'global') {
-            if (K.wasmGlobalIsV128?.(val)) throw new ReferenceError(`Cannot access v128 global export '${name}'`);
-            return val.value;
-          }
-          return val;
-        });
-      }
+// Synchronous helpers for loadGraph so all graph walking, linking, star-export
+// resolution, and binding validation execute in JIT-compiled code rather than
+// inside an async function.
+const scanPendingLoads = (root, visited, watching) => {
+  if (root.ready || visited.has(root)) return null;
+  if (root.loaded && !root.settled) {
+    if (watching.has(root)) return null;
+    watching.add(root);
+    return [root];
+  }
+  let pending = null;
+  const stack = [root];
+  while (stack.length > 0) {
+    const x = stack.pop();
+    if (x.ready || visited.has(x)) continue;
+    if (x.loaded && !x.settled) {
+      if (!watching.has(x)) { watching.add(x); (pending ||= []).push(x); }
       continue;
     }
-    const at = x.url, make = x.make, meta = Object.create(null);
-    meta.url = at;
-    meta.resolve = { resolve(s) { return resolveModule(str(s), at); } }.resolve;
-    const getX = () => x, impFn = importer(getX), srcImpFn = sourceImporter(getX);
-    const deps = x.deps, dlen = deps.length;
-    let made;
-    if (dlen === 0) made = make(meta, impFn, srcImpFn);
-    else if (dlen === 1) made = make(meta, impFn, srcImpFn, deps[0].ns);
-    else if (dlen === 2) made = make(meta, impFn, srcImpFn, deps[0].ns, deps[1].ns);
-    else {
-      const args = new Array(dlen + 3);
-      args[0] = meta; args[1] = impFn; args[2] = srcImpFn;
-      for (let i = 0; i < dlen; i++) args[i + 3] = deps[i].ns;
-      made = make.apply(undefined, args);
-    }
-    x.body = made[0];
-    let g = 1;
-    const names = x.names = new Map(); // what each export reads
-    const exps = x.exports;
-    for (let i = 0; i < exps.length; i += 3) {
-      const name = exps[i];
-      if (name !== null) {
-        const dep = exps[i + 1], imported = exps[i + 2];
-        names.set(name, dep < 0 ? made[g++] : imported === null ? () => x.deps[dep].ns : () => x.deps[dep].ns[imported]);
-      }
+    visited.add(x);
+    if (x.failure?.fetch) throw x.failure;
+    const deps = x.deps;
+    for (let i = deps.length - 1; i >= 0; i--) {
+      const d = deps[i];
+      if (!d.ready && !visited.has(d)) stack.push(d);
     }
   }
-  for (let fi = 0; fi < fresh.length; fi++) {
-    const x = fresh[fi];
-    // Flatten direct re-export chains to the originating leaf getter so the JIT can inline live env loads.
-    let hasStar = false;
-    const exps = x.exports;
-    for (let i = 0; i < exps.length; i += 3) {
-      const name = exps[i];
-      if (name === null) { hasStar = true; continue; }
+  return pending;
+};
+const waitGraphLoads = (initial, visited, watching) => new Promise((resolve, reject) => {
+  let left = 0, done = false;
+  const watch = nodes => {
+    for (let i = 0; i < nodes.length; i++) {
+      const x = nodes[i];
+      left++;
+      x.loaded.then(() => {
+        if (done) return;
+        try {
+          const more = scanPendingLoads(x, visited, watching);
+          if (more) watch(more);
+        } catch (e) {
+          done = true;
+          reject(e);
+          return;
+        }
+        if (--left === 0) { done = true; resolve(); }
+      });
+    }
+  };
+  watch(initial);
+});
+const visitModuleOrder = (x, seen, order, fresh) => {
+  if (x.ready || seen.has(x)) return;
+  seen.add(x);
+  if (x.failure) throw x.failure;
+  const deps = x.deps;
+  for (let i = 0; i < deps.length; i++) visitModuleOrder(deps[i], seen, order, fresh);
+  order.push(x);
+  if (!x.linked) fresh.push(x);
+};
+const linkWasmModule = x => {
+  x.names = new Map();
+  x.body = () => {
+    const importObj = Object.create(null);
+    for (let i = 0; i < x.deps.length; i++) {
+      const spec = x.reqs[i * 2], dep = x.deps[i];
+      importObj[spec] = dep.isWasm ? dep.wasmInst.exports : dep.ns;
+    }
+    x.wasmInst = new G.WebAssembly.Instance(x.wasmMod, importObj);
+    K.wasmNSInst?.set(x.ns, x.wasmInst);
+  };
+  for (let ei = 0; ei < x.wasmExports.length; ei++) {
+    const exp = x.wasmExports[ei], name = exp.name, kind = exp.kind;
+    x.names.set(name, () => {
+      if (!x.wasmInst) throw new ReferenceError(`Cannot access '${name}' before initialization`);
+      const val = x.wasmInst.exports[name];
+      if (kind === 'global') {
+        if (K.wasmGlobalIsV128?.(val)) throw new ReferenceError(`Cannot access v128 global export '${name}'`);
+        return val.value;
+      }
+      return val;
+    });
+  }
+};
+const makeDepNsGetter = (x, dep) => () => x.deps[dep].ns;
+const makeDepExportGetter = (x, dep, imported) => () => x.deps[dep].ns[imported];
+const makeFromNsGetter = mod => () => mod.ns;
+const linkFreshModule = x => {
+  x.linked = true;
+  if (x.isWasm) { linkWasmModule(x); return; }
+  const at = x.url, make = x.make, meta = Object.create(null);
+  meta.url = at;
+  meta.resolve = { resolve(s) { return resolveModule(str(s), at); } }.resolve;
+  const getX = () => x, impFn = importer(getX), srcImpFn = sourceImporter(getX);
+  const deps = x.deps, dlen = deps.length;
+  let made;
+  if (dlen === 0) made = make(meta, impFn, srcImpFn);
+  else if (dlen === 1) made = make(meta, impFn, srcImpFn, deps[0].ns);
+  else if (dlen === 2) made = make(meta, impFn, srcImpFn, deps[0].ns, deps[1].ns);
+  else if (dlen === 3) made = make(meta, impFn, srcImpFn, deps[0].ns, deps[1].ns, deps[2].ns);
+  else if (dlen === 4) made = make(meta, impFn, srcImpFn, deps[0].ns, deps[1].ns, deps[2].ns, deps[3].ns);
+  else {
+    const args = new Array(dlen + 3);
+    args[0] = meta; args[1] = impFn; args[2] = srcImpFn;
+    for (let i = 0; i < dlen; i++) args[i + 3] = deps[i].ns;
+    made = make.apply(undefined, args);
+  }
+  x.body = made[0];
+  let g = 1;
+  const names = x.names = new Map(); // what each export reads
+  const exps = x.exports;
+  for (let i = 0; i < exps.length; i += 3) {
+    const name = exps[i];
+    if (name !== null) {
       const dep = exps[i + 1], imported = exps[i + 2];
-      if (dep < 0 || imported === null) continue;
-      const orig = exportOrigin(x.deps[dep], imported);
-      if (!orig && !x.deps[dep].sourcePhase) x.names.delete(name); // see below
-      if (orig && orig[1] !== null && orig[0].names) {
-        const leaf = orig[0].names.get(orig[1]);
-        if (leaf) x.names.set(name, leaf);
-      }
+      names.set(name, dep < 0 ? made[g++] : imported === null ? makeDepNsGetter(x, dep) : makeDepExportGetter(x, dep, imported));
     }
-    if (hasStar) {
-      if (!x.byName) prepExports(x);
-      if (!x.stars) {
-        x.starDone = true;
-      } else if (x.stars.every(d => d.starDone)) {
-        const merged = new Map();
-        const addFrom = (name, orig) => {
-          if (!orig || name === 'default' || x.byName.has(name)) return;
-          const prev = merged.get(name);
-          if (prev === undefined) merged.set(name, orig);
-          else if (prev !== CLASH && (orig === CLASH || prev[0] !== orig[0] || prev[1] !== orig[1])) merged.set(name, CLASH);
-        };
-        for (let si = 0; si < x.stars.length; si++) {
-          const d = x.stars[si], de = d.exports;
-          for (let i = 0; i < de.length; i += 3) {
-            const name = de[i];
-            if (name === null || name === 'default') continue;
-            const dep = de[i + 1], imported = de[i + 2];
-            const orig = dep < 0 ? [d, name] : imported === null ? [d.deps[dep], null] : resolveExport(d.deps[dep], imported);
-            addFrom(name, orig);
-          }
-          if (d.starMap) for (const [name, orig] of d.starMap) addFrom(name, orig);
-        }
-        x.starMap = merged;
-        x.starDone = true;
-        for (const [name, from] of merged) {
-          if (from === CLASH) continue;
-          x.names.set(name, from[1] === null ? () => from[0].ns : from[0].names.get(from[1]));
-        }
-      } else {
-        for (const name of starNames(x)) {
-          if (x.names.has(name)) continue;
-          const from = resolveExport(x, name);
-          if (!from || from === CLASH) continue;
-          x.names.set(name, from[1] === null ? () => from[0].ns : from[0].names.get(from[1]));
-        }
-      }
-    } else {
-      x.starDone = true;
-    }
-    $.defineModuleNS(x.ns, x.names);
   }
+};
+const addStarEntry = (x, merged, name, orig) => {
+  if (!orig || name === 'default' || x.byName.has(name)) return;
+  const prev = merged.get(name);
+  if (prev === undefined) merged.set(name, orig);
+  else if (prev !== CLASH && (orig === CLASH || prev[0] !== orig[0] || prev[1] !== orig[1])) merged.set(name, CLASH);
+};
+const mergeStarExports = x => {
+  if (!x.byName) prepExports(x);
+  const stars = x.stars;
+  if (!stars) { x.starDone = true; return; }
+  let allDone = true;
+  for (let si = 0; si < stars.length; si++) {
+    if (!stars[si].starDone) { allDone = false; break; }
+  }
+  if (allDone) {
+    const merged = new Map();
+    for (let si = 0; si < stars.length; si++) {
+      const d = stars[si], de = d.exports;
+      for (let i = 0; i < de.length; i += 3) {
+        const name = de[i];
+        if (name === null || name === 'default') continue;
+        const dep = de[i + 1], imported = de[i + 2];
+        const orig = dep < 0 ? [d, name] : imported === null ? [d.deps[dep], null] : resolveExport(d.deps[dep], imported);
+        addStarEntry(x, merged, name, orig);
+      }
+      if (d.starMap) for (const [name, orig] of d.starMap) addStarEntry(x, merged, name, orig);
+    }
+    x.starMap = merged;
+    x.starDone = true;
+    for (const [name, from] of merged) {
+      if (from === CLASH) continue;
+      x.names.set(name, from[1] === null ? makeFromNsGetter(from[0]) : from[0].names.get(from[1]));
+    }
+  } else {
+    for (const name of starNames(x)) {
+      if (x.names.has(name)) continue;
+      const from = resolveExport(x, name);
+      if (!from || from === CLASH) continue;
+      x.names.set(name, from[1] === null ? makeFromNsGetter(from[0]) : from[0].names.get(from[1]));
+    }
+  }
+};
+const finalizeFreshModule = x => {
+  // Flatten direct re-export chains to the originating leaf getter so the JIT can inline live env loads.
+  let hasStar = false;
+  const exps = x.exports;
+  for (let i = 0; i < exps.length; i += 3) {
+    const name = exps[i];
+    if (name === null) { hasStar = true; continue; }
+    const dep = exps[i + 1], imported = exps[i + 2];
+    if (dep < 0 || imported === null) continue;
+    const orig = exportOrigin(x.deps[dep], imported);
+    if (!orig && !x.deps[dep].sourcePhase) x.names.delete(name); // see below
+    if (orig && orig[1] !== null && orig[0].names) {
+      const leaf = orig[0].names.get(orig[1]);
+      if (leaf) x.names.set(name, leaf);
+    }
+  }
+  if (hasStar) mergeStarExports(x);
+  else x.starDone = true;
+  $.defineModuleNS(x.ns, x.names);
+};
+const validateModuleBindings = order => {
   for (let oi = 0; oi < order.length; oi++) {
     const x = order[oi];
     const exps = x.exports;
@@ -533,6 +575,23 @@ const loadGraph = async m => {
     }
   }
   for (let oi = 0; oi < order.length; oi++) order[oi].ready = true;
+};
+const linkModuleGraph = m => {
+  const order = [], fresh = [], seen = new Set(); // each after what it imports
+  visitModuleOrder(m, seen, order, fresh);
+  for (let fi = 0; fi < fresh.length; fi++) linkFreshModule(fresh[fi]);
+  for (let fi = 0; fi < fresh.length; fi++) finalizeFreshModule(fresh[fi]);
+  validateModuleBindings(order);
+};
+// Waits for a module and everything it imports, then links them. What went
+// wrong is thrown as {e}, with `fetch` if some of it could not be had. That
+// comes before any mistake in the source, and that before a missing export.
+const loadGraph = async m => {
+  if (m.ready) return;
+  const visited = new Set(), watching = new Set();
+  const pending = scanPendingLoads(m, visited, watching);
+  if (pending) await waitGraphLoads(pending, visited, watching);
+  linkModuleGraph(m);
 };
 // Where a name that a module exports is from: [module, name], with null for
 // all of that module. null if there is none, and CLASH if two `export *`
@@ -648,7 +707,7 @@ const evalModule = m => {
   } catch (e) { moduleFailed(m, e); }
 };
 const runModule = m => { try { return evalModule(m); } catch (e) { return Promise.reject(e); } };
-if (K._prejit) K._prejit.push(prepExports, resolveExport, findExport, exportOrigin, isJsMime, essenceOfCT, mimeEssence, readModuleHeaders, moduleMimeOk, policyOf, newModule, moduleRequest, rememberScript, rememberModuleScript, fillModule, fillWasmModule, evalModule, runModule, moduleFailed);
+if (K._prejit) K._prejit.push(prepExports, resolveExport, findExport, exportOrigin, starNames, scanPendingLoads, waitGraphLoads, visitModuleOrder, linkWasmModule, makeDepNsGetter, makeDepExportGetter, makeFromNsGetter, linkFreshModule, addStarEntry, mergeStarExports, finalizeFreshModule, validateModuleBindings, linkModuleGraph, isJsMime, essenceOfCT, mimeEssence, readModuleHeaders, moduleMimeOk, policyOf, newModule, moduleRequest, rememberScript, rememberModuleScript, fillModule, fillWasmModule, evalModule, runModule, moduleFailed);
 // import() for the code of a script.
 // What a module script's element runs at once writes nothing.
 const writeless = f => { const q = K.quiet; K.quiet = true; try { return f(); } finally { K.quiet = q; } };

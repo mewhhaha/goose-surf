@@ -2,11 +2,42 @@
 // alone cannot establish that the emitted packets work in other decoders.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+
+// Exercise the prelude parser without relying on a decoder accepting a
+// synthetic frame. The first block is one tick before its cluster time.
+function checkWebM() {
+  const source = readFileSync(new URL('../src/web/3-m-video.js', import.meta.url), 'utf8');
+  const parse = new Function('$', 'K', source + '\nreturn {videoWebM, webmTracks, budget: () => webmBudget};');
+  const {videoWebM, webmTracks, budget} = parse({symbol:Symbol, videoCodec:() => 2}, {});
+  const header = [0x1a,0x45,0xdf,0xa3,0x87,0x42,0x82,0x84,119,101,98,109];
+  const info = [0x15,0x49,0xa9,0x66,0x80];
+  const tracks = [0x16,0x54,0xae,0x6b,0x97,0xae,0x95,0x83,0x81,1,0xd7,0x81,1,
+    0x86,0x85,86,95,86,80,56,0xe0,0x86,0xb0,0x81,16,0xba,0x81,16];
+  const cluster = [0x1f,0x43,0xb6,0x75,0xff];
+  const block = [0xa3,0x85,0x81,0xff,0xff,0x80,9], time = [0xe7,0x81,3];
+  const film = (data, size = [0xff]) => Uint8Array.from([
+    ...header,0x18,0x53,0x80,0x67,...size,...info,...tracks,...cluster,...data,
+  ]);
+  const unknown = [1,255,255,255,255,255,255,255];
+  const regular = videoWebM(film([...time,...block], unknown));
+  const remaining = budget();
+  assert.deepEqual(regular.times, [0.002]);
+  assert.deepEqual(videoWebM(film([...block,...time])).times, regular.times);
+  assert.equal(budget(), remaining);
+  assert.deepEqual(videoWebM(film([...time,...block,...cluster,...block,...time])).times, [0.002,0.002]);
+  // One less than the unknown size, and a timestamp in the next element.
+  assert.throws(() => webmTracks(film([...time,...block], [...unknown.slice(0,7),254])), TypeError);
+  assert.throws(() => webmTracks(film([...time,0xa3,0x81,0x81,0x40,1,0x80])), TypeError);
+  assert.throws(() => videoWebM(film([...time,0xa3,0xff,0x81,1,2,128,9])), TypeError);
+  assert.throws(() => videoWebM(film([...time,0xa3,0x81,0x40])), TypeError);
+}
+checkWebM();
 
 const deps = resolve(process.env.KITESURF_TEST_DEPS ?? join(homedir(), '.cache/kitesurf-goose-deps'));
 const { chromium } = createRequire(deps + '/')('playwright-core');
