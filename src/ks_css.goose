@@ -4779,10 +4779,11 @@ fn unit_tall(es: Es&, st: i64, fs: f64, caps: bool) -> f64 {
 fn listed_face(es: Es&, face: i64, cp: i64) -> i64 {
     let f = es.faces[face];
     if f.chain < 0 { return if face_gid(es, face, cp) != 0 { face } else { -1 }; }
+    var asked = false;
     for k in f.chain_n {
         let x = es.links[f.chain + k];
         if !range_has(es, x, cp) { continue; }
-        if x.face < 0 { es.web_fonts[-2 - x.face].wanted = true; continue; }
+        if x.face < 0 { want_file(es, x.face, asked); continue; }
         if face_gid(es, x.face, cp) != 0 { return x.face; }
     }
     return -1;

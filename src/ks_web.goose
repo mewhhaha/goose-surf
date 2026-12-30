@@ -4,6 +4,8 @@ import ks_dom;
 import ks_realm;
 import ks_encoding;
 import es_typed;
+import ks_audio;
+import ks_film;
 import es_clone;
 import ks_image;
 import ks_html;
@@ -162,16 +164,76 @@ fn source_is(es: Es&, url: Val, line: Val) {
 // The rest of what a page says of the last font: [least and greatest width,
 // least and greatest angle, what is left to the file, ascent, descent, line
 // gap, scale], and the texts of its axis settings and features.
+// Up to six hexadecimal digits from `at` on: their value, how many there are.
+fn range_digits(es: const Es&, at: i64, end: i64) -> i64, i64 {
+    var v: i64 = 0; var n: i64 = 0;
+    while n < 6 && at + n < end {
+        let h = hex_digit_of(es.units[at + n]);
+        if h < 0 { break; }
+        v = v * 16 + h;
+        n += 1;
+    }
+    return v, n;
+}
+// The value of unicode-range: as it is told back, or as pairs of numbers with
+// spaces between them, "" for all characters. null if it isn't one.
+fn unicode_range(es: Es&, text: i64, numbers: bool) -> Val {
+    let s = es.strs[text];
+    let end = s.start + s.len;
+    let u0 = es.units.len;
+    var p = s.start;
+    while true {
+        while p < end && is_space_unit(es.units[p] as i64) { p += 1; }
+        if p + 1 >= end || (es.units[p] | 32) != 'u' || es.units[p + 1] != '+' { break; }
+        let lo, digits = range_digits(es, p + 2, end);
+        p += 2 + digits;
+        var a = lo; var b = lo;
+        var some = digits;
+        while some < 6 && p < end && es.units[p] == '?' { a = a * 16; b = b * 16 + 15; some += 1; p += 1; }
+        if some == 0 { break; }
+        if some == digits && p < end && es.units[p] == '-' {
+            let hi, more = range_digits(es, p + 1, end);
+            if more == 0 { break; }
+            b = hi;
+            p += 1 + more;
+        }
+        while p < end && is_space_unit(es.units[p] as i64) { p += 1; }
+        if a > b || b > 0x10FFFF || (p < end && es.units[p] != ',') { break; }
+        if numbers {
+            if es.units.len > u0 { es.units.push(' '); }
+            else if a == 0 && b == 0x10FFFF && p == end { return v_str(js_tail(es, u0)); }
+            num_to_units(es.units, a as f64, es.buf); es.units.push(' '); num_to_units(es.units, b as f64, es.buf);
+        } else {
+            if es.units.len > u0 { units_ascii(es, ", "); }
+            units_ascii(es, "U+"); hex_to_units(es.units, a);
+            if a != b { es.units.push('-'); hex_to_units(es.units, b); }
+        }
+        if p == end { return v_str(js_tail(es, u0)); }
+        p += 1;
+    }
+    es.units.resize(u0);
+    return v_null();
+}
+fn hex_to_units(out: u16[>..]&, v: i64) {
+    var shift: i64 = 20;
+    while shift > 0 && (v >> shift) == 0 { shift -= 4; }
+    while shift >= 0 {
+        let d = (v >> shift) & 15;
+        out.push((if d < 10 { '0' + d } else { 'A' + d - 10 }) as! u16);
+        shift -= 4;
+    }
+}
 fn web_font_limits(es: Es&, limits: Val, axes: Val, feats: Val) {
     let i = es.web_fonts.len - 1;
     es.cv_num.clear();
     let at, n = cv_read(es, limits);
-    if n < 9 { return; }
+    if n < 10 { return; }
     es.web_fonts[i].wide_lo = es.cv_num[at]; es.web_fonts[i].wide_hi = es.cv_num[at + 1];
     es.web_fonts[i].lean_lo = es.cv_num[at + 2]; es.web_fonts[i].lean_hi = es.cv_num[at + 3];
     es.web_fonts[i].auto = es.cv_num[at + 4] as! i64;
     es.web_fonts[i].asc = es.cv_num[at + 5]; es.web_fonts[i].desc = es.cv_num[at + 6]; es.web_fonts[i].gap = es.cv_num[at + 7];
     es.web_fonts[i].scale = es.cv_num[at + 8];
+    es.web_fonts[i].optional = es.cv_num[at + 9] != 0.0;
     if axes.k == VK_STR && es.strs[axes.r].len > 0 { es.web_fonts[i].axes = intern(es, axes.r); }
     if feats.k == VK_STR && es.strs[feats.r].len > 0 { es.web_fonts[i].feats = intern(es, feats.r); }
 }
@@ -583,6 +645,16 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "typedCopyFrom", 1621);
     web_fn(es, o, "typedInfo", 1467);
     web_fn(es, o, "bytesCopy", 1468);
+    web_fn(es, o, "audioMix", 2401);
+    web_fn(es, o, "audioScale", 2402);
+    web_fn(es, o, "audioWave", 2403);
+    web_fn(es, o, "audioHarmonics", 2404);
+    web_fn(es, o, "audioFilter", 2405);
+    web_fn(es, o, "audioPlay", 2406);
+    web_fn(es, o, "audioTurn", 2407);
+    web_fn(es, o, "audioTimes", 2408);
+    web_fn(es, o, "filmBlocks", 2409);
+    web_fn(es, o, "filmTimes", 2410);
     web_fn(es, o, "dataView", 1469);
     web_fn(es, o, "dataViewInfo", 1470);
     web_fn(es, o, "dataViewMethods", 1745);
@@ -613,6 +685,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     def_value(es, o, "nativeWoff2", v_bool(ks_has_brotli() != 0));
     web_fn(es, o, "fontGot", 1574);
     web_fn(es, o, "fontWants", 1575);
+    web_fn(es, o, "unicodeRange", 2400);
     web_fn(es, o, "zoom", 1576);
     web_fn(es, o, "offsetSkip", 1740);
     web_fn(es, o, "holdDrawing", 1810);
@@ -3046,6 +3119,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     // Byte bindings copy data or keep traced buffer/prototype references.
     // They never retain raw string IDs, even when passed a JS object.
     if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
+    if id >= 2401 && id <= 2408 { return native_audio(es, id, ab, argc); }
+    if id == 2409 || id == 2410 { return native_film(es, id, ab, argc); }
     if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
     // Fast early dispatch for hot pure read-only DOM/host primitives that
     // neither retain untracked strings nor depend on es.shown (about_document).
@@ -3884,6 +3959,10 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         }
         return v_obj(l), true;
     }
+    if id == 2400 { // unicodeRange(text, whether as numbers): see unicode_range
+        if a0.k != VK_STR { return v_null(), true; }
+        return unicode_range(es, web_str(es, a0), truthy(es, arg(es, ab, argc, 1))), true;
+    }
     if id == 1520 { // addFont(bytes or null, family, lowest weight, highest, slant, characters, limits, axis settings, features, sheet owner, offset): its number or null
         var face: i64 = -1;
         if a0.k != VK_NULL {
@@ -4238,7 +4317,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         params[8] = if len > 0 { arg(es, ab, argc, 6).n as! i64 } else { -1 };
         let wanted = arg(es, ab, argc, 7).n as! i64;
         params[9] = wanted;
-        es.itmp.resize(size, 0);
+        // VP8 leaves the pixels alone until it comes to the wanted picture.
+        es.itmp.resize(if params[0] == -1 && params[8] >= 0 && params[8] < wanted { 0 } else { size }, 0);
         let got = ks_codec(params[..], es.bytes[start..start + len], es.itmp[..]);
         if got <= 0 || params[7] < wanted { es.itmp.clear(); return v_int(if got > 0 { params[1] } else { got }), true; }
         if params[2] != w || params[3] != h { // the picture has another size
