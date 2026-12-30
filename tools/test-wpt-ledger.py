@@ -1112,5 +1112,216 @@ class UnifiedAllNineTypes(unittest.TestCase):
                  '--test262', str(t_ok), out='mx4', error='mixed trees or runs')
 
 
+class JsShellLedger(unittest.TestCase):
+    """Offline controls for --jsshell receipt validation and unified replay."""
+
+    VALID_IDENTITY = {
+        'environment': 'jsshell',
+        'hasWindow': False,
+        'hasDocument': False,
+        'hasWindowCtor': False,
+        'hasDocumentCtor': False,
+        'hasWorkerGlobalScope': False,
+        'hasDedicatedWorkerGlobalScope': False,
+        'hasSharedWorkerGlobalScope': False,
+        'hasServiceWorkerGlobalScope': False,
+        'hasNavigator': False,
+        'hasLocation': False,
+        'hasFetch': False,
+        'hasEventTarget': False,
+        'hasAddEventListener': False,
+        'selfIsGlobalThis': True,
+        'globalProtoIsObjectProto': True,
+        'globalIsWindow': False,
+        'globalIsWorker': False,
+        'globalIsShadowRealm': False,
+        'globalIsJsshell': True,
+    }
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'tools/print-ledger.py',
+                     'tools/manual_wpt.py', 'tools/aam_wpt.py', 'tools/wpt-non-automatic.py',
+                     'tools/wpt-conformance.py', 'test/scorecard-manifest.json'):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, self.root / name)
+        self.js_urls = [
+            '/wasm/jsapi/constructor/compile.any.js',
+            '/wasm/jsapi/constructor/toStringTag.any.js',
+            '/wasm/jsapi/esm-integration/exports.tentative.any.js',
+            '/wasm/jsapi/memory/grow.any.js',
+            '/wasm/jsapi/table/get-set.any.js',
+        ]
+        self.window_url = '/wasm/jsapi/constructor/compile.any.html'
+        self.blobs = {u: sha256(u.encode()).hexdigest()[:40] for u in self.js_urls}
+        items = {'support': {'img.png': ['0'*40, []]}, 'testharness': {}}
+        for u in self.js_urls:
+            variants = [[None, {'jsshell': True}]]
+            if u == self.js_urls[0]:
+                variants.append([self.window_url[1:], {}])
+            items['testharness'][u[1:]] = [self.blobs[u], *variants]
+        all_urls = sorted([*self.js_urls, self.window_url])
+        _, self.manifest_sha = self.save('manifest.json', dict(version=9, url_base='/', items=items))
+        counts = dict(types={'support': [1, 0, 0], 'testharness': [len(self.js_urls), len(all_urls), len(all_urls)]},
+                      areas={'wasm': len(all_urls)})
+        self.save('tools/wpt-shards-baseline.json', dict(
+            wpt=PIN,
+            sourceFiles=1 + len(self.js_urls),
+            allUrls=len(all_urls),
+            runnerUrls=len(all_urls),
+            manifestSha256=self.manifest_sha,
+            countsSha256=sha256((json.dumps(counts, sort_keys=True, indent=2) + '\n').encode()).hexdigest(),
+            runnerSha256=sha256(''.join(u + '\n' for u in all_urls).encode()).hexdigest(),
+            missingReceipts=dict(node=len(all_urls), native=len(all_urls), either=len(all_urls)),
+        ))
+        self.save('snapshot.json', SNAPSHOT)
+
+    def save(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(data).encode()
+        path.write_bytes(raw)
+        return path, sha256(raw).hexdigest()
+
+    def cli(self, *options, out='out', error=None):
+        proc = subprocess.run([sys.executable, '-B', 'tools/wpt-ledger.py', 'manifest.json', out, *options],
+                              cwd=self.root, capture_output=True, text=True)
+        directory = self.root / out
+        if error:
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(error, proc.stderr)
+            self.assertFalse(directory.exists())
+            return None
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return directory
+
+    def make_receipt(self, host='node'):
+        rows = [
+            dict(url=self.js_urls[0], source=self.js_urls[0], blob=self.blobs[self.js_urls[0]],
+                 scripts=['/resources/testharness.js', self.js_urls[0]],
+                 expectedScripts=['/resources/testharness.js', self.js_urls[0]],
+                 identity=dict(self.VALID_IDENTITY),
+                 harness=dict(status=0, statusName='OK', message=None),
+                 subtests={'pass': 3},
+                 assertions=[dict(name=f't{i}', status='pass', message=None) for i in range(3)],
+                 uncaughtErrors=[], status='pass', reason=None, attempt=1, runAttempt=1),
+            dict(url=self.js_urls[1], source=self.js_urls[1], blob=self.blobs[self.js_urls[1]],
+                 scripts=['/resources/testharness.js', self.js_urls[1]],
+                 expectedScripts=['/resources/testharness.js', self.js_urls[1]],
+                 identity=dict(self.VALID_IDENTITY),
+                 harness=dict(status=0, statusName='OK', message=None),
+                 subtests={'pass': 1, 'fail': 1},
+                 assertions=[dict(name='ok', status='pass', message=None),
+                             dict(name='bad', status='fail', message='mismatch')],
+                 uncaughtErrors=[], status='fail', reason=None, attempt=1, runAttempt=1),
+            dict(url=self.js_urls[2], source=self.js_urls[2], blob=self.blobs[self.js_urls[2]],
+                 scripts=['/resources/testharness.js', self.js_urls[2]],
+                 expectedScripts=['/resources/testharness.js', self.js_urls[2]],
+                 identity=dict(self.VALID_IDENTITY),
+                 harness=dict(status=1, statusName='ERROR', message='Uncaught ReferenceError: boom'),
+                 subtests={}, assertions=[],
+                 uncaughtErrors=[dict(kind='error', message='ReferenceError: boom')],
+                 status='harness_error', reason='Uncaught ReferenceError: boom', attempt=1, runAttempt=1),
+            dict(url=self.js_urls[3], source=self.js_urls[3], blob=self.blobs[self.js_urls[3]],
+                 scripts=[], expectedScripts=['/resources/testharness.js', self.js_urls[3]],
+                 identity=None, harness=None, subtests={}, assertions=[], uncaughtErrors=[],
+                 status='timeout', reason='timeout', attempt=1, runAttempt=1),
+            dict(url=self.js_urls[4], source=self.js_urls[4], blob=self.blobs[self.js_urls[4]],
+                 scripts=[], expectedScripts=['/resources/testharness.js', self.js_urls[4]],
+                 identity=None, harness=None, subtests={}, assertions=[], uncaughtErrors=[],
+                 status='setup_error', reason='script-load:404', attempt=1, runAttempt=1),
+        ]
+        return dict(
+            version=1, type='jsshell', wpt=PIN, manifestSha256=self.manifest_sha,
+            tree=SNAPSHOT['tree'], commit=SNAPSHOT['commit'], host=host,
+            build=make_build(host), timeoutMs=31000, attempt=1, runAttempt=1,
+            totals=dict(cohort=5, selected=5, **{'pass': 1, 'fail': 1, 'timeout': 1, 'harness_error': 1, 'setup_error': 1}),
+            rows=rows,
+        )
+
+    def test_jsshell_ingest_replay_and_conformance(self):
+        p_node, sha_node = self.save('js-node.json', self.make_receipt('node'))
+        p_nat, sha_nat = self.save('js-native.json', self.make_receipt('native'))
+        out = self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p_node), '--jsshell', str(p_nat), out='cur')
+        summary = json.loads((out / 'summary.json').read_bytes())
+        receipts = json.loads((out / 'receipts.json').read_bytes())
+        self.assertEqual(receipts['version'], 2)
+        self.assertEqual(sorted(receipts['evidenceSha256']['jsshell']), sorted([sha_node, sha_nat]))
+        for host in ('node', 'native'):
+            self.assertEqual(summary['totals']['hosts'][host]['first'],
+                             {'pass': 1, 'fail': 1, 'timeout': 1, 'harness_error': 1, 'setup_error': 1, 'unrun': 1})
+        # Byte-identical replay from v2 receipts.
+        replay = self.cli('--receipts', str(out / 'receipts.json'), out='replay')
+        for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((out / name).read_bytes(), (replay / name).read_bytes())
+        # Verify current-tree conformance audit accepts the ledger directory.
+        conf = subprocess.run(
+            [sys.executable, '-B', 'tools/wpt-conformance.py', '--current-tree',
+             '--manifest', 'manifest.json', '--ledger', str(replay)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(conf.returncode, 0, conf.stderr)
+        conf_path = self.root / 'conformance.json'
+        conf_path.write_text(conf.stdout)
+        verify = subprocess.run(
+            [sys.executable, '-B', 'tools/wpt-conformance.py', '--current-tree',
+             '--manifest', 'manifest.json', '--ledger', str(replay), '--verify', str(conf_path)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(verify.returncode, 0, verify.stderr)
+
+    def test_jsshell_rejects_window_wrapper_and_forgeries(self):
+        # Window wrapper substitution claiming pass must be rejected.
+        bad_win = self.make_receipt('node')
+        bad_win['rows'][0]['identity']['hasWindow'] = True
+        p, _ = self.save('bad-win.json', bad_win)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b1', error='invalid JS-shell execution identity')
+
+        # Document presence or globalIsJsshell=False must be rejected even on fail.
+        bad_doc = self.make_receipt('node')
+        bad_doc['rows'][1]['identity']['hasDocument'] = True
+        p, _ = self.save('bad-doc.json', bad_doc)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b2', error='invalid JS-shell execution identity')
+
+        bad_flag = self.make_receipt('node')
+        bad_flag['rows'][0]['identity']['globalIsJsshell'] = False
+        p, _ = self.save('bad-flag.json', bad_flag)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b3', error='invalid JS-shell execution identity')
+
+        # Worker wrapper substitution must be rejected.
+        bad_wk = self.make_receipt('node')
+        bad_wk['rows'][0]['identity']['hasWorkerGlobalScope'] = True
+        bad_wk['rows'][0]['identity']['globalIsWorker'] = True
+        p, _ = self.save('bad-wk.json', bad_wk)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b4', error='invalid JS-shell execution identity')
+
+        # Non-jsshell URL (.any.html) must be rejected.
+        bad_url = self.make_receipt('node')
+        bad_url['rows'][0]['url'] = self.window_url
+        p, _ = self.save('bad-url.json', bad_url)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b5', error='non-jsshell URL')
+
+        # Empty assertions claiming pass must be rejected.
+        bad_empty = self.make_receipt('node')
+        bad_empty['rows'][0]['assertions'] = []
+        bad_empty['rows'][0]['subtests'] = {}
+        p, _ = self.save('bad-empty.json', bad_empty)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b6', error='empty jsshell assertions')
+
+        # Failing assertion claiming pass must be rejected.
+        bad_verdict = self.make_receipt('node')
+        bad_verdict['rows'][1]['status'] = 'pass'
+        bad_verdict['totals']['pass'] += 1
+        bad_verdict['totals']['fail'] -= 1
+        p, _ = self.save('bad-verdict.json', bad_verdict)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b7', error='fail verdict mismatch')
+
+        # Retry attempt=2 must be rejected.
+        bad_retry = self.make_receipt('node')
+        bad_retry['attempt'] = 2
+        p, _ = self.save('bad-retry.json', bad_retry)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b8', error='retry substitution')
+
+
 if __name__ == '__main__':
     unittest.main()

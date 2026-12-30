@@ -1360,3 +1360,142 @@ K.workerRun = async ({ text, module, credentials, url, csp, endpoints, outside }
   if (K.inServiceWorker) $.post('service', '{"type":"loaded"}');
   listening();
 };
+
+// Standalone JavaScript-shell global: pure ECMAScript + WebAssembly + shell
+// identity/reporter without Window, DOM, or WorkerGlobalScope interfaces.
+K.enterJsShell = o => {
+  K.isJsShell = true;
+  K.originRecord = originRecord(o.origin);
+  Object.setPrototypeOf(G, Object.prototype);
+  for (const k of Object.getOwnPropertyNames(G)) {
+    if (!JSSHELL_KEEP.has(k)) delete G[k];
+  }
+  for (const sym of Object.getOwnPropertySymbols(G)) delete G[sym];
+  Object.defineProperty(G, 'self', { value: G, writable: true, enumerable: true, configurable: true });
+  const globalHelper = {
+    isWindow() { return false; },
+    isWorker() { return false; },
+    isShadowRealm() { return false; },
+    isJsshell() { return true; },
+  };
+  Object.defineProperty(G, 'GLOBAL', { value: globalHelper, writable: true, enumerable: true, configurable: true });
+};
+
+K.jsShellRun = ({ url, harness, scripts = [], test, metaTitle = null }) => {
+  K.url = url;
+  const identity = {
+    environment: 'jsshell',
+    hasWindow: 'window' in G,
+    hasDocument: 'document' in G,
+    hasWindowCtor: 'Window' in G,
+    hasDocumentCtor: 'Document' in G,
+    hasWorkerGlobalScope: 'WorkerGlobalScope' in G,
+    hasDedicatedWorkerGlobalScope: 'DedicatedWorkerGlobalScope' in G,
+    hasSharedWorkerGlobalScope: 'SharedWorkerGlobalScope' in G,
+    hasServiceWorkerGlobalScope: 'ServiceWorkerGlobalScope' in G,
+    hasNavigator: 'navigator' in G,
+    hasLocation: 'location' in G,
+    hasFetch: 'fetch' in G,
+    hasEventTarget: 'EventTarget' in G,
+    hasAddEventListener: 'addEventListener' in G,
+    selfIsGlobalThis: G.self === G,
+    globalProtoIsObjectProto: Object.getPrototypeOf(G) === Object.prototype,
+    globalIsWindow: typeof G.GLOBAL?.isWindow === 'function' ? G.GLOBAL.isWindow() : null,
+    globalIsWorker: typeof G.GLOBAL?.isWorker === 'function' ? G.GLOBAL.isWorker() : null,
+    globalIsShadowRealm: typeof G.GLOBAL?.isShadowRealm === 'function' ? G.GLOBAL.isShadowRealm() : null,
+    globalIsJsshell: typeof G.GLOBAL?.isJsshell === 'function' ? G.GLOBAL.isJsshell() : null,
+  };
+  if (metaTitle) G.META_TITLE = metaTitle;
+  const statusNames = ['pass', 'fail', 'timeout', 'notrun', 'precondition_failed'];
+  const harnessNames = ['OK', 'ERROR', 'TIMEOUT', 'PRECONDITION_FAILED'];
+  const formatErr = e => {
+    if (e && typeof e === 'object') {
+      const name = e.name || 'Error';
+      const msg = e.message !== undefined ? String(e.message) : '';
+      return msg ? `${name}: ${msg}` : String(name);
+    }
+    return String(e);
+  };
+  let finished = false;
+  let pendingCompletion = null;
+  const executedScripts = [];
+  const observed = [];
+  const uncaughtErrors = [];
+  const finish = payload => {
+    if (finished) return;
+    finished = true;
+    K.jsShellError = null;
+    $.dropTimers();
+    $.post('jsshellDone', JSON.stringify({ identity, executedScripts, uncaughtErrors, ...payload }));
+  };
+  K.jsShellError = (kind, err) => {
+    const message = formatErr(err);
+    uncaughtErrors.push({ kind, message });
+    if (!finished) {
+      const prefix = kind === 'unhandledrejection' ? 'Unhandled rejection: ' : 'Uncaught ';
+      finish({
+        harness: { status: 1, statusName: 'ERROR', message: prefix + message },
+        assertions: pendingCompletion ? pendingCompletion.assertions : observed,
+        errorPhase: kind,
+      });
+    }
+  };
+  try {
+    $.run(harness.text, harness.url, 1, rememberScript, scriptHost(harness.url, PLAIN));
+    executedScripts.push(harness.url);
+  } catch (e) {
+    finish({ harness: { status: 1, statusName: 'ERROR', message: formatErr(e) }, assertions: [], errorPhase: 'harness' });
+    return;
+  }
+  if (typeof G.add_completion_callback !== 'function' || typeof G.add_result_callback !== 'function') {
+    finish({ setupError: 'testharness-api-missing', harness: null, assertions: [] });
+    return;
+  }
+  G.add_result_callback(t => {
+    observed.push({
+      name: String(t.name),
+      status: statusNames[t.status] || 'error',
+      message: t.message ?? null,
+    });
+  });
+  G.add_completion_callback((tests, harnessStatus) => {
+    const hStatus = harnessStatus ? harnessStatus.status : 1;
+    const assertions = [];
+    for (let i = 0; i < tests.length; i++) {
+      const t = tests[i];
+      assertions.push({
+        name: String(t.name),
+        status: statusNames[t.status] || 'error',
+        message: t.message ?? null,
+      });
+    }
+    pendingCompletion = {
+      harness: {
+        status: hStatus,
+        statusName: harnessNames[hStatus] || 'ERROR',
+        message: harnessStatus?.message ?? null,
+      },
+      assertions,
+    };
+    // Defer one timer turn so end-of-microtask unhandled rejections run first.
+    setTimeout(() => {
+      if (!finished) finish(pendingCompletion);
+    }, 0);
+  });
+  for (let i = 0; i < scripts.length; i++) {
+    const s = scripts[i];
+    try {
+      $.run(s.text, s.url, 1, rememberScript, scriptHost(s.url, PLAIN));
+      executedScripts.push(s.url);
+    } catch (e) {
+      finish({ harness: { status: 1, statusName: 'ERROR', message: formatErr(e) }, assertions: observed, errorPhase: 'helper', errorScript: s.url });
+      return;
+    }
+  }
+  try {
+    $.run(test.text, test.url, 1, rememberScript, scriptHost(test.url, PLAIN));
+    executedScripts.push(test.url);
+  } catch (e) {
+    finish({ harness: { status: 1, statusName: 'ERROR', message: formatErr(e) }, assertions: observed, errorPhase: 'test', errorScript: test.url });
+  }
+};

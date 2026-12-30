@@ -43,6 +43,31 @@ TEST262_STATUS = {
 }
 AAM_APIS = ('atspi', 'axapi', 'uia', 'ia2')
 SUBTEST_STATUSES = {'pass', 'fail', 'error', 'timeout', 'notrun', 'skip'}
+JSSHELL_SUBTEST_STATUSES = {'pass', 'fail', 'timeout', 'notrun', 'precondition_failed', 'error'}
+JSSHELL_HARNESS_STATUSES = {'OK', 'ERROR', 'TIMEOUT', 'PRECONDITION_FAILED'}
+JSSHELL_STATUSES = {'pass', 'fail', 'timeout', 'harness_error', 'setup_error'}
+JSSHELL_IDENTITY = {
+    'environment': 'jsshell',
+    'hasWindow': False,
+    'hasDocument': False,
+    'hasWindowCtor': False,
+    'hasDocumentCtor': False,
+    'hasWorkerGlobalScope': False,
+    'hasDedicatedWorkerGlobalScope': False,
+    'hasSharedWorkerGlobalScope': False,
+    'hasServiceWorkerGlobalScope': False,
+    'hasNavigator': False,
+    'hasLocation': False,
+    'hasFetch': False,
+    'hasEventTarget': False,
+    'hasAddEventListener': False,
+    'selfIsGlobalThis': True,
+    'globalProtoIsObjectProto': True,
+    'globalIsWindow': False,
+    'globalIsWorker': False,
+    'globalIsShadowRealm': False,
+    'globalIsJsshell': True,
+}
 TEST262_BOOTSTRAP = (
     '/resources/testharness.js',
     '/resources/testharnessreport.js',
@@ -138,9 +163,10 @@ def inventory_full(path):
                 entries += 1
                 if kind in shards['RUNNER']:
                     runner.add(url)
+                global_name = shards['global_for'](source, url)
                 cases[url] = {'url': url, 'type': kind, 'feature': feature, 'source': source,
-                              'protocol': protocol(url), 'global': shards['global_for'](source, url)}
-                if kind in ('test262', 'visual', 'manual'):
+                              'protocol': protocol(url), 'global': global_name}
+                if kind in ('test262', 'visual', 'manual') or (kind == 'testharness' and global_name == 'jsshell'):
                     details[url] = blob
                 elif kind == 'print-reftest':
                     details[url] = variant[1:]
@@ -396,6 +422,97 @@ def verify_subtests(subtests, status):
         require('fail' in nonzero, 'subtest outcomes disagree with verdict')
 
 
+def valid_jsshell_identity(identity):
+    if not isinstance(identity, dict) or set(identity) != set(JSSHELL_IDENTITY):
+        return False
+    return all(identity[k] is v if isinstance(v, bool) else identity[k] == v
+               for k, v in JSSHELL_IDENTITY.items())
+
+
+def verify_jsshell_row(row, case, expected_blob):
+    url = row['url']
+    require(row.get('source') == case['source'] and revision(row.get('blob'))
+            and row['blob'] == expected_blob, f'jsshell source or blob mismatch: {url}')
+    scripts = row.get('scripts')
+    expected_scripts = row.get('expectedScripts')
+    require(isinstance(scripts, list) and all(isinstance(s, str) and s.startswith('/') for s in scripts)
+            and isinstance(expected_scripts, list) and len(expected_scripts) >= 2
+            and expected_scripts[0] == '/resources/testharness.js'
+            and expected_scripts[-1] == url
+            and all(isinstance(s, str) and s.startswith('/') for s in expected_scripts),
+            f'invalid jsshell script list: {url}')
+    assertions = row.get('assertions')
+    require(isinstance(assertions, list), f'invalid jsshell assertions: {url}')
+    computed = Counter()
+    for item in assertions:
+        require(isinstance(item, dict) and set(item) == {'name', 'status', 'message'}
+                and nonempty_text(item.get('name'))
+                and item.get('status') in JSSHELL_SUBTEST_STATUSES
+                and (item.get('message') is None or isinstance(item.get('message'), str)),
+                f'invalid jsshell assertion entry: {url}')
+        computed[item['status']] += 1
+    subtests = row.get('subtests')
+    require(isinstance(subtests, dict) and all(type(v) is int and v > 0 for v in subtests.values())
+            and subtests == dict(computed), f'jsshell subtest counts mismatch: {url}')
+    uncaught = row.get('uncaughtErrors')
+    require(isinstance(uncaught, list) and all(
+        isinstance(e, dict) and set(e) == {'kind', 'message'}
+        and e.get('kind') in ('error', 'unhandledrejection')
+        and isinstance(e.get('message'), str) for e in uncaught),
+        f'invalid jsshell uncaughtErrors: {url}')
+    harness = row.get('harness')
+    if harness is not None:
+        require(isinstance(harness, dict) and set(harness) == {'status', 'statusName', 'message'}
+                and type(harness.get('status')) is int
+                and harness.get('statusName') in JSSHELL_HARNESS_STATUSES
+                and (harness.get('message') is None or isinstance(harness.get('message'), str)),
+                f'invalid jsshell harness status: {url}')
+    identity = row.get('identity')
+    status = row.get('status')
+    reason = row.get('reason')
+    require(status in JSSHELL_STATUSES, f'invalid jsshell status: {status}')
+    require(reason is None or isinstance(reason, str), f'invalid jsshell reason: {url}')
+
+    if status == 'setup_error':
+        require(nonempty_text(reason), f'missing jsshell setup_error reason: {url}')
+        valid_id = valid_jsshell_identity(identity)
+        require(not valid_id or harness is None or scripts != expected_scripts,
+                f'complete jsshell run cannot report setup_error: {url}')
+        return status
+
+    if status == 'timeout' and harness is None and identity is None and not assertions and reason == 'timeout':
+        return status
+    if status == 'fail' and harness is None and identity is None and not assertions and reason == 'engine-crashed':
+        return status
+
+    require(valid_jsshell_identity(identity), f'invalid JS-shell execution identity: {url}')
+    require(harness is not None, f'missing jsshell harness status: {url}')
+    if uncaught:
+        require(status == 'harness_error' and nonempty_text(reason),
+                f'uncaught error must report harness_error: {url}')
+        return status
+    if harness['statusName'] == 'TIMEOUT':
+        require(status == 'timeout' and nonempty_text(reason), f'jsshell timeout mismatch: {url}')
+        return status
+    if harness['statusName'] != 'OK':
+        require(status == 'harness_error' and nonempty_text(reason),
+                f'jsshell harness_error mismatch: {url}')
+        return status
+    require(scripts == expected_scripts, f'incomplete jsshell script execution: {url}')
+    if not assertions:
+        require(status == 'harness_error' and reason == 'no-assertions',
+                f'empty jsshell assertions must report harness_error: {url}')
+        return status
+    nonzero = set(subtests)
+    if nonzero == {'pass'}:
+        require(status == 'pass' and reason is None, f'jsshell pass verdict mismatch: {url}')
+    elif nonzero <= {'pass', 'timeout'}:
+        require(status == 'timeout' and nonempty_text(reason), f'jsshell subtest timeout mismatch: {url}')
+    else:
+        require(status == 'fail' and reason is None, f'jsshell fail verdict mismatch: {url}')
+    return status
+
+
 class Evidence:
     """One tree and workflow run per export. Keep workflow and URL attempts distinct."""
 
@@ -514,7 +631,7 @@ class Evidence:
                         f'incompatible {key} digest')
                 continue
             require(key in ('pair', 'archive', 'shards', 'print', 'manual', 'manualEvidence',
-                            'test262', 'wdspec', 'aamtest') and isinstance(value, list) and value,
+                            'test262', 'wdspec', 'aamtest', 'jsshell') and isinstance(value, list) and value,
                     'bad receipt source')
             merged = {}
             for item in self.sources.get(key, []) + value:
@@ -1068,6 +1185,50 @@ class Evidence:
                         f'inconsistent unavailable-platform-api status: {url}')
             self.add(url, host, snapshot['runAttempt'], 1, status)
 
+    def jsshell_receipt(self, data, snapshot):
+        check_snapshot(snapshot)
+        self.identify(snapshot)
+        require(self.cases is not None, 'jsshell receipts require pinned inventory')
+        require(isinstance(data, dict) and positive(data.get('version'))
+                and data['version'] == 1 and data.get('type') == 'jsshell',
+                'invalid jsshell receipt')
+        require(data.get('wpt') == self.pin and data.get('manifestSha256') == self.manifest_sha
+                and data.get('tree') == snapshot['tree'] and data.get('commit') == snapshot['commit'],
+                'jsshell receipt identity mismatch')
+        host = data.get('host')
+        require(host in HOSTS, 'invalid jsshell host')
+        self.check_build(data.get('build'), host)
+        self.check_metadata(data, host)
+        require('attempt' in data and positive(data.get('timeoutMs')),
+                'missing attempt or timeoutMs in jsshell receipt')
+        require(data.keys() <= {'version', 'type', 'wpt', 'manifestSha256', 'tree', 'commit',
+                               'host', 'build', 'timeoutMs', 'attempt', 'runAttempt', 'totals', 'rows'},
+                'unexpected jsshell fields')
+        rows = data.get('rows')
+        require(isinstance(rows, list) and rows, 'invalid jsshell rows')
+        cohort_urls = {u for u, c in self.cases.items()
+                       if c['type'] == 'testharness' and c['global'] == 'jsshell'}
+        seen = set()
+        counts = Counter()
+        for row in rows:
+            require(isinstance(row, dict) and row.keys() <= {
+                'url', 'source', 'blob', 'scripts', 'expectedScripts', 'identity', 'harness',
+                'subtests', 'assertions', 'uncaughtErrors', 'status', 'reason', 'attempt', 'runAttempt'},
+                'invalid jsshell row')
+            url = row.get('url')
+            require(url in cohort_urls and url not in seen, f'duplicate or non-jsshell URL: {url}')
+            seen.add(url)
+            self.check_metadata(row, host)
+            status = verify_jsshell_row(row, self.cases[url], self.details[url])
+            counts[status] += 1
+            self.add(url, host, snapshot['runAttempt'], 1, status)
+        expected_totals = dict(cohort=len(cohort_urls), selected=len(rows))
+        for key in ('pass', 'fail', 'timeout', 'harness_error', 'setup_error'):
+            expected_totals[key] = counts[key]
+        require(isinstance(data.get('totals'), dict)
+                and all(type(v) is int for v in data['totals'].values())
+                and data['totals'] == expected_totals, 'jsshell totals disagree')
+
 
 def ordered(reports):
     return sorted(reports.items(), key=lambda p: (p[0][0], p[0][1] or 0))
@@ -1215,11 +1376,13 @@ def add_receipt_arguments(parser):
                         help='validated stock WebDriver (wdspec) receipt JSON')
     parser.add_argument('--aamtest', type=Path, action='append', default=[],
                         help='validated platform accessibility (aamtest) receipt JSON')
+    parser.add_argument('--jsshell', type=Path, action='append', default=[],
+                        help='validated wpt-jsshell.mjs host receipt JSON')
 
 
 def has_raw_inputs(args):
     return bool(args.pair or args.archive or args.shards or args.print_receipts or args.test262
-                or args.manual or args.manual_evidence or args.wdspec or args.aamtest)
+                or args.manual or args.manual_evidence or args.wdspec or args.aamtest or args.jsshell)
 
 
 def ingest(evidence, args):
@@ -1297,6 +1460,10 @@ def ingest(evidence, args):
             raw = path.read_bytes()
             record_digest('aamtest', raw)
             evidence.aamtest_receipt(parse(raw), snapshot)
+        for path in args.jsshell:
+            raw = path.read_bytes()
+            record_digest('jsshell', raw)
+            evidence.jsshell_receipt(parse(raw), snapshot)
         evidence.merge_sources(digests)
 
 
