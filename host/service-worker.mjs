@@ -2,7 +2,7 @@
 // engine. Jobs for one scope wait for installation, not for activation.
 import { Worker } from './worker.mjs';
 import { javascriptMime } from './network.mjs';
-import { newId } from './common.mjs';
+import { bytesOf, newId } from './common.mjs';
 
 const clientId = f => f.id + '.' + f.loaderId;
 const focused = frame => {
@@ -349,7 +349,7 @@ export class ServiceWorkers {
     const {status,statusText,headers,body} = response;
     const result = {status,statusText,headers,worker:true};
     if (response.stream) result.stream = {body:this.#reader(r,id,signal)};
-    else { result.bytes = Buffer.from(body,'latin1'); this.#idle(r); }
+    else { result.bytes = bytesOf(body); this.#idle(r); }
     return result;
   }
   // Request one chunk at a time. The page can cancel an idle reader even
@@ -385,7 +385,7 @@ export class ServiceWorkers {
             clearTimeout(timer);
             if (m.error || m.done) finish();
             if (m.error) reject(new Error('Service worker stream failed'));
-            else resolve(m.done ? {done:true} : {done:false,value:Buffer.from(m.chunk,'latin1')});
+            else resolve(m.done ? {done:true} : {done:false,value:bytesOf(m.chunk)});
           });
           send('pull');
         });

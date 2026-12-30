@@ -9,7 +9,7 @@ import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mj
 import { ancestorsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld } from './policy.mjs';
 import { Sockets } from './socket.mjs';
 import { basename } from 'node:path';
-import { isBlank, newId, now, safeDecode } from './common.mjs';
+import { bytesOf, isBlank, newId, now, safeDecode } from './common.mjs';
 
 const CONTEXT_STEP = 1000;
 const isXML = mime => /^(text|application)\/xml$|\+xml$/.test(mime);
@@ -1293,7 +1293,7 @@ export class Frame {
         if (!timer) timer = setTimeout(() => flush(r, false), 8);
       };
       this.#pendingNavigation = {id:n, browserInitiated};
-      const r = await page.network.load(this, { kind:'document', url, method, headers, body: body && Buffer.from(body, 'latin1'),
+      const r = await page.network.load(this, { kind:'document', url, method, headers, body: body && bytesOf(body),
         navigation: history === null ? '' : history === this.at && !this.#restored ? 'reload' : 'history',
         referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, progress:object || framing || formed ? undefined : progress });
       const saved = !object && !r.error && !displayable(r); // a download isn't the frame's
