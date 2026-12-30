@@ -113,7 +113,7 @@ def exchange(page, **message):
         if 'id' in event:
             assert event['id'] == message['id'] and 'result' in event, event
             assert 'exceptionDetails' not in event['result'], event
-            if message.get('method') in ('Runtime.getHeapUsage', 'Kitesurf.getMemoryStats'):
+            if message.get('method') in ('Runtime.getHeapUsage', 'Kitesurf.getMemoryStats', 'Runtime.compileScript'):
                 reply = event['result']
             elif message.get('method') in ('HeapProfiler.collectGarbage', 'Runtime.releaseObject'):
                 assert event['result'] == {}, event
@@ -131,6 +131,32 @@ def rss_rise(samples):
     # Measure the largest upward rise across ordered RSS samples so
     # timed arena reclamation (give_back) dropping RSS is never flagged as a leak.
     return max((samples[j] - samples[i] for i in range(len(samples)) for j in range(i, len(samples))), default=0)
+
+
+# Persisting a script pins all code so far, leaving the collector an empty
+# script list. A forced collection here must not affect the next idle one.
+with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
+                      stdout=subprocess.PIPE, text=True, env={}) as page:
+    exchange(page, t='commit', url='https://fixture.invalid/',
+             html='<!doctype html>', metrics={'width': 640, 'height': 480})
+    # Run this later to trigger idle GC without compiling anything after the test script.
+    pinned = exchange(page, t='cdp', id=1, method='Runtime.compileScript', params={
+        'expression': 'new ArrayBuffer(8 * 1024 * 1024).byteLength',
+        'sourceURL': 'pressure.js', 'persistScript': True})
+    exchange(page, t='cdp', id=2, method='HeapProfiler.collectGarbage')
+    before = exchange(page, t='cdp', id=3, method='Kitesurf.getMemoryStats')
+    source = '42; /*' + 'x' * 4096 + '*/'
+    exchange(page, t='cdp', id=4, method='Runtime.compileScript', params={
+        'expression': source, 'sourceURL': 'kept.js', 'persistScript': False})
+    exchange(page, t='cdp', id=5, method='Runtime.runScript', params={'scriptId': pinned['scriptId']})
+    idle = exchange(page, t='cdp', id=6, method='Kitesurf.getMemoryStats')
+    assert idle['collections'] > before['collections'], 'expected an idle collection'
+    assert idle['scriptBytes'] >= before['scriptBytes'] + len(source), 'idle GC dropped reusable code'
+    exchange(page, t='cdp', id=7, method='HeapProfiler.collectGarbage')
+    forced = exchange(page, t='cdp', id=8, method='Kitesurf.getMemoryStats')
+    assert forced['scriptBytes'] == before['scriptBytes'], 'forced GC kept unused code'
+    page.stdin.close()
+    assert page.wait(timeout=5) == 0
 
 
 # Bundled scripts put many sibling closures under one large scope. A
