@@ -1888,26 +1888,38 @@ jobs:
           for check in "${experimental[@]}"; do grep -Eq "^ok +$check " out/pr-wpt/canvas-experimental.log; done
           timeout 60s node test/grid-references.mjs --check-grid --node | tee out/pr-wpt/grid-node.tsv
           KS_HOST=out/ks-serve timeout 60s node test/grid-references.mjs --check-grid | tee out/pr-wpt/grid-native.tsv
-          timeout 100s node test-engine-grid-baselines.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-grid.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-grid-fractions.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-grid-ratios.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test/decoration.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-ruby.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-overflow-scroll.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-column-insets.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-column-clones.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-sizes.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-animated-sums.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test/emphasis.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-inline-continuations.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-layout-restyles.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-motion-paths.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-math.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-fonts.mjs examples/node_modules/playwright-core "$CHROMIUM"
+          # These compare geometry and pixels, not time, so three run at once.
+          compare() {
+            local log code=0
+            log="$(mktemp)"
+            timeout 100s node "$1" examples/node_modules/playwright-core "$CHROMIUM" > "$log" 2>&1 || code=$?
+            flock "$RUNNER_TEMP/compare.lock" cat "$log"
+            if [ "$code" != 0 ]; then echo "$1 exited $code"; fi
+            return "$code"
+          }
+          export -f compare
+          xargs -P 3 -I{} bash -c 'compare {}' <<'LIST'
+          test-engine-grid-baselines.mjs
+          test-engine-grid.mjs
+          test-engine-grid-fractions.mjs
+          test-engine-grid-ratios.mjs
+          test/decoration.mjs
+          test-engine-ruby.mjs
+          test-engine-overflow-scroll.mjs
+          test-engine-column-insets.mjs
+          test-engine-column-clones.mjs
+          test-engine-sizes.mjs
+          test-engine-animated-sums.mjs
+          test/emphasis.mjs
+          test-engine-inline-continuations.mjs
+          test-engine-layout-restyles.mjs
+          test-engine-motion-paths.mjs
+          test-engine-math.mjs
+          test-engine-fonts.mjs
+          test-engine-vertical-insets.mjs
+          test-engine-written-axes.mjs
+          LIST
           timeout 60s node test-engine-strips.mjs
-          timeout 100s node test-engine-vertical-insets.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-written-axes.mjs examples/node_modules/playwright-core "$CHROMIUM"
       - &smooth_steps
         name: Check smooth scrolls that get a new destination on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3466,7 +3478,6 @@ jobs:
       - *paint_only_changes
       - *kept_scrolled
       - *kept_layout
-      - *kept_features
       - *sticky_scrolling
       - *skipped_sections
       - *percent_margins
@@ -3632,6 +3643,7 @@ jobs:
       - *tab_stops
       - *tab_groups
       - *tab_and_selection_edge_cases
+      - *kept_features
       - *report_attempt
       - *send_report
 
