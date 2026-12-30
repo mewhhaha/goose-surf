@@ -13,7 +13,7 @@ Times are ms and medians. Single values scatter by up to 30%.
   an earlier merge of the same fixes, 3 rounds by turns.
 - **Scaling, 701 cases, one pass:** the median cell takes 17% less time than on the old main. 216 cases have a size that takes
   half the time or less.
-- **Memory:** 29 MiB with one small page, main 34, old main 47. No leak found in long sessions.
+- **Memory:** 35 MiB with one small page, main 34, old main 47. No leak found in long sessions.
 - **Losses:** some script that isn't compiled well is slower than on the old main, see below. Two small layout losses against main.
 
 ## Slower than before
@@ -117,7 +117,8 @@ Entries not named are about as they were, or in the ranking above.
 
 ## Memory
 
-MiB for all processes, PSS. One small page: 29.4 on this build, 34.2 on main, 47.4 on the old main.
+MiB for all processes, PSS. One small page: 34.8 on this build, 33.8 on main, 47.5 on the old main.
+(This said 29.4 before. A forgotten process of the same build was running then and took a part of the shared memory.)
 
 Long sessions on `bfw/p2-new-8` (`memory/life.mjs`, first and last of 6 steps):
 
