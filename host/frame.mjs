@@ -624,10 +624,12 @@ export class Frame {
   _postOther(type, data) {
     const { page } = this;
     switch (type) {
-      case 'reload':
+      case 'reload': {
+        const stops = this.#stops;
         page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: 'reload', url: this.url, disposition: 'currentTab' });
-        this.#soon(() => this.reload(false, true));
+        this.#soon(() => { if (stops === this.#stops) this.reload(false, true); });
         break;
+      }
       case 'documentDomain': {
         if (this.origin === 'null' || this.sandbox || this.page.originClusters?.get(this.origin)) break;
         const host = new URL(this.origin).hostname;
@@ -689,7 +691,14 @@ export class Frame {
         break;
       }
       case 'frameCSP': { const c = this.children.get(data.key); if (c) c.cspAttr = data.csp; break; }
-      case 'frameStop': { const c = this.children.get(data.key); if (c) { c.rewritten = true; c.stop(false, true); } break; }
+      case 'frameStop': {
+        const c = this.children.get(data.key);
+        if (c) {
+          if (data.rewritten) c.rewritten = true;
+          c.stop(false, true);
+        }
+        break;
+      }
       case 'frameSandbox': { const c = this.children.get(data.key); if (c) { c.ownSandbox = data.sandbox; c.flags = bothAllow(this.sandbox, data.sandbox); } break; }
       case 'frameAllow': {
         const c = this.children.get(data.key);
@@ -731,7 +740,7 @@ export class Frame {
   // Runs after the answer to the call that asked for it has been sent.
   #soon(f, by = this) {
     const { engine, base } = by;
-    engine.owner.afterTurn(() => { if (!this._closed && base === by.base && engine === by.engine) f(); });
+    engine.owner.afterTurn(() => { if (!this._closed && !this._detached && base === by.base && engine === by.engine) f(); });
   }
   async _answer(o) {
     const { engine } = this;
@@ -889,7 +898,7 @@ export class Frame {
     if (!other || other.closed) return;
     if (type === 'navigate' && !this.#mayNavigate(other, !!data.userActivation)) return;
     if (type === 'navigate') this.#soon(async () => {
-      if (other.closed || other.#fragment(data.url, data.replace)) return;
+      if (other.closed || (data.method !== 'POST' && other.#fragment(data.url, data.replace))) return;
       // Remote Location writes bypass the target's local setter. Give
       // its document the same beforeunload turn before replacement.
       const current = other._navigation, source = this.base;
@@ -958,6 +967,9 @@ export class Frame {
     if (allow !== undefined) child.#framePermissions(allow, allowfullscreen);
     child.srcAttr = url;
     if (old && child.#restore(old, url)) return;
+    // Inline documents commit synchronously. An earlier queued network
+    // request must not come back after that commit and replace them.
+    if (refused || html != null || isBlank(url)) child.#stops++;
     if (refused) child.refuse();
     else if (html !== null && html !== undefined) child.load({ url, html, mime, replace, referrer: byScript ? child.history[child.at]?.referrer ?? '' : undefined, policies: byScript ? child.policies : undefined });
     else if (isBlank(url)) child.load({ url, html: '', uncommitted, keep: first && !object && !!place, replace });
@@ -965,7 +977,10 @@ export class Frame {
       this.engine?.fetched(-1, {frameLoaded:key, stopped:true});
     else {
       const asked = this.askedBy({ from, policy }), stops = child.#stops;
-      const go = () => { if (stops === child.#stops) child.navigate(url, { ...asked, replace: first || fromInitial || replace, object, method, body, contentType, form, timed }).catch(() => {}); };
+      const go = () => {
+        if (stops !== child.#stops || this.children.get(key) !== child) return;
+        child.navigate(url, { ...asked, replace: first || fromInitial || replace, object, method, body, contentType, form, timed }).catch(() => {});
+      };
       if (first) go(); else child.#soon(go, this); // in turn with what the frame asked for itself
     }
   }
@@ -1052,14 +1067,22 @@ export class Frame {
 
   // -------------------------------------------------------- navigation
   #scripted(url, o) {
+    // A 204, a download or a rejected request leaves this document alive.
+    // Only its own latest request can clear the document.open() guard.
+    const base = this.base;
+    const ended = () => {
+      if (o.serial && !this.closed && this.base === base)
+        this.engine?.fetched(-1, {window:{type:'navigationEnded', serial:o.serial}});
+    };
     // A redirect from the old document cannot displace an in-flight
     // browser navigation unless the user initiates a new navigation.
     if (!o.user && !o.method && this.#pendingNavigation?.browserInitiated &&
-        this.#pendingNavigation.id === this._navigation) return;
+        this.#pendingNavigation.id === this._navigation) return ended();
     this.page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: o.reason || (o.method === 'POST' ? 'formSubmissionPost' : 'scriptInitiated'), url, disposition: 'currentTab' });
     const asked = this.askedBy(o), stops = this.#stops;
     this.#soon(() => {
-      if (stops === this.#stops) this.navigate(url, { method: o.method, body: o.body, contentType: o.contentType, replace: o.replace, form: o.form, ...asked }).catch(() => {});
+      if (stops !== this.#stops) return ended();
+      this.navigate(url, { method: o.method, body: o.body, contentType: o.contentType, replace: o.replace, form: o.form, ...asked }).then(ended, ended);
     });
   }
   stopLoading() {

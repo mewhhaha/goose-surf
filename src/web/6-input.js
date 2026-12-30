@@ -736,12 +736,8 @@ const clickWorks = (a, target, ev, trusted) => {
         else $.post('download',JSON.stringify(download));
         return true;
       }
-      // This starts after what a form planned meanwhile, so that never comes.
-      // But not for a place in the document that is there, or a script.
-      const low = lc(to), self = !low || low === '_self' || !K.inFrame && (low === '_top' || low === '_parent');
-      const there = targetKeeper(to) || K;
-      if (!href.startsWith('javascript:') && !(href.includes('#') && href.split('#')[0] === there.url.split('#')[0]))
-        plannedForms.delete(self ? G : to);
+      // The target drops pending forms only once navigation is accepted.
+      const low = lc(to);
       if (low === '_top' || low === '_parent') openWindow(href, low, undefined, a, null, trusted);
       else if (to && low !== '_self' && low !== '_blank' && goNear(to, k => k.navigateTarget(href, null, a, trusted), k => k.frameNamed(to, href, null, a, trusted))) return true;
       else if (to && low !== '_self') openWindow(href, to, undefined, a, null, trusted);
@@ -887,16 +883,13 @@ K.submitForm = (form, btn, user = false, asked = false) => {
     if (asked) for (const [k, was] of plannedForms) if (was === form[PLANNED]) plannedForms.delete(k);
     plannedForms.set(key,o);
     const cancel = () => { if (plannedForms.get(key) === o) plannedForms.delete(key); };
-    const dest = targetKeeper(target);
-    const sameDocFrag = dest && url.includes('#') && url.split('#')[0] === dest.url.split('#')[0];
-    if (!url.startsWith('javascript:') && !sameDocFrag) dest?.dropURL?.();
-    if (dest) dest.planForm?.(cancel);
-    else if (!self && to !== '_blank') planTargetForm(target, cancel);
+    const release = planTargetForm(target, cancel, url.startsWith('javascript:'));
     hide(form, PLANNED, o);
     // The request bytes are fixed. The target's navigate event, in
     // contrast, observes a fresh entry list when its task runs.
     const entries = method === 'post' && u.scheme !== 'javascript' ? () => K.formEntries(form,btn,encoding) : null;
     queueTask(() => {
+      release?.();
       if (plannedForms.get(key) !== o) return;
       plannedForms.delete(key);
       if (!K.left) formTo(target,url,o,form,source,user,entries);
@@ -936,38 +929,30 @@ const goNear = (name, go, inside) => {
   if (!K.sandbox) for (let k = K.frameParent; k && !k.left; k = k.frameParent) if (inside(k)) return true;
   return false;
 };
-// The local keeper for a link or form target, if one shares this process.
-const targetKeeper = to => {
-  const t = lc(to || '');
-  if (!t || t === '_self') return K;
+// Resolve in the same order as formTo. Release the target's reference
+// even when another submission wins or the source document goes away.
+const planTargetForm = (target, cancel, script) => {
+  const t = lc(target);
+  if (!t || t === '_self') return K.planForm(cancel, script);
+  if (t === '_blank') return;
   if (t === '_parent' || t === '_top') {
-    if (!K.inFrame) return K;
-    if (K.sandbox && (!mayNavigateTop(K) || (t === '_parent' && K.frameParent?.inFrame))) return null;
-    if (t === '_parent') return K.frameParent && !K.frameParent.left ? K.frameParent : null;
-    let k = K;
-    while (k.frameParent && !k.frameParent.left) k = k.frameParent;
-    return k.inFrame ? null : k;
+    if (!K.inFrame) return K.planForm(cancel, script);
+    return localAncestor(t)?.planForm(cancel, script);
   }
-  if (t === '_blank') return null;
-  const near = windowNear(to);
-  if (near) return near;
-  const known = openedAs(to);
-  if (known) { try { const k = keeperOf(known); if (k) return k; } catch {} }
-  const own = K.frameKeeper(to);
-  if (own) return own;
-  if (!K.sandbox) for (let k = K.frameParent; k && !k.left; k = k.frameParent) {
-    const found = k.frameKeeper(to);
-    if (found) return found;
+  let release;
+  if (goNear(target, k => { release = k.planForm(cancel, script); }, k => {
+    release = k.planFrameForm(target, cancel, script);
+    return !!release;
+  })) return release;
+  const w = openedAs(target);
+  if (w) {
+    try { return keeperOf(w)?.planForm(cancel, script); } catch {}
   }
-  return null;
-};
-const planTargetForm = (target, cancel) => {
-  if (K.planFrameForm(target, cancel)) return;
-  if (!K.sandbox) for (let k = K.frameParent; k && !k.left; k = k.frameParent) if (k.planFrameForm(target, cancel)) return;
 };
 // Navigates the window a form or link names.
 K.navigateTarget = (url,o,source,user,entries) => {
   if (!entries) return goTo(url,!!o?.replace,source,user,true);
+  checkLocationNavigation();
   let data = null;
   if (K.navigate) { data = new FormData(); data._l = entries() || []; }
   navigate(url,o,source,user,data,true);
@@ -975,7 +960,7 @@ K.navigateTarget = (url,o,source,user,entries) => {
 const formTo = (target, url, o, n, source, user, entries) => {
   const to = lc(target);
   if (to === '' || to === '_self') { K.navigateTarget(url,o,source,user,entries); return; }
-  if (to === '_top' || to === '_parent') { if (!K.inFrame) K.navigateTarget(url,o,source,user,entries); else openWindow(url, to, undefined, n, o, user, entries); return; }
+  if (to === '_top' || to === '_parent') { openWindow(url, to, undefined, source, o, user, entries); return; }
   if (to !== '_blank' && goNear(target, k => k.navigateTarget(url, o, source, user, entries), k => k.frameNamed(target, url, o, source, user, entries))) return;
   openWindow(url, target, undefined, n, o, user, entries);
 };

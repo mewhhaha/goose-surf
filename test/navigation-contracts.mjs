@@ -7,6 +7,9 @@ import { createServer } from 'node:http';
 const withSites = async run => {
   const page = (q, r) => {
     const u = new URL(q.url, 'http://x'), type = { '/text': 'text/plain', '/svg': 'image/svg+xml', '/sound': 'audio/wav', '/picture': 'image/png' }[u.pathname] ?? 'text/html';
+    if (u.pathname === '/no-content') { r.writeHead(204); r.end(); return; }
+    if (u.pathname === '/pending') return;
+    if (u.pathname === '/delayed') { setTimeout(() => r.end('ok'), 150); return; }
     if (u.pathname === '/away') { r.writeHead(302, { Location: 'data:text/html,gone' }); r.end(); return; }
     r.writeHead(200, { 'Content-Type': type });
     r.end(u.pathname === '/text' ? 'a < b' :
@@ -365,15 +368,22 @@ export const competingFrameNavigations = async ({ page }) => {
     await page.goto(base + '/host');
     const got = await page.evaluate(async () => {
       const wait = ms => new Promise(r => setTimeout(r, ms));
-      const collect = async (setup, ms = 220) => {
+      const collect = async (setup, expected = 'href') => {
         const msgs = [];
-        const onMsg = e => msgs.push([e.data, e.origin === location.origin, e.source === frame?.contentWindow]);
+        let received;
+        const ready = new Promise(resolve => { received = resolve; });
+        const onMsg = e => {
+          msgs.push([e.data, e.origin === location.origin, e.source === frame?.contentWindow]);
+          if (e.data === expected) received();
+        };
         addEventListener('message', onMsg);
         document.body.innerHTML = '';
         let frame = null;
         try {
           frame = await setup();
-          await wait(ms);
+          if (expected) await ready;
+          // Keep listening for a second, stale completion.
+          await wait(100);
           return { msgs, url: frame?.contentWindow?.location?.pathname ?? null, href: frame?.contentWindow?.location?.href ?? null };
         } finally {
           removeEventListener('message', onMsg);
@@ -422,23 +432,24 @@ export const competingFrameNavigations = async ({ page }) => {
         f.contentWindow.location = jsBoth;
         f.srcdoc = '<script>parent.postMessage("srcdoc","*")<\/script>';
         return f;
-      });
+      }, 'srcdoc');
       const rStop = await collect(() => {
         const f = document.body.appendChild(document.createElement('iframe'));
         f.contentWindow.location = jsBoth;
         f.contentWindow.stop();
         return f;
-      }, 100);
+      }, null);
       let reloadLoads = 0;
       const rReload = await collect(async () => {
         const f = document.body.appendChild(document.createElement('iframe'));
         f.src = '/initial';
         await new Promise(r => { f.onload = r; });
-        f.onload = () => reloadLoads++;
+        const loaded = new Promise(resolve => { f.onload = () => { reloadLoads++; resolve(); }; });
         f.contentWindow.location = jsBoth;
         f.contentWindow.location.reload();
+        await loaded;
         return f;
-      }, 160);
+      }, null);
       const rFormThenLoc = await collect(() => {
         document.body.innerHTML = '<iframe id=test name=test></iframe><form target=test action="/click"></form>';
         document.forms[0].submit();
@@ -464,13 +475,13 @@ export const competingFrameNavigations = async ({ page }) => {
         f.contentWindow.location = `javascript:parent.postMessage('js1-s','*');'<script>parent.postMessage("js1-d","*")<\\/script>'`;
         f.contentWindow.location = `javascript:parent.postMessage('js2-s','*');'<script>parent.postMessage("js2-d","*")<\\/script>'`;
         return f;
-      }, 120);
+      }, 'js1-d');
       const rDoubleUndef = await collect(() => {
         const f = document.body.appendChild(document.createElement('iframe'));
         f.contentWindow.location = `javascript:parent.postMessage('u1','*');void 0`;
         f.contentWindow.location = `javascript:parent.postMessage('u2','*');void 0`;
         return f;
-      }, 120);
+      }, 'u2');
 
       // 5. Fragment link and prevented navigate event do not drop queued javascript: URL.
       const rFrag = await collect(async () => {
@@ -479,7 +490,7 @@ export const competingFrameNavigations = async ({ page }) => {
         await new Promise(r => { f.onload = r; });
         document.querySelector('a').click();
         return f;
-      }, 120);
+      }, 'frag-js');
       const rPrevented = await collect(async () => {
         const f = document.body.appendChild(document.createElement('iframe'));
         f.src = '/initial';
@@ -488,7 +499,7 @@ export const competingFrameNavigations = async ({ page }) => {
         f.contentWindow.location = `javascript:parent.postMessage('kept','*');void 0`;
         f.contentWindow.location = '/slow-href';
         return f;
-      }, 120);
+      }, 'kept');
 
       // 6. _parent hyperlink supersedes parent javascript: URL and pushes history.
       const hBeforeParent = history.length;
@@ -496,7 +507,7 @@ export const competingFrameNavigations = async ({ page }) => {
         const f = document.body.appendChild(document.createElement('iframe'));
         f.src = '/parent-mid';
         return f;
-      }, 280);
+      });
       const hAfterParent = history.length;
 
       return {
@@ -539,3 +550,211 @@ export const competingFrameNavigations = async ({ page }) => {
     server.close();
   }
 };
+
+// A javascript: task takes all the URLs queued for that document together.
+// A navigation started inside the task suppresses its string completion,
+// but still lets the next script run before the response commits.
+export const frameScriptBatch = ({page}) => withSites(async near => {
+  await page.goto(near + '/host');
+  const rows = await page.evaluate(async () => {
+    const rows = [];
+    for (const code of [
+      'throw new Error("expected")', 'location.assign("/one")', 'location.replace("/two")',
+      'window.stop()', 'document.open();document.close()', 'history.back()',
+      'window.stop();"written"', 'document.open();document.close();"written"',
+    ]) {
+      const f = document.createElement('iframe');
+      if (code === 'history.back()') f.src = '/initial';
+      await new Promise(resolve => { f.onload = resolve; document.body.append(f); });
+      const w = f.contentWindow;
+      if (code === 'history.back()') w.history.pushState(null, '', '#part');
+      window.calls = [];
+      w.onerror = () => true;
+      const loaded = new Promise(resolve => { f.onload = resolve; });
+      w.location = 'javascript:parent.calls.push(1);' + code;
+      w.location = 'javascript:void parent.calls.push(2)';
+      if (code.startsWith('location.')) await loaded;
+      else await new Promise(resolve => setTimeout(resolve, 80));
+      rows.push([calls.join(), w.location.href.split('/').pop(), f.contentDocument.body.textContent]);
+      f.remove();
+    }
+    return rows;
+  });
+  assert.deepEqual(rows, [
+    ['1,2','about:blank',''], ['1,2','one',''], ['1,2','two',''],
+    ['1,2','about:blank',''], ['1,2','about:blank',''], ['1,2','initial',''],
+    ['1','about:blank','written'], ['1','about:blank','written'],
+  ]);
+});
+
+// A synchronous replacement, stop, or removal wins over a network request
+// made via the embedding frame before the child has a host context.
+export const initialFrameTurns = ({page}) => withSites(async near => {
+  await page.goto(near + '/host');
+  const results = await page.evaluate(async () => {
+    const rows = [], wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    for (const kind of ['srcdoc','blank','reload','stop','open','remove','microtask','timer']) {
+      const f = document.body.appendChild(document.createElement('iframe'));
+      const w = f.contentWindow;
+      const loads = [];
+      f.onload = () => loads.push(f.contentDocument.title);
+      if (kind === 'microtask' || kind === 'timer') {
+        f.src = '/pending';
+        if (kind === 'microtask') await Promise.resolve();
+        else await wait(0);
+        const done = new Promise(resolve => f.addEventListener('load', resolve, {once:true}));
+        w.location = '/winner';
+        await done;
+      } else {
+        w.location = '/stale';
+        if (kind === 'srcdoc') f.srcdoc = '<title>inline</title>';
+        if (kind === 'blank') f.src = 'about:blank';
+        if (kind === 'reload') w.location.reload();
+        if (kind === 'stop') w.stop();
+        if (kind === 'open') { w.document.open(); w.document.write('<title>new</title>'); w.document.close(); }
+        if (kind === 'remove') f.remove();
+      }
+      await wait(100);
+      rows.push([kind, loads, f.contentDocument?.title ?? null]);
+      f.remove();
+    }
+    return rows;
+  });
+  assert.deepEqual(results, [
+    ['srcdoc',['inline'],'inline'], ['blank',[''],''], ['reload',[''],''],
+    ['stop',[],''], ['open',['new'],'new'], ['remove',[],null],
+    ['microtask',['/winner'],'/winner'], ['timer',['/winner'],'/winner'],
+  ]);
+});
+
+export const competingFormTargets = ({page}) => withSites(async near => {
+  await page.goto(near + '/host');
+  const rows = await page.evaluate(async () => {
+    const rows = [];
+    for (const kind of ['get','post','script','submitCancel','linkCancel','linkScript','navigateCancel','stop']) {
+      document.body.innerHTML = '<iframe name=f src="/initial?"></iframe><form action="/initial?#part" target=f><button>send</button></form><a target=f href=/other>go</a>';
+      const f = document.querySelector('iframe'), form = document.forms[0], a = document.links[0];
+      await new Promise(resolve => { f.onload = resolve; });
+      const w = f.contentWindow;
+      window.calls = [];
+      const queue = () => { w.location = 'javascript:void parent.calls.push(1)'; };
+      const second = 'javascript:void parent.calls.push(2)';
+      if (kind === 'navigateCancel') {
+        w.navigation.onnavigate = e => { if (e.destination.url.endsWith('/other')) e.preventDefault(); };
+        form.action = '/winner';
+        a.onclick = () => form.submit();
+        const loaded = new Promise(resolve => { f.onload = resolve; });
+        a.click();
+        await loaded;
+      } else if (kind === 'stop') {
+        form.submit();
+        w.stop();
+      } else if (kind.startsWith('link')) {
+        a.onclick = e => { queue(); if (kind === 'linkCancel') e.preventDefault(); };
+        if (kind === 'linkScript') a.href = second;
+        a.click();
+      } else {
+        if (kind === 'script') form.action = second;
+        if (kind === 'post') form.method = 'post';
+        form.onsubmit = e => { queue(); if (kind === 'submitCancel') e.preventDefault(); };
+        const loaded = new Promise(resolve => { f.onload = resolve; });
+        form.querySelector('button').click();
+        if (kind === 'post') await loaded;
+      }
+      await new Promise(resolve => setTimeout(resolve, 80));
+      rows.push([kind, calls.join(), w.location.pathname + w.location.hash]);
+    }
+    return rows;
+  });
+  assert.deepEqual(rows, [
+    ['get','','/initial#part'], ['post','','/initial#part'], ['script','1,2','/initial'],
+    ['submitCancel','1','/initial'], ['linkCancel','1','/initial'], ['linkScript','1,2','/initial'],
+    ['navigateCancel','','/winner'], ['stop','','/initial'],
+  ]);
+  // Only an accepted navigation can dispatch beforeunload or add history.
+  const target = await page.evaluate(async () => {
+    const events = [], before = history.length;
+    navigation.onnavigate = e => {
+      events.push([e.navigationType, e.userInitiated, e.sourceElement.id, e.formData?.get('q') ?? null]);
+      e.preventDefault();
+    };
+    onbeforeunload = () => events.push('leaving');
+    const d = document.querySelector('iframe').contentDocument;
+    d.body.innerHTML = '<a href="/one" target=_top id=link>go</a><form target=_parent action=/two method=post><input name=q value=yes><button id=send>ok</button></form>';
+    d.links[0].click();
+    d.querySelector('button').click();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    return [events, history.length - before];
+  });
+  assert.deepEqual(target, [[['push',false,'link',null],['push',false,'send','yes']],0]);
+});
+
+// A 204 leaves the old document active. Opening it later must not cancel
+// new subrequests. An older canceled request must not clear a newer one.
+export const canceledFrameRequests = ({ page }) => withSites(async near => {
+  await page.goto(near + '/host');
+  for (const initial of [true, false]) {
+    const response = page.waitForResponse(near + '/no-content');
+    await page.evaluate(async initial => {
+      const f = document.createElement('iframe');
+      if (!initial) f.src = '/initial';
+      await new Promise(resolve => { f.onload = resolve; document.body.append(f); });
+      f.contentWindow.location = '/no-content';
+    }, initial);
+    await response;
+    assert.deepEqual(await page.evaluate(async () => {
+      const f = document.querySelector('iframe'), w = f.contentWindow;
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const result = w.fetch('/delayed').then(r => r.text(), () => 'aborted');
+      w.document.open();
+      w.document.write('<title>kept</title>');
+      w.document.close();
+      const row = [await result, f.contentDocument.title];
+      f.remove();
+      return row;
+    }), ['ok','kept']);
+  }
+  assert.equal(await page.evaluate(async () => {
+    const f = document.createElement('iframe');
+    f.src = '/initial';
+    await new Promise(resolve => { f.onload = resolve; document.body.append(f); });
+    const w = f.contentWindow;
+    w.location = '/pending';
+    w.location = '/delayed';
+    await new Promise(resolve => setTimeout(resolve, 50));
+    w.document.open();
+    w.document.write('<title>new</title>');
+    w.document.close();
+    await new Promise(resolve => setTimeout(resolve, 200));
+    return f.contentDocument.title;
+  }), 'new');
+});
+
+// A sandboxed child cannot cancel its parent's pending script via a link or
+// a POST. A permitted remote POST must keep the method, body and initiator.
+export const ancestorFrameTargets = ({ page }) => withSites(async (near, far) => {
+  const links = '<a target=_parent href="/other">go</a><form action="/posted" method=post target=_top><input name=q value=yes><button>send</button></form>';
+  await page.goto(near + inPage('<iframe sandbox="allow-scripts allow-same-origin allow-forms" src="/initial"></iframe>'));
+  assert.deepEqual(await page.evaluate(async html => {
+    const d = frames[0].document;
+    d.body.innerHTML = html;
+    const events = [];
+    onbeforeunload = () => events.push('leaving');
+    window.ran = false;
+    location = 'javascript:void(window.ran=true)';
+    d.links[0].click();
+    d.querySelector('button').click();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    return [window.ran, events];
+  }, links), [true,[]]);
+
+  await page.goto(near + inPage('<iframe src="' + far + inPage(links) + '"></iframe>'));
+  const child = page.frames().find(f => f.url().startsWith(far));
+  assert.equal(await child.evaluate(() => {
+    try { return top.document.title; } catch (e) { return e.name; }
+  }), 'SecurityError');
+  const sent = page.waitForRequest(far + '/posted');
+  await Promise.all([page.waitForURL(far + '/posted'), child.click('button')]);
+  const request = await sent;
+  assert.deepEqual([request.method(), request.postData(), new URL(request.headers().referer).origin], ['POST','q=yes',far]);
+});
