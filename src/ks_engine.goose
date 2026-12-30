@@ -866,6 +866,8 @@ fn main() {
     if used_snapshot { ks_prelude_release(-1, 0); }
     else { ks_prelude_release(-3, 0); }
     if factory_mode { ks_factory_accept_loop(); }
+    // Code and what is in no array of the page. See text_fits.
+    es.text_memory = ks_page_rss_limit * 4096 - 37748736;
     if !next_line(es, line, raw_body) { return; }
     es.start_ticks = ks_clock_ticks();
     es.random_state = random_seed() | 1;

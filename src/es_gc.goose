@@ -391,7 +391,7 @@ fn gc_leave_text(es: Es&, end: i64) {
 fn gc_text_at(es: const Es&, at: i64, cut: i64) -> i64 {
     if at < cut { return at; }
     let gone = popcount(es.gc_drop[at / 64] & gc_low_bits(at % 64));
-    return es.gc_index[at / 64] + at % 64 - (gone as! i64);
+    return es.gc_places[at / 64] + at % 64 - (gone as! i64);
 }
 // A running script goes on adding to its strings. Without their room each
 // would be copied at the next addition, and all of them together can be enough
@@ -678,11 +678,12 @@ fn gc_text(es: Es&) {
         }
         let b0 = drop_min / 64;
         var n: i64 = b0 * 64;
-        es.gc_index.resize(es.gc_drop.len, 0);
+        es.gc_places.clear();
+        es.gc_places.resize(es.gc_drop.len, 0);
         var b: i64 = b0;
         while b < es.gc_drop.len {
             let mask = es.gc_drop[b];
-            es.gc_index[b] = n;
+            es.gc_places[b] = n as i32;
             let start = b * 64;
             let len = min(64, es.units.len - start);
             if mask == 0 {
@@ -692,7 +693,7 @@ fn gc_text(es: Es&) {
                 n += len;
                 b += 1;
                 while b < es.gc_drop.len && es.gc_drop[b] == 0 {
-                    es.gc_index[b] = n;
+                    es.gc_places[b] = n as i32;
                     let blen = min(64, es.units.len - b * 64);
                     n += blen;
                     b += 1;
@@ -717,7 +718,7 @@ fn gc_text(es: Es&) {
                     let sb = s.start / 64;
                     let before = s.start % 64;
                     let gone = popcount(es.gc_drop[sb] & gc_low_bits(before));
-                    let start = es.gc_index[sb] + before - (gone as! i64);
+                    let start = es.gc_places[sb] + before - (gone as! i64);
                     if start != s.start { es.strs[id].start = start; }
                 }
             }
@@ -2586,7 +2587,7 @@ fn gc_idle(es: Es&) {
     let _collected = gc_collect(es);
 }
 fn gc_scratch(es: Es&) {
-    es.gc_index.clear(); es.gc_live.clear(); es.gc_env.clear(); es.gc_tables.clear();
+    es.gc_index.clear(); es.gc_places.clear(); es.gc_live.clear(); es.gc_env.clear(); es.gc_tables.clear();
     es.gc_strings.clear(); es.gc_str_min = 1; es.gc_str_max = 0;
     es.gc_big_live.clear();
     es.gc_susp.clear(); es.gc_await.clear(); es.gc_drop.clear();
@@ -2618,6 +2619,8 @@ fn gc_collect(es: Es&, force: bool = false) -> bool {
         es.gc_finish = false;
         gc_scratch(es);
     }
+    // A page near its limit needs the memory for something else.
+    if es.text_memory > 0 && before > es.text_memory / 4 * 3 && gc_weight(es) < before / 2 { host_discard_text(es, true); }
     es.gc_started = true;
     gc_budget(es);
     es.collections += 1;

@@ -586,6 +586,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/long-repeats.mjs
           KS_HOST=out/ks-serve timeout 60s node test/long-repeats.mjs
+      - &long_strings
+        name: Check that text that is too long throws and the page goes on, on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 120s node test/long-strings.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/long-strings.mjs
       - &repeated_formats
         name: Check repeated prices, dates and comparisons for a language on both hosts
         env:
@@ -3247,6 +3254,7 @@ jobs:
       - *pattern_starts
       - *bytes_as_text
       - *long_repeats
+      - *long_strings
       - *repeated_formats
       - *bigints
       - *counters

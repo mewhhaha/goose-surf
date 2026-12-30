@@ -6576,6 +6576,7 @@ fn inner_table_parent(es: const Es&, n: i64) -> bool {
     return pd == W_TABLE || pd == W_INLINE_TABLE || pd == W_TABLE_ROW_GROUP || pd == W_TABLE_HEADER_GROUP || pd == W_TABLE_FOOTER_GROUP || pd == W_TABLE_ROW;
 }
 recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
+    if es.text_full { return; }
     let d = es.nodes[n];
     if is_text(d.kind) {
         if st < 0 || s_kw(es, st, X_VISIBILITY) != W_VISIBLE { return; }
@@ -6610,7 +6611,9 @@ recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
             from = max(0, es.sel_lo[at]);
             till = min(till, es.sel_hi[at]);
         }
+        var look: i64 = 0;
         for i in from..till {
+            if !text_goes_on(es, look) { es.text_full = true; return; }
             let c = es.units[s.start + i] as i64;
             if !keep && is_css_space(c) {
                 if lines && c == 10 { t.space = false; inner_flush(es, t); es.units.push(10); t.any = true; }
@@ -6741,6 +6744,7 @@ fn has_prev_cell(es: const Es&, n: i64) -> bool {
 }
 fn inner_text(es: Es&, n: i64) -> i64 {
     layout_update(es);
+    es.text_full = false;
     let st = es.nodes[n].style;
     // What is in an audio element is for browsers without one.
     if is_el(es, n, A_AUDIO) { return str_from_tail(es, es.units.len as i64); }
@@ -6759,7 +6763,7 @@ fn inner_text(es: Es&, n: i64) -> i64 {
         inner_walk(es, c, st, t);
         c = es.nodes[c].next;
     }
-    return str_from_tail(es, u0);
+    return node_text_end(es, u0);
 }
 
 // ---------------------------------------------------------- computed style
@@ -8789,7 +8793,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         es.inner_sel = false;
         return v_str(str_from_tail(es, u0)), true;
     }
-    if id == 1458 { return v_str(inner_text(es, n)), true; }
+    if id == 1458 { return node_text(es, inner_text(es, n)); }
     if id == 1461 {
         peek_inside(es, n);
         if a1.n < 0.0 { return v_obj(area_wraps(es, n)), true; }

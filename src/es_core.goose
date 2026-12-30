@@ -1435,6 +1435,7 @@ root struct Es {
     collections: i64 = 0, heap_peak: i64 = 0, heap_initial: i64 = 0,
     // The most that the large arrays have held since memory was last given back,
     // how much that was, and when it can be again, see tidy_arrays.
+    text_full: bool = false, text_memory: i64 = 0, text_step: i64 = 0, text_top: i64 = 0, // see text_fits
     held_peak: i64 = 0, tidied: i64 = 0, tidy_at: i64 = 0, tidy_wait: i64 = 0,
     gc_retired: i64 = 0, gc_finish: bool = false,
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
@@ -1480,7 +1481,7 @@ root struct Es {
     free_seed_dir: i32 = -1, free_seed_chunk: i32 = -1,
     clean_json: i64 = -1, clean_math: i64 = -1, clean_reflect: i64 = -1,
     gc_templates: TemplateSite[>..] = [], gc_work: i64[>..] = [],
-    gc_live: bool[>..] = [], gc_index: i64[>..] = [],
+    gc_live: bool[>..] = [], gc_index: i64[>..] = [], gc_places: i32[>..] = [],
     // What gc_trace notes for the passes after it: the slots of properties and
     // of elements in use, a bit each, and how many there are before each 64.
     gc_prop_kept: u64[>..] = [], gc_prop_before: i64[>..] = [], gc_props_from: i64 = 0,
@@ -3142,6 +3143,92 @@ fn str_cmp(es: const Es&, a: i64, b: i64) -> i64 {
     if sa.len > sb.len { return 1; }
     return 0;
 }
+// The longest string of V8.
+const TEXT_MAX: i64 = 536870888;
+// Units that need no look at the rest of the memory.
+const TEXT_FREELY: i64 = 67108864;
+// Whether n more units fit at the end of es.units. Ask before taking them: a
+// script can catch the RangeError, but nothing helps a page out of memory.
+inline fn text_fits(es: Es&, n: i64) -> bool {
+    return es.units.len + n <= TEXT_FREELY || text_grows(es, n, n);
+}
+// A page may use text_memory bytes in all. Text takes two for each unit, and the
+// collector needs up to a tenth more for its marks.
+fn text_room(es: const Es&) -> i64 {
+    var most: i64 = 1073676288; // what one growable array can hold
+    if es.text_memory > 0 {
+        // Its count of values is a little low, and leaves out what the values need while in use.
+        let rest = (arrays_held(es) - es.units.len * 2) / 8 * 9 + (es.stack.len + es.rooms.len) * 32 +
+            es.ktmp.len * 8 + (es.jout.len + es.ubuf.len) * 2;
+        most = min(most, (es.text_memory - rest) / 35 * 16);
+    }
+    return max(0, min(TEXT_MAX, most - es.units.len));
+}
+// Whether need units fit, of which n come next. An array keeps the pages past its
+// end, and text_room cannot see those. So the ones of the arrays that text is made
+// in go back each time that there is a lot more text than before, or a lot less.
+// Those of text itself are for the next text, unless there is no room for them.
+fn text_grows(es: Es&, n: i64, need: i64) -> bool {
+    let room = text_room(es);
+    if need > room { return false; }
+    if es.text_memory <= 0 { return true; }
+    let len = es.units.len + n;
+    if es.text_top - es.units.len > room - need + n {
+        host_discard_text(es, true);
+        es.text_top = 0;
+        es.text_step = len + TEXT_FREELY;
+    } else if len > es.text_step || len + TEXT_FREELY * 2 < es.text_step {
+        host_discard_text(es, false);
+        es.text_step = len + TEXT_FREELY;
+    }
+    es.text_top = max(es.text_top, len);
+    return true;
+}
+// The same for es.jout, which is copied to es.units in the end.
+fn json_fits(es: Es&, n: i64) -> bool {
+    let len = es.jout.len + n;
+    return len <= 1048576 || text_grows(es, len, len * 2);
+}
+// Copies the units from lo to hi to the end of es.units, if they fit.
+fn units_copy(es: Es&, lo: i64, hi: i64) -> bool {
+    let n = hi - lo;
+    if n <= 0 { return true; }
+    if !text_fits(es, n) { return false; }
+    es.units.append(es.units[lo..hi]);
+    return true;
+}
+// For a loop that adds a few units in each round: looks once in a while, and
+// begins with look at zero.
+inline fn text_goes_on(es: Es&, look: i64&) -> bool {
+    if es.units.len < look { return true; }
+    look = es.units.len + 4096;
+    return text_fits(es, 65536);
+}
+// The text from start on, if no string would be too long for it. Takes it back otherwise.
+fn text_done(es: Es&, start: i64, whole: bool) -> i64 {
+    if whole && es.units.len - start <= TEXT_MAX { return if es.units.len == start { A_EMPTY } else { js_tail(es, start) }; }
+    es.units.resize(start);
+    return -1;
+}
+// Whether there is room for its UTF-8 bytes, and for them once more as a string.
+fn utf8_fits(es: Es&, t: i64) -> bool {
+    let len = es.strs[t].len;
+    if len < 1048576 { return true; }
+    var n: i64 = 0;
+    for c in str_units(es, t) { n += if c < 0x80 { 1 } else if c < 0x800 { 2 } else { 3 }; }
+    return text_fits(es, n + n / 2);
+}
+// A string's UTF-8 bytes as a string with one unit per byte.
+// Answers -1 when the text would be too long.
+fn utf8_of(es: Es&, t: i64) -> i64 {
+    if !utf8_fits(es, t) { return -1; }
+    var b: u8[>..] = [];
+    str_utf8(es, t, b);
+    let start = es.units.len;
+    for c in b { es.units.push(c as u16); }
+    return js_tail(es, start);
+}
+// Answers -1 when the text would be too long, like all that join texts.
 fn str_concat(es: Es&, a: i64, b: i64) -> i64 {
     // concat_units may return either input or a cached short string.
     // Only the newly allocated result belongs to this JS addition.
@@ -3212,6 +3299,7 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
     // for the front of a long one.
     if astart + alen == es.units.len && blen <= max(alen, 64) {
         let old_len = es.units.len;
+        if !text_fits(es, blen) || alen + blen > TEXT_MAX { return -1; }
         es.units.resize(old_len + blen, 0);
         jit_memmove_u16(es.units[old_len..old_len + blen], es.units[bstart..bstart + blen]);
         let id = str_appended(es, astart, old_len, true);
@@ -3238,6 +3326,7 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
         if ra >= 0 {
             let r = es.rooms[ra];
             if r.hi == astart + alen && astart >= r.lo && r.hi + blen <= r.hi0 {
+                if n > TEXT_MAX { return -1; }
                 jit_memmove_u16(es.units[r.hi..r.hi + blen], es.units[bstart..bstart + blen]);
                 es.rooms[ra].hi = (r.hi + blen) as i32;
                 return str_push(es, Str { start: astart, len: n });
@@ -3247,6 +3336,7 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
         if rb >= 0 {
             let r = es.rooms[rb];
             if r.lo == bstart && bstart + blen <= r.hi && r.lo - alen >= r.lo0 {
+                if n > TEXT_MAX { return -1; }
                 jit_memmove_u16(es.units[r.lo - alen..r.lo], es.units[astart..astart + alen]);
                 es.rooms[rb].lo = (r.lo - alen) as i32;
                 return str_push(es, Str { start: r.lo - alen, len: n });
@@ -3262,8 +3352,13 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
         grown = if blen > alen { r.lo == bstart && (r.hi < r.hi0 || r.lo == r.lo0) }
             else { r.hi == astart + alen && (r.lo > r.lo0 || r.hi == r.hi0) };
     }
-    let before = if blen > alen || grown { n } else { 0 };
-    let after = if blen > alen && !grown { 0 } else { n };
+    var before = if blen > alen || grown { n } else { 0 };
+    var after = if blen > alen && !grown { 0 } else { n };
+    if !text_fits(es, before + n + after) {
+        if !text_fits(es, n) { return -1; }
+        before = 0;
+        after = 0;
+    }
     let lo = lo0 + before;
     es.units.resize(lo + n + after, 0);
     jit_memmove_u16(es.units[lo..lo + alen], es.units[astart..astart + alen]);

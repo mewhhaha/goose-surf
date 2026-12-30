@@ -1563,15 +1563,28 @@ fn doc_child(es: const Es&, name: i64) -> i64 {
     return -1;
 }
 
-// Append a string's units to the tail of the arena.
+// Append a string's units to the tail of the arena. One that does not fit is
+// left out, and those that text is for look at text_full.
 fn units_add(es: Es&, id: i64) {
     let s = es.strs[id];
+    if !text_fits(es, s.len) { es.text_full = true; return; }
     for j in s.len { es.units.push(es.units[s.start + j]); }
 }
 fn units_ascii(es: Es&, b: const u8[:]) { for c in b { es.units.push(c as u16); } }
 
 fn is_text(k: i64) -> bool { return k == NK_TEXT || k == 4; }
+// The text of a node for a script, or the RangeError when it was too long.
+fn node_text(es: Es&, id: i64) -> Val, bool {
+    if es.text_full { es.text_full = false; return v_undef(), throw_length(es); }
+    return v_str(id), true;
+}
+fn node_text_end(es: Es&, start: i64) -> i64 {
+    if es.units.len - start > TEXT_MAX { es.text_full = true; }
+    if es.text_full { es.units.resize(start); return A_EMPTY; }
+    return str_from_tail(es, start);
+}
 fn text_content(es: Es&, n: i64) -> i64 {
+    es.text_full = false;
     let k = es.nodes[n].kind;
     if k == NK_TEXT || k == NK_COMMENT || k == 4 || k == 7 { return es.nodes[n].data; }
     // A single text child needs no copy.
@@ -1580,11 +1593,11 @@ fn text_content(es: Es&, n: i64) -> i64 {
     if es.nodes[f].next < 0 && is_text(es.nodes[f].kind) { return es.nodes[f].data; }
     let start = es.units.len;
     var c = node_next(es, n, n);
-    while c >= 0 {
+    while c >= 0 && !es.text_full {
         if is_text(es.nodes[c].kind) { units_add(es, es.nodes[c].data); }
         c = node_next(es, c, n);
     }
-    return str_from_tail(es, start);
+    return node_text_end(es, start);
 }
 
 // Joins the texts of the rules that scripts gave to style sheets.
@@ -1663,7 +1676,9 @@ fn units_escaped(es: Es&, id: i64, attr: bool) {
         if c == '&' || c == 0xA0 || c == '<' || c == '>' || (attr && c == '"') { clean = false; break; }
     }
     if clean { units_add(es, id); return; }
+    var look: i64 = 0;
     for j in s.len {
+        if !text_goes_on(es, look) { es.text_full = true; return; }
         let c: i64 = es.units[s.start + j];
         if c == '&' { units_ascii(es, "&amp;"); }
         else if c == 0xA0 { units_ascii(es, "&nbsp;"); }
@@ -1699,6 +1714,7 @@ fn nd_set_is_name(es: Es&, n: i64, name: i64) {
 }
 // Append the HTML of node n to the unit arena.
 recursive fn serialize_node(es: Es&, n: i64, scripting: bool) {
+    if es.text_full { return; }
     let d = es.nodes[n];
     if is_text(d.kind) {
         if d.parent >= 0 && es.nodes[d.parent].kind == NK_ELEMENT && es.nodes[d.parent].ns == 0 && is_raw_tag(es, es.nodes[d.parent].name, scripting) { units_add(es, d.data); }
@@ -1746,7 +1762,8 @@ recursive fn serialize_children(es: Es&, n: i64, scripting: bool) {
     while c >= 0 { serialize_node(es, c, scripting); c = es.nodes[c].next; }
 }
 fn html_of(es: Es&, n: i64, outer: bool, scripting: bool) -> i64 {
+    es.text_full = false;
     let start = es.units.len;
     if outer { serialize_node(es, n, scripting); } else { serialize_children(es, n, scripting); }
-    return str_from_tail(es, start);
+    return node_text_end(es, start);
 }

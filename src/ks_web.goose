@@ -806,14 +806,6 @@ fn module_value(es: Es&, t: i64, world: i64) -> i64 {
     es.objs[out].el_len = 5;
     return out;
 }
-// A string's UTF-8 bytes as a string with one unit per byte, and back.
-fn utf8_of(es: Es&, t: i64) -> i64 {
-    var b: u8[>..] = [];
-    str_utf8(es, t, b);
-    let start = es.units.len;
-    for c in b { es.units.push(c as u16); }
-    return js_tail(es, start);
-}
 // These native functions read the calling realm. Allocate them once
 // before gc_init, alongside the shared language builtins. The prelude
 // adds its own JS helpers to a private object for each document.
@@ -2331,11 +2323,14 @@ fn question_leaf(es: Es&, question: i64, base: i64, argc: i64) -> bool {
                     r = v_str(A_EMPTY);
                 } else if es.nodes[t].next >= 0 || !is_text(es.nodes[t].kind) {
                     let start = es.units.len;
+                    es.text_full = false;
                     var c = node_next(es, n, n);
                     while c >= 0 {
                         if is_text(es.nodes[c].kind) { units_add(es, es.nodes[c].data); }
                         c = node_next(es, c, n);
                     }
+                    // The getter does it again and throws.
+                    if es.text_full { es.text_full = false; es.units.resize(start); return false; }
                     r = v_str(if es.units.len == start { A_EMPTY } else { js_tail(es, start) });
                     t = -1;
                 }
@@ -4518,8 +4513,16 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         es.doc_quirks = false; es.doc_limited = false;
         return v_undef(), true;
     }
-    if id == 1462 { let t = web_str(es, a0); return fresh_text_result(es, utf8_of(es, t)), true; }
-    if id == 1463 { let t = web_str(es, a0); return charset_decode(es, ENC_UTF8, t, false, false, 0), true; }
+    if id == 1462 {
+        let id8 = utf8_of(es, web_str(es, a0));
+        if id8 < 0 { return v_undef(), throw_length(es); }
+        return fresh_text_result(es, id8), true;
+    }
+    if id == 1463 {
+        let t = web_str(es, a0);
+        let text, ok = charset_decode(es, ENC_UTF8, t, false, false, 0);
+        return text, ok;
+    }
     if id == 1597 || id == 1598 {
         let dst = arg(es, ab, argc, 1);
         if a0.k != VK_STR || dst.k != VK_OBJ { return v_null(), true; }
@@ -4542,7 +4545,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         put_prop(es, result, w, v_int(written), PF_DEFAULT);
         return v_obj(result), true;
     }
-    if id == 1595 { return charset_encode(es, a0, arg(es, ab, argc, 1)), true; }
+    if id == 1595 { return charset_encode(es, a0, arg(es, ab, argc, 1)); }
     if id == 1594 {
         let bytes = arg(es, ab, argc, 1);
         if a0.k != VK_STR { return v_null(), true; }
@@ -4550,7 +4553,10 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let fatal = arg(es, ab, argc, 2).r != 0;
         let stream = arg(es, ab, argc, 3).r != 0;
         let state = arg(es, ab, argc, 4).n as! i64;
-        if bytes.k == VK_STR { return charset_decode(es, kind, bytes.r, fatal, stream, state), true; }
+        if bytes.k == VK_STR {
+            let text, ok = charset_decode(es, kind, bytes.r, fatal, stream, state);
+            return text, ok;
+        }
         if bytes.k != VK_OBJ { return v_null(), true; }
         let v = es.objs[bytes.r];
         var s = TextInput { start: 0, len: 0, state: state, buffer: true };
@@ -4559,7 +4565,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             s.start = es.objs[v.b].a + v.c;
             s.len = typed_len(es, bytes.r) * typed_size(v.a);
         } else { return v_null(), true; }
-        return charset_read(es, kind, s, fatal, stream), true;
+        let text, ok = charset_read(es, kind, s, fatal, stream);
+        return text, ok;
     }
     if id == 1446 { // feed(html, final, records, hasDefinitions, prepared, slots)
         let records = arg(es, ab, argc, 2);
@@ -4967,7 +4974,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 message = if name >= 0 { name } else { ctor_name(es, a0.r) };
                 if detail >= 0 && es.strs[detail].len > 0 {
                     if es.strs[message].len > 0 { message = str_concat(es, message, atom(es, ": ")); }
-                    message = str_concat(es, message, detail);
+                    message = if message < 0 { detail } else { str_concat(es, message, detail) };
+                    if message < 0 { message = A_EMPTY; }
                 }
             }
             el_push(es, l, v_str(message));
@@ -5398,11 +5406,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             while a >= 0 { el_push(es, out, v_str(es.attrs[a].name)); a = es.attrs[a].next; }
             return v_obj(out), true;
         },
-        1418 => { return v_str(text_content(es, n)), true; },
+        1418 => { return node_text(es, text_content(es, n)); },
         1419 => { let c = node_clone(es, n, truthy(es, a1)); return v_node(es, c), true; },
         1420 => { let o = node_of(es, a1); return v_bool(o >= 0 && node_contains(es, n, o)), true; },
         1421 => { return v_int(node_order(es, n, node_of(es, a1))), true; },
-        1422 => { let scripts = argc < 3 || truthy(es, a2); return v_str(html_of(es, n, truthy(es, a1), scripts)), true; },
+        1422 => { let scripts = argc < 3 || truthy(es, a2); return node_text(es, html_of(es, n, truthy(es, a1), scripts)); },
         1423 => {
             // parse(target, contextName | null for a document, html, context namespace):
             // whether a document is in quirks mode
