@@ -184,7 +184,13 @@ fn pop_host_event() -> i64 {
     if e.kind == 8 || e.kind == 16 { reply_taken(find_page_idx(e.id)); }
     ev_taken += e.len;
     clear_payload();
-    if e.len > 0 { cur_payload.append(ev_bytes[e.off..e.off + e.len]); }
+    let data = ev_bytes[e.off..e.off + e.len];
+    if e.kind == 21 || e.kind == 22 { // a line, and the bytes behind it
+        let nl = position(data, '\n');
+        raw_payload.clear();
+        raw_payload.append(data[nl + 1..]);
+        cur_payload.append(data[..nl]);
+    } else if e.len > 0 { cur_payload.append(data); }
     if ev_head >= ev_queue.len {
         ev_queue.clear();
         ks_linux::discard(ev_bytes[..]);

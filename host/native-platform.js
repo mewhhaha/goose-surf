@@ -57,7 +57,7 @@ class Process {
   }
   writeFetchedRaw(headerJson, bytes) {
     if (bytes instanceof EventBytes && bytes.untouched) bridge(60, this.id, headerJson + '\n');
-    else bridge(35, this.id, headerJson, bytes.bytes);
+    else bridge(35, this.id, headerJson, bytes.raw ?? bytes.bytes);
   }
   writeCdpExprCached(handle, headerJson) { return bridge(36, this.id, handle + headerJson) >= 0; }
   writeDocumentStream(loaderId, text, end) { return bridge(37, this.id * 4 + (end ? 1 : 0), loaderId + '\n' + text) >= 0; }
@@ -229,18 +229,24 @@ class Buffer {
 }
 const EMPTY_BUF = new Buffer('');
 // Bytes that a page sent behind a line. Sent on while that event is handled,
-// they never become a string here. Who needs them later calls keep().
+// they never become a string here. Who needs them later calls keep(), which
+// leaves many bytes in a buffer (`raw`) that the bridge takes as it is.
 class EventBytes extends Buffer {
-  constructor(length) { super(''); this._bytes = null; this.length = length; this.gone = false; }
-  get untouched() { return this._bytes === null && !this.gone; }
+  constructor(length) { super(''); this._bytes = this._kept = null; this.length = length; this.gone = false; }
+  get untouched() { return this._bytes === null && this._kept === null && !this.gone; }
   get bytes() {
     if (this._bytes === null) {
-      if (this.gone) throw new Error('The bytes of a past event are gone');
-      this._bytes = bridge(61, 0);
+      if (this._kept !== null) this._bytes = bridge(65, 0, this._kept);
+      else if (this.gone) throw new Error('The bytes of a past event are gone');
+      else this._bytes = bridge(61, 0);
     }
     return this._bytes;
   }
-  keep() { void this.bytes; }
+  get raw() { return this._kept ?? this.bytes; }
+  keep() {
+    if (this.length < 65536) void this.bytes;
+    else if (this.untouched) this._kept = bridge(64, 0);
+  }
 }
 const decoderFor = () => null;
 class TextDecoder {
@@ -297,7 +303,7 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, u
       }
       reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs});
     }
-    const id = body ? bridge(8, 0, reqJson, body.bytes) : bridge(8, 0, reqJson);
+    const id = body ? bridge(8, 0, reqJson, body.raw ?? body.bytes) : bridge(8, 0, reqJson);
     if (id < 0) return reject(new Error('Only loopback fixtures are supported'));
     signal.addEventListener('abort', () => bridge(9, id));
     requests.set(id, {resolve, reject});
@@ -492,7 +498,7 @@ class WebSocket {
   }
   send(data) {
     if (typeof data === 'string') bridge(17, this.id, data);
-    else bridge(18, this.id, '', data.bytes);
+    else bridge(18, this.id, '', data.raw ?? data.bytes);
   }
   close(code = 1000, reason = '') {
     if (this.readyState >= 2) return;
