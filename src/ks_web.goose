@@ -3910,6 +3910,13 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let y = arg(es, ab, argc, 3);
         let n = node_of(es, a0);
         let mode = arg(es, ab, argc, 1).n as! i64;
+        if n >= 0 && mode != 8 && es.realms.len > 1 {
+            // Another document can be the one that was laid out last. Whether an
+            // animation counts (8) is asked before layout and needs none.
+            let r = node_realm(es, n);
+            sync_frame_layout(es, r);
+            show_realm(es, r);
+        }
         if mode == 13 {
             // whether it is in the area between four places in its own units
             if n < 0 || x.k != VK_OBJ || es.objs[x.r].el_len < 8 { return v_bool(false), true; }

@@ -322,6 +322,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-file-names.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-file-names.mjs
+      - &svg_boxes_frames
+        name: Check boxes in SVG beside a frame on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/svg-boxes-frames.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/svg-boxes-frames.mjs
       - &kept_drawings
         name: Check the kept pixels of SVG files on both hosts
         env:
@@ -3205,6 +3212,7 @@ jobs:
       - *svg_layers
       - *svg_file_text
       - *svg_file_names
+      - *svg_boxes_frames
       - *kept_drawings
       - *repeated_svg
       - *attribute_places
