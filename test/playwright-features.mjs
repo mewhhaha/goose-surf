@@ -17068,6 +17068,10 @@ T.runtimeFastPaths = async ({ page, context }) => {
       return o.stack.includes('at capture (');
     }
     const out = [calls, e.stack.split('\n')[0], calls, e.message, capture()];
+    const renamed = new Error('original');
+    renamed.name = 'Changed';
+    renamed.message = 'later';
+    out.push(renamed.stack.split('\n')[0]);
     const message = Object.getOwnPropertyDescriptor(Error.prototype, 'message');
     try {
       Object.defineProperty(Error.prototype, 'message', {get() { throw 7; }});
@@ -17089,7 +17093,7 @@ T.runtimeFastPaths = async ({ page, context }) => {
     }
     return out;
   });
-  assert.deepEqual(headers, [0, 'Problem: original', 1, 'changed', false, 'Error',
+  assert.deepEqual(headers, [0, 'Problem: original', 1, 'changed', false, 'Changed: original', 'Error',
     'TypeError', 'TypeError', 'TypeError', 'message', '<error>']);
 
   // 1. Hot JIT DOM host_leaf getters/setters/methods, prototype/own shadowing, MutationObserver,

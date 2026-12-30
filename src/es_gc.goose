@@ -1566,7 +1566,10 @@ fn gc_drain(es: Es&) {
             // Only these untagged fields hold string IDs. Other classes
             // use the same words for unrelated object or template indices.
             if cls == OC_REGEXP { gc_keep_text(es, o.a); }
-            else if cls == OC_ERROR && o.b >= 0 { gc_keep_text(es, o.b); }
+            else if cls == OC_ERROR && o.b >= 0 {
+                gc_keep_text(es, o.b);
+                if o.d >= 0 { gc_keep_text(es, o.d); }
+            }
             else if cls == OC_ITER {
                 if o.a == ITK_STRING { gc_keep_text(es, o.b); }
                 else if o.a == ITK_REGEXP { gc_keep_text(es, o.c); }

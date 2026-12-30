@@ -2548,9 +2548,7 @@ fn utf8_complete(b: const u8[:]) -> bool {
 // ---------------------------------------------------------------------------
 // Errors
 
-recursive fn error_title(es: Es&, this: Val, original: i64) -> Val, bool {
-    let nv, ok = get(es, this, A_NAME);
-    if !ok { return v_undef(), false; }
+recursive fn error_title(es: Es&, this: Val, nv: Val, original: i64) -> Val, bool {
     var name = atom(es, "Error");
     if nv.k != VK_UNDEF { let s, ok2 = to_string(es, nv); if !ok2 { return v_undef(), false; } name = s; }
     var msg = original;
@@ -2570,12 +2568,25 @@ recursive fn error_title(es: Es&, this: Val, original: i64) -> Val, bool {
 // Ordinary captureStackTrace targets instead use their current message.
 recursive fn read_trace(es: Es&, receiver: Val, holder: i64) -> Val, bool {
     if es.objs[holder].c < 0 {
-        let frames = pv_r(es.objs[holder].pv);
+        var frames: i64 = pv_r(es.objs[holder].pv);
         let original = if es.objs[receiver.r].cls == OC_ERROR { es.objs[receiver.r].b } else { -1 };
         // Guard recursive reads from name and message getters.
         es.objs[holder].c = 0;
         let saved = es.exc;
-        let title, ok = error_title(es, receiver, original);
+        let nv, got = get(es, receiver, A_NAME);
+        let prepared = es.objs[holder].d;
+        if holder == receiver.r && prepared >= 0 {
+            if got && nv.k == VK_STR && nv.r == prepared {
+                es.exc = saved;
+                return val_unpack(es.objs[holder].pv), true;
+            }
+            var skip: i64 = es.strs[prepared].len;
+            if es.strs[original].len > 0 { skip += 2 + es.strs[original].len; }
+            frames = str_slice(es, frames, skip, es.strs[frames].len);
+        }
+        var title = v_undef();
+        var ok = false;
+        if got { title, ok = error_title(es, receiver, nv, original); }
         es.exc = saved;
         let name = if ok { title.r } else { atom(es, "<error>") };
         es.objs[holder].pv = val_pack(v_str(str_concat(es, name, frames)));
@@ -2667,13 +2678,31 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
         }
         es.ubuf.clear();
         es.objs[o].b = if own_msg >= 0 { own_msg } else { A_EMPTY };
+        // Prepare the common header without calling page code. A name
+        // change before the first read invalidates only this prefix.
+        if fast_proto >= 0 && !es.kept_any {
+            let p = own_prop(es, fast_proto, A_NAME);
+            if p >= 0 && (es.props[p].flags & PF_ACCESSOR) == 0 && pv_k(es.props[p].v) == VK_STR {
+                let name = pv_r(es.props[p].v);
+                if es.strs[name].len > 0 {
+                    es.objs[o].d = name;
+                    es.ubuf.append(str_units(es, name));
+                    if own_msg >= 0 && es.strs[own_msg].len > 0 {
+                        push_ascii(es.ubuf, ": ");
+                        es.ubuf.append(str_units(es, own_msg));
+                    }
+                }
+            }
+        }
         push_stack(es, es.ubuf, es.fp - 1);
         es.objs[o].pv = val_pack(v_str(js_units(es, es.ubuf[..])));
         return v_obj(o), true;
     }
     if id == 760 {
         if this.k != VK_OBJ { throw_type(es, "Error.prototype.toString called on non-object"); return v_undef(), false; }
-        return error_title(es, this, -1);
+        let nv, ok = get(es, this, A_NAME);
+        if !ok { return v_undef(), false; }
+        return error_title(es, this, nv, -1);
     }
     if id == 761 {
         let target = arg(es, ab, argc, 0);
