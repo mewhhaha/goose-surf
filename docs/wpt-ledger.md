@@ -44,6 +44,26 @@ Of 53,858 Test262 URLs, 53,828 were unattempted on each host, including the bloc
 and harness-source exclusions. The engine SHA-256 was
 `841d29fa096d9a3ce647c8b1aed5e38394ac147d51684fade90d13d0e7eac2b0`.
 
+## Issue #493 · Text-decoration, ruby and emphasis first attempts
+
+[Local receipts for #493](wpt-ledger-493.json) cover Surf `fa2ae86cd21ac8021c47eaedd662cd46ca819baf`
+(tree `31489ed4212295599499ddecff12173b3ea7e6b4`) at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`
+for all 15 `#206` F3 reference URLs (IDs 13–27). Each host ran with `ONCE=1 VERIFY_MANIFEST=1`,
+a 31-second deadline, zero retries and zero lost contexts; Chromium headless shell 1259
+(`160.0.8195.19`) scored 0/15 on the same selection.
+
+| Host | Selected | Attempted | Pass | Fail | Unsupported | Timeout or setup error |
+|---|---:|---:|---:|---:|---:|---:|
+| Node | 15 | 15 | 6 | 9 | 0 | 0 |
+| Native | 15 | 15 | 6 | 9 | 0 | 0 |
+
+All six ruby placement references (`text-emphasis-ruby-{001,002,003,003a,004,004a}.html`)
+flipped from `FAIL` to byte-equal `PASS` on both Surf hosts (with and without CJK fonts).
+The remaining nine failures are verified Chromium-shared fixture discrepancies kept visible
+without expectation edits (see [text-emphasis.md](text-emphasis.md)). The engine SHA-256 was
+`8531f80c5fb72c5bc6edda124e2cbf84d7a1ebd6d0700ce28a790fb618c8abe6` and native host SHA-256 was
+`17e67e35a736508ffc2ce3cd12bd9b736a26f7e0376b8a34e2cb5cd3f4b46960`.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
