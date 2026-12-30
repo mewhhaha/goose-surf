@@ -1342,6 +1342,10 @@ struct JIC {
     ver: i32 = -1,
     gc_gen: i32 = 0,
     kind: i32 = 0,
+    // This object had no such key of its own while this was its last property.
+    none_obj: i32 = -1,
+    none_last: i32 = -1,
+    none_gen: i32 = -1,
 }
 struct JFrame {
     fn_id: i32 = -1,

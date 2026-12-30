@@ -2375,6 +2375,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/iterators-left-early.mjs
           KS_HOST=out/ks-serve timeout 60s node test/iterators-left-early.mjs
+      - &property_notes
+        name: Check where compiled code remembers properties to be on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/property-notes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/property-notes.mjs
       - &compiled_elements
         name: Check typed arrays and strings in compiled loops on both hosts
         env:
@@ -3119,6 +3126,7 @@ jobs:
       - *compiled_new
       - *compiled_remainder
       - *iterators_left_early
+      - *property_notes
       - *compiled_elements
       - *compiled_dom_calls
       - *forms

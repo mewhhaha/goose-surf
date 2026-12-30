@@ -59,7 +59,13 @@ var jit_g_gc_gen: i64 = 1;
 var jit_g_script_gen: i64 = 1;
 var jit_g_cut_tmpl: i64 = -1;
 
-fn jit_on_gc() { jit_g_gc_gen += 1; }
+// A collection moves properties and gives the places of dead objects away, and
+// nothing else does: until then new ones take new places. So what names an
+// object or a property by its place counts only while this count is the same.
+fn jit_on_gc(es: Es&) {
+    jit_g_gc_gen += 1;
+    es.jit_gc_gen = jit_g_gc_gen;
+}
 fn jit_free_strs() -> i64 { return 0; }
 fn jit_take_strs() {}
 fn jit_on_script_gc() {
@@ -3672,9 +3678,26 @@ fn jit_truthy_fast(strs: const Str[:], u: u64) -> i64 {
     return -1;
 }
 
+// Remembers where a walk along the properties found the key.
+fn jit_note_prop(objs: const Obj[:], ics: JIC[:], ic_idx: i64, o: i64, p: i64, gc_gen: i32) {
+    let first: i64 = objs[o].first;
+    ics[ic_idx].obj = o as i32;
+    ics[ic_idx].prop = p as i32;
+    ics[ic_idx].off = if (objs[o].last as i64) - first + 1 == (objs[o].count as i64) { (p - first) as i32 } else { -1 };
+    ics[ic_idx].gc_gen = gc_gen;
+    if ics[ic_idx].kind == 0 { ics[ic_idx].kind = 8; }
+}
+// Remembers that the object has no property with the key. A new one becomes the
+// last, and when the present last one is last again, the new one is gone.
+fn jit_note_none(objs: const Obj[:], ics: JIC[:], ic_idx: i64, o: i64, gc_gen: i32) {
+    ics[ic_idx].none_obj = o as i32;
+    ics[ic_idx].none_last = objs[o].last;
+    ics[ic_idx].none_gen = gc_gen;
+}
+
 fn jit_get_prop_poly(
-    objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: const JIC[:],
-    ou: u64, ic_idx: i64, lver_iso: i64, cur_str_proto: i32
+    objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: JIC[:],
+    ou: u64, ic_idx: i64, gc_gen: i32, lver_iso: i64, cur_str_proto: i32
 ) -> u64, bool {
     if ou < PV_TAG { return PV_UNDEF, false; }
     let lver = (lver_iso as! u32) as! i32;
@@ -3744,7 +3767,7 @@ fn jit_get_prop_poly(
     } else {
         return PV_UNDEF, false;
     }
-    var found_none = can_use_absent && is_absent;
+    var found_none = can_use_absent && (is_absent || (ic.none_obj == (o as i32) && ic.none_gen == gc_gen && ic.none_last == objs[o].last));
     if !found_none {
         if objs[o].seed_idx >= 0 && objs[o].seed_idx != (SEED_KEPT as i32) { return PV_UNDEF, false; }
         let cnt: i64 = objs[o].count;
@@ -3753,13 +3776,19 @@ fn jit_get_prop_poly(
         var steps: i64 = 0;
         while p >= 0 && steps < max_cnt + 4 {
             if props[p].key == ic.key && (props[p].flags & PF_DELETED) == 0 {
-                if (props[p].flags & PF_ACCESSOR) == 0 { return props[p].v, true; }
+                if (props[p].flags & PF_ACCESSOR) == 0 {
+                    if cls == OC_PLAIN && (ic.kind == 0 || ic.kind == 8 || ic.kind == 13) { jit_note_prop(objs, ics, ic_idx, o, p, gc_gen); }
+                    return props[p].v, true;
+                }
                 return PV_UNDEF, false;
             }
             p = props[p].next as i64;
             steps += 1;
         }
-        if p < 0 { found_none = true; }
+        if p < 0 {
+            found_none = true;
+            if can_use_absent && cnt > 4 { jit_note_none(objs, ics, ic_idx, o, gc_gen); }
+        }
     }
     if found_none && allow_proto {
         let proto = objs[o].proto;
@@ -3795,7 +3824,7 @@ fn jit_get_prop_poly(
 }
 
 fn jit_get_prop_fast(
-    objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: const JIC[:],
+    objs: const Obj[:], props: const Prop[:], strs: const Str[:], ics: JIC[:],
     ou: u64, ic_idx: i64, gc_gen: i32, lver_iso: i64, cur_str_proto: i32
 ) -> u64, bool {
     if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
@@ -3828,7 +3857,7 @@ fn jit_get_prop_fast(
             return binary::bits_of_f64((objs[o].el_len as i64) as f64), true;
         }
     }
-    return jit_get_prop_poly(objs, props, strs, ics, ou, ic_idx, lver_iso, cur_str_proto);
+    return jit_get_prop_poly(objs, props, strs, ics, ou, ic_idx, gc_gen, lver_iso, cur_str_proto);
 }
 
 // Where the number at the index ku starts in a typed array, or -1.
@@ -3872,7 +3901,7 @@ fn jit_run_mem(
     els: u64[:],
     strs: const Str[:],
     bytes: u8[:],
-    ics: const JIC[:],
+    ics: JIC[:],
     jpc_in: i64,
     turns_in: i64,
     f64_base: i64,
@@ -4298,7 +4327,7 @@ fn jit_run_mem(
                         }
                     }
                 }
-                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, aux, lver_main, cur_str_proto);
+                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, aux, gc_gen, lver_main, cur_str_proto);
                 if hit { regs[a] = v; jpc += 1; continue; }
                 return jpc, turns;
             },
@@ -4326,7 +4355,7 @@ fn jit_run_mem(
                         }
                     }
                 }
-                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, ic_base + b, lver_main, cur_str_proto);
+                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, ic_base + b, gc_gen, lver_main, cur_str_proto);
                 if hit {
                     let tr = jit_truthy_fast(strs, v);
                     if tr >= 0 { jpc = if tr != 0 { jpc + 1 } else { aux }; continue; }
@@ -4353,7 +4382,7 @@ fn jit_run_mem(
                         }
                     }
                 }
-                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, ic_base + b, lver_main, cur_str_proto);
+                let v, hit = jit_get_prop_poly(objs, props, strs, ics, ou, ic_base + b, gc_gen, lver_main, cur_str_proto);
                 if hit {
                     let eq = jit_u64_seq_fast(strs, v, consts[const_base + c]);
                     if eq >= 0 { jpc = if eq != 0 { jpc + 1 } else { aux }; continue; }
@@ -4749,22 +4778,23 @@ fn jit_not_shadowed(props: const Prop[:], first: i64, key: i32) -> bool {
     return p < 0;
 }
 
-fn jit_set_prop_poly(objs: const Obj[:], props: Prop[:], o: i64, key: i32, val: u64) -> bool {
-    if (objs[o].count as i64) > 24 { return false; }
+// Writes a property that is there and gives its place, or -1.
+fn jit_set_prop_poly(objs: const Obj[:], props: Prop[:], o: i64, key: i32, val: u64) -> i64 {
+    if (objs[o].count as i64) > 24 { return -1; }
     var p: i64 = objs[o].first;
     var steps: i64 = 0;
     while p >= 0 && steps < 28 {
         if props[p].key == key && (props[p].flags & PF_DELETED) == 0 {
             if (props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
                 props[p].v = val;
-                return true;
+                return p;
             }
-            return false;
+            return -1;
         }
         p = props[p].next as i64;
         steps += 1;
     }
-    return false;
+    return -1;
 }
 
 fn jit_get_elem_plain_str(objs: const Obj[:], props: const Prop[:], strs: const Str[:], units: const u16[:], o: i64, ku: u64, kept_pre: bool, iso_realm: i32) -> u64, bool {
@@ -5557,7 +5587,7 @@ fn jit_run_call(
     map_buckets: const i32[:],
     mapents: MapEnt[:],
     maptabs: const MapTab[:],
-    ics: const JIC[:],
+    ics: JIC[:],
     fns: const JFn[:],
     tmpl_state: const i32[:],
     envs: const Env[:],
@@ -6186,7 +6216,11 @@ fn jit_run_call(
                                 }
                             }
                         }
-                        if jit_set_prop_poly(objs, props, o, ic.key, regs[rbase + b]) { jpc += 1; continue; }
+                        let sp_at = jit_set_prop_poly(objs, props, o, ic.key, regs[rbase + b]);
+                        if sp_at >= 0 {
+                            if ic.kind == 0 || ic.kind == 8 { jit_note_prop(objs, ics, aux, o, sp_at, gc_gen); }
+                            jpc += 1; continue;
+                        }
                     }
                 }
                 break;
@@ -7327,6 +7361,7 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64, is_pre: bool) -> 
                 }
                 return PV_UNDEF, false;
             }
+            if mat_ok && (es.objs[o].count as i64) > 4 { jit_note_none(es.objs[..], es.jit_ic[..], ic_idx, o, es.jit_gc_gen as i32); }
         }
         let proto: i64 = es.objs[o].proto;
         if proto < 0 {
