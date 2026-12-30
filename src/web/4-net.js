@@ -762,8 +762,9 @@ const readAll = (stream, outRef) => {
   return d.promise;
 };
 const joinParts = parts => {
-  const a = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
+  let size = 0, at = 0;
+  for (const p of parts) size += p.length;
+  const a = new Uint8Array(size);
   for (const p of parts) { a.set(p, at); at += p.length; }
   return a;
 };
@@ -785,7 +786,7 @@ const cloneBody = b => {
   return { bytes: null, stream: two, used: false };
 };
 const latinBody = d => (typeof d === 'string' ? d : pack(d));
-const bodyText = d => (typeof d === 'string' ? unbom(d) : decodeAll(d[0] === 0xef && d[1] === 0xbb && d[2] === 0xbf ? d.subarray(3) : d, 'UTF-8'));
+const bodyText = d => (typeof d === 'string' ? unbom(d) : decodeAll(d[0] === 0xef && d[1] === 0xbb && d[2] === 0xbf ? new Uint8Array(d.buffer, 3) : d, 'UTF-8'));
 const bodyBytes = (d, w) => {
   if (typeof d === 'string') return unpackIn(d, w);
   if (!w) return d;
