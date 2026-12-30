@@ -1539,6 +1539,12 @@ fn re_class_search(es: const Es&, nd: i64, c: i64) -> bool {
         let unicode = (es.re_code[nd + 4] & (RE_UNICODE | RE_VSETS)) != 0;
         // Letters with the same upper case are always in one fold cycle, but
         // a cycle can also hold letters that only Unicode mode takes for equal.
+        // Most letters have one other form, so try it before the table of cycles.
+        if !unicode {
+            let l = lower_unit(c);
+            let other = if l != c { l } else { re_upper(c) };
+            if other != c && re_upper(other) == re_upper(c) && re_in_ranges(es, st, n, other) { return es.re_code[nd + 3] == 0; }
+        }
         var cp = fold_next(c);
         while cp != c {
             if (unicode || re_upper(cp) == re_upper(c)) && re_in_ranges(es, st, n, cp) { hit = true; break; }
