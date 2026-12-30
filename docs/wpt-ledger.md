@@ -24,6 +24,12 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Ordered and unordered list editing follow-up
+
+For [#500](https://github.com/mewhhaha/goose-surf/issues/500), [build `1e197e63`](https://github.com/mewhhaha/goose-surf/commit/1e197e6308e3e46a50d3a1fbe43d9195051bffda) verified all 14 pinned ordered/unordered list URLs (including `#206` IDs 66, 72–73, the three sibling `editing/run/` list URLs, four `insert-list-preserving-selection.tentative.html` variants and four list crashtests) on Node, native and Chromium 160.0.8195.19 (1259) on attempt 1. Both Surf hosts agreed by name on every URL: `insertunorderedlist.html?2001-last` (65/65), `insert-list-items-in-table-cell.html` (112/112), all four selection-preservation variants (23/23 each) and all four crashtests passed. In `#206` IDs 66 and 72–73, all 416 remaining misses are verified fixture discrepancies kept visible without expectation edits: 410 legacy empty-string `queryCommandValue` expectations that conflict with boolean-string expectations in the same files and `insert-list-items-in-table-cell.html`, four nested-list `queryCommandState` post-command expectations that directly contradict eight passing pre-command assertions on identical markup and selection in the same files (Chromium passes the four by failing all eight inverse checks), and two initial `styleWithCSS` runner mismatches.
+
+The [28 Surf receipts](wpt-ledger-500.json) belong to a separate local run at the pinned revision below. Run the ledger with `--receipts docs/wpt-ledger-500.json` in a fresh output directory. The [original shard results](wpt-shards.md) and historical counts above remain unchanged.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
