@@ -1026,6 +1026,11 @@ fn web_init(es: Es&) {
     web_fn(es, o, "formVersion", 1732);
     web_fn(es, o, "radioGroup", 1733);
     web_fn(es, o, "formNamed", 2160);
+    web_fn(es, o, "hasToken", 2161);
+    web_fn(es, o, "editToken", 2162);
+    web_fn(es, o, "dataValue", 2163);
+    web_fn(es, o, "dataName", 2164);
+    web_fn(es, o, "tokenList", 2165);
     web_fn(es, o, "isProxy", 1704);
     web_fn(es, o, "guardEval", 1705);
     web_fn(es, o, "guardAttrs", 1706);
@@ -1622,6 +1627,102 @@ fn select_around(es: const Es&, n: i64) -> i64 {
 // Does a select have to look at its options again when they change?
 fn choice_matters(es: const Es&, select: i64) -> bool {
     return (es.nodes[select].state & (NS_SELECTED as u16)) != 0 || attr_has(es, select, A_REQUIRED);
+}
+// The next token of a list that is an attribute's value: from where to where, in es.units.
+fn next_token(es: const Es&, from: i64, end: i64) -> i64, i64 {
+    var i = from;
+    while i < end && is_css_space(es.units[i] as i64) { i += 1; }
+    let at = i;
+    while i < end && !is_css_space(es.units[i] as i64) { i += 1; }
+    return at, i;
+}
+fn units_same(es: const Es&, a: i64, b: i64, len: i64) -> bool {
+    for i in len { if es.units[a + i] != es.units[b + i] { return false; } }
+    return true;
+}
+// Is a string one of the tokens in val (a string id or -1)? With len, what is in
+// es.units at `at` is looked for in the part of val before it.
+fn token_seen(es: const Es&, val: i64, at: i64, len: i64, token: i64) -> bool {
+    if val < 0 { return false; }
+    let start: i64 = es.strs[val].start;
+    let end = if len > 0 { at } else { start + es.strs[val].len };
+    let what = if len > 0 { at } else { es.strs[token].start as i64 };
+    let size = if len > 0 { len } else { es.strs[token].len as i64 };
+    var i = start;
+    while i < end {
+        let lo, hi = next_token(es, i, end);
+        if hi > lo && hi - lo == size && units_same(es, lo, what, size) { return true; }
+        i = hi;
+    }
+    return false;
+}
+// The value of a token list after a token was put in or taken out. Undefined if
+// that is none, null when there is no attribute and nothing to put in it.
+fn edit_token(es: Es&, val: i64, token: i64, on: bool) -> Val {
+    let s = es.strs[token];
+    let lo, hi = next_token(es, s.start as i64, s.start as i64 + s.len as i64);
+    if s.len == 0 || lo != s.start as i64 || hi - lo != s.len as i64 { return v_undef(); }
+    if val < 0 && !on { return v_null(); }
+    let tail: i64 = es.units.len;
+    var found = false;
+    if val >= 0 {
+        var i: i64 = es.strs[val].start;
+        let end = i + es.strs[val].len as i64;
+        while i < end {
+            let a, b = next_token(es, i, end);
+            i = b;
+            if a == b { break; }
+            let same = b - a == hi - lo && units_same(es, a, lo, b - a);
+            if same && (!on || found) || token_seen(es, val, a, b - a, -1) { continue; }
+            if same { found = true; }
+            if es.units.len > tail { es.units.push(32); }
+            for j in a..b { let u = es.units[j]; es.units.push(u); }
+        }
+    }
+    if on && !found {
+        if es.units.len > tail { es.units.push(32); }
+        for j in lo..hi { let u = es.units[j]; es.units.push(u); }
+    }
+    return v_str(js_tail(es, tail));
+}
+// The attribute that a key of dataset stands for, or null.
+fn data_name(es: Es&, key: i64) -> Val {
+    let s = es.strs[key];
+    let tail: i64 = es.units.len;
+    for c in "data-" { es.units.push(c as u16); }
+    for i in s.start as i64..s.start as i64 + s.len as i64 {
+        let u = es.units[i];
+        if u >= 'A' && u <= 'Z' { es.units.push('-' as u16); es.units.push(u + 32); continue; }
+        if u == '-' && i + 1 < s.start as i64 + s.len as i64 && es.units[i + 1] >= 'a' && es.units[i + 1] <= 'z' { es.units.resize(tail); return v_null(); }
+        es.units.push(u);
+    }
+    return v_str(js_tail(es, tail));
+}
+// Is an attribute's name the one that a key of dataset stands for?
+fn data_named(es: const Es&, name: i64, key: i64) -> bool {
+    let u = str_units(es, name); let k = str_units(es, key);
+    if u.len < 5 + k.len || u[0] != 'd' || u[1] != 'a' || u[2] != 't' || u[3] != 'a' || u[4] != '-' { return false; }
+    var i: i64 = 5;
+    for j in k.len {
+        var c = k[j];
+        if c == '-' && j + 1 < k.len && k[j + 1] >= 'a' && k[j + 1] <= 'z' { return false; }
+        if c >= 'A' && c <= 'Z' {
+            if i >= u.len || u[i] != '-' { return false; }
+            i += 1; c += 32;
+        }
+        if i >= u.len || u[i] != c { return false; }
+        i += 1;
+    }
+    return i == u.len;
+}
+fn data_value(es: const Es&, n: i64, key: i64) -> Val {
+    var a: i64 = es.nodes[n].attr;
+    while a >= 0 {
+        let d = es.attrs[a];
+        if d.ns == 0 && data_named(es, if d.local >= 0 { d.local as i64 } else { d.name as i64 }, key) { return v_str(d.val); }
+        a = d.next;
+    }
+    return v_null();
 }
 // Ordinary append without removal or JS insertion steps. The caller
 // excludes observers.
@@ -2423,7 +2524,6 @@ fn question_leaf(es: Es&, question: i64, base: i64, argc: i64) -> bool {
 // Negative snapshot owners use the document version. Preserve the list
 // brand independently of any changes to the proxy target's prototype.
 const LIST_ATTRIBUTES: i64 = -3;
-const LIST_TOKENS: i64 = -4;
 
 // Only original prelude templates can reach this tier. Method lookup and
 // argument evaluation have already run. A guard miss resumes at the JS
@@ -2888,7 +2988,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852, 2160 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852, 2160, 2161, 2162, 2163, 2164, 2165 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -5110,6 +5210,19 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_obj(l), true;
     }
     if id == 1732 { return v_num(es.form_ver as f64), true; }
+    if id == 2165 { // tokenList(the proxy of a new one)
+        if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY { es.objs[a0.r].c = LIST_TOKENS; }
+        return v_undef(), true;
+    }
+    if id >= 2161 && id <= 2164 {
+        if id == 2164 { return data_name(es, a0.r), true; }
+        let n = node_of(es, a0);
+        if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+        if id == 2163 { return data_value(es, n, a1.r), true; }
+        let val = attr_get(es, n, atom_of(es, a1.r));
+        if id == 2161 { return v_bool(token_seen(es, val, 0, 0, a2.r)), true; }
+        return edit_token(es, val, a2.r, truthy(es, arg(es, ab, argc, 3))), true;
+    }
     if id == 2160 {
         // formNamed(form, name, whether images count)
         let f = node_of(es, a0);
