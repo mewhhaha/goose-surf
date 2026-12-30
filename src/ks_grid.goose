@@ -1043,18 +1043,24 @@ recursive fn grid_ghosts(es: Es&, s: GridS, gm: i64, ge: i64, nm1: i64, root_cga
         let x = es.boxes[b];
         let eff_c = sub_eff_gap(es, b, cross, cur_cgap, 0.0);
         let eff_r = sub_eff_gap(es, b, !cross, cur_rgap, 0.0);
-        // The ancestor that owns the tracks also forms the baseline
-        // groups. Keep its projection when an intervening subgrid
-        // lays out the same descendants in the same coordinate system.
+        // A nested subgrid takes tracks from its immediate parent but
+        // shares baselines with the ancestor that owns those tracks.
+        // Compose physical axis changes independently of RTL line numbering.
         var projected = es.gi.len;
+        var swap = cross;
+        var flip_x = cross && back_y != is_rtl(es, b);
+        var flip_y = cross && back_x != is_rtl(es, s.owner);
         let ancestor = grid_projection(es, s, i);
-        if ancestor >= 0 && !s.sub.cross && !s.sub.back_r &&
-            (es.gi[ancestor].hull & hull) == hull && es.gi[ancestor].projected_children >= 0 {
+        let inherited = if s.sub.project_cross { (hull & 1) * 2 + (hull & 2) / 2 } else { hull };
+        if ancestor >= 0 && (es.gi[ancestor].hull & inherited) == inherited && es.gi[ancestor].projected_children >= 0 {
             projected = es.gi[ancestor].projected_children;
+            swap = cross != s.sub.project_cross;
+            flip_x = flip_x != (if cross { s.sub.project_y } else { s.sub.project_x });
+            flip_y = flip_y != (if cross { s.sub.project_x } else { s.sub.project_y });
         }
         es.gi[i].projected_children = projected;
         es.subs.push(SubGrid {
-            projected: projected, cross: cross,
+            projected: projected, project_cross: swap, project_x: flip_x, project_y: flip_y, cross: cross,
             back_c: if cross { back_y } else { back_x },
             back_r: if cross { back_x } else { back_y },
             cs: if cross { rs } else { cs }, rs: if cross { cs } else { rs },
@@ -1123,7 +1129,7 @@ recursive fn grid_ghosts(es: Es&, s: GridS, gm: i64, ge: i64, nm1: i64, root_cga
             // subgrid is fixed. Include the inherited edge costs when
             // sizing possible starts independently of the trial position.
             let axis = if o.lane_axis == 1 && cols || o.lane_axis == 2 && rows { o.lane_axis } else { g.lane_axis };
-            var n = GItem { lane_axis: axis, box: o.box, known_h: kh, c: g.c, r: g.r, cs: g.cs, rs: g.rs };
+            var n = GItem { projected_parent: i as! i32, lane_axis: axis, box: o.box, known_h: kh, c: g.c, r: g.r, cs: g.cs, rs: g.rs };
             n.ghost = 4 + (if cols { 0 } else { 2 }) + (if rows { 0 } else { 1 });
             // A horizontal island in a vertical flow keeps the boxes of
             // its descendants in screen axes until paint.
@@ -1389,8 +1395,15 @@ recursive fn grid_measure(es: Es&, s: GridS, rows: bool, gap: f64, cross: f64, c
         var po = X_OVERFLOW_X;
         if rows {
             let sides = if g.ghost & 16 != 0 { lb_ml(es, x) + lb_mr(es, x) } else { lb_mt(es, x) + lb_mb(es, x) };
-            m = sides + g.shim + g.yt + g.yb;
             e = if g.ghost & 16 != 0 { hedge(es, b) } else { vedge(es, b) };
+            var growth = g.shim;
+            if g.cbase_row && growth > 0.0 && border_sized(es, b) {
+                let floor = e + growth;
+                var h = height_prop(es, b, X_HEIGHT, -1.0);
+                if h < 0.0 { h = floor + lb_cont(es, x); }
+                growth = max(0.0, max(floor, clamp_h(es, b, h, -1.0)) - hi);
+            }
+            m = sides + growth + g.yt + g.yb;
             pw = X_HEIGHT; pn = X_MIN_HEIGHT; po = X_OVERFLOW_Y;
         }
         var mn = lo;
@@ -2394,20 +2407,8 @@ fn grid_content_edge(es: const Es&, c: i64, rows: bool, vertical: bool, how: i64
             else { self_safe(es, parent, c, X_JUSTIFY_SELF, X_JUSTIFY_ITEMS) };
         if safe { return false; }
     }
-    var parent_back = !rows && is_rtl(es, parent);
-    if vertical {
-        if es.axis_box < 0 {
-            let axis = writing_axis(s_kw(es, es.boxes[parent].st, X_WRITING_MODE));
-            parent_back = if rows { (axis == 2) != is_rtl(es, parent) } else { axis < 0 };
-        } else {
-            parent_back = if rows { is_rtl(es, parent) != !es.axis_lr } else { es.axis_lr && es.axis_sideways };
-        }
-    } else if es.axis_box >= 0 {
-        let v = sv(es, es.boxes[parent].st, X_WRITING_MODE);
-        let axis = if v.a > 0.0 { writing_axis(es.axis_styles[(v.a as! i64) - 1].mode.s) } else { 0 };
-        if rows { parent_back = axis != 0 && (axis > 0) != es.axis_lr; }
-        else if v.a > 0.0 { parent_back = is_rtl(es, parent) != ((es.axis_lr && es.axis_sideways) != (axis == 2)); }
-    }
+    let _cross, back_x, back_y = sub_axes(es, parent, parent);
+    let parent_back = if rows { back_y } else { back_x != is_rtl(es, parent) };
     let share = align_share(how, parent_back, reverse);
     return share == (if end { 1.0 } else { 0.0 });
 }
@@ -2419,6 +2420,42 @@ fn grid_projection(es: const Es&, s: GridS, i: i64) -> i64 {
     let j = s.sub.projected + i - s.gm;
     if j >= s.gm || es.gi[j].box != es.gi[i].box || es.gi[j].ghost & 12 != 4 { return -1; }
     return j;
+}
+// Subgrid insets are stored in track order with cyclic percentages
+// resolved against zero. Once tracks are definite, add the percentage
+// part only at the outside edges reached by this descendant.
+recursive fn grid_column_insets(es: Es&, s: GridS, g: GItem) -> f64, f64 {
+    if g.projected_parent < 0 { return 0.0, 0.0; }
+    let parent = es.gi[g.projected_parent as i64];
+    let start, finish = grid_column_insets(es, s, parent);
+    var a = start;
+    var z = finish;
+    let st = es.boxes[parent.box].st;
+    if pct_edges(es, st) {
+        let area = max(0.0, lane_width(es, s.t0, parent.c, parent.cs) - parent.xl - parent.xr - a - z);
+        let left = s_len(es, st, X_MARGIN_LEFT, area) - s_len(es, st, X_MARGIN_LEFT, 0.0)
+            + s_len(es, st, X_PADDING_LEFT, area) - s_len(es, st, X_PADDING_LEFT, 0.0);
+        let right = s_len(es, st, X_MARGIN_RIGHT, area) - s_len(es, st, X_MARGIN_RIGHT, 0.0)
+            + s_len(es, st, X_PADDING_RIGHT, area) - s_len(es, st, X_PADDING_RIGHT, 0.0);
+        if is_rtl(es, s.owner) { a += right; z += left; }
+        else { a += left; z += right; }
+    }
+    if g.c != parent.c { a = 0.0; }
+    if g.c + g.cs != parent.c + parent.cs { z = 0.0; }
+    return a, z;
+}
+// Re-align against resolved percentages without feeding them back
+// into the intrinsic track sizes that supplied their basis.
+recursive fn grid_resolve_columns(es: Es&, s: GridS, gap: f64) {
+    for i in s.gm..es.gi.len {
+        let g = es.gi[i];
+        if !g.cbase_col { continue; }
+        let st = es.boxes[g.box].st;
+        if g.projected_parent >= 0 || pct_edges(es, st) || s_pct(es, st, X_MIN_WIDTH) || s_pct(es, st, X_MAX_WIDTH) {
+            grid_shims(es, s, false, gap, true);
+            return;
+        }
+    }
 }
 // Group items at their first or last spanned track. Measure from the
 // relevant margin edge before growing intrinsic tracks by the offset.
@@ -2467,17 +2504,37 @@ recursive fn grid_shims(es: Es&, s: GridS, rows: bool, gap: f64, placed: bool = 
             if t.mink != GK_PX || t.maxk != GK_PX { fixed = false; break; }
         }
         let cyclic = !fixed && !x.anon && s_pct(es, x.st, if rows { X_HEIGHT } else { X_WIDTH });
-        let before = if rows { lb_mt(es, x) } else { lb_ml(es, x) };
-        let after = if rows { lb_mb(es, x) } else { lb_mr(es, x) };
+        var left = g.xl;
+        var right = g.xr;
+        var area = g.cap;
+        if !rows && placed {
+            let a, z = grid_column_insets(es, s, g);
+            left += a; right += z;
+            area = max(0.0, lane_width(es, t0, start, span) - left - right);
+            box_edges(es, c, area);
+            bx_set_imin(es, c, -1.0);
+        }
+        if !rows && is_rtl(es, s.owner) {
+            let swap = left; left = right; right = swap;
+        }
+        // A horizontal island leaves its descendants in screen axes.
+        // Match their projected line with the same physical extent.
+        let island = rows && g.ghost & 16 != 0;
+        var before = if rows { lb_mt(es, x) } else { lb_ml(es, x) };
+        var after = if rows { lb_mb(es, x) } else { lb_mr(es, x) };
+        if island {
+            before = if es.axis_lr { lb_ml(es, x) } else { lb_mr(es, x) };
+            after = if es.axis_lr { lb_mr(es, x) } else { lb_ml(es, x) };
+        }
         // The column contribution includes inherited margins and gaps.
         // Measure the border box here and add the edge distances once.
-        var size = if rows { x.h } else { g.hi - before - after - g.xl - g.xr };
+        var size = if island { x.w } else if rows { x.h } else { g.hi - before - after - g.xl - g.xr };
         // The item fits the available space before its baseline is
         // synthesized. Fixed columns already have a definite span here.
-        if !rows && fixed && g.ghost == 0 {
+        if !rows && (fixed && g.ghost == 0 || placed) {
             let ih = es.ih;
             es.ih = grid_known(es, s, g, gap);
-            size = grid_item_width(es, parent, c, g.cap);
+            size = grid_item_width(es, parent, c, area);
             es.ih = ih;
         }
         var line = -1.0;
@@ -2486,7 +2543,7 @@ recursive fn grid_shims(es: Es&, s: GridS, rows: bool, gap: f64, placed: bool = 
                 else if last { lb_b1(es, x) } else { lb_b0(es, x) };
         }
         else if vertical_context(es, c) {
-            let _w, first, final_line = orthogonal_metrics(es, c, size, -1.0, grid_known(es, s, g, gap));
+            let _w, first, final_line = orthogonal_metrics(es, c, size, -1.0, grid_known(es, s, g, gap), false, cbase);
             line = if last { final_line } else { first };
         }
         // A percentage cannot synthesize a baseline from the size of
@@ -2496,15 +2553,16 @@ recursive fn grid_shims(es: Es&, s: GridS, rows: bool, gap: f64, placed: bool = 
             continue;
         }
         if line < 0.0 { line = size * grid_baseline_fraction(es, parent, rows); }
-        if g.ghost == 0 && rows != s.sub.cross {
+        else if !rows && cbase && grid_reverse(es, c, false) { line = size - line; }
+        if g.ghost == 0 && rows != s.sub.project_cross {
             let j = grid_projection(es, s, i);
             if j >= 0 {
-                let reverse = if rows { s.sub.back_r } else { s.sub.back_c };
+                let reverse = if rows { s.sub.project_y } else { s.sub.project_x };
                 es.gi[j].projected_line = if reverse { size - line } else { line };
             }
         }
-        let start_edge = if rows { g.yt } else { g.xl };
-        let end_edge = if rows { g.yb } else { g.xr };
+        let start_edge = if rows { g.yt } else { left };
+        let end_edge = if rows { g.yb } else { right };
         let distance = if end { size - line + after + end_edge } else { line + before + start_edge };
         if es.grid_lines.len == at { for j in 0..2 * tracks { es.grid_lines.push(-GT_INF); } }
         let track = if end { start + span - 1 } else { start };
@@ -2545,7 +2603,29 @@ recursive fn grid_shims(es: Es&, s: GridS, rows: bool, gap: f64, placed: bool = 
         else {
             let shift = largest - g.xshim;
             es.gi[i].xshim = shift;
-            let growth = if g.cbase_col { cbase_col_growth(es, g.box, shift, -1.0) } else { shift };
+            if placed { continue; }
+            var growth = shift;
+            if g.cbase_col && shift > 0.0 && border_sized(es, g.box) {
+                let x = es.boxes[g.box];
+                let base = g.hi - lb_ml(es, x) - lb_mr(es, x) - g.xl - g.xr;
+                let floor = hedge(es, g.box) + shift;
+                let known = if g.known_h >= 0.0 { g.known_h } else { grid_known(es, s, g, gap) };
+                if width_prop(es, g.box, X_WIDTH, -1.0) >= 0.0 ||
+                    grid_ratio_width(es, g.box, known, true, s.sub.rs > 0 || grid_ratio_fills(es, s, i)) >= 0.0 {
+                    growth = max(0.0, floor - base);
+                } else if width_prop(es, g.box, X_MIN_WIDTH, -1.0) >= base || aspect_of(es, g.box) > 0.0 {
+                    // The unpadded minimum can already include space for
+                    // the shim. Measure with it inside the same constraints.
+                    let old_pb = es.pad_shim_box; let old_pt = es.pad_shim_top; let old_pbot = es.pad_shim_bot;
+                    grid_column_padding(es, es.gi[i], 0.0);
+                    let natural = vertical_size(es, g.box, -1.0, -1.0, known);
+                    es.pad_shim_box = old_pb; es.pad_shim_top = old_pt; es.pad_shim_bot = old_pbot;
+                    box_edges(es, g.box, 0.0);
+                    growth = max(0.0, natural - base);
+                } else {
+                    growth = max(floor, clamp_w(es, g.box, base + shift, -1.0)) - base;
+                }
+            }
             es.gi[i].lo += growth;
             es.gi[i].hi += growth;
             // A definite lane minimum already gives the item's
@@ -2596,27 +2676,18 @@ fn grid_item_height_basis(es: const Es&, s: GridS, g: GItem, gap: f64) -> f64 {
     if s.stack_rows && g.hull & 1 != 0 && vertical_context(es, g.box) { return -1.0; }
     return grid_known(es, s, g, gap);
 }
-// Extra border-box width that a column-axis content-baseline padding shim adds.
-// A definite border-box width absorbs padding up to its authored size.
-fn cbase_col_growth(es: Es&, b: i64, shift: f64, aw: f64) -> f64 {
-    if shift <= 0.0 || es.boxes[b].anon || !border_sized(es, b) { return shift; }
-    let w = width_prop(es, b, X_WIDTH, aw);
-    if w < 0.0 { return shift; }
-    let sized = clamp_w(es, b, w, aw);
-    return max(0.0, hedge(es, b) + shift - sized);
-}
-// Border-box width of an item after adding a column-axis content-baseline shim.
-fn cbase_col_width(es: Es&, b: i64, c: i64, w: f64, shift: f64, aw: f64) -> f64 {
-    let x = es.boxes[c];
-    let js = self_align(es, b, c, X_JUSTIFY_SELF, X_JUSTIFY_ITEMS);
-    let autos = margin_auto(es, c, X_MARGIN_LEFT) || margin_auto(es, c, X_MARGIN_RIGHT);
-    let fills = js == W_STRETCH || js == W_NORMAL && !grid_keeps(es, c);
-    let stretches = fills && !autos && (x.anon || s_kw(es, x.st, X_WIDTH) == W_AUTO ||
-        width_prop(es, c, X_WIDTH, aw) < 0.0 && width_keyword(es, c, aw - lb_ml(es, x) - lb_mr(es, x)) < 0.0);
-    let floor = hedge(es, c) + shift;
-    if stretches { return max(w, floor); }
-    let growth = cbase_col_growth(es, c, shift, aw);
-    return max(clamp_w(es, c, w + growth, aw), floor);
+// Add the shim to the resolved physical padding before sizing. The
+// usual width, ratio and min/max rules now see the same edges as paint.
+// turn_edges carries those edges into the item's own writing mode.
+fn grid_column_padding(es: Es&, g: GItem, aw: f64) {
+    box_edges(es, g.box, aw);
+    if !g.cbase_col || g.xshim <= 0.0 { return; }
+    bx_set_imin(es, g.box, -1.0);
+    if g.from_right { bx_set_pr(es, g.box, bx_pr(es, g.box) + g.xshim); }
+    else { bx_set_pl(es, g.box, bx_pl(es, g.box) + g.xshim); }
+    es.pad_shim_box = g.box;
+    es.pad_shim_top = 0.0;
+    es.pad_shim_bot = 0.0;
 }
 recursive fn grid_natural_heights(es: Es&, b: i64, s: GridS, ge: i64, cgap: f64, rgap: f64, cw: f64 = -1.0) {
     let gm = s.gm;
@@ -2627,16 +2698,14 @@ recursive fn grid_natural_heights(es: Es&, b: i64, s: GridS, ge: i64, cgap: f64,
     for i in gm..ge {
         let g = es.gi[i];
         let aw = grid_item_space(es, s, g, cw);
-        box_edges(es, g.box, aw);
+        let old_pb = es.pad_shim_box; let old_pt = es.pad_shim_top; let old_pbot = es.pad_shim_bot;
+        grid_column_padding(es, g, aw);
         // rows of a known size are there for percentages
         let known = grid_item_height_basis(es, s, g, rgap);
         let ih = es.ih;
         es.ih = known;
         var w = grid_item_width(es, b, g.box, aw, s.stack_cols);
         es.ih = ih;
-        if g.cbase_col && g.xshim > 0.0 {
-            w = cbase_col_width(es, b, g.box, w, g.xshim, aw);
-        }
         if g.hull & 1 != 0 { w = max(0.0, aw - bx_ml(es, g.box) - bx_mr(es, g.box)); sub_sizes(es, g, t0, false, cgap); }
         if !grid_fills(es, b, g.box) {
             let by = grid_ratio_width(es, g.box, known, false, s.stack_cols && s.sub.rs > 0);
@@ -2652,17 +2721,10 @@ recursive fn grid_natural_heights(es: Es&, b: i64, s: GridS, ge: i64, cgap: f64,
             let lo, _hi = orthogonal_intrinsic_height(es, g.box);
             es.gi[i].fit_baseline = true;
             lay(es, g.box, w, lo, known);
-        } else if g.cbase_col && g.xshim > 0.0 {
-            let cal = s_kw(es, es.boxes[g.box].st, X_ALIGN_CONTENT);
-            let old_pb = es.pad_shim_box; let old_pt = es.pad_shim_top; let old_pbot = es.pad_shim_bot;
-            es.pad_shim_box = g.box;
-            es.pad_shim_top = if cal == W_BASELINE { g.xshim } else { 0.0 };
-            es.pad_shim_bot = if cal == W_LAST_BASELINE { g.xshim } else { 0.0 };
-            lay(es, g.box, w, -1.0, known);
-            es.pad_shim_box = old_pb; es.pad_shim_top = old_pt; es.pad_shim_bot = old_pbot;
         } else {
             lay(es, g.box, w, -1.0, known);
         }
+        es.pad_shim_box = old_pb; es.pad_shim_top = old_pt; es.pad_shim_bot = old_pbot;
     }
     grid_shims(es, s, true, rgap);
 }
@@ -3177,9 +3239,9 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
             let projected = grid_projection(es, s, i);
             if projected < 0 { continue; }
             let other = es.gi[projected];
-            es.gi[i].xshim = if s.sub.cross { other.shim } else { other.xshim };
-            es.gi[i].from_right = if s.sub.cross { other.from_end != s.sub.back_c } else { other.from_right };
-            es.gi[i].cbase_col = if s.sub.cross { other.cbase_row } else { other.cbase_col };
+            es.gi[i].xshim = if s.sub.project_cross { other.shim } else { other.xshim };
+            es.gi[i].from_right = (if s.sub.project_cross { other.from_end } else { other.from_right }) != s.sub.project_x;
+            es.gi[i].cbase_col = if s.sub.project_cross { other.cbase_row } else { other.cbase_col };
         }
     }
     else {
@@ -3187,6 +3249,7 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
         grid_measure(es, s, false, cgap, rgap, ch);
         track_size(es, t0, s.nc, gm, false, cw, cgap, grid_stretches(jc), 0);
         let _w = track_positions(es, t0, s.nc, cw, jc, s_safe(es, st, X_JUSTIFY_CONTENT), s.fill_x && s.reverse_x, shift_x);
+        grid_resolve_columns(es, s, rgap);
     }
     grid_natural_heights(es, b, s, ge, cgap, rgap, cw);
     if !sr {
@@ -3253,21 +3316,20 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
         grid_measure(es, resolved, false, cgap, rgap, ch);
         track_size(es, t0, s.nc, gm, false, cw, cgap, grid_stretches(jc), 0);
         let _w2 = track_positions(es, t0, s.nc, cw, jc, s_safe(es, st, X_JUSTIFY_CONTENT), s.fill_x && s.reverse_x, shift_x);
+        grid_resolve_columns(es, resolved, rgap);
         var realign = false;
         var ratio_changed = false;
         var orthogonal = false;
         for i in gm..ge {
             let g = es.gi[i];
             let aw = grid_item_space(es, s, g, cw);
-            box_edges(es, g.box, aw);
+            let old_pb = es.pad_shim_box; let old_pt = es.pad_shim_top; let old_pbot = es.pad_shim_bot;
+            grid_column_padding(es, g, aw);
             let ih = es.ih;
             let known = grid_item_height_basis(es, resolved, g, rgap);
             es.ih = known;
             var w = grid_item_width(es, b, g.box, aw, s.stack_cols);
             es.ih = ih;
-            if g.cbase_col && g.xshim > 0.0 {
-                w = cbase_col_width(es, b, g.box, w, g.xshim, aw);
-            }
             // A second column pass can change internal lines even
             // if the inherited span still has the same overall width.
             if g.hull & 1 != 0 {
@@ -3279,18 +3341,9 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
             if changed && (grid_cyclic_ratio(es, g.box) || grid_ratio_fills(es, s, i)) { ratio_changed = true; }
             if vertical_context(es, g.box) && item_align(es, b, g.box) != W_STRETCH { orthogonal = true; }
             if g.fit_baseline || changed || g.hull & 1 != 0 || (g.cbase_col && g.xshim > 0.0) {
-                if g.cbase_col && g.xshim > 0.0 {
-                    let cal = s_kw(es, es.boxes[g.box].st, X_ALIGN_CONTENT);
-                    let old_pb = es.pad_shim_box; let old_pt = es.pad_shim_top; let old_pbot = es.pad_shim_bot;
-                    es.pad_shim_box = g.box;
-                    es.pad_shim_top = if cal == W_BASELINE { g.xshim } else { 0.0 };
-                    es.pad_shim_bot = if cal == W_LAST_BASELINE { g.xshim } else { 0.0 };
-                    lay(es, g.box, w, -1.0, known);
-                    es.pad_shim_box = old_pb; es.pad_shim_top = old_pt; es.pad_shim_bot = old_pbot;
-                } else {
-                    lay(es, g.box, w, -1.0, known);
-                }
+                lay(es, g.box, w, -1.0, known);
             }
+            es.pad_shim_box = old_pb; es.pad_shim_top = old_pt; es.pad_shim_bot = old_pbot;
         }
         if (ratio_changed || orthogonal) && !sr && !s.fill_x && !s.fill_y {
             // The first pass establishes the intrinsic height. A change
@@ -3350,29 +3403,19 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
         var auto_h = x.anon || s_kw(es, x.st, X_HEIGHT) == W_AUTO;
         if !auto_h { let k = s_kw(es, x.st, X_HEIGHT); auto_h = k != W_MIN_CONTENT && k != W_MAX_CONTENT && k != W_FIT_CONTENT && height_prop(es, g.box, X_HEIGHT, ah) < 0.0; }
         var shim = g.shim;
-        var xshim = g.xshim;
+        let xshim = g.xshim;
         var from_end = g.from_end;
-        var from_right = g.from_right;
+        let from_right = g.from_right;
         var cbase_row = g.cbase_row;
-        var cbase_col = g.cbase_col;
         let projected = grid_projection(es, s, i);
-        if projected >= 0 {
+        if projected >= 0 && sr {
             let other = es.gi[projected];
-            if sc {
-                xshim = if s.sub.cross { other.shim } else { other.xshim };
-                // Right is already a physical edge, even if the child
-                // numbers its columns in the opposite direction.
-                from_right = if s.sub.cross { other.from_end != s.sub.back_c } else { other.from_right };
-                cbase_col = if s.sub.cross { other.cbase_row } else { other.cbase_col };
-            }
-            if sr {
-                shim = if s.sub.cross { other.xshim } else { other.shim };
-                from_end = (if s.sub.cross { other.from_right } else { other.from_end }) != s.sub.back_r;
-                cbase_row = if s.sub.cross { other.cbase_col } else { other.cbase_row };
-            }
+            shim = if s.sub.project_cross { other.xshim } else { other.shim };
+            from_end = (if s.sub.project_cross { other.from_right } else { other.from_end }) != s.sub.project_y;
+            cbase_row = if s.sub.project_cross { other.cbase_col } else { other.cbase_row };
         }
         let apply_row_cbase = cbase_row && shim > 0.0;
-        let apply_col_cbase = cbase_col && xshim > 0.0;
+        let apply_col_cbase = g.cbase_col && xshim > 0.0;
         let old_pb = es.pad_shim_box; let old_pt = es.pad_shim_top; let old_pbot = es.pad_shim_bot;
         if apply_row_cbase {
             box_edges(es, g.box, aw);
@@ -3380,11 +3423,7 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
             es.pad_shim_top = if from_end { 0.0 } else { shim };
             es.pad_shim_bot = if from_end { shim } else { 0.0 };
         } else if apply_col_cbase {
-            box_edges(es, g.box, aw);
-            let cal = s_kw(es, x.st, X_ALIGN_CONTENT);
-            es.pad_shim_box = g.box;
-            es.pad_shim_top = if cal == W_BASELINE { xshim } else { 0.0 };
-            es.pad_shim_bot = if cal == W_LAST_BASELINE { xshim } else { 0.0 };
+            grid_column_padding(es, g, aw);
         }
         if g.hull & 2 != 0 { lay(es, g.box, x.w, max(0.0, ah - lb_mt(es, x) - lb_mb(es, x)), ah); }
         else if auto_h && (al == W_STRETCH || al == W_NORMAL && !keeps) && !ta && !ba {

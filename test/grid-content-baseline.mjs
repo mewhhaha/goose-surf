@@ -202,6 +202,79 @@ const baselineWant = {
   },
 };
 
+// CSS Align §9.3 increases padding. Check against authored padding, including
+// the whole painted content box with transparent markers. The 80px and 20px
+// blocks differ by 30px at their centers and by 60px at the alphabetic edge.
+const horizontal = 'horizontal-tb', right = 'vertical-rl', left = 'vertical-lr';
+const paddingCases = [
+  {name:'content max', style:'max-width:23px'},
+  {name:'clamped content', style:'width:50px;max-width:25px'},
+  {name:'border min', style:'box-sizing:border-box;min-width:76px'},
+  {name:'overflowing line', style:'box-sizing:border-box;width:10px'},
+  {name:'ratio transfer', style:'height:20px;aspect-ratio:2'},
+  {name:'ratio auto', style:'aspect-ratio:2'},
+  {name:'ratio sideways', mode:'sideways-rl', style:'aspect-ratio:2;box-sizing:border-box', pad:60},
+  {name:'sideways RTL', mode:'sideways-lr', dir:'rtl', pad:60},
+  {name:'zero shim', mode:'sideways-lr', last:true, pad:0},
+  {name:'percentage border', area:'100px', style:'width:50%;box-sizing:border-box'},
+  {name:'percentage content', area:'100px', style:'width:40%;padding-left:5%'},
+  {name:'percentage padding', area:'100px', style:'padding-right:10%'},
+  {name:'auto track', grid:'width:100px', style:'padding-right:10%;padding-left:6px'},
+  {name:'last percentage margin', last:true, grid:'width:100px', style:'margin-left:10%', pad:20},
+  {name:'negative margin', style:'margin-right:-6px', pad:36},
+  {name:'nested auto margin', subs:[horizontal,horizontal], style:'margin-left:auto'},
+  {name:'nested percentage', subs:[horizontal,horizontal], grid:'width:100px', style:'margin-right:10%', pad:20},
+  {name:'subgrid inset', subs:[horizontal], area:'100px', subStyle:'margin-right:10%', pad:20},
+  {name:'RTL subgrid inset', subs:[horizontal], dir:'rtl', subStyle:'margin-right:-5px', pad:35},
+  {name:'two turns', subs:[right,horizontal]},
+  {name:'three levels', subs:[horizontal,left,right], last:true},
+  {name:'opposite rows', outer:right, subs:[left]},
+  {name:'opposite rows last', outer:left, subs:[right], last:true},
+  {name:'nested horizontal', outer:right, mode:horizontal, subs:[horizontal,horizontal], pad:60},
+  {name:'border row', outer:right, style:'box-sizing:border-box;width:82px'},
+  {name:'minimum row', outer:left, style:'box-sizing:border-box;min-width:76px'},
+  {name:'projected border', mode:left, outer:right, subs:[horizontal], style:'width:82px;box-sizing:border-box'},
+  {name:'projected ratio', outer:right, subs:[horizontal,horizontal], last:true, style:'height:20px;aspect-ratio:2'},
+  {name:'cyclic width', grid:'width:100px', style:'width:50%', pad:0},
+  {name:'two auto margins', style:'margin:0 auto', pad:0},
+  {name:'participating auto margin', style:'margin-right:auto', pad:0},
+  {name:'invalid auto padding', style:'padding-left:6px;padding-left:auto'},
+  {name:'justify first', property:'justify-content', pad:0},
+  {name:'justify last', last:true, property:'justify-content', pad:0},
+];
+
+function paddingPage(reference) {
+  let html = `<!doctype html><style>
+    body { margin:0; font:0/0 sans-serif }
+    article { display:inline-block; width:130px; height:96px; vertical-align:top }
+    main { display:inline-grid; border:2px solid; vertical-align:top }
+    div { border:1px solid blue; background:content-box #0c0 }
+    i { display:inline-block; inline-size:20px }
+  </style>`;
+  for (const {mode=right, outer=horizontal, last, dir='ltr', grid='', area='auto',
+      subs=[], subStyle='', style='', property='align-content', pad=30} of paddingCases) {
+    const axis = parent => {
+      if ((parent === horizontal) === (mode === horizontal)) return 'rows';
+      return 'columns';
+    };
+    let self = 'self-start', edge = 'start', alignment = 'baseline';
+    if (last) { self = 'unsafe self-end'; edge = 'end'; alignment = 'last baseline'; }
+    function item(size, extra, padding) {
+      let rule = property + ':' + alignment;
+      if (reference) rule = 'align-content:' + edge + ';padding-block-' + edge + ':' + padding + 'px';
+      return `<div style="writing-mode:${mode};place-self:${self};${extra};${rule}"><i style="block-size:${size}px"></i></div>`;
+    }
+    let child = item(20, style, pad);
+    for (const sub of subs.toReversed()) {
+      child = `<section style="display:grid;writing-mode:${sub};grid-template-${axis(sub)}:subgrid;${subStyle}">${child}</section>`;
+    }
+    let flow = 'row';
+    if (axis(outer) === 'rows') flow = 'column';
+    html += `<article><main style="writing-mode:${outer};direction:${dir};grid-auto-flow:${flow};grid-template-${axis(outer)}:${area};${grid}">${item(80,'',0)}${child}</main></article>`;
+  }
+  return html;
+}
+
 // Reduced independent-geometry controls covering #206 IDs 1, 8, 9 and #457/#470 gutter controls.
 const controlPage = `<!doctype html><meta charset="utf-8"><style>
   body { margin: 0; font: 0/0 sans-serif; }
@@ -328,6 +401,23 @@ try {
   }
   assert.deepEqual(errors, []);
 
+  async function capturePadding(reference) {
+    await page.setContent(paddingPage(reference));
+    const boxes = await page.evaluate(() => Array.from(document.querySelectorAll('article'), article =>
+      Array.from(article.querySelectorAll('main, section, div, i'), element => {
+        const r = element.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height];
+      })));
+    return {boxes, pixels: colors(await page.screenshot(), 800, 600)};
+  }
+  const aligned = await capturePadding(false);
+  const padded = await capturePadding(true);
+  for (const [index, fixture] of paddingCases.entries()) {
+    assert.deepEqual(aligned.boxes[index], padded.boxes[index], fixture.name);
+  }
+  const mismatch = aligned.pixels.findIndex((value, i) => value !== padded.pixels[i]);
+  assert.equal(mismatch, -1, `content-box differs at RGB byte ${mismatch}`);
+
   // Part 2: Independent geometry controls for intrinsic tracks, gutters, safe staticpos, and subgrid margins.
   await page.setContent(controlPage);
   const ctrl = await page.evaluate(() => {
@@ -374,4 +464,4 @@ try {
   host.kill();
   await exited;
 }
-console.log(`PASS ${Object.keys(baselineWant).length} grid content-baseline cases + 12 controls on the ${native ? 'native' : 'Node'} host`);
+console.log(`PASS ${Object.keys(baselineWant).length} grid content-baseline cases + ${paddingCases.length} padding comparisons + 12 controls on the ${native ? 'native' : 'Node'} host`);
