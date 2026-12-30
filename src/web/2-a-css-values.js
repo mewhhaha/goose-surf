@@ -173,6 +173,13 @@ const strText = s => {
   return o + '"';
 };
 const idText = s => (/^(?:--|-?[a-zA-Z_])[-\w]*$/.test(s) ? s : G.CSS.escape(s));
+// Escape a selector identifier for internal queries, including non-ASCII code points
+// outside CSS Syntax 3's non-ascii-ident-code-point ranges.
+const RE_NON_ASCII_IDENT = /^[\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{10ffff}]$/u;
+const selEscape = s => {
+  const e = G.CSS.escape(s);
+  return /[^\x00-\x7f]/.test(e) ? e.replace(/[^\x00-\x7f]/gu, c => (RE_NON_ASCII_IDENT.test(c) ? c : '\\' + c.codePointAt(0).toString(16) + ' ')) : e;
+};
 const urlText = s => `url(${strText(s)})`;
 // Joins printed pieces: one space between, none before a comma.
 const join = ps => {
@@ -1385,7 +1392,7 @@ const matchAll = (m, T) => m(T, 0, (j, p) => (j === T.length ? p : null));
 const PROPS = new Map();
 
 return {
-  tokenize, some, low, join, rawText, tokText, numText, strText, idText, urlText, parseUrlFn, formatUrlFn, SYNTAX, SERIAL, LEAF, PROPS, WIDE, MATH, UNITS, production, compile, longhandMatch, matchAll, numeric, splitComma, typedMath, calculation, readColor, blend, colText, colorText, colorBytes, bytesOf, rgbText, mathTextOf, readMethod, methodText, convert,
+  tokenize, some, low, join, rawText, tokText, numText, strText, idText, selEscape, urlText, parseUrlFn, formatUrlFn, SYNTAX, SERIAL, LEAF, PROPS, WIDE, MATH, UNITS, production, compile, longhandMatch, matchAll, numeric, splitComma, typedMath, calculation, readColor, blend, colText, colorText, colorBytes, bytesOf, rgbText, mathTextOf, readMethod, methodText, convert,
   sizeMath, withRandProp, stampRandom, joinsName,
   // Runs f while values mean what `c` says.
   computing(c, f) { const old = C; C = c; try { return f(); } finally { C = old; } },

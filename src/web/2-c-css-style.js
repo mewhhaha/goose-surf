@@ -61,7 +61,17 @@ const split = (text, each, nested) => {
       let name = strip(text.slice(s, colon)), v = text.slice(colon + 1, i), imp = false;
       const m = /!\s*(?:\/\*[^]*?\*\/\s*)?important\s*(?:\/\*[^]*?\*\/\s*)?$/i.exec(v);
       if (m) { v = v.slice(0, m.index); imp = true; }
-      if (/^-?-?[a-zA-Z_\\\x80-￿][-\w\\\x80-￿]*$/.test(name) || /^--/.test(name)) { if (name.includes('\\')) { const t = CSSV.tokenize(name); if (t.length === 1 && t[0].t === 'i') name = t[0].v; } { const custom = name.startsWith('--'), trimmed = CSSP.stripOuter(v); each(custom ? name : lc(name), custom ? (trimmed === '' ? ' ' : trimmed) : trimmed, imp); } }
+      if (/^-?[a-zA-Z_][-\w]*$/.test(name) || /^--[-\w]+$/.test(name)) {
+        const custom = name.startsWith('--'), trimmed = CSSP.stripOuter(v);
+        each(custom ? name : lc(name), custom ? (trimmed === '' ? ' ' : trimmed) : trimmed, imp);
+      } else {
+        const t = CSSV.tokenize(name);
+        if (t.length === 1 && t[0].t === 'i' && t[0].v !== '--') {
+          name = t[0].v;
+          const custom = name.startsWith('--'), trimmed = CSSP.stripOuter(v);
+          each(custom ? name : lc(name), custom ? (trimmed === '' ? ' ' : trimmed) : trimmed, imp);
+        }
+      }
     } else if (nested && text[s] === '@') nested(text.slice(s, i), null);
     i++;
   }

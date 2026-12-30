@@ -1389,6 +1389,7 @@ fn css_decl(es: Es&, said: i64, lo0: i64, hi0: i64, imp: bool) {
             if code <= 0 && (!scrollbar_decl(es, name, mark, n) || !columns_decl(es, name, mark, n)) { es.vt.resize(mark); return; }
             if nm.len == 21 && str_starts_ascii(es, name, "background-position-") &&
                 !background_axis_ok(es, name, mark, n) { es.vt.resize(mark); return; }
+            if code <= 0 && !css_extra_position_ok(es, name, mark, n) { es.vt.resize(mark); return; }
             // what layout knows nothing of is kept for getComputedStyle
             if code <= 0 || code == SH_BACKGROUND || code == SH_FONT || code == SH_DECO || code == SH_BORDER || code == SH_ANIMATION || code == SH_ALL || code == SH_LIST || code == SH_MASK || code == SH_BIMAGE || code == SH_LINE_CLAMP || code == SH_TEXT_WRAP || code == SH_WRAP || code == SH_COLLAPSE {
                 // Raw shorthand text is retained by the declaration and by
@@ -1874,7 +1875,11 @@ fn css_longhand(es: Es&, id: i64, m: i64, n: i64, lo: i64, hi: i64, imp: bool) {
         if (id == X_BOX_SHADOW || id == X_TEXT_SHADOW) && !css_shadow_ok(es, id == X_BOX_SHADOW, m, n) { return; }
         if (id == X_FILL || id == X_STROKE) && !css_paint_ok(es, m, n) { return; }
         if (id == X_BOX_SHADOW || id == X_TEXT_SHADOW || id == X_FILL || id == X_STROKE || id == X_ACCENT_COLOR) && !(n == 1 && t.t == VT_IDENT && t.s == W_NONE) { es.col_any = true; }
-        if (id == X_ANIMATION_NAME || id == X_CONTAINER_NAME) && !(n == 1 && t.t == VT_IDENT && t.s == W_NONE) { css_push(es, id, CVal { k: CV_STR, s: css_text(es, lo, hi) as i32 }, imp); return; }
+        if id == X_ANIMATION_NAME {
+            if !css_animation_name_ok(es, m, n) { return; }
+            if !(n == 1 && t.t == VT_IDENT && t.s == W_NONE) { css_push(es, id, CVal { k: CV_STR, s: css_text(es, lo, hi) as i32 }, imp); return; }
+        }
+        if id == X_CONTAINER_NAME && !(n == 1 && t.t == VT_IDENT && t.s == W_NONE) { css_push(es, id, CVal { k: CV_STR, s: css_text(es, lo, hi) as i32 }, imp); return; }
         if (id == X_BACKGROUND_IMAGE || id == X_MASK_IMAGE || id == X_LIST_STYLE_IMAGE || id == X_BORDER_IMAGE_SOURCE) && !css_images_ok(es, m, n) { return; }
         if id == X_GRID_TEMPLATE_COLUMNS || id == X_GRID_TEMPLATE_ROWS {
             var ok = true;
@@ -2511,6 +2516,30 @@ fn css_layer_part(es: Es&, mask: bool, t: VTok) -> i64 {
     if !mask && css_value(es, t, 'c').k != CV_NONE { return 8; }
     return -1;
 }
+fn css_animation_name_ok(es: const Es&, m: i64, n: i64) -> bool {
+    var from = m;
+    for i in m..(m + n + 1) {
+        if i < m + n && !(es.vt[i].t == VT_CHAR && es.vt[i].s == ',') { continue; }
+        if i - from != 1 { return false; }
+        let t = es.vt[from];
+        from = i + 1;
+        if t.t == VT_STR {
+            if es.strs[t.s].len == 0 { return false; }
+            continue;
+        }
+        if t.t != VT_IDENT || css_wide(es, t) || str_eq_ascii(es, t.s, "default") { return false; }
+    }
+    return true;
+}
+fn css_pos_offset_ok(es: Es&, t: VTok, quirks_num: bool) -> bool {
+    if t.t == VT_NUM { return t.a == 0.0 || quirks_num; }
+    if t.t == VT_DIM { return t.s == U_PCT || css_len_unit(t.s); }
+    if t.t == VT_FUNC && css_is_math(es, t.s) {
+        let dim = cq_dimension(es, t);
+        return dim < 0 || dim == CQ_LENGTH || dim == CQ_PERCENT;
+    }
+    return false;
+}
 // Do the n words from m on make a place in a box? Beside an edge and its offset
 // there is another edge or `center`, on the other axis.
 fn css_position_ok(es: Es&, m: i64, n: i64) -> bool {
@@ -2518,7 +2547,11 @@ fn css_position_ok(es: Es&, m: i64, n: i64) -> bool {
     if n < 1 || n > 4 { return false; }
     for i in n {
         let t = es.vt[m + i];
-        if t.t == VT_IDENT { kinds[i] = if t.s == W_CENTER { 3 } else if t.s == W_LEFT || t.s == W_RIGHT { 1 } else { 2 }; }
+        if t.t == VT_IDENT {
+            kinds[i] = if t.s == W_CENTER { 3 }
+                else if t.s == W_LEFT || t.s == W_RIGHT || str_eq_ascii(es, t.s, "x-start") || str_eq_ascii(es, t.s, "x-end") { 1 }
+                else { 2 };
+        }
     }
     if n == 1 { return true; }
     if n == 2 { return kinds[0] == 3 || kinds[1] == 3 || (if kinds[0] == 0 { kinds[1] != 1 } else if kinds[1] == 0 { kinds[0] == 1 } else { kinds[0] != kinds[1] }); }
@@ -2547,14 +2580,27 @@ fn css_positions_ok(es: Es&, id: i64, m: i64, n: i64) -> bool {
             continue;
         }
         let t = es.vt[i];
-        if t.t == VT_IDENT && t.s != W_LEFT && t.s != W_RIGHT && t.s != W_TOP && t.s != W_BOTTOM && t.s != W_CENTER {
-            // Edges by the direction of the text aren't told apart here.
-            for w in ["x-start", "x-end", "y-start", "y-end", "block-start", "block-end", "inline-start", "inline-end", "start", "end"] {
-                if str_eq_ascii(es, t.s, w) { return true; }
-            }
+        if t.t == VT_IDENT {
+            if t.s == W_LEFT || t.s == W_RIGHT || t.s == W_TOP || t.s == W_BOTTOM || t.s == W_CENTER { continue; }
+            if id != X_BACKGROUND_POSITION && (str_eq_ascii(es, t.s, "x-start") || str_eq_ascii(es, t.s, "x-end") ||
+                str_eq_ascii(es, t.s, "y-start") || str_eq_ascii(es, t.s, "y-end")) { continue; }
             return false;
         }
-        if t.t == VT_CHAR || t.t == VT_NUM && t.a != 0.0 && !(es.doc_quirks && id == X_BACKGROUND_POSITION) { return false; }
+        if !css_pos_offset_ok(es, t, es.doc_quirks && id == X_BACKGROUND_POSITION) { return false; }
+    }
+    return true;
+}
+fn css_extra_position_ok(es: Es&, name: i64, m: i64, n: i64) -> bool {
+    if name == W_OFFSET_ANCHOR {
+        if n == 1 && es.vt[m].t == VT_IDENT && es.vt[m].s == W_AUTO { return true; }
+        return css_positions_ok(es, X_OBJECT_POSITION, m, n);
+    }
+    if name == W_OFFSET_POSITION {
+        if n == 1 && es.vt[m].t == VT_IDENT && (es.vt[m].s == W_NORMAL || es.vt[m].s == W_AUTO) { return true; }
+        return css_positions_ok(es, X_OBJECT_POSITION, m, n);
+    }
+    if es.strs[name].len == 18 && str_eq_ascii(es, name, "perspective-origin") {
+        return css_positions_ok(es, X_OBJECT_POSITION, m, n);
     }
     return true;
 }

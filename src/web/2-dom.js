@@ -1341,7 +1341,7 @@ const byTag = (root, qn) => {
   if (qn === '*') return cached(root, 'tag *', () => collection(() => $.query(root, '*', true)));
   const html = !isXML(docOf(root));
   return cached(root, (html ? 'tagH ' : 'tagX ') + qn, () => {
-    const low = lc(qn), simple = html && low === qn && !qn.includes(':') && qn !== '', sel = simple ? CSS.escape(qn) : '*';
+    const low = lc(qn), simple = html && low === qn && !qn.includes(':') && qn !== '', sel = simple ? CSSV.selEscape(qn) : '*';
     return collection(() => { const useSimple = simple && !K.xmlDocs && !treeState.prefixes; const l = $.query(root, useSimple ? sel : '*', true); if (useSimple) return l; return l.filter(e => qualified(e) === (html && $.ns(e) === 0 ? low : qn)); });
   });
 };
@@ -1361,7 +1361,7 @@ const byClass = (root, names) => {
     const c = tokensOf(names);
     return collection(() => {
       if (!c.length) return [];
-      return $.query(root, c.map(x => '.' + CSS.escape(x)).join(''), true, quirky(root));
+      return $.query(root, c.map(x => '.' + CSSV.selEscape(x)).join(''), true, quirky(root));
     });
   });
 };

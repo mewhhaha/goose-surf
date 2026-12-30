@@ -72,7 +72,12 @@ fn sp_ws(es: const Es&, sp: SelP&) -> bool {
     return sp.pos > st;
 }
 fn is_css_non_ascii_ident(c: i64) -> bool {
-    return c >= 0x80;
+    return c == 0x00B7 || (c >= 0x00C0 && c <= 0x00D6) || (c >= 0x00D8 && c <= 0x00F6) ||
+        (c >= 0x00F8 && c <= 0x037D) || (c >= 0x037F && c <= 0x1FFF) ||
+        c == 0x200C || c == 0x200D || c == 0x203F || c == 0x2040 ||
+        (c >= 0x2070 && c <= 0x218F) || (c >= 0x2C00 && c <= 0x2FEF) ||
+        (c >= 0x3001 && c <= 0xDFFF) || (c >= 0xF900 && c <= 0xFDCF) ||
+        (c >= 0xFDF0 && c <= 0xFFFD);
 }
 fn is_css_ident_start(c: i64) -> bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '\\' || c == 0 || (c >= 0x80 && is_css_non_ascii_ident(c)); }
 fn is_css_ident(c: i64) -> bool { return is_css_ident_start(c) || (c >= '0' && c <= '9') || c == '-'; }
@@ -82,6 +87,24 @@ fn css_hex(c: i64) -> i64 {
     if c >= 'a' && c <= 'f' { return c - 'a' + 10; }
     if c >= 'A' && c <= 'F' { return c - 'A' + 10; }
     return -1;
+}
+// Push one preprocessed CSS code point starting at unit c (already consumed from sp).
+fn sp_push_unit(es: const Es&, sp: SelP&, c: i64, out: u16[>..]&, lower: bool) {
+    if c == 0 { out.push(0xFFFD); return; }
+    if c >= 0xD800 && c <= 0xDBFF {
+        let c2 = sp_unit(es, sp, 0);
+        if c2 >= 0xDC00 && c2 <= 0xDFFF {
+            sp.pos += 1;
+            out.push(c as u16);
+            out.push(c2 as u16);
+            return;
+        }
+        out.push(0xFFFD);
+        return;
+    }
+    if c >= 0xDC00 && c <= 0xDFFF { out.push(0xFFFD); return; }
+    if lower && c >= 'A' && c <= 'Z' { out.push((c + 32) as u16); return; }
+    out.push(c as u16);
 }
 // Consume a CSS escape after the backslash; appends to out.
 fn sp_escape(es: const Es&, sp: SelP&, out: u16[>..]&) {
@@ -103,10 +126,9 @@ fn sp_escape(es: const Es&, sp: SelP&, out: u16[>..]&) {
         return;
     }
     let c = sp_unit(es, sp, 0);
-    if c < 0 { out.push(0xFFFD as u16); return; }
+    if c < 0 { out.push(0xFFFD); return; }
     sp.pos += 1;
-    if c == 0 { out.push(0xFFFD as u16); return; }
-    out.push(c as u16);
+    sp_push_unit(es, sp, c, out, false);
 }
 // Identifier as an atom, or -1.
 fn sp_ident(es: Es&, sp: SelP&, lower: bool) -> i64 {
@@ -140,9 +162,7 @@ fn sp_ident_rest(es: const Es&, sp: SelP&, b: u16[>..]&, lower: bool) {
             continue;
         }
         sp.pos += 1;
-        if c == 0 { b.push(0xFFFD as u16); }
-        else if lower && c >= 'A' && c <= 'Z' { b.push((c + 32) as u16); }
-        else { b.push(c as u16); }
+        sp_push_unit(es, sp, c, b, lower);
     }
 }
 // A string ends at an unescaped line break too, which stays and makes
@@ -164,7 +184,7 @@ fn sp_string(es: Es&, sp: SelP&) -> i64 {
             sp_escape(es, sp, b);
             continue;
         }
-        b.push(c as u16);
+        sp_push_unit(es, sp, c, b, false);
     }
     return atom_units(es, b[..]);
 }
