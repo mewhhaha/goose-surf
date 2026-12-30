@@ -28,12 +28,18 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // XML namespace prefix. The last one is for registries that pages make.
 // WATCH_RANGES and the like in ks_web.goose are the places in this list.
 // K.directStyles has the names of computed styles that the host reads itself.
+// Shared mixin templates close over different interfaces. Keep the original
+// getters so native calls can check the receiver against the right one.
+const elementGetters = C => ['firstElementChild', 'lastElementChild', 'childElementCount'].map(k => Object.getOwnPropertyDescriptor(C.prototype, k).get);
+const siblingGetters = C => ['nextElementSibling', 'previousElementSibling'].map(k => Object.getOwnPropertyDescriptor(C.prototype, k).get);
 const domWatch = K.domWatch = [
   observers, ranges, iterators, customs, !!treeState.editLog, !!treeState.faceReactions, !!treeState.prefixes,
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
   UP, ATTRS, ARIA_REFS, OWNER, THOST, !!K.scoped, Node.prototype, K.directStyles,
+  ...elementGetters(Element), ...elementGetters(Document), ...elementGetters(DocumentFragment),
+  ...siblingGetters(Element), ...siblingGetters(CharacterData),
 ];
 watches.doms.add(domWatch);
 let document = $.document();

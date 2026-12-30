@@ -17015,6 +17015,34 @@ T.runtimeFastPaths = async ({ page, context }) => {
   const expected = ['2', '0', '0', 'Infinity', '0', 0, 'bound inherited', true, 'length', 'name'];
   assert.deepEqual(metadata, [expected, expected]);
 
+  const borrowed = await page.evaluate(() => {
+    const div = document.createElement('div');
+    div.className = 'a b';
+    div.append('test', document.createElement('i'));
+    const frag = document.createDocumentFragment();
+    const wrong = [
+      [DOMTokenList, 'length', div.attributes],
+      [NamedNodeMap, 'length', div.classList],
+      [NamedNodeMap, 'length', div.childNodes],
+      [Element, 'firstElementChild', document],
+      [Document, 'lastElementChild', frag],
+      [DocumentFragment, 'childElementCount', div],
+      [Element, 'nextElementSibling', div.firstChild],
+      [CharacterData, 'previousElementSibling', div],
+    ];
+    let rejected = 0;
+    for (let i = 0; i < 32; i++) {
+      if (div.attributes.length !== 1 || div.classList.length !== 2 || div.childNodes.length !== 2 ||
+          div.firstChild.nextElementSibling !== div.lastElementChild || frag.childElementCount) return -1;
+      for (const [ctor, name, receiver] of wrong) {
+        const get = Object.getOwnPropertyDescriptor(ctor.prototype, name).get;
+        try { get.call(receiver); } catch (e) { if (e instanceof TypeError) rejected++; }
+      }
+    }
+    return rejected;
+  });
+  assert.equal(borrowed, 32 * 8);
+
   // 1. Hot JIT DOM host_leaf getters/setters/methods, prototype/own shadowing, MutationObserver,
   //    live NodeList/HTMLCollection, XML/multiple documents, SVG className, and scoped registries.
   const domRes = await page.evaluate(() => {

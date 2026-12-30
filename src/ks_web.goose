@@ -1478,7 +1478,9 @@ const WATCH_OWNER: i64 = 24;
 const WATCH_TEMPLATE: i64 = 25;
 const WATCH_SCOPED: i64 = 26;
 const WATCH_NODE: i64 = 27;
-const WATCH_LEN: i64 = 29;
+const WATCH_PARENT_GETTERS: i64 = 29;
+const WATCH_SIBLING_GETTERS: i64 = 38;
+const WATCH_LEN: i64 = 42;
 inline fn watch_values(es: const Es&, w: i64) -> i64 {
     if w < 0 || es.objs[w].el_len < WATCH_LEN || es.objs[w].el_cap < es.objs[w].el_len { return -1; }
     return es.objs[w].el_start;
@@ -2417,6 +2419,11 @@ fn question_leaf(es: Es&, question: i64, base: i64, argc: i64) -> bool {
     es.sp = base - 1;
     return true;
 }
+// Negative snapshot owners use the document version. Preserve the list
+// brand independently of any changes to the proxy target's prototype.
+const LIST_ATTRIBUTES: i64 = -3;
+const LIST_TOKENS: i64 = -4;
+
 // Only original prelude templates can reach this tier. Method lookup and
 // argument evaluation have already run. A guard miss resumes at the JS
 // entry point without invoking any getter or mutating the tree.
@@ -2466,7 +2473,8 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
     }
     if op == 39 || op == 40 { // NamedNodeMap.prototype.length / DOMTokenList.prototype.length
         let v = es.stack[base - 1];
-        if v.k == VK_OBJ && es.objs[v.r].cls == OC_PROXY {
+        let brand = if op == 39 { LIST_ATTRIBUTES } else { LIST_TOKENS };
+        if v.k == VK_OBJ && es.objs[v.r].cls == OC_PROXY && es.objs[v.r].c == brand {
             let items = live_snapshot(es, v.r);
             if items >= 0 {
                 es.stack[base - 2] = v_int(es.objs[items].el_len);
@@ -2667,21 +2675,27 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             let av = attr_get(es, n, if op == 25 { A_ID } else { A_CLASS });
             es.stack[base - 2] = v_str(if av >= 0 { av } else { A_EMPTY });
         } else if op >= 27 && op <= 31 { // firstElementChild..childElementCount
-            if op == 27 {
-                var c = es.nodes[n].first;
-                while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].next; }
-                es.stack[base - 2] = if c >= 0 { v_node(es, c) } else { v_null() };
-            } else if op == 28 {
-                var c = es.nodes[n].last;
-                while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].prev; }
-                es.stack[base - 2] = if c >= 0 { v_node(es, c) } else { v_null() };
-            } else if op == 29 {
-                var c = es.nodes[n].next;
-                while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].next; }
-                es.stack[base - 2] = if c >= 0 { v_node(es, c) } else { v_null() };
-            } else if op == 30 {
-                var c = es.nodes[n].prev;
-                while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].prev; }
+            let w = callee_window(es, op, base);
+            if w.ws < 0 { return false; }
+            let kind = es.nodes[n].kind;
+            var slot = WATCH_PARENT_GETTERS;
+            if op == 29 || op == 30 {
+                slot = WATCH_SIBLING_GETTERS + op - 29;
+                if is_text(kind) || kind == NK_COMMENT || kind == 7 { slot += 2; }
+                else if kind != NK_ELEMENT { return false; }
+            } else {
+                if kind == NK_DOCUMENT { slot += 3; }
+                else if kind == NK_FRAGMENT { slot += 6; }
+                else if kind != NK_ELEMENT { return false; }
+                slot += if op == 31 { 2 } else { op - 27 };
+            }
+            if es.els[w.ws + slot] != val_pack(es.stack[base - 2]) { return false; }
+            if op != 31 {
+                var c: i64 = -1;
+                if op == 27 { c = next_el(es, es.nodes[n].first); }
+                if op == 28 { c = prev_el(es, es.nodes[n].last); }
+                if op == 29 { c = next_el(es, es.nodes[n].next); }
+                if op == 30 { c = prev_el(es, es.nodes[n].prev); }
                 es.stack[base - 2] = if c >= 0 { v_node(es, c) } else { v_null() };
             } else {
                 var cnt: i64 = 0;
@@ -3554,6 +3568,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
            version.k == VK_NUM && version.n == cur_ver as f64 {
             es.objs[a0.r].pv = val_pack(a1);
             es.objs[a0.r].c = owner;
+            let brand = arg(es, ab, argc, 6);
+            if owner < 0 && brand.k == VK_STR {
+                if str_eq_ascii(es, brand.r, "NamedNodeMap") { es.objs[a0.r].c = LIST_ATTRIBUTES; }
+                if str_eq_ascii(es, brand.r, "DOMTokenList") { es.objs[a0.r].c = LIST_TOKENS; }
+            }
             es.objs[a0.r].d = cur_ver;
         }
         return v_undef(), true;

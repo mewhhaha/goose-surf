@@ -799,16 +799,18 @@ const unscopable = (C, ...names) => { const o = Object.create(null); for (const 
 const nextElement = n => { while (n && $.kind(n) !== 1) n = $.next(n); return n; };
 const prevElement = n => { while (n && $.kind(n) !== 1) n = $.prev(n); return n; };
 const mixParentNode = (C, kind) => {
-  // Each interface's getter must validate the receiver before caching a live collection.
+  const check = node => {
+    if (!$.isNode(node) || $.kind(node) !== kind) throw new TypeError('Illegal invocation');
+  };
   mixin(C, {
     get children() {
-      if (!$.isNode(this) || $.kind(this) !== kind) throw new TypeError('Illegal invocation');
+      check(this);
       const c = this[CACHE];
       return (c && c.children) || cached(this, 'children', () => collection(() => $.kids(this, true), null, this));
     },
-    get firstElementChild() { return nextElement($.first(this)); },
-    get lastElementChild() { return prevElement($.last(this)); },
-    get childElementCount() { return $.kids(this, true).length; },
+    get firstElementChild() { check(this); return nextElement($.first(this)); },
+    get lastElementChild() { check(this); return prevElement($.last(this)); },
+    get childElementCount() { check(this); return $.kids(this, true).length; },
   });
   mixin(C, ParentNode);
 };
@@ -860,10 +862,19 @@ const ChildNode = {
   replaceWith(...a) { const p = $.parent(this); if (!p) return; let n = $.next(this); while (n && a.includes(n)) n = $.next(n); const f = toFragment(this, a); if ($.parent(this) === p) replaceNode(p, f, this); else insertNode(p, f, n); },
   remove() { removeNode(this); },
 };
-const mixSiblings = C => mixin(C, {
-  get nextElementSibling() { return nextElement($.next(this)); },
-  get previousElementSibling() { return prevElement($.prev(this)); },
-});
+const mixSiblings = C => {
+  const check = node => {
+    if (!$.isNode(node)) throw new TypeError('Illegal invocation');
+    const k = $.kind(node);
+    if (C === Element) {
+      if (k !== 1) throw new TypeError('Illegal invocation');
+    } else if (k !== 3 && k !== 4 && k !== 7 && k !== 8) throw new TypeError('Illegal invocation');
+  };
+  mixin(C, {
+    get nextElementSibling() { check(this); return nextElement($.next(this)); },
+    get previousElementSibling() { check(this); return prevElement($.prev(this)); },
+  });
+};
 mixin(CharacterData, ChildNode);
 mixSiblings(CharacterData);
 mixin(DocumentType, ChildNode);
@@ -1155,7 +1166,10 @@ const setAttrNode = (el, a) => {
 const ELEMENT = $.symbol('element');
 class NamedNodeMap {
   constructor() { illegal(); }
-  get length() { return itemsOf(this).length; }
+  get length() {
+    if (treeState.liveBrands.get(this) !== 'NamedNodeMap') throw new TypeError('Illegal invocation');
+    return itemsOf(this).length;
+  }
   item(i) { need(1, arguments, "'item' on 'NamedNodeMap'"); return itemsOf(this)[toULong(i)] || null; }
   getNamedItem(n) { need(1, arguments, "'getNamedItem' on 'NamedNodeMap'"); return this[ELEMENT].getAttributeNode(n); }
   getNamedItemNS(ns, n) { need(2, arguments, "'getNamedItemNS' on 'NamedNodeMap'"); return this[ELEMENT].getAttributeNodeNS(ns, n); }
@@ -1185,6 +1199,7 @@ const attributeMap = el => {
     }
     return out;
   }, { get: k => (list().includes(k) ? attrNode(el, findAttr(el, k)) : null), all: () => list() });
+  treeState.liveBrands.set(map, 'NamedNodeMap');
   const t = map; // the hidden link to the element lives on the list itself
   LIST_HIDDEN.add(ELEMENT);
   Reflect.defineProperty(t, ELEMENT, { value: el, configurable: true });
@@ -1225,7 +1240,7 @@ const tokenListValue = list => {
 };
 class DOMTokenList {
   constructor() { illegal(); }
-  get length() { return itemsOf(this).length; }
+  get length() { checkTokenList(this); return itemsOf(this).length; }
   get value() { return tokenListValue(this); }
   set value(v) { const { el, attr } = this[TL]; el.setAttribute(attr, v); }
   item(i) { need(1, arguments, "'item' on 'DOMTokenList'"); const l = itemsOf(this); i = toULong(i); return i < l.length ? l[i] : null; }
