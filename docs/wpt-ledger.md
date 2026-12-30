@@ -209,6 +209,21 @@ Minimal version-1 envelopes for `--wdspec` and `--aamtest` receipts:
 
 ## Ordered and unordered list editing follow-up
 
-For [#500](https://github.com/mewhhaha/goose-surf/issues/500), [build `1e197e63`](https://github.com/mewhhaha/goose-surf/commit/1e197e6308e3e46a50d3a1fbe43d9195051bffda) verified all 14 pinned ordered/unordered list URLs (including `#206` IDs 66, 72–73, the three sibling `editing/run/` list URLs, four `insert-list-preserving-selection.tentative.html` variants and four list crashtests) on Node, native and Chromium 160.0.8195.19 (1259) on attempt 1. Both Surf hosts agreed by name on every URL: `insertunorderedlist.html?2001-last` (65/65), `insert-list-items-in-table-cell.html` (112/112), all four selection-preservation variants (23/23 each) and all four crashtests passed. In `#206` IDs 66 and 72–73, all 416 remaining misses are verified fixture discrepancies kept visible without expectation edits: 410 legacy empty-string `queryCommandValue` expectations that conflict with boolean-string expectations in the same files and `insert-list-items-in-table-cell.html`, four nested-list `queryCommandState` post-command expectations that directly contradict eight passing pre-command assertions on identical markup and selection in the same files (Chromium passes the four by failing all eight inverse checks), and two initial `styleWithCSS` runner mismatches.
+For [#500](https://github.com/mewhhaha/goose-surf/issues/500), [build `3fc072c8`](https://github.com/mewhhaha/goose-surf/commit/3fc072c806319dea2fe06fe210e0e217278ba12f) ran 14 exact URLs on Node and native at the WPT pin above. The two hosts returned identical results on attempt 1 with a 31-second deadline and no retries. Each passed 10 URLs and failed four. The [28 version 2 receipts](wpt-ledger-500.json) include both builds and source digests. Replay them with `--receipts docs/wpt-ledger-500.json` in a fresh output directory, separate from the historical sample.
 
-The [28 Surf receipts](wpt-ledger-500.json) belong to a separate local run at the pinned revision below. Run the ledger with `--receipts docs/wpt-ledger-500.json` in a fresh output directory. The [original shard results](wpt-shards.md) and historical counts above remain unchanged.
+| Pinned editing test | Node and native, each | Chromium 160.0.8195.19 |
+|---|---:|---:|
+| `insertorderedlist.html?1-1000` | 844/1000 | 767/1000 |
+| `insertorderedlist.html?1001-last` (#206 ID 66) | 644/761 | 600/761 |
+| `insertunorderedlist.html?1-1000` (72) | 828/1000 | 766/1000 |
+| `insertunorderedlist.html?1001-2000` (73) | 873/1000 | 800/1000 |
+| `insertunorderedlist.html?2001-last` | 65/65 | 55/65 |
+| `insert-list-items-in-table-cell.html` | 112/112 | 110/112 |
+| Selection preservation, four variants | 92/92 | 92/92 |
+| List crashtests, URLs | 4/4 | 4/4 |
+
+IDs 66, 72 and 73 retain all 416 failures on each Surf host.
+
+- **410 value queries** expect an empty string (114, 170 and 126 respectively). Surf and Chromium return boolean strings, as required by other rows in the same data files and the table-cell tests. The sibling ordered-list URL has another 156 empty-string misses outside the issue scope.
+- **Four list state queries** expect false after converting a selection from the outer item into a nested list. The pinned `editing/include/implementation.js` returns true for all four resulting trees, as does Surf. Eight pre-command checks expect true for the same selected content. For the two cases with trailing text the whole trees match. In the other two, the unselected `baz` item is in a separate list after conversion. Chromium passes the four post-command checks and fails all eight pre-command checks.
+- **Two initial CSS state queries** expect false after the runner has explicitly enabled `styleWithCSS`. Chromium also fails both. See [#501](https://github.com/mewhhaha/goose-surf/issues/501).
