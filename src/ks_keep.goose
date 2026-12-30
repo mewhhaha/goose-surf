@@ -74,7 +74,7 @@ fn keep_joined(es: Es&, n: i64) {
 fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; } }
 // Nothing on the page goes by more than its own box, for now.
 fn keep_fits(es: const Es&) -> bool {
-    return !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
+    return !es.print && !es.paginating && !es.has_emphasis &&
         !(es.any_letter && es.restyled) && pe_line < 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.svg_has_foreign && !es.any_parts &&
         !es.anchor_asked && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
@@ -82,7 +82,7 @@ fn keep_fits(es: const Es&) -> bool {
         !es.realms[es.shown].frame_hidden && !es.realms[es.shown].layout_off;
 }
 fn keep_side(es: const Es&) -> i64 {
-    return es.cells_kept.len + es.cols_kept.len + es.tcells.len + es.trows.len + es.tcols.len + es.tedge.len + es.tlines.len + es.tc.len + es.gsz.len + es.ginfo.len * 4 +
+    return es.ruby_lines.len + es.ruby_atoms.len + es.cells_kept.len + es.cols_kept.len + es.tcells.len + es.trows.len + es.tcols.len + es.tedge.len + es.tlines.len + es.tc.len + es.gsz.len + es.ginfo.len * 4 +
         es.gabs.len + es.gap_edges.len + es.gap_cells.len + es.overflow_cuts.len + es.b_edges.len + es.b_ext.len;
 }
 // What was kept has been replaced often enough to be thrown away with the rest.
@@ -373,6 +373,15 @@ fn keep_apart(es: Es&, b: i64) {
     let n = es.boxes[at].node;
     if es.keep_loose.len == 0 || es.keep_loose[es.keep_loose.len - 1] != n { es.keep_loose.push(n); }
 }
+// The same for ruby and formulas. A part of ruby that is in none gets one around it, with what is beside it.
+fn keep_apart_inline(es: Es&, b: i64, part: bool) {
+    let n = es.boxes[b].node;
+    var up: i64 = es.boxes[b].parent;
+    if !part && !(n >= 0 && es.nodes[n].ns == 2 && up >= 0 && es.boxes[up].kind == BX_MATH) { keep_apart(es, b); }
+    if !part || ruby_in(es, up) || ruby_rtc(es, up) { return; }
+    while up >= 0 && (es.boxes[up].inl || es.boxes[up].anon) { up = es.boxes[up].parent; }
+    if up >= 0 { keep_apart(es, up); }
+}
 // Nothing is known of box b.
 fn keep_forget(es: Es&, b: i64) {
     if b < es.lay_last.len { es.lay_last[b] = -1; es.lay_debt[b] = -1; }
@@ -548,9 +557,11 @@ fn keep_end(es: Es&) {
     es.kept_shown = es.shown;
     es.kept_vw = es.vw;
     es.kept_vh = es.vh;
-    es.kept_ok = es.storing && keep_fits(es);
-    // The notes were for nothing: ruby and columns, for instance, show only on the way. They will next time too.
-    if !es.kept_ok && !es.kept_full && !es.flow_reuse { es.keep_rest = if lay_has_ruby { 16 } else { 4 }; }
+    // With a first letter or some ruby in everything, too little stays to be worth the notes.
+    let loose = es.keep_loose.len > 4 && es.keep_loose.len * 16 > es.kept_list.len;
+    es.kept_ok = es.storing && keep_fits(es) && !loose;
+    // The notes were for nothing: some things show only on the way. They will next time too.
+    if !es.kept_ok && !es.kept_full && !es.flow_reuse { es.keep_rest = if loose { 32 } else { 4 }; }
     if !es.kept_ok { es.keeping = false; es.kept_full = true; es.kept_list.clear(); return; }
     if !es.keeping {
         es.kept_boxes = es.boxes.len;

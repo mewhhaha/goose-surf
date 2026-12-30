@@ -1193,6 +1193,8 @@ fn box_kind(es: Es&, b: i64, st: i64, d: i64) {
     else if d == W_MATH || d == W_BLOCK_MATH { if !math_holds_text(es, es.boxes[b].node) { k = BX_MATH; } inl = d == W_MATH; }
     else if d == W_TABLE_ROW { k = BX_ROW; }
     else if d == W_TABLE_ROW_GROUP || d == W_TABLE_HEADER_GROUP || d == W_TABLE_FOOTER_GROUP { k = BX_GROUP; }
+    if d == W_RUBY || d == W_BLOCK_RUBY || d == W_MATH || d == W_BLOCK_MATH { keep_apart_inline(es, b, false); }
+    else if d == W_RUBY_TEXT || d == W_RUBY_TEXT_CONTAINER || d == W_RUBY_BASE || d == W_RUBY_BASE_CONTAINER { keep_apart_inline(es, b, true); }
     // Fieldsets and buttons generate block containers even for table
     // display values. This rule does not apply to their pseudo-elements.
     if k != BX_FLEX && k != BX_GRID && control_container(es, b) { k = BX_BLOCK; }

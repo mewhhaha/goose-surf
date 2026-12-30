@@ -2120,7 +2120,7 @@ jobs:
           KS_HOST= timeout 120s node test/kept-layout.mjs
           KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
       - &kept_features
-        name: Check that boxes stay beside container queries, columns, letters and anchors and in tables
+        name: Check that boxes stay beside what has to be laid out again and in tables
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |

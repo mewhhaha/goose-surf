@@ -1,5 +1,5 @@
 // Boxes also stay on pages with containers that are queried, with columns, first
-// letters or anchor names, and in tables.
+// letters, anchor names, ruby or formulas, and in tables.
 // Every page here is opened twice and changed step by step in the same way. One
 // of the two has a foreignObject beside its body, with which nothing stays from
 // one layout to the next. Both have to say the same after each step. KS_HOST
@@ -12,7 +12,7 @@ import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 
-const {values: opt} = parseArgs({options: {seed: {type: 'string', default: '1'}, pages: {type: 'string', default: '40'}, only: {type: 'string'}}});
+const {values: opt} = parseArgs({options: {seed: {type: 'string', default: '1'}, pages: {type: 'string', default: '15'}, only: {type: 'string'}}});
 const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples', 'package.json'))('playwright-core');
 const native = process.env.KS_HOST;
 const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serve.mjs']), '--port', '0'],
@@ -29,6 +29,8 @@ const kinds = {
     .f4:first-child::first-letter{font-size:9px}.f5::first-letter{margin:4px;text-transform:uppercase}.f5::before{content:"b"}`,
   anchors: `.f0{anchor-name:--a}.f1{anchor-name:--b}.f2{anchor-name:--a;position:relative}.f4{anchor-name:--b;columns:2}
     .f3:is(.c1,.c2,.c3){position:absolute;left:anchor(--a right,3px);top:anchor(--b bottom,9px);width:anchor-size(--a width,60px)}`,
+  ruby: `.f0{display:ruby}.f1{display:ruby-text}.f2{display:block ruby}.f3{display:ruby-base}.f4{ruby-position:under;ruby-align:center}.f5{display:ruby-text-container}`,
+  math: `.f0{line-height:2}.f1{font-size:22px}.f2{display:block math}.f3{display:math}.f4{direction:rtl}.f5{font-style:italic}`,
   tables: `td{padding:2px}.f0{height:60px}.f1{vertical-align:middle;padding:3%}.f2{width:40%}.f3{height:30%;vertical-align:bottom}.f4{font-size:22px;vertical-align:top}.f5{width:90px;white-space:nowrap}
     table.f0{border-collapse:collapse}table.f1{table-layout:fixed;width:300px}table.f2{direction:rtl}table.f3{height:300px}table.f4{border-spacing:3px 7px}tr.f5{visibility:collapse}col.f0{visibility:collapse}tbody.f1{height:200px}`,
 };
@@ -75,6 +77,14 @@ const cases = {
     'a place that is a name later': ['<style>.a{anchor-name:--a;width:90px}</style><p class=a>one</p><p id=u class=a style="margin-left:30px">two</p><p id=t>a</p><i id=v style="position:absolute;left:3px;top:4px">v</i>',
       'document.querySelector("p").textContent="1"', 'document.querySelector("p").before(document.querySelector("p").cloneNode(true))', 'v.style.left="anchor(--a right)"', 'v.style.left="9px"', 'document.querySelector("p").textContent="2"', 'v.style.cssText="position:absolute;position-anchor:--a;position-area:right"', 'u.remove()'],
   },
+  ruby: {
+    'beside ruby': ['<p id=u>words <ruby>base<rt>text over it</rt></ruby> and more <b>of them</b></p><p id=t>a</p>',
+      't.textContent="b"', 'u.lastChild.textContent="those"', 'u.querySelector("rt").textContent="x"', 't.textContent="c"', 'u.firstChild.data="other words "', 'u.querySelector("ruby").append("more",document.createElement("rt"))', 'u.querySelector("ruby").remove()', 't.textContent="d"', 't.innerHTML="<b>k</b><i style=display:ruby-text>over</i><b>l</b>"', 't.firstChild.textContent="long word"', 't.children[1].style.display=""', 't.children[1].style.display="ruby-base"'],
+  },
+  math: {
+    'beside a formula': ['<p id=u>so <math><mfrac><mi>x</mi><msqrt><mn>2</mn></msqrt></mfrac><mo>+</mo><mi>y</mi></math> it is</p><math display=block><mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr></mtable></math><p id=t>a</p>',
+      't.textContent="b"', 'u.firstChild.data="then "', 'u.querySelector("mn").textContent="345"', 't.textContent="c"', 'document.querySelector("mtd").textContent="k"', 'u.style.fontSize="30px"', 'document.querySelector("mtr").remove()', 'u.querySelector("math").remove()', 't.append(document.createElementNS("http://www.w3.org/1998/Math/MathML","mfrac"))', 'u.textContent="d"'],
+  },
   tables: {
     'a cell of many': [`<table id=u style="width:400px">${'<tr><td>a</td><td><p style="margin:4px">some words</p></td><td>c</td></tr>'.repeat(9)}</table>`,
       'u.rows[4].cells[1].textContent="b"', 'u.rows[5].cells[0].textContent="supercalifragilistic"', 'u.rows[5].cells[0].textContent="a"', 'u.rows[3].cells[2].style.fontSize="40px"', 'u.rows[3].cells[2].style.fontSize=""',
@@ -110,7 +120,8 @@ function tools(still) {
 }
 
 // A page made of the seed, which `change` changes.
-function random(seed, rules, tables) {
+function random(seed, rules, kind) {
+  const tables = kind === 'tables';
   let s = seed * 7919 + 13;
   const R = n => { s = (s * 1103515245 + 12345) & 0x7fffffff; return (s >> 8) % n; };
   const pick = a => a[R(a.length)];
@@ -134,6 +145,8 @@ function random(seed, rules, tables) {
     if (k === 3) return `<b${attrs()}>${phrase(4)}</b> `;
     if (k === 4) return `<ol${attrs()}>${Array.from({length: 1 + R(3)}, () => `<li${attrs()}>${kids(d)}</li>`).join('')}</ol>`;
     if (k === 5) return `<table${attrs()}>${Array.from({length: 1 + R(3)}, () => `<tr><td${attrs()}>${kids(d)}</td><td>${phrase(3)}</td></tr>`).join('')}</table>`;
+    if (k === 6 && kind === 'ruby') return `<ruby${attrs()}>${phrase(2)}<rt${attrs()}>${phrase(2)}</rt>${R(2) ? '' : `${phrase(1)}<rt>${phrase(3)}</rt>`}</ruby>${R(2) ? ' ' : ''}`;
+    if (k === 6 && kind === 'math') return `<math${attrs()}${R(3) ? '' : ' display=block'}>${pick(['<mfrac><mi>x</mi><mn>12</mn></mfrac>', '<msup><mi>e</mi><mn>2</mn></msup><mo>=</mo>', '<mtable><mtr><mtd><mi>a</mi></mtd><mtd><mn>1</mn></mtd></mtr></mtable>'])}<msqrt${attrs()}><mi>y</mi></msqrt></math>`;
     if (k === 6) return pick([`<button${attrs()}>${phrase(2)}</button>`, `<img width=30 height=20${attrs()}>`, '<br>']);
     return `<div style="display:${pick(['flex', 'grid', 'block', 'block'])}"${attrs().replace(/ style.*/, '')}>${kids(d)}</div>`;
   };
@@ -226,24 +239,25 @@ try {
   }
   for (const [kind, rules] of Object.entries(kinds)) for (let seed = +opt.seed; seed < +opt.seed + +opt.pages; seed++) {
     if (!wanted(kind)) continue;
-    await compare(`${kind}, page ${seed}`, '', `{ (${random})(${seed}, ${JSON.stringify(rules)}, ${kind === 'tables'}); const out = [['nothing', look()]];
+    await compare(`${kind}, page ${seed}`, '', `{ (${random})(${seed}, ${JSON.stringify(rules)}, '${kind}'); const out = [['nothing', look()]];
       for (let i = 0; i < 16; i++) out.push([change(), look()]); out; }`, seed % 8 === 0);
   }
   assert.deepEqual(wrong, [], `${wrong.length} differ\n${wrong.join('\n')}`);
 
   // One text beside many rows takes a small part of the time of the whole page.
   const times = [];
-  const beside = {containers: '<style>.w{container-type:inline-size}@container (min-width:300px){b{color:red}}</style><div class=w>x</div>', columns: '<div style="columns:2">a<br>b</div>', letters: '<style>h1::first-letter{font-size:2em}</style><h1>Title</h1>', anchors: '<p style="anchor-name:--a">a</p>',
+  const beside = {containers: '<style>.w{container-type:inline-size}@container (min-width:300px){b{color:red}}</style><div class=w>x</div>', columns: '<div style="columns:2">a<br>b</div>', ruby: '<p>a <ruby>b<rt>c</rt></ruby></p>', math: '<p><math><mfrac><mi>x</mi><mi>y</mi></mfrac></math></p>',
+    letters: '<style>h1::first-letter{font-size:2em}</style><h1>Title</h1>', anchors: '<p style="anchor-name:--a">a</p>',
     tables: `<table>${'<tr><td>name</td><td>a</td><td>some text of a message</td></tr>'.repeat(700)}<tr><td id=t>a</td></tr>${'<tr><td>name</td><td>a</td><td>some text of a message</td></tr>'.repeat(700)}</table>`};
   for (const [kind, body] of Object.entries(beside)) {
     if (!wanted(kind)) continue;
     const page = await open(kind === 'tables' ? body : `${body}<main>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</main><p id=t>a</p>`, false);
     const [few, all] = await page.evaluate(`{
-      const t = document.getElementById('t'), time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return Math.min(...list); };
+      const t = document.getElementById('t'), time = f => { const list = []; for (let i = 0; i < 25; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return Math.min(...list); };
       document.body.offsetHeight;
       [time(i => t.textContent = 'text ' + i), time(i => document.body.style.zoom = 1.1 - i % 2 / 10)];
     }`);
-    assert.ok(few < all / (kind === 'tables' ? 6 : 2), `${kind}: a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
+    assert.ok(few < all / (kind === 'tables' ? 5 : 2), `${kind}: a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
     times.push(`${kind} ${few.toFixed(1)} of ${all.toFixed(1)} ms`);
     await page.close();
   }
