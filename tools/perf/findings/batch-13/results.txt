@@ -1,0 +1,1118 @@
+What the repros of both runs printed on bfw/p2-batch-13 (99b8cc8). One run each, in ms unless a line says otherwise.
+
+$ node tools/perf/findings/apps/repro.mjs cancelAnimations
+# apps/apps-animation-compose 6s
+goose     cancelAnimations   n=100          5.6 ms   (5.3-6.7)
+goose     cancelAnimations   n=200         11.5 ms   (10.3-12.2)
+goose     cancelAnimations   n=400         22.8 ms   (21.9-24.5)
+chromium  cancelAnimations   n=100          0.2 ms   (0.1-0.2)
+chromium  cancelAnimations   n=200          0.3 ms   (0.3-0.4)
+chromium  cancelAnimations   n=400          0.4 ms   (0.4-0.6)
+
+$ node tools/perf/findings/apps/repro.mjs bigLiteral smallLiteral
+# apps/apps-big-literals 7s
+goose     bigLiteral         n=5000        12.0 ms   (11.7-22.3)
+goose     bigLiteral         n=10000       23.8 ms   (23.0-24.6)
+goose     bigLiteral         n=20000       48.8 ms   (47.0-62.3)
+goose     smallLiteral       n=5000        16.6 ms   (15.0-29.0)
+goose     smallLiteral       n=10000       35.5 ms   (31.7-37.3)
+goose     smallLiteral       n=20000       60.5 ms   (59.5-70.2)
+chromium  bigLiteral         n=5000         1.8 ms   (1.3-2.6)
+chromium  bigLiteral         n=10000        3.4 ms   (3.2-5.8)
+chromium  bigLiteral         n=20000        5.4 ms   (5.0-7.3)
+chromium  smallLiteral       n=5000         2.9 ms   (2.4-3.1)
+chromium  smallLiteral       n=10000        4.4 ms   (4.0-5.0)
+chromium  smallLiteral       n=20000        5.9 ms   (5.3-7.1)
+
+$ node tools/perf/findings/apps/repro.mjs textInFlex widthRead tableRow
+# apps/apps-whole-page-layout 13s
+goose     textInFlex         n=250         10.3 ms   (10.1-11.1)
+goose     textInFlex         n=500         17.8 ms   (17.4-18.3)
+goose     textInFlex         n=1000        36.1 ms   (35.7-38.1)
+goose     widthRead          n=250         11.4 ms   (10.7-22.7)
+goose     widthRead          n=500         18.7 ms   (17.9-34.6)
+goose     widthRead          n=1000        35.5 ms   (33.5-40.5)
+goose     tableRow           n=250          3.7 ms   (3.5-4.7)
+goose     tableRow           n=500          8.1 ms   (7.7-11.3)
+goose     tableRow           n=1000        15.3 ms   (15.0-27.4)
+chromium  textInFlex         n=250          3.8 ms   (3.0-6.2)
+chromium  textInFlex         n=500          4.9 ms   (4.2-7.3)
+chromium  textInFlex         n=1000         8.5 ms   (8.3-14.0)
+chromium  widthRead          n=250          1.4 ms   (1.3-1.8)
+chromium  widthRead          n=500          1.3 ms   (1.1-1.7)
+chromium  widthRead          n=1000         1.2 ms   (1.1-1.5)
+chromium  tableRow           n=250          1.9 ms   (1.8-2.2)
+chromium  tableRow           n=500          3.7 ms   (3.1-4.7)
+chromium  tableRow           n=1000         5.3 ms   (4.9-7.3)
+
+$ node tools/perf/findings/automation/steps.mjs --runs 5 getByRole getByText ariaSnapshot
+# automation/dom-methods-interpreted 35s
+20 getByRole().click()               2445.0   1000.3   x2.44
+20 getByText count                    549.5    124.6   x4.41
+ariaSnapshot                          659.4     67.7   x9.74
+
+$ node tools/perf/findings/automation/vitest.mjs react --runs 5
+# automation/modules-compiled-per-file 66s
+react            goose 5.69  chromium 4.65   all {"goose":[4.99,5.51,5.69,6.09,6.15],"chromium":[4.13,4.26,4.65,4.79,5.08]}
+
+$ node tools/perf/findings/automation/trace.mjs
+# automation/trace-snapshots 24s
+goose     none 468   snapshots 1496   screenshots 473
+chromium  none 399   snapshots 494   screenshots 394
+
+$ node tools/perf/findings/bench/sizes.mjs dom
+# bench/dom-calls-from-compiled-loops 5s
+task          size    goose chromium   (ms, median of 5)
+dom              1      6.7      7.0
+dom              4     26.4     24.4
+dom             16    103.9     92.4
+
+$ node tools/perf/findings/bench/sizes.mjs computeScore wasmDecode
+# bench/no-machine-code 4s
+task          size    goose chromium   (ms, median of 5)
+computeScore     1      1.1      1.5
+computeScore     4      2.2      2.3
+computeScore    16      6.9      4.5
+wasmDecode       1      1.8      2.3
+wasmDecode       4      3.3      4.0
+wasmDecode      16      8.9      7.7
+
+$ node tools/perf/findings/bench/capture.mjs
+# bench/screenshot-host-bytes 11s
+goose     PNG 0.40 MB    9.3 ms   of it in ks-serve 3.1 ms
+goose     PNG 0.79 MB   12.3 ms   of it in ks-serve 4.0 ms
+goose     PNG 1.55 MB   13.1 ms   of it in ks-serve 5.0 ms
+goose     PNG 3.07 MB   28.6 ms   of it in ks-serve 13.1 ms
+chromium  PNG 0.39 MB   49.5 ms
+chromium  PNG 0.78 MB   64.7 ms
+chromium  PNG 1.55 MB   99.3 ms
+chromium  PNG 3.08 MB  165.3 ms
+
+$ node tools/perf/findings/bench/sizes.mjs appSort
+# bench/sort-callback 2s
+task          size    goose chromium   (ms, median of 5)
+appSort          1      0.4      0.9
+appSort          4      1.3      2.4
+appSort         16      4.2      6.3
+
+$ KITESURF_TEST_DEPS=$PWD/examples KS_HOST=out/ks-serve RUNS=15 node tools/bench-browser.mjs goose startup
+# bench/startup-glyphs,bench/startup-unpack 2s
+{"kind":"goose","workload":"startup","runs":15,"median":{"startup":21.835462000000007,"load":54.206490999999914,"updates":3.6604540000000725,"screenshot":13.05636000000004,"total":91.69234700000015,"pss":41976},"peakSampleKiB":41992,"data":
+
+$ node tools/perf/findings/calls/repro.mjs literal-16 literal-32
+# calls/absent-properties 2s
+goose     literal-16             n=5000: 3.7   n=10000: 7.0   n=20000: 14.4 ms
+goose     literal-32             n=5000: 7.3   n=10000: 14.6   n=20000: 30.0 ms
+chromium  literal-16             n=5000: 0.0   n=10000: 0.5   n=20000: 0.0 ms
+chromium  literal-32             n=5000: 0.4   n=10000: 0.5   n=20000: 0.0 ms
+
+$ node tools/perf/findings/calls/repro.mjs parser parser-changed-builtin
+# calls/changed-builtin 5s
+goose     parser                 n=1000: 30.5   n=2000: 61.7   n=4000: 123.8 ms
+goose     parser-changed-builtin n=1000: 31.1   n=2000: 62.4   n=4000: 124.6 ms
+chromium  parser                 n=1000: 0.9   n=2000: 1.3   n=4000: 3.0 ms
+chromium  parser-changed-builtin n=1000: 1.1   n=2000: 1.5   n=4000: 2.3 ms
+
+$ node tools/perf/findings/calls/repro.mjs parser loop-builtins math-calls
+# calls/compiled-calls 4s
+goose     parser                 n=1000: 31.4   n=2000: 62.5   n=4000: 125.6 ms
+goose     loop-builtins          n=50000: 2.5   n=100000: 4.9   n=200000: 9.6 ms
+goose     math-calls             n=25000: 4.3   n=50000: 8.3   n=100000: 16.9 ms
+chromium  parser                 n=1000: 0.5   n=2000: 1.1   n=4000: 2.0 ms
+chromium  loop-builtins          n=50000: 0.3   n=100000: 0.4   n=200000: 0.6 ms
+chromium  math-calls             n=25000: 0.2   n=50000: 0.3   n=100000: 0.5 ms
+
+$ node tools/perf/findings/calls/repro.mjs closures
+# calls/loop-overhead 2s
+goose     closures               n=25000: 20.4   n=50000: 40.8   n=100000: 80.3 ms
+chromium  closures               n=25000: 0.5   n=50000: 1.0   n=100000: 2.0 ms
+
+$ node tools/perf/findings/calls/repro.mjs recursion
+# calls/recursion-frames 1s
+goose     recursion              n=500: 1.7   n=1000: 3.4   n=2000: 7.0 ms
+chromium  recursion              n=500: 0.2   n=1000: 0.4   n=2000: 0.6 ms
+
+$ node tools/perf/findings/calls/repro.mjs regex-words
+# calls/regex-start 3s
+goose     regex-words            n=1000: 28.6   n=2000: 55.6   n=4000: 111.0 ms
+chromium  regex-words            n=1000: 1.4   n=2000: 3.8   n=4000: 4.8 ms
+
+$ node tools/perf/findings/calls/repro.mjs char-codes loop-builtins math-calls
+# calls/string-methods 5s
+goose     char-codes             n=2000: 49.2   n=4000: 97.9   n=8000: 191.0 ms
+goose     loop-builtins          n=50000: 2.4   n=100000: 4.8   n=200000: 9.8 ms
+goose     math-calls             n=25000: 4.2   n=50000: 8.6   n=100000: 17.0 ms
+chromium  char-codes             n=2000: 1.2   n=4000: 1.6   n=8000: 2.3 ms
+chromium  loop-builtins          n=50000: 0.6   n=100000: 0.4   n=200000: 0.6 ms
+chromium  math-calls             n=25000: 0.2   n=50000: 0.2   n=100000: 0.4 ms
+
+$ node tools/perf/findings/calls/repro.mjs switch-8 switch-32 switch-128
+# calls/switch-chain 4s
+goose     switch-8               n=12500: 7.2   n=25000: 14.2   n=50000: 28.8 ms
+goose     switch-32              n=12500: 9.7   n=25000: 19.1   n=50000: 37.5 ms
+goose     switch-128             n=12500: 19.7   n=25000: 40.2   n=50000: 78.3 ms
+chromium  switch-8               n=12500: 0.5   n=25000: 0.3   n=50000: 0.2 ms
+chromium  switch-32              n=12500: 0.2   n=25000: 0.8   n=50000: 0.5 ms
+chromium  switch-128             n=12500: 0.2   n=25000: 0.5   n=50000: 1.0 ms
+
+$ node tools/perf/findings/calls/repro.mjs typed-bytes typed-floats
+# calls/typed-elements 3s
+goose     typed-bytes            n=50000: 18.6   n=100000: 37.5   n=200000: 74.4 ms
+goose     typed-floats           n=50000: 13.9   n=100000: 28.2   n=200000: 55.0 ms
+chromium  typed-bytes            n=50000: 0.2   n=100000: 0.8   n=200000: 0.5 ms
+chromium  typed-floats           n=50000: 0.6   n=100000: 0.7   n=200000: 1.4 ms
+
+$ node tools/perf/findings/capture/repro.mjs long:11000 long:22000 long
+# capture/capture-host-base64 6s
+goose long:11000            36.2  ms a PNG of a page N px high with lists; peak memory of the largest process 43 MB
+goose long:22000            75.3  ms a PNG of a page N px high with lists; peak memory of the largest process 59 MB
+goose long:44000           400.3  ms a PNG of a page N px high with lists; peak memory of the largest process 75 MB
+
+$ node tools/perf/findings/capture/repro.mjs html:500 html html:2000 body
+# capture/capture-html-child 2s
+goose html:500               0.8  ms to add an empty overlay to <html>, lay out and remove it, N elements
+goose html:1000              1.2  ms to add an empty overlay to <html>, lay out and remove it, N elements
+goose html:2000              0.9  ms to add an empty overlay to <html>, lay out and remove it, N elements
+goose body:1000              0.9  the same, added to <body>
+
+$ node tools/perf/findings/capture/repro.mjs transitions:20 transitions transitions:200
+# capture/capture-load-transitions 1s
+goose transitions:20         0.0  CSS transitions that run although nothing changed, N buttons, style sheet in a file; 0 of the first pictures differ from the final one
+goose transitions:60         0.0  CSS transitions that run although nothing changed, N buttons, style sheet in a file; 0 of the first pictures differ from the final one
+goose transitions:200        0.0  CSS transitions that run although nothing changed, N buttons, style sheet in a file; 0 of the first pictures differ from the final one
+
+$ node tools/perf/findings/capture/repro.mjs long2:15000 long2 long2:44000
+# capture/capture-long-2x 18s
+goose long2:15000           86.4  the same at scale factor 2; peak memory of the largest process 69 MB
+goose long2:30000          704.1  the same at scale factor 2; peak memory of the largest process 82 MB
+goose long2:44000         1113.4  the same at scale factor 2; peak memory of the largest process 139 MB
+
+$ node tools/perf/findings/capture/repro.mjs long:11000 long:22000 long nolist
+# capture/capture-long-raw 10s
+goose long:11000            33.9  ms a PNG of a page N px high with lists; peak memory of the largest process 43 MB
+goose long:22000            69.6  ms a PNG of a page N px high with lists; peak memory of the largest process 59 MB
+goose long:44000           391.3  ms a PNG of a page N px high with lists; peak memory of the largest process 75 MB
+goose nolist:44000         410.1  ms a PNG of the same text without list items; peak memory of the largest process 75 MB
+
+$ node tools/perf/findings/capture/repro.mjs nomask mask:500 mask mask:2000
+# capture/capture-mask 2s
+goose nomask:1000            8.6  the same without a mask
+goose mask:500              26.7  ms page.screenshot with a mask on one element, app of N elements
+goose mask:1000             30.1  ms page.screenshot with a mask on one element, app of N elements
+goose mask:2000             33.6  ms page.screenshot with a mask on one element, app of N elements
+
+$ node tools/perf/findings/capture/repro.mjs nomask style
+# capture/capture-new-sheet 1s
+goose nomask:1000            9.6  the same without a mask
+goose style:1000            15.0  ms page.screenshot with the option style: one rule that fits nothing
+
+$ node tools/perf/findings/capture/repro.mjs smooth:0 smooth smooth:50
+# capture/capture-smooth-scroll 6s
+goose smooth:0             515.0  px a page with scroll-behavior: smooth has moved after scrollBy(0, 20) every N ms for 1.5 s
+goose smooth:16            542.0  px a page with scroll-behavior: smooth has moved after scrollBy(0, 20) every N ms for 1.5 s
+goose smooth:50            562.0  px a page with scroll-behavior: smooth has moved after scrollBy(0, 20) every N ms for 1.5 s
+
+$ node tools/perf/findings/capture/repro.mjs same transparent:960 transparent transparent:1920
+# capture/capture-transparent 2s
+goose same:1280              2.5  ms a PNG of a page that did not change, viewport N wide
+goose transparent:960        1.5  the same page with a transparent background
+goose transparent:1280       2.3  the same page with a transparent background
+goose transparent:1920       3.2  the same page with a transparent background
+
+$ node tools/perf/findings/capture/repro.mjs same:960 same same:1920
+# capture/capture-unchanged 1s
+goose same:960               2.4  ms a PNG of a page that did not change, viewport N wide
+goose same:1280              2.9  ms a PNG of a page that did not change, viewport N wide
+goose same:1920              3.5  ms a PNG of a page that did not change, viewport N wide
+
+$ node tools/perf/findings/capture/repro.mjs timers:5 timers timers:50
+# capture/motion-late-timers 3s
+goose timers:5             176.5  ms for 30 nested setTimeout(N)
+goose timers:16            506.8  ms for 30 nested setTimeout(N)
+goose timers:50           1528.3  ms for 30 nested setTimeout(N)
+
+$ node tools/perf/findings/content/repro.mjs aria --sizes
+# content/aria 139s
+Playwright ariaSnapshot of a table with 1000 rows: goose 2135.3 ms, chromium 424.2 ms
+Playwright ariaSnapshot of a table with 2000 rows: goose 6692.3 ms, chromium 797.9 ms
+Playwright ariaSnapshot of a table with 4000 rows: goose 9445.2 ms, chromium 1373.5 ms
+
+$ node tools/perf/findings/content/repro.mjs pdf-photos --sizes
+# content/pdf-photos,media/pdf-photos 29s
+PDF with 4 photos of 1200x800: goose 20.7 ms (0.63 MB), chromium 34.3 ms (0.63 MB)
+PDF with 8 photos of 1200x800: goose 36.3 ms (1.24 MB), chromium 47.0 ms (1.25 MB)
+PDF with 16 photos of 1200x800: goose 59.1 ms (2.49 MB), chromium 62.9 ms (2.50 MB)
+
+$ node tools/perf/findings/css/run.mjs text-edit text-edit-one-flex text-edit-one-relative hide-one grid-text-edit
+# css/small-change-full-layout 20s
+text-edit                 goose           600: 0.30     1200: 0.40     2400: 0.50
+text-edit                 chromium        600: 0.80     1200: 1.00     2400: 1.40
+text-edit-one-flex        goose           600: 0.80     1200: 1.30     2400: 2.20
+text-edit-one-flex        chromium        600: 0.60     1200: 0.90     2400: 1.60
+text-edit-one-relative    goose           600: 0.80     1200: 1.40     2400: 2.60
+text-edit-one-relative    chromium        600: 0.70     1200: 1.00     2400: 1.60
+hide-one                  goose           600: 0.90     1200: 1.60     2400: 2.50
+hide-one                  chromium        600: 0.80     1200: 1.10     2400: 1.60
+grid-text-edit            goose           100: 0.80      200: 1.10      400: 2.10
+grid-text-edit            chromium        100: 0.70      200: 0.70      400: 1.10
+
+$ node tools/perf/findings/css/run.mjs theme-transitions
+# css/theme-transitions 11s
+theme-transitions         goose            250: 163       500: 322      1000: 659
+theme-transitions         chromium          250: 21        500: 39       1000: 80
+
+$ node tools/perf/findings/data/libs.mjs base64
+# data/data-base64-methods 3s
+base64                  16384  goose 0.2 [0.2..0.3]                   chromium 0.2 [0.1..0.3]
+base64                  65536  goose 0.6 [0.5..0.7]                   chromium 0.2 [0.1..0.3]
+base64                 262144  goose 1.6 [1.5..1.7]                   chromium 0.6 [0.4..0.8]
+
+$ node tools/perf/findings/data/libs.mjs subtle-aes subtle-digest
+# data/data-crypto-bytes 19s
+subtle-aes            1048576  goose 262.5 [241.5..356.2]             chromium 3.9 [3.5..4.2]
+subtle-aes            4194304  goose 930.4 [911.7..951.3]             chromium 14.4 [13.5..15.7]
+subtle-digest         1048576  goose 49.6 [47.0..53.2]                chromium 1.9 [1.7..3.1]
+subtle-digest         4194304  goose 196.7 [189.7..202.3]             chromium 7.8 [6.4..9.4]
+subtle-digest        16777216  goose 788.7 [746.5..797.1]             chromium 24.3 [24.0..24.7]
+
+$ node tools/perf/findings/data/crypto-blocks.mjs
+# data/data-crypto-bytes 11s
+PBKDF2, 600,000 rounds   work 733.5 ms, the other page waits 3.1 ms
+AES-GCM, 4 MB            work 566.8 ms, the other page waits 119.2 ms
+RSA key, 2048 bits       work 831.5 ms, the other page waits 2.8 ms
+
+$ node tools/perf/findings/data/libs.mjs sse frame-messages yjs-websocket socketio-burst
+# data/data-event-cost 62s
+sse                       500  goose 83.3 [62.6..98.3]                chromium 6.4 [5.2..8.3]
+sse                      2000  goose 251.2 [236.6..273.4]             chromium 9.7 [8.4..13.2]
+sse                      8000  goose 1072.6 [992.3..1340.9]           chromium 31.8 [22.9..33.0]
+frame-messages            500  goose 91.5 [89.7..97.8]                chromium 14.8 [12.9..17.3]
+frame-messages           2000  goose 393.8 [372.5..402.5]             chromium 53.4 [50.8..61.3]
+frame-messages           8000  goose 1504.8 [1498.0..1522.0]          chromium 200.5 [192.0..203.7]
+yjs-websocket             100  goose 152.6 [116.0..202.2]             chromium 26.0 [20.2..28.8]
+yjs-websocket             400  goose 469.2 [455.5..480.2]             chromium 69.2 [60.0..74.4]
+yjs-websocket            1600  goose 1826.5 [1677.2..2386.2]          chromium 180.2 [169.4..201.5]
+socketio-burst            500  goose 79.6 [79.1..83.4]                chromium 17.8 [12.3..18.8]
+socketio-burst           2000  goose 315.9 [312.3..329.4]             chromium 53.9 [46.2..69.0]
+socketio-burst           8000  goose 1287.6 [1262.0..1294.0]          chromium 187.6 [178.8..200.9]
+
+$ node tools/perf/findings/data/libs.mjs frame-messages-far
+# data/data-host-read 24s
+frame-messages-far        500  goose 164.0 [127.8..172.8]             chromium 28.7 [26.9..31.6]
+frame-messages-far       2000  goose 578.4 [521.7..585.2]             chromium 112.7 [98.6..125.3]
+frame-messages-far       8000  goose 2309.6 [1991.8..2561.7]          chromium 372.4 [340.4..392.1]
+
+$ node tools/perf/findings/network/bench.mjs worker-burst --n 5
+# data/data-host-read 29s
+worker-burst            1000  goose   166.31 ms [160,190.9]  chromium    17.23 ms [16.6,19.1]
+worker-burst            4000  goose   753.22 ms [685.6,972.6]  chromium    68.65 ms [59.9,73.2]
+worker-burst           16000  goose  2864.77 ms [2617.5,3011.1]  chromium   261.03 ms [229.1,355]
+
+$ node tools/perf/findings/data/libs.mjs comlink-table clone-map minisearch papaparse channel-objects
+# data/data-object-copy 54s
+comlink-table            1000  goose 6.5 [6.1..7.4]                   chromium 5.4 [4.3..6.0]
+comlink-table            4000  goose 22.2 [21.0..34.4]                chromium 21.7 [20.6..26.2]
+comlink-table           16000  goose 102.1 [87.6..126.5]              chromium 93.6 [82.4..103.3]
+clone-map                1000  goose 0.9 [0.9..1.4]                   chromium 1.4 [1.3..1.9]
+clone-map                4000  goose 3.8 [3.5..4.3]                   chromium 4.8 [4.2..5.4]
+clone-map               16000  goose 14.3 [13.8..16.6]                chromium 35.1 [25.0..40.4]
+minisearch                500  goose 220.7 [210.1..302.3]             chromium 32.6 [28.1..34.2]
+minisearch               2000  goose 796.6 [772.1..1076.0]            chromium 74.4 [65.7..78.4]
+minisearch               8000  goose 3145.5 [2913.3..4186.3]          chromium 192.4 [184.6..204.3]
+papaparse                1000  goose 50.6 [50.0..54.3]                chromium 17.4 [16.1..21.3]
+papaparse                4000  goose 166.9 [162.2..168.1]             chromium 28.2 [26.3..33.2]
+papaparse               16000  goose 626.1 [614.7..662.2]             chromium 67.2 [62.3..71.2]
+channel-objects          1000  goose 2.2 [2.1..2.4]                   chromium 1.9 [1.7..2.2]
+channel-objects          4000  goose 8.8 [8.3..14.1]                  chromium 7.0 [6.2..9.9]
+channel-objects         16000  goose 33.9 [33.1..35.5]                chromium 30.5 [29.7..38.5]
+
+$ node tools/perf/findings/network/bench.mjs clone-objects worker-objects
+# data/data-object-copy 16s
+clone-objects           5000  goose     5.15 ms [4.8,6.6]  chromium     9.55 ms [8.5,11.8]
+clone-objects          20000  goose    16.78 ms [16.4,18.1]  chromium    22.12 ms [21.6,32]
+clone-objects          80000  goose    69.32 ms [67.5,69.9]  chromium    93.27 ms [90,106.7]
+worker-objects          5000  goose    13.87 ms [12.3,15.8]  chromium    17.56 ms [16.3,23.2]
+worker-objects         20000  goose    52.14 ms [48.3,61.7]  chromium    59.37 ms [54.7,62.1]
+worker-objects         80000  goose   214.25 ms [208.1,225]  chromium   228.16 ms [217.2,286.9]
+
+$ node tools/perf/findings/data/libs.mjs opfs opfs-sync
+# data/data-opfs-text 9s
+opfs                  1048576  goose 80.3 [75.5..85.9]                chromium 11.6 [9.3..12.4]
+opfs                  4194304  goose 307.2 [296.8..315.9]             chromium 27.2 [21.4..31.9]
+opfs-sync                  64  goose 16.5 [16.4..17.1]                chromium 7.4 [6.5..12.8]
+opfs-sync                 256  goose 56.2 [55.6..58.2]                chromium 8.7 [7.5..9.5]
+opfs-sync                1024  goose 225.8 [224.2..237.3]             chromium 21.2 [18.2..22.9]
+
+$ node tools/perf/findings/data/libs.mjs jose-es256 jose-rs256 rsa-generate
+# data/data-signatures 22s
+jose-es256                  5  goose 32.2 [31.5..40.3]                chromium 5.4 [4.7..6.2]
+jose-es256                 20  goose 124.5 [121.0..129.7]             chromium 8.1 [7.9..8.7]
+jose-rs256                  2  goose 42.7 [42.3..46.0]                chromium 3.9 [3.8..4.2]
+jose-rs256                  8  goose 176.0 [171.1..194.6]             chromium 9.4 [8.9..10.2]
+rsa-generate                1  goose 921.6 [582.1..1657.9]            chromium 68.0 [35.0..72.2]
+
+$ node tools/perf/findings/network/bench.mjs worker-transfer worker-buffer --n 5
+# data/data-worker-buffers 14s
+worker-transfer      1048576  goose     11.6 ms [10.9,12.4]  chromium        2 ms [1.9,2.2]
+worker-transfer      4194304  goose    47.37 ms [44,52]  chromium     2.43 ms [2.1,2.6]
+worker-transfer     16777216  goose   201.02 ms [199.9,207.4]  chromium     2.14 ms [2,3.7]
+worker-buffer        1048576  goose    10.74 ms [10.2,12.7]  chromium     4.89 ms [4,5.1]
+worker-buffer        4194304  goose    49.56 ms [47,49.8]  chromium    10.85 ms [10.2,12]
+worker-buffer       16777216  goose   197.28 ms [193.8,204.2]  chromium    38.03 ms [36.5,39.4]
+
+$ node tools/perf/findings/network/bench.mjs worker-burst worker-echo --n 5
+# data/data-worker-messages 32s
+worker-burst            1000  goose    188.6 ms [167.6,205.8]  chromium    19.35 ms [17.4,22.8]
+worker-burst            4000  goose   721.48 ms [599.4,743.8]  chromium    68.01 ms [60.4,92.5]
+worker-burst           16000  goose  2778.29 ms [2390,3675.6]  chromium   223.81 ms [212.9,296.5]
+worker-echo              200  goose   136.76 ms [129.2,152.2]  chromium    13.41 ms [12.9,13.7]
+
+$ node tools/perf/findings/data/libs.mjs comlink-calls
+# data/data-worker-messages 26s
+comlink-calls             200  goose 168.6 [163.9..182.1]             chromium 21.5 [17.8..25.3]
+comlink-calls             800  goose 659.0 [651.3..692.8]             chromium 68.5 [63.6..70.7]
+comlink-calls            3200  goose 2824.5 [2643.8..2865.8]          chromium 251.1 [243.7..265.1]
+
+$ node tools/perf/findings/dom/repro.mjs latch
+# dom/building-latched-slow 1s
+
+latch: us per element built (create, className, setAttribute, textContent, append), after one call
+                                                               goose  chromium
+nothing                                                         1.33      1.00
+template.innerHTML                                              1.33      1.00
+createHTMLDocument                                              1.33      1.00
+DOMParser                                                       1.33      1.00
+attachShadow                                                    1.33      1.00
+customElements.define                                           1.33      1.33
+createRange, kept                                               1.33      1.00
+createNodeIterator, kept                                        1.33      1.00
+
+$ node tools/perf/findings/dom/repro.mjs dispatch
+# dom/dispatch-walks-ancestors 1s
+
+dispatch: us per dispatchEvent of a bubbling event that nobody listens for
+                                                               goose  chromium
+depth 10                                                        20.0      0.00
+depth 20                                                        20.0      0.00
+depth 40                                                        20.0      0.00
+depth 80                                                        20.0      5.00
+depth 160                                                       25.0      5.00
+
+$ node tools/perf/findings/dom/repro.mjs iframe
+# dom/frame-in-page-slows-building 1s
+
+iframe: us per element built, with and without an iframe in the page
+                                                               goose  chromium
+no iframe                                                       1.33      1.00
+an empty iframe                                                 1.67      1.00
+
+$ node tools/perf/findings/dom/repro.mjs members searches
+# dom/members-lost-native 12s
+
+members: ns per call, loop included
+                                                               goose  chromium
+(the loop)                                                       273      3.41
+e.getAttribute('role')                                           444      30.9
+e.hasAttribute('role')                                           444      27.2
+e.parentElement                                                  408      10.4
+e.ownerDocument                                                  417      10.0
+e.id                                                             408      17.6
+e.className                                                      408      18.6
+e.nextElementSibling                                             417      13.0
+e.firstElementChild                                              174      10.1
+e.localName                                                      408      14.5
+e.contains(e)                                                    436      21.3
+e.getRootNode()                                                  667      42.6
+e.firstChild.nodeValue                                           488      39.9
+e.namespaceURI                                                  1139      15.9
+e.childNodes                                                     465      21.2
+e.nodeType                                                       408      8.94
+e.tagName                                                        541      27.5
+document.body                                                    435      12.1
+document.documentElement                                         408      11.5
+document.head                                                    444      13.6
+document.defaultView                                            1400      11.2
+document.activeElement                                          2389      23.1
+
+searches: ms, 200 table rows
+                                                               goose  chromium
+5 getByRole(button, name).count()                                294      40.6
+5 getByText().count()                                            136      21.3
+5 getByLabel().count()                                          69.3      14.5
+5 getByTestId().count()                                         17.4      9.99
+3 getByRole().click()                                            277       149
+ariaSnapshot()                                                   459      54.4
+
+$ node tools/perf/findings/dom/repro.mjs nth
+# dom/nth-place-forgotten 3s
+
+nth: ms, n=500, 1000, 2000 parents
+                                                               goose  chromium
+style a table: tr:nth-child(even), td:first-child, n=500        5.70      11.9
+style a table: tr:nth-child(even), td:first-child, n=1000       11.7      23.5
+style a table: tr:nth-child(even), td:first-child, n=2000       23.6      30.3
+style a table: tr:nth-child(even) alone, n=500                  7.20      6.50
+style a table: tr:nth-child(even) alone, n=1000                 12.7      14.5
+style a table: tr:nth-child(even) alone, n=2000                 25.0      30.9
+style a list: li:first-child, a:first-child, n=500              5.70      7.20
+style a list: li:first-child, a:first-child, n=1000             8.30      12.9
+style a list: li:first-child, a:first-child, n=2000             14.7      30.7
+querySelectorAll(':first-child'), n=500                         0.04      0.02
+querySelectorAll(':first-child'), n=1000                        0.08      0.02
+querySelectorAll(':first-child'), n=2000                        0.16      0.06
+querySelectorAll(':nth-child(odd)'), n=500                      0.08      0.02
+querySelectorAll(':nth-child(odd)'), n=1000                     0.14      0.04
+querySelectorAll(':nth-child(odd)'), n=2000                     0.30      0.06
+
+$ node tools/perf/findings/dom/repro.mjs observer
+# dom/observer-slows-building 2s
+
+observer: us per element built detached; each build in a task of its own
+                                                               goose  chromium
+no observer, n=250                                              1.20      1.20
+no observer, n=500                                              1.20      0.80
+no observer, n=1000                                             1.20      0.90
+no observer, after a remove() in the same task                  1.20      1.00
+on document, n=250                                              1.20      1.20
+on document, n=500                                              1.20      1.00
+on document, n=1000                                             1.30      0.90
+on document, after a remove() in the same task                  1.20      1.00
+on body, n=250                                                  1.20      1.20
+on body, n=500                                                  1.40      1.00
+on body, n=1000                                                 1.30      0.80
+on body, after a remove() in the same task                      1.40      1.00
+on the container, n=250                                         1.60      0.80
+on the container, n=500                                         1.40      0.80
+on the container, n=1000                                        1.30      0.70
+on the container, after a remove() in the same task             1.20      1.00
+
+$ node tools/perf/findings/dom/repro.mjs words
+# dom/selection-by-word 1s
+
+words: ms for 20 x getSelection().modify("move", "forward", "word") in a short paragraph
+                                                               goose  chromium
+0 other paragraphs                                              2.60      0.30
+500 other paragraphs                                            2.30      0.30
+1000 other paragraphs                                           2.60      0.30
+2000 other paragraphs                                           2.60      0.20
+
+$ node tools/perf/findings/dom/repro.mjs wrappers
+# dom/selector-method-wrappers,dom/wrapper-objects-slow,dom/small-innerhtml 2s
+
+wrappers: ns per call, loop included
+                                                               goose  chromium
+e.matches('.x')                                                  500      39.4
+e.closest('main')                                                513      48.7
+e.querySelector('b')                                            2444      52.5
+document.querySelector('#a')                                    3333      66.9
+document.getElementById('a')                                     741      33.6
+e.classList.contains('x')                                       5500      46.2
+e.classList.toggle('z')                                        19250       500
+e.dataset.id                                                   12750      87.3
+e.style.color                                                   4600       106
+e.attributes[0].value                                           2222      95.2
+getComputedStyle(e).display                                     1367       408
+e.getBoundingClientRect().left                                  4500       932
+e.getElementsByTagName('b').length                              4200      64.5
+e.checkVisibility()                                             1667       190
+e.compareDocumentPosition(document.body)                        2857      61.2
+e.innerHTML = "<b>1</b><i>2</i>"                               51500      1750
+
+$ node tools/perf/findings/dom/repro.mjs touched
+# dom/touched-element-attributes 1s
+
+touched: ns per setAttribute
+                                                               goose  chromium
+new element                                                      339       117
+after reading .childNodes                                        323       120
+after reading .classList                                         317       109
+after reading .dataset                                           328       113
+
+$ node tools/perf/findings/forms/run.mjs --runs 1 tools/perf/findings/editors/class-static.mjs
+# editors/class-static-order 1s
+class-static.mjs
+  static order                       goose     12.8 ms   chromium     10.2 ms   x1.3   {"field":"object","block":5,"new":7}
+
+$ SIZE=1000 node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/frame.mjs
+# editors/frame-switch-layout 2s
+frame.mjs SIZE=1000
+  page x10                           goose     11.3 ms   chromium      8.1 ms   x1.4
+  frame x10                          goose      2.4 ms   chromium      2.1 ms   x1.1
+  page, frame x10                    goose      9.9 ms   chromium      1.9 ms   x5.3
+
+$ SIZE=2000 node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/has.mjs
+# editors/has-full-restyle 3s
+has.mjs SIZE=2000
+  no rule                            goose      3.9 ms   chromium      1.9 ms   x2.1
+  .card:has(.c){}                    goose      3.1 ms   chromium      1.9 ms   x1.7
+  .card:has(+ .c){}                  goose      3.3 ms   chromium      1.9 ms   x1.8
+  .x :has(.c){}                      goose      3.2 ms   chromium      1.5 ms   x2.2
+
+$ SIZE=200 node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/rich-text.mjs
+# editors/rich-text-replace-all,editors/rich-text-paste 5s
+rich-text.mjs SIZE=200
+  p: Backspace on all                goose     60.1 ms   chromium      5.7 ms   x10.5
+  p: type x over all                 goose     45.8 ms   chromium      4.9 ms   x9.3
+  p: Ctrl+C                          goose     13.0 ms   chromium     15.6 ms   x0.8
+  p: Ctrl+End                        goose      8.0 ms   chromium      4.0 ms   x2.0
+  p: Ctrl+V                          goose    197.8 ms   chromium     28.8 ms   x6.9
+  p: fill                            goose     83.0 ms   chromium     31.5 ms   x2.6
+  pre-wrap: Backspace on all         goose     14.7 ms   chromium      5.2 ms   x2.8
+  pre-wrap: type x over all          goose     20.4 ms   chromium      3.3 ms   x6.3
+  pre-wrap: Ctrl+C                   goose      5.4 ms   chromium      5.5 ms   x1.0
+  pre-wrap: Ctrl+End                 goose      5.7 ms   chromium      5.0 ms   x1.1
+  pre-wrap: Ctrl+V                   goose     19.1 ms   chromium     19.4 ms   x1.0
+
+$ node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/segmenter.mjs
+# editors/segmenter-slow 2s
+segmenter.mjs
+  grapheme                           goose     50.7 ms   chromium     18.3 ms   x2.8   17256
+  word                               goose     35.4 ms   chromium      4.9 ms   x7.2   8235
+
+$ SIZE=1000 node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/tab.mjs
+# editors/tab-full-order 17s
+tab.mjs SIZE=1000
+  Tab x20, no tabindex               goose     81.3 ms   chromium     72.3 ms   x1.1
+  Tab x20, one tabindex=1            goose    214.6 ms   chromium     55.1 ms   x3.9
+  Tab x20, one tabindex=0            goose    142.1 ms   chromium     53.3 ms   x2.7
+  Tab x20, an open popover           goose    163.3 ms   chromium     46.0 ms   x3.5
+  Tab x20, focusgroup                goose   1867.6 ms   chromium     50.4 ms   x37.1
+
+$ ED=slate N=900 STEPS=type node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/editors.mjs
+# editors/typing-relayout-editors 23s
+editors.mjs
+  slate load                         goose    990.0 ms   chromium    201.2 ms   x4.9
+  slate click                        goose    186.7 ms   chromium     99.3 ms   x1.9
+  slate type 30                      goose   2089.9 ms   chromium    765.7 ms   x2.7
+  slate type over all                goose    125.2 ms   chromium     29.1 ms   x4.3
+
+$ node tools/perf/findings/forms/run.mjs --runs 1 tools/perf/findings/editors/find.mjs
+# editors/window-find 1s
+find.mjs
+  find                               goose      3.3 ms   chromium      6.0 ms   x0.5   {"goose":"false","chromium":"\"needle\""}
+
+$ node tools/perf/findings/engine/repro.mjs base64
+# engine/base64 1s
+goose     n=50000: 0.1 ms   n=100000: 0.2 ms   n=200000: 0.3 ms
+chromium  n=50000: 0.1 ms   n=100000: 0.1 ms   n=200000: 0.4 ms
+
+$ node tools/perf/findings/engine/repro.mjs bigint
+# engine/bigint 1s
+goose     n=5000: 5.7 ms   n=10000: 12.5 ms   n=20000: 22.9 ms
+chromium  n=5000: 0.9 ms   n=10000: 0.9 ms   n=20000: 1.8 ms
+
+$ node tools/perf/findings/engine/repro.mjs dataview
+# engine/dataview 1s
+goose     n=10000: 8.6 ms   n=20000: 17.4 ms   n=40000: 34.1 ms
+chromium  n=10000: 0.1 ms   n=20000: 0.3 ms   n=40000: 0.1 ms
+
+$ node tools/perf/findings/engine/kept-memory.mjs garbage
+# engine/garbage-heap 8s
+goose     MiB above the start: 0 1 1 1 1 1 1 1   ms: 370 357 373 365 359 685 368 356
+chromium  MiB above the start: 1 1 1 1 1 1 1 1   ms: 13 8 9 12 5 5 5 5
+
+$ node tools/perf/findings/engine/repro.mjs gc-arrays
+# engine/gc-arrays 14s
+goose     n=750000: 296.8 ms   n=1500000: 593.6 ms   n=3000000: 1236.8 ms
+chromium  n=750000: 1.0 ms   n=1500000: 2.1 ms   n=3000000: 3.9 ms
+
+$ node tools/perf/findings/engine/repro.mjs op-call
+# engine/interpreter-calls 5s
+goose     n=250000: 111.5 ms   n=500000: 197.2 ms   n=1000000: 390.7 ms
+chromium  n=250000: 1.5 ms   n=500000: 0.5 ms   n=1000000: 1.1 ms
+
+$ node tools/perf/findings/engine/repro.mjs plain-loop
+# engine/interpreter-dispatch 2s
+goose     n=250000: 7.6 ms   n=500000: 22.6 ms   n=1000000: 31.3 ms
+chromium  n=250000: 2.1 ms   n=500000: 3.8 ms   n=1000000: 7.3 ms
+
+$ node tools/perf/findings/engine/repro.mjs intl-price
+# engine/intl-price 2s
+goose     n=250: 11.8 ms   n=500: 23.7 ms   n=1000: 49.7 ms
+chromium  n=250: 12.1 ms   n=500: 13.1 ms   n=1000: 27.0 ms
+
+$ node tools/perf/findings/engine/repro.mjs wasm
+# engine/wasm 1s
+goose     n=500000: 7.6 ms   n=1000000: 14.7 ms   n=2000000: 30.3 ms
+chromium  n=500000: 0.8 ms   n=1000000: 1.4 ms   n=2000000: 2.5 ms
+
+$ node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/tab.mjs
+# forms/tab-full-order 18s
+tab.mjs
+  Tab x20, no tabindex               goose     89.8 ms   chromium     79.7 ms   x1.1
+  Tab x20, one tabindex=1            goose    236.6 ms   chromium     76.2 ms   x3.1
+  Tab x20, one tabindex=0            goose    151.8 ms   chromium     60.4 ms   x2.5
+  Tab x20, an open popover           goose    174.8 ms   chromium     68.5 ms   x2.6
+  Tab x20, focusgroup                goose   2011.2 ms   chromium     74.0 ms   x27.2
+
+$ node tools/perf/findings/frameworks/repro.mjs animation-effect-null
+# frameworks/frameworks-animation-cancel 4s
+animation-effect-null: cancel() and then effect = null for each of a list of running animations, as Svelte does; size = animations
+  ms for all, median of 5
+      100   goose        8   chromium        0
+      200   goose     15.8   chromium      0.2
+      400   goose     31.3   chromium      0.2
+
+$ node tools/perf/findings/frameworks/repro.mjs char-hash
+# frameworks/frameworks-char-code-at 4s
+char-hash: the hash that emotion (MUI) takes of each style it writes; size = characters
+  ms, median of 5
+   100000   goose     13.9   chromium      0.6
+   200000   goose     27.7   chromium      1.3
+   400000   goose     55.5   chromium      2.6
+
+$ node tools/perf/findings/frameworks/repro.mjs event-wrong-handler
+# frameworks/frameworks-custom-event-attribute 1s
+event-wrong-handler: how often the attribute onfoo runs for the event "foo"; it is no event handler, so never
+  runs, median of 5
+        1   goose        1   chromium        0
+
+$ node tools/perf/findings/frameworks/repro.mjs event-unheard
+# frameworks/frameworks-event-unheard 4s
+event-unheard: 1000 bubbling custom events that nobody listens to, as htmx sends for each element; size = depth in the page
+  ms for 1000, median of 5
+        5   goose     24.8   chromium      1.1
+       10   goose     24.7   chromium      1.2
+       20   goose     25.2   chromium      1.5
+
+$ node tools/perf/findings/frameworks/repro.mjs letter-paint letter-paint-off
+# frameworks/frameworks-first-letter-layout 6s
+letter-paint: a new opacity on one element, then a size is read, in a page with an unused ::first-letter rule; size = rows
+  ms per change, median of 5
+      500   goose     0.13   chromium     0.01
+     1000   goose    0.135   chromium     0.01
+     2000   goose    0.125   chromium     0.01
+letter-paint-off: the same page without the ::first-letter rule
+  ms per change, median of 5
+      500   goose     0.13   chromium     0.01
+     1000   goose     0.13   chromium     0.01
+     2000   goose    0.135   chromium     0.01
+
+$ node tools/perf/findings/frameworks/repro.mjs focus-has focus-has-off
+# frameworks/frameworks-has-focus-restyle 7s
+focus-has: one insertion while a field has the focus and a rule holds :has(input:focus-visible); size = rows, each declares 50 variables
+  ms per insertion, median of 5
+      500   goose     0.06   chromium    0.015
+     1000   goose    0.065   chromium    0.015
+     2000   goose    0.065   chromium    0.015
+focus-has-off: the same page without the :has() rule
+  ms per insertion, median of 5
+      500   goose     0.06   chromium    0.015
+     1000   goose    0.065   chromium    0.015
+     2000   goose    0.065   chromium     0.01
+
+$ node tools/perf/findings/frameworks/repro.mjs own-variables
+# frameworks/frameworks-own-variables-quadratic 14s
+own-variables: frames of one running transition while 100 elements with a transition each declare the variables; size = variables
+  ms per frame, 16.7 is the least, median of 5
+      225   goose     33.3   chromium     16.8
+      450   goose     41.7   chromium     16.8
+      900   goose     60.2   chromium     16.7
+
+$ node tools/perf/findings/frameworks/repro.mjs shadow-change light-change
+# frameworks/frameworks-shadow-full-restyle 6s
+shadow-change: a class changes inside one shadow root; size = plain rows elsewhere on the page
+  ms per change, median of 5
+      500   goose    0.055   chromium     0.01
+     1000   goose    0.055   chromium     0.01
+     2000   goose    0.055   chromium     0.01
+light-change: the same change outside a shadow root
+  ms per change, median of 5
+      500   goose     0.05   chromium     0.01
+     1000   goose     0.05   chromium    0.005
+     2000   goose     0.05   chromium     0.01
+
+$ node tools/perf/findings/graphics/run.mjs image-bytes
+# graphics/bytes-as-text,media/bytes-as-text 5s
+
+image-bytes: 1000 / 2000 / 4000 KB file through fetch(), ms
+  Goose Surf 19.4 / 42.5 / 78.0
+  Chromium   10.2 / 18.5 / 30.6
+
+$ node tools/perf/findings/graphics/run.mjs canvas-arc
+# graphics/canvas-arcs 4s
+
+canvas-arc: 500 / 1000 / 2000 arc() calls, not painted, ms
+  Goose Surf 10.9 / 19.7 / 41.1
+  Chromium   0.2 / 0.3 / 0.7
+
+$ node tools/perf/findings/graphics/run.mjs canvas-shadow
+# graphics/canvas-shadow-blur 4s
+
+canvas-shadow: 20 / 40 / 80 px shadowBlur, 400x300 box, ms
+  Goose Surf 14.5 / 17.8 / 24.7
+  Chromium   1.9 / 2.0 / 2.0
+
+$ node tools/perf/findings/graphics/run.mjs canvas-text canvas-measure
+# graphics/canvas-text 7s
+
+canvas-text: 250 / 500 / 1000 fillText of short labels, ms
+  Goose Surf 23.8 / 41.9 / 85.0
+  Chromium   3.9 / 4.0 / 6.4
+
+canvas-measure: 500 / 1000 / 2000 measureText of 50 labels, ms
+  Goose Surf 20.9 / 39.2 / 78.8
+  Chromium   2.9 / 2.8 / 4.5
+
+$ node tools/perf/findings/graphics/run.mjs image-shrink
+# graphics/image-resample 17s
+
+image-shrink: 500 / 1000 / 2000 px wide source of 20 pictures 240 px wide, ms
+  Goose Surf 14.3 / 13.1 / 11.5
+  Chromium   67.1 / 59.6 / 59.5
+
+$ node tools/perf/findings/layout/run.mjs grid-place --last --runs 3
+# layout/grid-auto-placement 1s
+grid-place          goose          12000: 119
+grid-place          chromium       12000: 113
+
+$ node tools/perf/findings/layout/run.mjs has-toggle has-not
+# layout/has-restyles-subject 10s
+has-toggle          goose           500: 0.50     1000: 0.70     2000: 1.09
+has-toggle          chromium        500: 0.11     1000: 0.46     2000: 0.31
+has-not             goose           500: 0.35     1000: 0.41     2000: 0.50
+has-not             chromium        500: 0.06     1000: 0.35     2000: 0.66
+
+$ node tools/perf/findings/layout/run.mjs chat-type chat-append accordion card-text
+# layout/keep-unchanged-layout 19s
+chat-type           goose           250: 0.68      500: 1.30     1000: 2.97
+chat-type           chromium        250: 0.05      500: 0.04     1000: 0.04
+chat-append         goose           250: 1.40      500: 2.99     1000: 5.73
+chat-append         chromium        250: 0.21      500: 0.33     1000: 0.48
+accordion           goose           250: 0.80      500: 1.39     1000: 2.59
+accordion           chromium        250: 0.24      500: 0.40     1000: 0.76
+card-text           goose           250: 1.15      500: 2.50     1000: 4.94
+card-text           chromium        250: 0.40      500: 0.70     1000: 1.31
+
+$ node tools/perf/findings/layout/run.mjs sheet-add
+# layout/restyle-forgets-layout 6s
+sheet-add           goose           500: 0.82     1000: 1.24     2000: 2.16
+sheet-add           chromium        500: 0.34     1000: 0.54     2000: 1.04
+
+$ node tools/perf/findings/layout/run.mjs sticky-page plain-page sticky-list sticky-table
+# layout/scroll-places-all 18s
+sticky-page         goose          1000: 0.15     2000: 0.16     4000: 0.19
+sticky-page         chromium       1000: 0.03     2000: 0.04     4000: 0.04
+plain-page          goose          1000: 0.13     2000: 0.13     4000: 0.15
+plain-page          chromium       1000: 0.03     2000: 0.03     4000: 0.03
+sticky-list         goose          1000: 0.17     2000: 0.20     4000: 0.25
+sticky-list         chromium       1000: 0.03     2000: 0.03     4000: 0.04
+sticky-table        goose           500: 0.16     1000: 0.16     2000: 0.15
+sticky-table        chromium        500: 0.02     1000: 0.03     2000: 0.03
+
+$ node tools/perf/findings/layout/run.mjs space-rules space-rules-class
+# layout/sibling-rules-tried-everywhere 6s
+space-rules         goose             250: 24        500: 40       1000: 74
+space-rules         chromium          250: 27        500: 45       1000: 79
+space-rules-class   goose             250: 22        500: 38       1000: 70
+space-rules-class   chromium          250: 20        500: 35       1000: 61
+
+$ node tools/perf/findings/layout/run.mjs skip-scroll
+# layout/skipped-contents-laid-out 12s
+skip-scroll         goose           500: 2.63     1000: 4.45       2000: 10
+skip-scroll         chromium        500: 2.87     1000: 4.37     2000: 8.21
+
+$ node tools/perf/findings/layout/run.mjs skip-first
+# layout/skipped-first-layout 4s
+skip-first          goose             500: 62      1000: 122      2000: 243
+skip-first          chromium          500: 11       1000: 19       2000: 36
+
+$ node tools/perf/findings/layout/run.mjs table-cell table-first
+# layout/table-cells-measured-again 13s
+table-cell          goose           500: 7.87       1000: 17       2000: 33
+table-cell          chromium        500: 2.09     1000: 4.08     2000: 8.49
+table-first         goose             500: 29       1000: 56      2000: 112
+table-first         chromium          500: 33       1000: 60      2000: 116
+
+$ node tools/perf/findings/longrun/heap.mjs --arg 400000 --runs 3
+# longrun/collection-pause 5s
+goose    400000 records, 0 rows: tick 2.10 ms, longest 84 ms (median of 3 runs), pauses over 16 ms: 1 of 400, total 916 ms
+
+$ node tools/perf/findings/memory/life.mjs crawlTab --n 1200 --steps 2
+# longrun/host-http-cache 23s
+       0        0 ms  page    21.1  pages    21.1  host   10.6  all    31.8 MiB  2 processes
+     600    10550 ms  page    15.9  pages    28.0  host   42.8  all    70.8 MiB  3 processes
+    1200     9925 ms  page    15.9  pages    28.0  host   53.1  all    81.1 MiB  3 processes
+
+$ node tools/perf/findings/longrun/big.mjs json --arg 125000 --runs 3
+# longrun/json-large 12s
+json 125000 goose {"fetch":118.1,"text":107.9,"MB":12,"parse":181,"sum":9.1,"filter+sort":10.6,"stringify":147.5} page peak 140 MiB, 3 s later 174 MiB, browser 37 MiB
+json 125000 goose {"fetch":126.5,"text":124.7,"MB":12,"parse":179.1,"sum":9,"filter+sort":10.6,"stringify":146.4} page peak 135 MiB, 3 s later 174 MiB, browser 37 MiB
+json 125000 goose {"fetch":103,"text":112.1,"MB":12,"parse":182.1,"sum":9,"filter+sort":11,"stringify":147.3} page peak 138 MiB, 3 s later 174 MiB, browser 37 MiB
+
+$ node tools/perf/findings/longrun/big.mjs cleared --gc --runs 3
+# longrun/memory-never-returned 14s
+cleared 100000 goose {"rows":1176.6,"clear":16.1} page peak 396 MiB, 3 s later 88 MiB, browser 11 MiB
+cleared 100000 goose {"rows":1183,"clear":17.2} page peak 396 MiB, 3 s later 88 MiB, browser 11 MiB
+cleared 100000 goose {"rows":1189.1,"clear":17.5} page peak 396 MiB, 3 s later 88 MiB, browser 11 MiB
+
+$ node tools/perf/findings/longrun/objects.mjs row6
+# longrun/object-size 1s
+goose row6       199 bytes each
+
+$ node tools/perf/findings/longrun/static.mjs
+# longrun/static-field-order 0s
+method before the field            ok
+method after the field             ok
+the same through this              ok
+instance method after the field    ok
+method after a static block        ok
+private method after the field     ok
+computed keys in source order      ok
+
+$ node tools/perf/findings/media/repro.mjs audio-render --sizes
+# media/audio-render 47s
+audio-render 1               Goose Surf 1381.2 ms                Chromium 7.5 ms
+audio-render 2               Goose Surf 2411.0 ms                Chromium 12.0 ms
+audio-render 4               Goose Surf 4796.7 ms                Chromium 21.0 ms
+
+$ node tools/perf/findings/media/repro.mjs canvas-lines canvas-line-chart canvas-shapes --sizes
+# media/canvas-paths 17s
+canvas-lines 50              Goose Surf 279.0 ms                 Chromium 3.2 ms
+canvas-lines 100             Goose Surf 401.9 ms                 Chromium 4.1 ms
+canvas-lines 200             Goose Surf 591.7 ms                 Chromium 6.2 ms
+canvas-line-chart 5          Goose Surf 38.8 ms                  Chromium 2.4 ms
+canvas-line-chart 10         Goose Surf 75.7 ms                  Chromium 3.3 ms
+canvas-line-chart 20         Goose Surf 150.6 ms                 Chromium 4.1 ms
+canvas-shapes 500            Goose Surf 106.3 ms                 Chromium 6.4 ms
+canvas-shapes 1000           Goose Surf 212.8 ms                 Chromium 10.0 ms
+canvas-shapes 2000           Goose Surf 426.8 ms                 Chromium 15.3 ms
+
+$ node tools/perf/findings/media/repro.mjs canvas-turned-image --sizes
+# media/canvas-turned-image 6s
+canvas-turned-image 100      Goose Surf 99.9 ms                  Chromium 13.8 ms
+canvas-turned-image 200      Goose Surf 200.1 ms                 Chromium 25.2 ms
+canvas-turned-image 400      Goose Surf 402.5 ms                 Chromium 48.6 ms
+
+$ node tools/perf/findings/media/repro.mjs dataview typed-array wav-decode --sizes
+# media/dataview 13s
+dataview 25000               Goose Surf 12.3 ms                  Chromium 1.2 ms
+dataview 50000               Goose Surf 24.7 ms                  Chromium 1.4 ms
+dataview 100000              Goose Surf 49.5 ms                  Chromium 1.2 ms
+typed-array 25000            Goose Surf 5.4 ms                   Chromium 1.3 ms
+typed-array 50000            Goose Surf 12.4 ms                  Chromium 1.2 ms
+typed-array 100000           Goose Surf 20.9 ms                  Chromium 1.4 ms
+wav-decode 5                 Goose Surf 157.9 ms                 Chromium 12.3 ms
+wav-decode 10                Goose Surf 310.4 ms                 Chromium 17.4 ms
+wav-decode 20                Goose Surf 617.6 ms                 Chromium 27.0 ms
+
+$ node tools/perf/findings/media/repro.mjs png-load --sizes
+# media/png-load 6s
+png-load 500                 Goose Surf 32.5 ms                  Chromium 22.9 ms
+png-load 1000                Goose Surf 100.1 ms                 Chromium 28.9 ms
+png-load 2000                Goose Surf 357.8 ms                 Chromium 42.9 ms
+
+$ node tools/perf/findings/media/repro.mjs static-order
+# media/static-order 1s
+static-order 1               Goose Surf 0.0 ms, right            Chromium 0.0 ms, right
+
+$ node tools/perf/findings/media/repro.mjs svg-files svg-inline-load --sizes
+# media/svg-load 7s
+svg-files 50                 Goose Surf 32.7 ms                  Chromium 42.9 ms
+svg-files 100                Goose Surf 46.5 ms                  Chromium 49.5 ms
+svg-files 200                Goose Surf 70.8 ms                  Chromium 52.0 ms
+svg-files 400                Goose Surf 121.2 ms                 Chromium 62.9 ms
+svg-inline-load 100          Goose Surf 17.8 ms                  Chromium 22.9 ms
+svg-inline-load 200          Goose Surf 27.9 ms                  Chromium 33.7 ms
+svg-inline-load 400          Goose Surf 49.3 ms                  Chromium 42.9 ms
+
+$ node tools/perf/findings/media/repro.mjs svg-noise --sizes
+# media/svg-noise 13s
+svg-noise 150                Goose Surf 15.3 ms                  Chromium 37.5 ms
+svg-noise 300                Goose Surf 50.0 ms                  Chromium 64.6 ms
+svg-noise 600                Goose Surf 195.0 ms                 Chromium 97.4 ms
+
+$ node tools/perf/findings/media/repro.mjs svg-files-shot svg-inline-shot --sizes
+# media/svg-repaint 26s
+svg-files-shot 100           Goose Surf 12.3 ms                  Chromium 81.9 ms
+svg-files-shot 200           Goose Surf 14.6 ms                  Chromium 97.0 ms
+svg-files-shot 400           Goose Surf 16.4 ms                  Chromium 101.5 ms
+svg-inline-shot 100          Goose Surf 43.3 ms                  Chromium 81.6 ms
+svg-inline-shot 200          Goose Surf 76.2 ms                  Chromium 99.1 ms
+svg-inline-shot 400          Goose Surf 142.3 ms                 Chromium 110.8 ms
+
+$ node tools/perf/findings/memory/life.mjs chat --n 1200 --steps 6
+# memory/append-lays-out-all 8s
+       0        0 ms  page    13.4  pages    25.5  host   11.0  all    36.5 MiB  3 processes
+     200      132 ms  page    19.4  pages    31.5  host   11.1  all    42.7 MiB  3 processes
+     400      852 ms  page    25.8  pages    38.1  host   11.1  all    49.2 MiB  3 processes
+     600      866 ms  page    25.9  pages    38.1  host   11.1  all    49.3 MiB  3 processes
+     800      856 ms  page    26.1  pages    38.4  host   11.2  all    49.5 MiB  3 processes
+    1000     1115 ms  page    27.1  pages    39.5  host   11.2  all    50.7 MiB  3 processes
+    1200      870 ms  page    27.2  pages    39.5  host   11.2  all    50.7 MiB  3 processes
+
+$ node tools/perf/findings/memory/life.mjs log --n 1800 --steps 6
+# memory/append-lays-out-all 6s
+       0        0 ms  page    13.4  pages    25.5  host   11.0  all    36.5 MiB  3 processes
+     300      157 ms  page    20.7  pages    32.8  host   11.1  all    44.0 MiB  3 processes
+     600      332 ms  page    25.3  pages    37.7  host   11.1  all    48.8 MiB  3 processes
+     900      502 ms  page    26.0  pages    38.3  host   11.1  all    49.5 MiB  3 processes
+    1200      525 ms  page    27.4  pages    40.0  host   11.1  all    51.1 MiB  3 processes
+    1500      530 ms  page    27.4  pages    40.0  host   11.1  all    51.2 MiB  3 processes
+    1800      546 ms  page    27.4  pages    40.0  host   11.1  all    51.2 MiB  3 processes
+
+$ node tools/perf/findings/memory/life.mjs bigTicker --arg 50000 --n 6000 --steps 6
+# memory/collection-walks-all-text 9s
+       0        0 ms  page   119.1  pages   131.4  host   32.6  all   164.0 MiB  3 processes
+    1000      677 ms  page   123.8  pages   136.3  host   32.7  all   169.0 MiB  3 processes median 0.40 ms, longest 57 ms, over 16 ms: 5
+    2000      694 ms  page   116.7  pages   129.2  host   32.7  all   161.9 MiB  3 processes median 0.40 ms, longest 58 ms, over 16 ms: 5
+    3000      690 ms  page   118.8  pages   131.3  host   32.7  all   164.0 MiB  3 processes median 0.40 ms, longest 57 ms, over 16 ms: 5
+    4000      707 ms  page   118.0  pages   130.5  host   32.7  all   163.2 MiB  3 processes median 0.40 ms, longest 60 ms, over 16 ms: 5
+    5000      693 ms  page   120.1  pages   132.6  host   32.7  all   165.3 MiB  3 processes median 0.40 ms, longest 62 ms, over 16 ms: 5
+    6000      699 ms  page   120.7  pages   133.2  host   32.7  all   165.9 MiB  3 processes median 0.40 ms, longest 61 ms, over 16 ms: 5
+
+$ node tools/perf/findings/memory/life.mjs crawlTab --n 600 --steps 6
+# memory/host-allowance 16s
+       0        0 ms  page    21.3  pages    21.3  host   10.6  all    32.3 MiB  2 processes
+     100     1995 ms  page    15.9  pages    28.0  host   22.8  all    50.8 MiB  3 processes
+     200     2050 ms  page    15.9  pages    28.0  host   31.7  all    59.7 MiB  3 processes
+     300     2065 ms  page    15.9  pages    28.0  host   41.1  all    69.1 MiB  3 processes
+     400     1905 ms  page    15.9  pages    28.0  host   53.5  all    81.5 MiB  3 processes
+     500     1896 ms  page    15.9  pages    28.0  host   42.6  all    70.6 MiB  3 processes
+     600     2110 ms  page    15.9  pages    28.0  host   51.4  all    79.5 MiB  3 processes
+
+$ node tools/perf/findings/memory/life.mjs keep --n 500 --steps 5
+# memory/small-objects-large 5s
+       0        0 ms  page    13.8  pages    25.9  host   11.2  all    37.1 MiB  3 processes
+     100      260 ms  page   135.8  pages   148.0  host   11.3  all   159.3 MiB  3 processes 100
+     200      219 ms  page   255.3  pages   267.5  host   11.3  all   278.8 MiB  3 processes 200
+     300      347 ms  page   374.8  pages   387.1  host   11.3  all   398.4 MiB  3 processes 300
+     400      224 ms  page   499.1  pages   511.3  host   11.3  all   522.6 MiB  3 processes 400
+     500      469 ms  page   644.8  pages   657.1  host   11.3  all   668.4 MiB  3 processes 500
+
+$ node tools/perf/findings/memory/life.mjs form --n 20000 --steps 6
+# memory/string-places 36s
+       0        0 ms  page    13.4  pages    25.5  host   11.0  all    36.6 MiB  3 processes
+    3333     4268 ms  page    21.0  pages    33.4  host   11.2  all    44.5 MiB  3 processes
+    6667     5110 ms  page    23.1  pages    35.4  host   11.2  all    46.6 MiB  3 processes
+   10000     5059 ms  page    25.2  pages    37.7  host   11.2  all    48.9 MiB  3 processes
+   13333     5513 ms  page    27.2  pages    39.7  host   11.3  all    51.0 MiB  3 processes
+   16667     5886 ms  page    29.1  pages    41.6  host   11.3  all    52.9 MiB  3 processes
+   20000     6944 ms  page    30.9  pages    43.4  host   11.3  all    54.7 MiB  3 processes
+
+$ node tools/perf/findings/modules/run.mjs barrel
+# modules/modules-barrel 4s
+barrel         goose     24 / 35 / 50 ms  for 500 / 1000 / 2000
+barrel         chromium  33 / 33 / 30 ms  for 500 / 1000 / 2000
+
+$ node tools/perf/findings/modules/run.mjs star
+# modules/modules-export-star 7s
+star           goose     51 / 115 / 363 ms  for 20 / 40 / 80
+star           chromium  66 / 96 / 180 ms  for 20 / 40 / 80
+
+$ node tools/perf/findings/modules/run.mjs frames-plain frames-gone
+# modules/modules-frames-gone 21s
+frames-plain   goose     424 ms
+frames-plain   chromium  958 ms
+frames-gone    goose     889 ms
+frames-gone    chromium  923 ms
+
+$ node tools/perf/findings/modules/run.mjs hot-memory
+# modules/modules-hot-memory 31s
+hot-memory     goose     36 / 64 / 121 MB  for 100 / 200 / 400
+hot-memory     chromium  25 / 35 / 59 MB  for 100 / 200 / 400
+
+$ node tools/perf/findings/modules/run.mjs files
+# modules/modules-small-files 13s
+files          goose     146 / 255 / 515 ms  for 250 / 500 / 1000
+files          chromium  196 / 315 / 582 ms  for 250 / 500 / 1000
+
+$ node tools/perf/findings/modules/run.mjs static-block
+# modules/modules-static-block 1s
+static-block   goose     1
+static-block   chromium  1
+
+$ node tools/perf/findings/modules/run.mjs charCodeAt index murmur
+# modules/modules-string-loops 10s
+charCodeAt     goose     5.2 / 9.7 / 20 ms  for 100000 / 200000 / 400000
+charCodeAt     chromium  0.8 / 1.6 / 2.1 ms  for 100000 / 200000 / 400000
+index          goose     32 / 64 / 126 ms  for 100000 / 200000 / 400000
+index          chromium  1.0 / 1.4 / 2.1 ms  for 100000 / 200000 / 400000
+murmur         goose     15 / 29 / 58 ms  for 100000 / 200000 / 400000
+murmur         chromium  1.0 / 1.8 / 2.6 ms  for 100000 / 200000 / 400000
+
+$ node tools/perf/findings/modules/run.mjs frames-plain frames-tagged
+# modules/modules-tagged-template 28s
+frames-plain   goose     401 ms
+frames-plain   chromium  992 ms
+frames-tagged  goose     2093 ms
+frames-tagged  chromium  1032 ms
+
+$ node tools/perf/findings/modules/run.mjs frames-module
+# modules/modules-text-copied 16s
+frames-module  goose     230 / 412 / 692 ms  for 1 / 2 / 4
+frames-module  chromium  249 / 321 / 414 ms  for 1 / 2 / 4
+
+$ node tools/perf/findings/motion/repro.mjs canvas2:960 canvas2 canvas2:1920 canvas1
+# motion/motion-canvas-2x 4s
+goose    canvas2:960          6.44  [6.13..7.01]  ms a PNG at scale factor 2, canvas of the viewport
+goose    canvas2:1280        10.20  [10.09..10.47]  ms a PNG at scale factor 2, canvas of the viewport
+goose    canvas2:1920        18.71  [17.62..19.54]  ms a PNG at scale factor 2, canvas of the viewport
+goose    canvas1:1280         1.35  [1.24..1.62]  the same at scale factor 1
+
+$ node tools/perf/findings/motion/repro.mjs timers:5 timers timers:50
+# motion/motion-late-timers 12s
+goose    timers:5           175.40  [174.40..178.10]  ms for 30 nested setTimeout(N)
+goose    timers:16          505.40  [502.90..508.50]  ms for 30 nested setTimeout(N)
+goose    timers:50         1524.70  [1524.00..1525.10]  ms for 30 nested setTimeout(N)
+
+$ node tools/perf/findings/motion/repro.mjs opacity still colour
+# motion/motion-opacity-repaint,capture/capture-partial 3s
+goose    opacity:1            9.27  [9.22..10.18]  ms a PNG of 600 rows of text, opacity of one row changes
+goose    still:1              9.44  [9.18..10.27]  the same page with one row at opacity .5, colour of another changes
+goose    colour:1             4.45  [4.11..4.48]  the same page without opacity, colour of one row changes
+
+$ node tools/perf/findings/motion/repro.mjs scroll:20 scroll scroll:80
+# motion/motion-scroll-timelines 29s
+goose    scroll:20           12.84  [12.43..15.62]  ms of CPU for one scroll step with N view() timelines
+goose    scroll:40           16.91  [16.58..17.18]  ms of CPU for one scroll step with N view() timelines
+goose    scroll:80           27.20  [26.63..28.26]  ms of CPU for one scroll step with N view() timelines
+
+$ node tools/perf/findings/network/bench.mjs fetch-binary fetch-buffer
+# network/network-bodies-as-json 12s
+fetch-binary         1048576  goose    19.13 ms [18.4,21.2]  chromium     6.86 ms [5.9,10.9]
+fetch-binary         4194304  goose    78.12 ms [66.6,86.5]  chromium    13.68 ms [11.6,14.4]
+fetch-binary        16777216  goose    204.4 ms [159.3,236.8]  chromium    30.54 ms [29.1,35]
+fetch-buffer         1048576  goose    19.17 ms [18.2,19.6]  chromium     7.02 ms [6.3,7.2]
+fetch-buffer         4194304  goose    79.75 ms [76.2,108.2]  chromium    14.04 ms [12.1,15.8]
+fetch-buffer        16777216  goose      240 ms [176.8,244.1]  chromium     28.3 ms [26,31.7]
+
+$ node tools/perf/findings/network/bench.mjs idb-save-one
+# network/network-idb-transaction 42s
+idb-save-one            1000  goose    27.02 ms [22.8,29.5]  chromium    15.82 ms [14.6,19]
+idb-save-one            4000  goose    23.65 ms [22.1,25.8]  chromium    17.73 ms [12.4,24.2]
+idb-save-one           16000  goose    23.78 ms [18.6,29.2]  chromium    11.35 ms [11,18.1]
+
+$ node tools/perf/findings/network/bench.mjs clone-objects worker-objects --n 3
+# network/network-object-copy 11s
+clone-objects           5000  goose     5.37 ms [5.2,11]  chromium    10.13 ms [9.5,13.7]
+clone-objects          20000  goose    17.84 ms [17.5,18.7]  chromium    23.13 ms [22.4,23.9]
+clone-objects          80000  goose    69.22 ms [68,74]  chromium    95.43 ms [91.4,100.8]
+worker-objects          5000  goose    16.16 ms [12.7,17.2]  chromium    18.82 ms [18.8,22.4]
+worker-objects         20000  goose    51.42 ms [50.5,54.1]  chromium    55.14 ms [53.1,57.6]
+worker-objects         80000  goose   206.55 ms [201.1,215.3]  chromium   221.24 ms [213.3,226.4]
+
+$ node tools/perf/findings/network/bench.mjs upload-buffer
+# network/network-unheard-events 7s
+upload-buffer        1048576  goose    14.87 ms [14.5,16.5]  chromium     9.03 ms [8.2,11.8]
+upload-buffer        4194304  goose    64.86 ms [57.9,74]  chromium    22.34 ms [21.5,26.3]
+upload-buffer       16777216  goose   220.03 ms [216.1,271.7]  chromium    61.83 ms [57.3,68.5]
+
+$ node tools/perf/findings/network/bench.mjs worker-buffer worker-transfer --n 3
+# network/network-worker-buffers 10s
+worker-buffer        1048576  goose    10.93 ms [9.5,11.2]  chromium     5.28 ms [5,6.8]
+worker-buffer        4194304  goose    49.94 ms [46.3,50.5]  chromium     12.8 ms [12.5,13]
+worker-buffer       16777216  goose   200.26 ms [195.3,201.8]  chromium    40.51 ms [37.2,44.5]
+worker-transfer      1048576  goose     9.64 ms [9.2,10.6]  chromium     2.35 ms [2.3,2.7]
+worker-transfer      4194304  goose    49.66 ms [45.4,49.9]  chromium     2.24 ms [1.8,2.3]
+worker-transfer     16777216  goose   195.82 ms [194.9,198.5]  chromium     2.28 ms [2,3.2]
+
+$ node tools/perf/findings/network/bench.mjs worker-burst worker-echo broadcast-burst --n 3
+# network/network-worker-messages 41s
+worker-burst            1000  goose   153.41 ms [149.7,212]  chromium    19.61 ms [18,20.3]
+worker-burst            4000  goose    647.6 ms [573.2,660.8]  chromium    63.72 ms [63.3,67.5]
+worker-burst           16000  goose  2968.55 ms [2486.9,3080.2]  chromium   271.14 ms [251.4,304]
+worker-echo              200  goose   167.34 ms [153.8,169.8]  chromium       16 ms [15.3,18.2]
+broadcast-burst         1000  goose   172.09 ms [163.5,192.1]  chromium    41.27 ms [35.4,53.5]
+broadcast-burst         4000  goose   670.52 ms [647.9,679.4]  chromium   135.57 ms [134.8,140.5]
+broadcast-burst        16000  goose  2526.69 ms [2517.7,2777.5]  chromium   539.48 ms [525.4,545]
