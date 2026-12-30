@@ -1246,7 +1246,9 @@ function getActiveRange() {
     || (end.nodeType != Node.TEXT_NODE && end.nodeType != Node.ELEMENT_NODE)
     || !start.ownerDocument || !start.isConnected
     || (start != end && (!end.ownerDocument || !end.isConnected))) {
-        throw "Invalid active range; test bug?";
+        // A selection can be rooted at Document or lose its editor during
+        // replacement. Document-wide commands still work without an edit range.
+        return null;
     }
     return ret;
 }

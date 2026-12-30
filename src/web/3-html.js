@@ -605,17 +605,22 @@ class Document extends Node {
   close() { noXML(this); K.close(this); }
   execCommand(c, ui = false, v = '') {
     checkDocumentReceiver(this);
-    if (c === undefined) needCount(1, $.argumentCount(), "'execCommand' on 'Document'");
+    need(1, arguments, "'execCommand' on 'Document'");
     c = lc(c);
-    v = K.typesNeeded && c === 'inserthtml' ? K.compliant('TrustedHTML', v, 'Document execCommand') : str(v);
+    // A borrowed method edits the receiver's document with its own policy,
+    // command guard, clipboard and selection.
+    const home = K.keeperOf(this);
+    const policy = home || K;
+    if (policy.typesNeeded && c === 'inserthtml') v = policy.compliant('TrustedHTML', v, 'Document execCommand');
+    else v = str(v);
     noXML(this);
-    return this === document && !!K.execCommand(c, v);
+    return !!home && home.document === this && !home.left && !!home.execCommand(c, v);
   }
-  queryCommandSupported(c) { return edits(this, 'Supported', c, false, c === undefined ? $.argumentCount() : 1); }
-  queryCommandEnabled(c) { return edits(this, 'Enabled', c, false, c === undefined ? $.argumentCount() : 1); }
-  queryCommandState(c) { return edits(this, 'State', c, false, c === undefined ? $.argumentCount() : 1); }
-  queryCommandIndeterm(c) { return edits(this, 'Indeterm', c, false, c === undefined ? $.argumentCount() : 1); }
-  queryCommandValue(c) { return edits(this, 'Value', c, '', c === undefined ? $.argumentCount() : 1); }
+  queryCommandSupported(c) { return edits(this, 'Supported', arguments, false); }
+  queryCommandEnabled(c) { return edits(this, 'Enabled', arguments, false); }
+  queryCommandState(c) { return edits(this, 'State', arguments, false); }
+  queryCommandIndeterm(c) { return edits(this, 'Indeterm', arguments, false); }
+  queryCommandValue(c) { return edits(this, 'Value', arguments, ''); }
   startViewTransition(cb) { const p = Promise.resolve().then(cb); return { finished: p, ready: p, updateCallbackDone: p, skipTransition() {} }; }
   get designMode() { return this[DESIGN] || 'off'; }
   set designMode(v) { v = lc(v); if (v === 'on' || v === 'off') hide(this, DESIGN, v); }
@@ -628,7 +633,15 @@ class Document extends Node {
 }
 const DESIGN = $.symbol('design mode');
 const bodyAttr = (d, n, v) => { const b = d.body; if (!b || $.name(b) !== 'body') return ''; if (v === undefined) return $.attr(b, n) || ''; b.setAttribute(n, nullStr(v)); };
-const edits = (d, ask, c, or, count) => { checkDocumentReceiver(d); if (count < 1) needCount(1, count, `'queryCommand${ask}' on 'Document'`); c = lc(c); noXML(d); return d === document ? K.editing(ask, c, or) : or; };
+const edits = (d, ask, args, or) => {
+  checkDocumentReceiver(d);
+  need(1, args, `'queryCommand${ask}' on 'Document'`);
+  const c = lc(args[0]);
+  noXML(d);
+  const home = K.keeperOf(d);
+  if (!home) return or;
+  return home.editing(ask, c, or);
+};
 const noXML = d => { if (isXML(d)) fail('InvalidStateError', 'Only HTML documents support dynamic markup insertion.'); };
 mixParentNode(Document, 9);
 mixin(Document, DocumentOrShadow);
