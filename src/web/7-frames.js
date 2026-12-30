@@ -247,6 +247,7 @@ K.leave = (destroy = false) => {
   // From here on nobody tells it what observers want: see own_window in ks_web.goose.
   if (K.domWatch) { watches.doms.delete(K.domWatch); K.domWatch[4] = true; }
   K.cancelTraversals?.();
+  K.dropURL(false);
   if (ownedURLs) for (const url of ownedURLs) blobs.delete(url);
   cancelRefresh();
   // The host discards child frames with their parent. Their elements
@@ -363,7 +364,9 @@ const loadFrame = (n, url, html, o, quiet) => {
   } else if (!o && f[INNER]?.initialBlank && !first) o = {replace:true};
   // The initial document invokes beforeunload itself before delegating
   // a navigation to the parent while it has no host context.
-  if (!o?.fromInitial && !byScript && f[INNER] && (!f[INNER].beforeUnload() || frameOf(n) !== f)) return;
+  if (o?.fromInitial || byScript) f[INNER]?.dropURL();
+  else if (f[INNER] && (!f[INNER].beforeUnload() || frameOf(n) !== f)) return;
+  if (f.dropForm) { const drop = f.dropForm; f.dropForm = null; drop(); }
   f.size = size;
   if (url.startsWith('blob:') && blobs.has(url.split('#')[0])) { const b = blobs.get(url.split('#')[0]); html = unutf8(b[BLOB_BYTES]); o = { ...o, mime: b.type }; }
   // Its text comes with the frame, so what the policies say about it has to.
@@ -387,10 +390,10 @@ K.navigateInitialFrame = (place, url, options) => {
   loadFrame(n, url, null, {...options, fromInitial:true});
   return true;
 };
-K.stopInitialFrame = place => {
+K.stopInitialFrame = (place, rewritten = true) => {
   const f = frameOf(K.elementAt(place));
   if (!f?.loading) return false;
-  $.post('frameStop', JSON.stringify({ key: K.frameKey(f.el) }));
+  $.post('frameStop', JSON.stringify({ key: K.frameKey(f.el), rewritten }));
   finishFrame(f, true);
   return true;
 };
@@ -602,6 +605,8 @@ const discardFrame = (f, told = false) => {
   if (f.svgSize || f.natural) $.natural(f.el, null);
   if (focusOwner.current?.frameParent === K && focusOwner.current.remoteKey === key) focusOwner.current = K;
   if (lazyFrames.delete(f.el)) lazyWatch.unobserve(f.el);
+  f.dropForm?.();
+  f.dropForm = null;
   frames.delete(key);
   syncFrameIndices();
   // No script runs while a frame is removed, except for an update from the parser.
@@ -680,7 +685,17 @@ K.replaceFrame = (place, url, html) => {
   const el = K.elementAt(place);
   if (el) loadFrame(el, url, html, {replace:true, byScript:true});
 };
-K.frameKeeper = name => { const n = K.frameElements().find(x => K.namesFrame(x, name)), k = n && frameOf(n)?.[INNER]; return k && !k.left ? k : null; };
+K.planFrameForm = (name, drop, script) => {
+  const n = K.frameElements().find(x => K.namesFrame(x, name)), f = n && frameOf(n);
+  if (!f) return;
+  // A later Location write or stop() may be the first access to this
+  // window. Register on the same initial document it will see.
+  fillFrame(f);
+  if (f[INNER] && !f[INNER].left) return f[INNER].planForm(drop, script);
+  f.dropForm?.();
+  f.dropForm = drop;
+  return () => { if (f.dropForm === drop) f.dropForm = null; };
+};
 // The frame a link or form targets by name; with a URL, also loads it there.
 K.frameNamed = (name, url, o, source = null, user = false, entries = null) => {
   const n = K.frameElements().find(x => K.namesFrame(x, name));

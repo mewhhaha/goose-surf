@@ -24,6 +24,12 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Competing frame navigation follow-up
+
+For [#512](https://github.com/mewhhaha/goose-surf/issues/512), [build `7bde7777`](https://github.com/mewhhaha/goose-surf/commit/7bde7777392c78bf3ed0fc82f5749376af4acd6c) passed `005.html` through `008.html` in `/html/browsers/browsing-the-web/navigating-across-documents/` on Node, native and Chromium 161. Each URL passed its one assertion on the first attempt. In `007.html`, the target frame delivered `href` without the competing `click` message.
+
+The [eight Surf receipts](wpt-ledger-512.json) belong to a separate local run at the pinned revision below. Run the ledger with `--receipts docs/wpt-ledger-512.json` in a fresh output directory. The [original shard results](wpt-shards.md) and historical counts above remain unchanged.
+
 ## Issue #515 · Test262 first attempts
 
 [Local receipts for PR #522](wpt-ledger-522.json) cover Surf `c80dd91021bfd4cccd7f974768c3f3b56a400d61`
@@ -73,6 +79,18 @@ The root-relative v9 manifest must have SHA-256 `eafdc124a9e848c038ea79d281224b6
 | Historical join | coverage.jsonl | `86d14e99019885f5da20e2c1d432acf852d11d604ead572e37cd3502eab57b1e` |
 | Historical join | summary.json | `a1c428f0071c84625f2440746c7c39576965c36a1fa2626940cd120a7c61ef83` |
 | Historical join | receipts.json | `596d0d2f5aad52a49ba7b28be38c5cadc55d12729ceb245419968df4b6b181b3` |
+
+## Issue #516 · Accessible names
+
+On Surf `def2eb31758446a8d9ea3917464728627876e415` at WPT
+`ed5a113c628a2fe255aad1861b2b6e6c230b1817`, the first local
+[browser pilot](wpt-accessibility-mappings.md#local-browser-pilot) on each
+host matched Chromium 1259 on 21/21 roles, 21/21 names and 21/21 descriptions.
+Both CDP and Classic returned `From hostLabel 1` for `adjacent-inline`.
+
+Neither host ran any of the 301 `aamtest` URLs. All 301 remain
+`unavailable-platform-api` per host, with zero passes and no change to
+the historical totals.
 
 ## Schema and accounting
 
