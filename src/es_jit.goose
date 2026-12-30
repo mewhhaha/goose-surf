@@ -10529,7 +10529,7 @@ recursive fn jit_try_coll_foreach(
         }
 
         let ent = es.mapents[e];
-        es.jit_regs[root_base + 6] = ent.v;
+        es.jit_regs[root_base + 6] = if nid == 826 { ent.key } else { ent.v };
         es.jit_regs[root_base + 7] = ent.key;
         es.jit_regs[root_base + 8] = recv_u;
 

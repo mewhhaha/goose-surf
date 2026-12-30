@@ -17043,6 +17043,19 @@ T.runtimeFastPaths = async ({ page, context }) => {
   });
   assert.equal(borrowed, 32 * 8);
 
+  const zeros = await page.evaluate(() => {
+    function visit(set) {
+      let result;
+      set.forEach((v, k) => { result = Object.is(v, 0) && Object.is(k, 0); });
+      return result;
+    }
+    for (let i = 0; i < 32; i++) {
+      if (!visit(new Set([-0])) || !visit(new Set().add(-0))) return false;
+    }
+    return true;
+  });
+  assert.ok(zeros);
+
   // 1. Hot JIT DOM host_leaf getters/setters/methods, prototype/own shadowing, MutationObserver,
   //    live NodeList/HTMLCollection, XML/multiple documents, SVG className, and scoped registries.
   const domRes = await page.evaluate(() => {

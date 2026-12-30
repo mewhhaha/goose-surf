@@ -458,14 +458,14 @@ recursive fn native_collection(es: Es&, id: i64, f: i64, this: Val, ab: i64, arg
                         if base + 5 > es.stack.len { es.stack.resize(base + 16, Val {}); }
                         es.stack[base] = a0;
                         es.stack[base + 1] = a1;
-                        es.stack[base + 2] = val_unpack(ent.v);
+                        es.stack[base + 2] = val_unpack(if id == 826 { ent.key } else { ent.v });
                         es.stack[base + 3] = val_unpack(ent.key);
                         es.stack[base + 4] = this;
                         es.sp = base + 5;
                         let _, okc = call_plain_func(es, a0.r, base + 2, 3);
                         ok2 = okc;
                     } else {
-                        let _, okc = call3(es, a0, a1, val_unpack(ent.v), val_unpack(ent.key), this);
+                        let _, okc = call3(es, a0, a1, val_unpack(if id == 826 { ent.key } else { ent.v }), val_unpack(ent.key), this);
                         ok2 = okc;
                     }
                     if !ok2 { return v_undef(), false; }
