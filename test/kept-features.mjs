@@ -1,0 +1,187 @@
+// Boxes also stay on pages with containers that are queried and with columns.
+// Every page here is opened twice and changed step by step in the same way. One
+// of the two has a foreignObject beside its body, with which nothing stays from
+// one layout to the next. Both have to say the same after each step. KS_HOST
+// names a native host; without it the Node host runs. --seed 1000 --pages 500
+// tries other pages, --only NAME those of one kind.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createRequire} from 'node:module';
+import {resolve} from 'node:path';
+import {parseArgs} from 'node:util';
+
+const {values: opt} = parseArgs({options: {seed: {type: 'string', default: '1'}, pages: {type: 'string', default: '40'}, only: {type: 'string'}}});
+const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples', 'package.json'))('playwright-core');
+const native = process.env.KS_HOST;
+const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serve.mjs']), '--port', '0'],
+  {stdio: ['ignore', 'pipe', 'inherit']});
+const exited = once(host, 'exit');
+
+// Rules for the classes f0 to f5, which are what a page of this kind is about.
+const kinds = {
+  containers: `.f0{container-type:inline-size}.f1{container:side/size;height:90px}.f2{width:50cqw;font-size:max(9px,4cqw)}.f3{height:30cqh}
+    @container (min-width:250px){.f4{display:flex;padding:5px}.f5::before{content:"wide "}.f2+*{margin:7px}}
+    @container side (max-height:80px){.f4{font-size:20px}.f5{display:none}}@container (max-width:120px){.f0{float:left;width:60%}.f3{position:absolute}}`,
+};
+const text = 'some words that take more than one line';
+const flex = '<div style="display:flex"><p>a</p><p>b</p></div>';
+const rows = flex.repeat(3);
+// t and u are the elements with these ids.
+const cases = {
+  containers: {
+    'a query beside the change': [`<style>.w{container-type:inline-size}@container (min-width:300px){b{padding:9px}}</style>${rows}<div class=w id=u style="width:400px"><b>a</b></div><div style="display:flex"><p id=t>a</p><p>${text}</p></div>`,
+      't.textContent="longer text"', 'u.style.width="200px"', 't.textContent="b"', 'u.style.width="350px"', 'u.remove()'],
+    'a container goes by another': [`<style>.w{container-type:inline-size}@container (min-width:300px){.w .w{width:120px}}@container (max-width:150px){b{display:block;height:44px}}</style>${rows}<div class=w id=t style="width:400px"><div class=w id=u><b>a</b><p>${text}</p></div></div>`,
+      't.style.width="250px"', 'u.append("more")', 't.style.width="310px"', 'u.style.padding="9px"', 't.before("more")'],
+    'units of containers': [`<style>.w{container-type:size;height:100px}i{display:block;width:50cqw;height:20cqh}</style>${rows}<div class=w id=t><i></i><div style="display:flex"><i></i><p>${text}</p></div></div><i id=u></i>`,
+      't.style.height="200px"', 't.style.width="50%"', 'u.textContent="a"', 't.style.containerType="normal"', 't.style.containerType="inline-size"'],
+    'the first query comes later': [`${rows}<div id=t style="container-type:inline-size"><b>a</b></div><p id=u>${text}</p>`,
+      'u.textContent="b"', 'document.head.append(Object.assign(document.createElement("style"),{textContent:"@container (min-width:9px){b{display:block;height:33px}}"}))', 'u.textContent="c"', 't.style.width="5px"', 'document.head.lastChild.remove()'],
+  },
+};
+
+function tools(still) {
+  if (still) document.documentElement.insertAdjacentHTML('beforeend', '<svg style="position:absolute;width:0;height:0"><foreignObject width="1" height="1"></foreignObject></svg>');
+  const f = x => Math.round(x * 50) / 50;
+  const rects = q => [...q.getClientRects()].map(r => [r.x, r.y, r.width, r.height].map(f).join()).join(' ');
+  window.look = () => {
+    const out = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    document.body.offsetHeight;
+    while (walk.nextNode()) {
+      const n = walk.currentNode;
+      if (n.nodeType === 3) { const r = document.createRange(); r.selectNodeContents(n); out.push(`"${n.data.slice(0, 9)}" ${rects(r)}`); continue; }
+      out.push(`${n.localName}.${n.className} ${rects(n)} scroll ${[n.scrollWidth, n.scrollHeight, n.scrollLeft, n.scrollTop]} client ${[n.clientWidth, n.clientHeight]}`);
+    }
+    for (let y = 4; y < 400; y += 45) for (let x = 4; x < 600; x += 90) out.push(`at ${x},${y} ${document.elementFromPoint(x, y)?.localName}`);
+    return out;
+  };
+}
+
+// A page made of the seed, which `change` changes.
+function random(seed, rules) {
+  let s = seed * 7919 + 13;
+  const R = n => { s = (s * 1103515245 + 12345) & 0x7fffffff; return (s >> 8) % n; };
+  const pick = a => a[R(a.length)];
+  const phrase = n => Array.from({length: 1 + R(n)}, () => pick('a the fox jumps over lazy dogs unbelievably far supercalifragilistic'.split(' '))).join(' ');
+  const values = {
+    display: 'flex grid block inline-block inline none flow-root table', width: 'auto 50% 120px 300px', height: 'auto 50% 60px 150px', padding: '0 4px 2%', margin: '0 6px -5px auto 4%', 'margin-top': '20px 0', 'margin-bottom': '20px 0',
+    border: '0 1px_solid_red', flex: '1 none', 'flex-direction': 'row column', 'align-items': 'center stretch baseline', gap: '0 9px', 'grid-template-columns': '1fr_1fr auto_1fr', overflow: 'hidden auto visible',
+    'font-size': '12px 18px', 'white-space': 'nowrap normal', 'text-align': 'center right', float: 'left right none', clear: 'both none', position: 'relative absolute static', top: '3px auto', right: '5px auto', transform: 'translate(3px) none', 'min-height': '0 50px', color: 'red blue',
+  };
+  const style = () => { const k = pick(Object.keys(values)); return `${k}:${pick(values[k].split(' ')).replaceAll('_', ' ')}`; };
+  const attrs = () => ` class="${R(3) ? '' : 'f' + R(6)} c${R(9)}"` + (R(3) ? '' : ` style="${style()}"`);
+  const kids = d => Array.from({length: 1 + R(4)}, () => make(d + 1)).join('');
+  const make = d => {
+    const k = R(d > 3 ? 4 : 12);
+    if (k < 3) return phrase(9) + ' ';
+    if (k === 3) return `<b${attrs()}>${phrase(4)}</b> `;
+    if (k === 4) return `<ol${attrs()}>${Array.from({length: 1 + R(3)}, () => `<li${attrs()}>${kids(d)}</li>`).join('')}</ol>`;
+    if (k === 5) return `<table${attrs()}>${Array.from({length: 1 + R(3)}, () => `<tr><td${attrs()}>${kids(d)}</td><td>${phrase(3)}</td></tr>`).join('')}</table>`;
+    if (k === 6) return pick([`<button${attrs()}>${phrase(2)}</button>`, `<img width=30 height=20${attrs()}>`, '<br>']);
+    return `<div style="display:${pick(['flex', 'grid', 'block', 'block'])}"${attrs().replace(/ style.*/, '')}>${kids(d)}</div>`;
+  };
+  document.head.innerHTML = `<style>body{font:14px/1.3 Arial}${Array.from({length: 9}, (_, i) => `.c${i}{${style()};${style()}}`).join('')}${rules}</style>`;
+  document.body.innerHTML = `<div style="display:flex">${make(0)}</div>${kids(0)}<div class=f${R(6)}>${kids(0)}</div>${kids(0)}`;
+  window.change = () => {
+    const all = [...document.body.querySelectorAll('*')], e = pick(all), k = R(14);
+    if (!e) { document.body.append(phrase(3), document.createElement('p')); return 'refill'; }
+    if (k > 11) {
+      const last = document.head.lastChild;
+      if (last !== document.head.firstChild && R(3) === 0) { last.remove(); return 'a sheet less'; }
+      const rule = `${pick(['.none', `.c${R(9)}`, `.f${R(6)}`, `.f${R(6)}>*`])}{${style()}}`;
+      document.head.append(Object.assign(document.createElement('style'), {textContent: rule}));
+      return rule;
+    }
+    if (k < 4) {
+      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), texts = [];
+      while (walk.nextNode()) texts.push(walk.currentNode);
+      if (texts.length) pick(texts).data = R(6) ? phrase(9) : '';
+      return 'text';
+    }
+    if (k < 6) { const c = 'f' + R(6); e.classList.toggle(c); return `${c} of ${e.localName}`; }
+    if (k < 8) { const d = style(); e.style.cssText += ';' + d; return `${d} on ${e.localName}`; }
+    if (k === 8) { e.insertAdjacentHTML(pick(['beforeend', 'afterbegin', 'beforebegin', 'afterend']), make(2)); return `more at ${e.localName}`; }
+    if (k === 9) { e.remove(); return `no ${e.localName}`; }
+    if (k === 10) { e.scrollTop = R(40); return 'scrolled'; }
+    const p = pick(all);
+    if (!e.contains(p)) p.before(e);
+    return `${e.localName} moved`;
+  };
+}
+
+try {
+  let output = '';
+  const endpoint = await new Promise((done, fail) => {
+    host.stdout.on('data', d => { const m = /ws:\/\/\S+(?=\s)/.exec(output += d); if (m) done(m[0]); });
+    host.once('exit', () => fail(new Error('host exited')));
+  });
+  const browser = await chromium.connectOverCDP(endpoint);
+  const open = async (body, still) => {
+    const page = await browser.newPage({viewport: {width: 640, height: 480}});
+    await page.setContent(`<!DOCTYPE html><body>${body}`);
+    await page.evaluate(`(${tools})(${still})`);
+    return page;
+  };
+  // The same pixels can be written in more than one way.
+  const blank = await browser.newPage();
+  const same = (...files) => blank.evaluate(async files => {
+    const [a, b] = await Promise.all(files.map(async x => {
+      const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + x)).blob());
+      const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      canvas.drawImage(image, 0, 0);
+      return canvas.getImageData(0, 0, image.width, image.height).data;
+    }));
+    return a.length === b.length && a.every((x, i) => x === b[i]);
+  }, files.map(x => x.toString('base64')));
+  const wrong = [];
+  // Runs the same script in both pages. It gives a list of [what was done, what the page says].
+  const compare = async (name, body, script, picture) => {
+    const pages = await Promise.all([open(body, false), open(body, true)]);
+    const [kept, want] = await Promise.all(pages.map(p => p.evaluate(script)));
+    const at = want.findIndex(([, said], i) => said.join('\n') !== kept[i][1].join('\n'));
+    if (at >= 0) {
+      const line = want[at][1].findIndex((x, i) => x !== kept[at][1][i]);
+      wrong.push(`${name}, after ${want.slice(0, at + 1).map(x => x[0]).join(', ')}:\n${kept[at][1][line]}\n  is from scratch\n${want[at][1][line]}`);
+    } else if (picture) {
+      const [a, b] = await Promise.all(pages.map(p => p.screenshot()));
+      if (!a.equals(b) && !await same(a, b)) wrong.push(`${name}: another picture`);
+    }
+    await Promise.all(pages.map(p => p.close()));
+  };
+  let count = 0;
+  const wanted = name => !opt.only || opt.only.split(',').includes(name);
+  for (const [kind, list] of Object.entries(cases)) for (const [name, [body, ...changes]] of Object.entries(list)) {
+    if (!wanted(kind)) continue;
+    count++;
+    await compare(name, body, `{ const t = document.getElementById('t'), u = document.getElementById('u'), out = [['nothing', look()]];
+      ${changes.map(c => `${c}; out.push([${JSON.stringify(c)}, look()]);`).join('\n')} out; }`, true);
+  }
+  for (const [kind, rules] of Object.entries(kinds)) for (let seed = +opt.seed; seed < +opt.seed + +opt.pages; seed++) {
+    if (!wanted(kind)) continue;
+    await compare(`${kind}, page ${seed}`, '', `{ (${random})(${seed}, ${JSON.stringify(rules)}); const out = [['nothing', look()]];
+      for (let i = 0; i < 16; i++) out.push([change(), look()]); out; }`, seed % 8 === 0);
+  }
+  assert.deepEqual(wrong, [], `${wrong.length} differ\n${wrong.join('\n')}`);
+
+  // One text beside many rows takes a small part of the time of the whole page.
+  const times = [];
+  const beside = {containers: '<style>.w{container-type:inline-size}@container (min-width:300px){b{color:red}}</style><div class=w>x</div>'};
+  for (const [kind, body] of Object.entries(beside)) {
+    if (!wanted(kind)) continue;
+    const page = await open(`${body}<main>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</main><p id=t>a</p>`, false);
+    const [few, all] = await page.evaluate(`{
+      const t = document.getElementById('t'), time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return list.sort((a, b) => a - b)[4]; };
+      document.body.offsetHeight;
+      [time(i => t.textContent = 'text ' + i), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
+    }`);
+    assert.ok(few < all / 2, `${kind}: a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
+    times.push(`${kind} ${few.toFixed(1)} of ${all.toFixed(1)} ms`);
+    await page.close();
+  }
+  await browser.close();
+  console.log(`ok: ${count} cases and ${opt.pages} random pages of each kind; a text beside ${times.join(', ')}`);
+} finally {
+  if (host.exitCode === null && host.signalCode === null) host.kill('SIGTERM');
+  await exited;
+}

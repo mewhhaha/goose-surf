@@ -76,7 +76,7 @@ fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom
 fn keep_fits(es: const Es&) -> bool {
     return !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
         !es.any_letter && pe_line < 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
-        !es.svg_has_foreign && !es.any_parts && !es.cq_used &&
+        !es.svg_has_foreign && !es.any_parts &&
         !es.has_anchor_names && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
         !es.has_fit && !es.has_text_trim && !es.has_initial && es.col_runs.len == 0 && !es.framed_sizes &&
         !es.realms[es.shown].frame_hidden && !es.realms[es.shown].layout_off;
