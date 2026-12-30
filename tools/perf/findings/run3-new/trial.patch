@@ -1,0 +1,424 @@
+--- a/src/ks_css.goose
++++ b/src/ks_css.goose
+@@ -4779,10 +4779,11 @@
+ fn listed_face(es: Es&, face: i64, cp: i64) -> i64 {
+     let f = es.faces[face];
+     if f.chain < 0 { return if face_gid(es, face, cp) != 0 { face } else { -1 }; }
++    var asked = false;
+     for k in f.chain_n {
+         let x = es.links[f.chain + k];
+         if !range_has(es, x, cp) { continue; }
+-        if x.face < 0 { es.web_fonts[-2 - x.face].wanted = true; continue; }
++        if x.face < 0 { if !asked { es.web_fonts[-2 - x.face].wanted = true; asked = true; } continue; }
+         if face_gid(es, x.face, cp) != 0 { return x.face; }
+     }
+     return -1;
+--- a/src/ks_engine.goose
++++ b/src/ks_engine.goose
+@@ -505,7 +505,7 @@
+                 got = v_obj(o);
+             }
+             put_prop(es, rv.r, name, got, PF_DEFAULT);
+-            if field < 0 && !buffer && raw_body.len > 128 && raw_body.len <= 262144 {
++            if field < 0 && !buffer && raw_body.len > 128 && raw_body.len <= 12582912 {
+                 let bid = param_num(es, rv, "bodyId", 0.0) as! i64;
+                 if bid > 0 { recv_body_store(es, bid, body_id); }
+             }
+--- a/src/ks_grid.goose
++++ b/src/ks_grid.goose
+@@ -481,6 +481,11 @@
+     let s = str_from_tail(es, u0);
+     return intern(es, s);
+ }
++fn grid_first(es: const Es&, nm: i64, col: bool, name: i64, n: i64) -> i64 {
++    var l: i64 = n + 1;
++    for i in nm..es.gn.len { let g = es.gn[i]; if g.name == name && g.col == col && g.line < l && g.line >= 0 { l = g.line; } }
++    return l;
++}
+ fn grid_has_name(es: const Es&, nm: i64, col: bool, name: i64, line: i64) -> bool {
+     for i in nm..es.gn.len { let g = es.gn[i]; if g.col == col && g.line == line && g.name == name { return true; } }
+     return false;
+@@ -488,6 +493,7 @@
+ // The k-th line called `name` of the n + 1 there are; all that come after
+ // them, or before for a negative k, have it too.
+ fn grid_nth(es: const Es&, nm: i64, col: bool, name: i64, k: i64, n: i64) -> i64 {
++    if k == 1 { return grid_first(es, nm, col, name, n); }
+     var left = k;
+     if k > 0 {
+         for l in n + 1 { if grid_has_name(es, nm, col, name, l) { left -= 1; if left == 0 { return l; } } }
+@@ -525,7 +531,7 @@
+     if name >= 0 && num == 0 {
+         // an area's own line comes first
+         let full = grid_name_side(es, name, is_end);
+-        for l in n + 1 { if grid_has_name(es, nm, col, full, l) { return 1, l, -1; } }
++        { let l = grid_first(es, nm, col, full, n); if l <= n { return 1, l, -1; } }
+         return 1, grid_nth(es, nm, col, name, 1, n), -1;
+     }
+     if name >= 0 { return 1, grid_nth(es, nm, col, name, num, n), -1; }
+@@ -1532,7 +1538,7 @@
+         // A row lane can be placed at several starts. Its minimum
+         // must fit at each one, without relying on fixed-minimum
+         // neighbours to grow to their provisional limits.
+-        if space > 0.0001 && g.lane_axis != 2 {
++        if space > 0.0001 && g.lane_axis == 1 {
+             for round in sp + 1 {
+                 var open: i64 = 0;
+                 for k in at..at + sp {
+--- a/src/ks_host_io.goose
++++ b/src/ks_host_io.goose
+@@ -2876,7 +2876,7 @@
+             b = body_cache[bs].buf;
+             mode = body_cache[bs].mode;
+         }
+-        let can_ref = mode == 2 && b.len > 128 && b.len <= 262144 && handle > 0 && (handle & 0x80000000) == 0 &&
++        let can_ref = mode == 2 && b.len > 128 && b.len <= 12582912 && handle > 0 && (handle & 0x80000000) == 0 &&
+             starts_with(hdr, "{\"t\":\"fetched\",") && !bytes_contains(hdr, "\"raw\"") && !bytes_contains(hdr, "\"buffer\"");
+         let rslot = handle & 511;
+         wire_tmp.clear();
+--- a/src/ks_shape.goose
++++ b/src/ks_shape.goose
+@@ -54,11 +54,11 @@
+     if hit { return hit; }
+     var to = face;
+     if f.chain >= 0 { to = f.back; }
+-    var any: i64 = -1;
++    var any: i64 = -1; var asked: i64 = -1;
+     for k in if f.chain >= 0 { f.chain_n } else { 0 } {
+         let x = es.links[f.chain + k];
+         if !range_has(es, x, cp) { continue; }
+-        if x.face < 0 { if !is_unseen(cp) { es.web_fonts[-2 - x.face].wanted = true; } continue; }
++        if x.face < 0 { let fam = es.web_fonts[-2 - x.face].family; if !is_unseen(cp) && asked != fam { es.web_fonts[-2 - x.face].wanted = true; asked = fam; } continue; }
+         if any < 0 { any = x.face; }
+         if face_gid(es, x.face, cp) != 0 || (cp >= 0x2007 && can_make_space(es, x.face, cp)) { to = x.face; any = -1; break; }
+     }
+--- a/src/ks_web.goose
++++ b/src/ks_web.goose
+@@ -583,6 +583,7 @@
+     web_fn(es, o, "typedCopyFrom", 1621);
+     web_fn(es, o, "typedInfo", 1467);
+     web_fn(es, o, "bytesCopy", 1468);
++    web_fn(es, o, "audioMix", 2341); web_fn(es, o, "audioScale", 2342); web_fn(es, o, "audioWave", 2343); web_fn(es, o, "audioTurn", 2344); web_fn(es, o, "audioTimes", 2345);
+     web_fn(es, o, "dataView", 1469);
+     web_fn(es, o, "dataViewInfo", 1470);
+     web_fn(es, o, "dataViewMethods", 1745);
+@@ -613,6 +614,7 @@
+     def_value(es, o, "nativeWoff2", v_bool(ks_has_brotli() != 0));
+     web_fn(es, o, "fontGot", 1574);
+     web_fn(es, o, "fontWants", 1575);
++    web_fn(es, o, "unicodeRange", 2340);
+     web_fn(es, o, "zoom", 1576);
+     web_fn(es, o, "offsetSkip", 1740);
+     web_fn(es, o, "holdDrawing", 1810);
+@@ -2939,10 +2941,119 @@
+     }
+     return v_obj(l);
+ }
++fn tr_hex(c: i64) -> i64 { if c >= 48 && c <= 57 { return c - 48; } let l = c | 32; if l >= 97 && l <= 102 { return l - 87; } return -1; }
++fn tr_puthex(es: Es&, v: i64) {
++    var sh: i64 = 20; var on = false;
++    while sh >= 0 { let d = (v >> sh) & 15; if d != 0 || on || sh == 0 { on = true; es.units.push((if d < 10 { 48 + d } else { 55 + d }) as! u16); } sh -= 4; }
++}
+ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
+     // Byte bindings copy data or keep traced buffer/prototype references.
+     // They never retain raw string IDs, even when passed a JS object.
+     if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
++    if id == 2340 { // unicodeRange(text, as numbers): as it is told back, or null
++        let a0 = arg(es, ab, argc, 0);
++        if a0.k != VK_STR { return v_null(), true; }
++        let nums = truthy(es, arg(es, ab, argc, 1));
++        let s = es.strs[a0.r]; let end = s.start + s.len;
++        var p = s.start; let u0 = es.units.len; var first = true; var all = false; var count: i64 = 0;
++        while true {
++            while p < end && is_css_space(es.units[p] as i64) { p += 1; }
++            if p + 1 >= end || (es.units[p] | 32) != 117 || es.units[p + 1] != 43 { es.units.resize(u0); return v_null(), true; }
++            p += 2;
++            var a: i64 = 0; var b: i64 = 0; var d: i64 = 0; var wild = false;
++            while p < end {
++                let h = tr_hex(es.units[p] as i64);
++                if h >= 0 && !wild { a = a * 16 + h; b = b * 16 + h; }
++                else if es.units[p] == 63 { wild = true; a = a * 16; b = b * 16 + 15; }
++                else { break; }
++                d += 1; p += 1;
++            }
++            if d == 0 || d > 6 { es.units.resize(u0); return v_null(), true; }
++            if !wild && p < end && es.units[p] == 45 {
++                p += 1; b = 0; d = 0;
++                while p < end { let h = tr_hex(es.units[p] as i64); if h < 0 { break; } b = b * 16 + h; d += 1; p += 1; }
++                if d == 0 || d > 6 { es.units.resize(u0); return v_null(), true; }
++            }
++            while p < end && is_css_space(es.units[p] as i64) { p += 1; }
++            if a > b || b > 0x10ffff || p < end && es.units[p] != 44 { es.units.resize(u0); return v_null(), true; }
++            count += 1; all = a == 0 && b >= 0x10ffff;
++            if nums { if !first { es.units.push(32); } units_num(es, a as f64); es.units.push(32); units_num(es, b as f64); }
++            else {
++                if !first { units_ascii(es, ", "); }
++                units_ascii(es, "U+"); tr_puthex(es, a); if a != b { es.units.push(45); tr_puthex(es, b); }
++            }
++            first = false;
++            if p >= end { break; }
++            p += 1;
++        }
++        if nums && count == 1 && all { es.units.resize(u0); return v_null(), true; }
++        return v_str(js_tail(es, u0)), true;
++    }
++    if id == 2344 || id == 2345 {
++        var at: i64[6] = [0; 6];
++        for i in if id == 2344 { 4 } else { 6 } { let x = es.objs[arg(es, ab, argc, i).r]; at[i] = es.objs[x.b].a + x.c; }
++        let t = 7;
++        if id == 2345 {
++            for i in arg(es, ab, argc, 6).n as! i64 {
++                let k = i * 8;
++                let a = typed_load(es.bytes[..], at[2] + k, t); let b = typed_load(es.bytes[..], at[3] + k, t);
++                let c = typed_load(es.bytes[..], at[4] + k, t); let d = typed_load(es.bytes[..], at[5] + k, t);
++                typed_store(es.bytes[..], at[0] + k, t, typed_load(es.bytes[..], at[0] + k, t) + (a * c - b * d));
++                typed_store(es.bytes[..], at[1] + k, t, typed_load(es.bytes[..], at[1] + k, t) + (a * d + b * c));
++            }
++            return v_undef(), true;
++        }
++        let size = arg(es, ab, argc, 4).n as! i64; let back = truthy(es, arg(es, ab, argc, 5));
++        var half = if back { 1 } else { size >> 1 }; var step = if back { size >> 1 } else { 1 };
++        while half > 0 && step > 0 {
++            for j in half {
++                let wr = typed_load(es.bytes[..], at[2] + j * step * 8, t); let wi = typed_load(es.bytes[..], at[3] + j * step * 8, t);
++                var a = j;
++                while a < size {
++                    let b = a + half;
++                    let ar = typed_load(es.bytes[..], at[0] + a * 8, t); let ai = typed_load(es.bytes[..], at[1] + a * 8, t);
++                    let br = typed_load(es.bytes[..], at[0] + b * 8, t); let bi = typed_load(es.bytes[..], at[1] + b * 8, t);
++                    if back {
++                        let x = br * wr - bi * wi; let y = br * wi + bi * wr;
++                        typed_store(es.bytes[..], at[0] + a * 8, t, ar + x); typed_store(es.bytes[..], at[1] + a * 8, t, ai + y);
++                        typed_store(es.bytes[..], at[0] + b * 8, t, ar - x); typed_store(es.bytes[..], at[1] + b * 8, t, ai - y);
++                    } else {
++                        let x = ar - br; let y = ai - bi;
++                        typed_store(es.bytes[..], at[0] + a * 8, t, ar + br); typed_store(es.bytes[..], at[1] + a * 8, t, ai + bi);
++                        typed_store(es.bytes[..], at[0] + b * 8, t, x * wr + y * wi); typed_store(es.bytes[..], at[1] + b * 8, t, y * wr - x * wi);
++                    }
++                    a += 2 * half;
++                }
++            }
++            if back { half = half << 1; step = step >> 1; } else { half = half >> 1; step = step << 1; }
++        }
++        return v_undef(), true;
++    }
++    if id >= 2341 && id <= 2343 {
++        let a0 = arg(es, ab, argc, 0); let a1 = arg(es, ab, argc, 1); let a2 = arg(es, ab, argc, 2); let a3 = arg(es, ab, argc, 3);
++        let x = es.objs[a0.r]; let to = es.objs[x.b].a + x.c;
++        if id == 2341 {
++            let y = es.objs[a1.r]; let from = es.objs[y.b].a + y.c; let k = a2.n;
++            for i in a3.n as! i64 { typed_store(es.bytes[..], to + i * 4, TK_F32, typed_load(es.bytes[..], to + i * 4, TK_F32) + typed_load(es.bytes[..], from + i * 4, TK_F32) * k); }
++            return v_undef(), true;
++        }
++        if id == 2342 {
++            for i in a2.n as! i64 { typed_store(es.bytes[..], to + i * 4, TK_F32, typed_load(es.bytes[..], to + i * 4, TK_F32) * a1.n); }
++            return v_undef(), true;
++        }
++        var ph = a3.n; let step = arg(es, ab, argc, 4).n; let kind = arg(es, ab, argc, 5).n as! i64;
++        for i in (a1.n as! i64)..(a2.n as! i64) {
++            var v = 0.0;
++            if kind == 0 { v = m_sin(2.0 * 3.141592653589793 * ph); }
++            else if kind == 1 { v = if ph < 0.5 { 1.0 } else { -1.0 }; }
++            else if kind == 2 { v = if ph < 0.5 { 2.0 * ph } else { 2.0 * ph - 2.0 }; }
++            else { v = if ph < 0.25 { 4.0 * ph } else if ph < 0.75 { 2.0 - 4.0 * ph } else { 4.0 * ph - 4.0 }; }
++            typed_store(es.bytes[..], to + i * 4, TK_F32, v);
++            var p = ph + step; p -= floor(p);
++            ph = if p > 1.0 - 0.000000001 { 0.0 } else { p };
++        }
++        return v_num(ph), true;
++    }
+     if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
+     // Fast early dispatch for hot pure read-only DOM/host primitives that
+     // neither retain untracked strings nor depend on es.shown (about_document).
+@@ -4127,7 +4238,7 @@
+         params[8] = if len > 0 { arg(es, ab, argc, 6).n as! i64 } else { -1 };
+         let wanted = arg(es, ab, argc, 7).n as! i64;
+         params[9] = wanted;
+-        es.itmp.resize(size, 0);
++        es.itmp.resize(if params[0] == -1 && params[8] < wanted { 0 } else { size }, 0);
+         let got = ks_codec(params[..], es.bytes[start..start + len], es.itmp[..]);
+         if got <= 0 || params[7] < wanted { es.itmp.clear(); return v_int(if got > 0 { params[1] } else { got }), true; }
+         if params[2] != w || params[3] != h { // the picture has another size
+--- a/src/web/3-n-media.js
++++ b/src/web/3-n-media.js
+@@ -241,7 +241,6 @@
+       return;
+     }
+     if (s.movie.times && !showVideoFrame(n, s, s.time)) { s.seeking = 0; markMedia(n, s); breakMedia(n, s); return; }
+-    if (s.paused) releaseDecoder(s);
+     s.started = true;
+     K.posterGone(n);
+     mediaTask(n, s, () => {
+--- a/src/web/4-webaudio.js
++++ b/src/web/4-webaudio.js
+@@ -242,7 +242,7 @@
+   // Adds one signal into another, up- or down-mixing by speaker layout.
+   const add = (out, at, src, from, k, n) => {
+     const a = out[at], b = src[from];
+-    for (let i = 0; i < n; i++) a[i] += b[i] * k;
++    $.audioMix(a, b, k, n);
+   };
+   const mixInto = (out, src, interpretation, n) => {
+     const from = src.length, to = out.length, h = Math.sqrt(0.5);
+@@ -263,7 +263,7 @@
+     } else if (from === 4) { put(0, 0, 1); put(1, 1, 1); put(4, 2, 1); put(5, 3, 1); }
+     else { put(0, 0, 1, 2, h); put(1, 1, 1, 2, h); put(2, 4, 1); put(3, 5, 1); }
+   };
+-  const silence = count => { const out = []; for (let i = 0; i < count; i++) out[i] = new F32(Q); return out; };
++  const silence = count => { const out = []; for (let i = 0; i < count; i++) out[i] = $.typed(6, $.buffer(512, G.ArrayBuffer.prototype), 0, 128, F32.prototype); return out; };
+   // The summed signal of one of a node's inputs, or null when everything
+   // feeding it is silent. The caller may write to it.
+   const inputOf = (node, frame, n, input = 0) => {
+@@ -477,9 +477,9 @@
+       const c = contextArg(arguments, context, 'GainNode'), o = dict(options);
+       super(TOKEN);
+       const s = initNode(this, c, o, { process: (node, frame, n) => {
+-        const input = inputOf(node, frame, n), gain = paramValues(node.gain, frame, n);
++        const input = inputOf(node, frame, n), gain = paramSpan(node.gain, frame, n);
+         if (!input) return null;
+-        for (const channel of input) for (let i = 0; i < n; i++) channel[i] *= gain[i];
++        for (const channel of input) if (typeof gain === 'number') $.audioScale(channel, gain, n); else for (let i = 0; i < n; i++) channel[i] *= gain[i];
+         return input;
+       } }, 'gain');
+       s.gain = makeParam(s, 1);
+@@ -815,6 +815,7 @@
+   };
+   const transform = (re, im) => {
+     const size = re.length, { cos, sin } = turnsOf(size);
++    return $.audioTurn(re, im, cos, sin, size, false);
+     for (let half = size >> 1, step = 1; half; half >>= 1, step <<= 1)
+       for (let j = 0; j < half; j++) {
+         const wr = cos[j * step], wi = sin[j * step];
+@@ -827,6 +828,7 @@
+   };
+   const untransform = (re, im) => {
+     const size = re.length, { cos, sin } = turnsOf(size);
++    return $.audioTurn(re, im, cos, sin, size, true);
+     for (let half = 1, step = size >> 1; step; half <<= 1, step >>= 1)
+       for (let j = 0; j < half; j++) {
+         const wr = cos[j * step], wi = sin[j * step];
+@@ -896,7 +898,7 @@
+       for (const name of Object.keys(r.past[k])) {
+         const x = r.past[k][name], h = parts[k][name], xr = x.re, xi = x.im, hr = h.re, hi = h.im;
+         any = true;
+-        for (let i = 0; i < 2 * size; i++) { const a = xr[i], b = xi[i], c = hr[i], d = hi[i]; re[i] += a * c - b * d; im[i] += a * d + b * c; }
++        $.audioTimes(re, im, xr, xi, hr, hi, 2 * size);
+       }
+     if (!any) return;
+     untransform(re, im);
+@@ -1033,7 +1035,7 @@
+   const acquire = s => {
+     if (s.startTime === null || !s.buffer) return;
+     const b = slot(s.buffer, 'buffer');
+-    s.data = b.data.map(c => { const copy = new F32(b.length); for (let i = 0; i < c.length; i++) copy[i] = c[i]; return copy; });
++    s.data = b.data.map(c => { const copy = new F32(b.length); copy.set(c); return copy; });
+     s.bufferRate = b.rate;
+   };
+   const playBuffer = (s, frame, n) => {
+@@ -1188,8 +1190,15 @@
+   const playOscillator = (s, frame, n) => {
+     const w = schedule(s, frame, n);
+     if (!w) return null;
+-    const frequency = paramValues(s.frequency, frame, n), detune = paramValues(s.detune, frame, n);
++    const fs = paramSpan(s.frequency, frame, n), ds = paramSpan(s.detune, frame, n);
+     if (w.first >= w.last) { if (w.stopped) endSource(s); return null; }
++    if (typeof fs === 'number' && typeof ds === 'number' && s.type !== 'custom') {
++      const o = silence(1);
++      s.phase = $.audioWave(o[0], w.first, w.last, s.phase, fs * (ds ? Math.pow(2, ds / 1200) : 1) / s.context.rate, TYPES.indexOf(s.type));
++      if (w.stopped) endSource(s);
++      return o;
++    }
++    const frequency = paramValues(s.frequency, frame, n), detune = paramValues(s.detune, frame, n);
+     const out = silence(1), rate = s.context.rate, wave = s.wave;
+     const shape = s.type === 'custom' ? p => harmonics(wave.real, wave.imag, p) * wave.scale : WAVES[s.type];
+     for (let i = w.first; i < w.last; i++) {
+--- a/src/web/5-fonts.js
++++ b/src/web/5-fonts.js
+@@ -52,6 +52,7 @@
+ const fontDescriptor = (k, v) => {
+   if (k === 'variant') return v;
+   if (k === 'unicodeRange') {
++    return $.unicodeRange(v, false);
+     const out = [];
+     for (const r of v.split(',')) {
+       const m = /^\s*u\+(?:([0-9a-f]{1,6})(?:-([0-9a-f]{1,6}))?|([0-9a-f]{0,5}\?{1,6}))\s*$/i.exec(r);
+@@ -231,6 +232,7 @@
+ };
+ // The characters a font is for, as pairs of numbers; none for all.
+ const charRanges = s => {
++  { const t = $.unicodeRange(s, true); return t ? t.split(' ') : []; }
+   const out = [];
+   for (const r of s.split(',')) {
+     const m = /^\s*u\+([0-9a-f]{0,6})(\?{0,6})(?:-([0-9a-f]{1,6}))?\s*$/i.exec(r);
+@@ -281,7 +283,7 @@
+   return [...ordered(wide[0], wide[1]), ...lean, f.auto || 0, share(f.ascentOverride), share(f.descentOverride), share(f.lineGapOverride), scale < 0 ? 1 : scale];
+ };
+ const settingsText = v => (/["']/.test(v) ? v : '');
+-const fontFace = f => [lc(f.family), ...fontWeights(f.weight), fontSlant(f.style), charRanges(f.unicodeRange).join(' '), fontLimits(f), settingsText(f.variationSettings), settingsText(f.featureSettings)];
++const fontFace = f => [lc(f.family), ...fontWeights(f.weight), fontSlant(f.style), $.unicodeRange(f.unicodeRange, true) || '', fontLimits(f), settingsText(f.variationSettings), settingsText(f.featureSettings)];
+ // The fonts that get loaded once the page has text for them, by number.
+ const waitingFonts = new Map();
+ const awaitFont = (face, owner, offset) => {
+--- a/src/web/5-performance.js
++++ b/src/web/5-performance.js
+@@ -83,6 +83,7 @@
+ const PerformanceNavigationTiming = entryClass('PerformanceNavigationTiming', ['unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd', 'type', 'redirectCount', 'criticalCHRestart', 'notRestoredReasons', 'confidence'], PerformanceResourceTiming);
+ Object.defineProperty(PerformanceNavigationTiming.prototype, 'toJSON', { value: entryToJSON(PerformanceNavigationTiming), writable: true, enumerable: true, configurable: true });
+ 
++const markNames = new Map();
+ const perfResources = [], perfMarks = [], perfMeasures = [], perfOther = [];
+ let perfOrder = 0;
+ // The broker delivers a complete resource, or headers and streamed chunks.
+@@ -224,7 +225,7 @@
+     d._seq = ++perfOrder;
+     const et = d.entryType;
+     if (et === 'resource') perfResources.push(e);
+-    else if (et === 'mark') perfMarks.push(e);
++    else if (et === 'mark') { perfMarks.push(e); const l = markNames.get(d.name); if (l) l.push(e); else markNames.set(d.name, [e]); }
+     else if (et === 'measure') perfMeasures.push(e);
+     else perfOther.push(e);
+   }
+@@ -393,10 +394,7 @@
+     if (!at) fail('InvalidAccessError', `${what}: '${m}' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.`);
+     return at - K.origin;
+   }
+-  for (let i = perfMarks.length - 1; i >= 0; i--) {
+-    const d = perfMarks[i][PERF];
+-    if (d.name === m) return d.startTime;
+-  }
++  { const l = markNames.get(m); if (l) return l[l.length - 1][PERF].startTime; }
+   fail('SyntaxError', `${what}: The mark '${m}' does not exist.`);
+ };
+ const PERFORMANCE = $.symbol('performance');
+@@ -433,7 +431,13 @@
+     checkPerformance(this);
+     const target = name === undefined ? undefined : str(name);
+     if (!perfMarks.length) return;
+-    if (target === undefined) { perfMarks.length = 0; return; }
++    if (target === undefined) { perfMarks.length = 0; markNames.clear(); return; }
++    const named = markNames.get(target);
++    if (!named) return;
++    markNames.delete(target);
++    let k = named.length;
++    while (k > 0 && perfMarks[perfMarks.length - 1] === named[k - 1]) { perfMarks.pop(); k--; }
++    if (!k) return;
+     let w = 0;
+     for (let i = 0; i < perfMarks.length; i++) {
+       const e = perfMarks[i];
+@@ -477,7 +481,7 @@
+     name = str(name);
+     if (name.startsWith('first-')) K.watchPaints?.('paint', true);
+     const t = type === undefined ? undefined : str(type);
+-    if (t === 'mark') return byStartSeq(picked(perfMarks, name, undefined), null);
++    if (t === 'mark') return byStartSeq(markNames.get(name) || [], null);
+     if (t === 'measure') return byStartSeq(picked(perfMeasures, name, undefined), null);
+     if (t === 'resource') return byStartSeq(picked(perfResources, name, undefined), null);
+     if (t === 'navigation') {
+@@ -485,7 +489,7 @@
+       const nav = navigationEntry();
+       return nav[PERF].name === name ? [nav] : [];
+     }
+-    return picked(allEntries(), name, t);
++    const l = []; const nav = G.document ? navigationEntry() : null; for (const e of markNames.get(name) || []) l.push(e); for (const e of picked(perfMeasures, name, undefined)) l.push(e); for (const e of picked(perfResources, name, undefined)) l.push(e); for (const e of picked(perfOther, name, undefined)) l.push(e); return byStartSeq(l, nav && nav[PERF].name === name ? nav : null).filter(e => t === undefined || e[PERF].entryType === t);
+   }
+   toJSON() { checkPerformance(this); return G.document ? { timeOrigin: this.timeOrigin, timing: this.timing, navigation: this.navigation } : { timeOrigin: this.timeOrigin }; }
+ }

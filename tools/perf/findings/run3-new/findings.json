@@ -1,0 +1,208 @@
+[
+ {
+  "id": "timeline-names",
+  "title": "Asking the performance timeline for a name sorts every entry each time, and marks are found by walking all of them",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-new/cases.mjs timeline-by-name timeline-first-mark timeline-clear",
+  "case": "1,000 names: getEntriesByName(name) after a mark and a measure each. Also 8,000 measures from the first mark 3,130 / 29.8, clearMarks(name) for 4,000 marks 2,110 / 26.7",
+  "goose": 2204,
+  "chromium": 0.6,
+  "unit": "ms",
+  "growth": "Quadratic. By name, 250/500/1000: 118, 457, 2204 (4000 went over 20 s). First mark, 2000/4000/8000: 260, 1027, 3130. Clear, 1000/2000/4000: 121, 495, 2110",
+  "cause": "src/web/5-performance.js: getEntriesByName without a type calls picked(allEntries(), name), and allEntries() copies and sorts everything; markTime walks perfMarks from the end; clearMarks(name) walks and rebuilds all marks.",
+  "proof": "experiment",
+  "best": "Trial: by name 13.3 ms at 1,000 (2.9, 3.9 before that), first mark 152 at 8,000, clear 43 at 4,000. Plain measure() unchanged within noise.",
+  "common": "some pages: development builds and monitoring scripts that mark and measure every component or request",
+  "fix": "A Map from name to its marks, kept in step by queueing and clearMarks; getEntriesByName filters marks, measures, resources and the rest by name before it sorts. About 20 lines. Risk: two sources of truth for marks, so every place that empties perfMarks must empty the map. Measures could get the same map; clearMeasures was not looked at.",
+  "files": [
+   "src/web/5-performance.js"
+  ],
+  "lead": "new"
+ },
+ {
+  "id": "grid-named-lines",
+  "title": "Each placed item looks for its line name by walking all names once per grid line",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-new/cases.mjs grid-areas grid-lines",
+  "case": "200 named areas with one item each. 400 items on named lines: 301 / 1.7",
+  "goose": 405.6,
+  "chromium": 2.1,
+  "unit": "ms",
+  "growth": "Cubic for areas and lines that grow with the items. Areas 50/100/200: 8.5, 46.9, 405.6. Lines 100/200/400: 6.9, 37.3, 300.9",
+  "cause": "src/ks_grid.goose:484 grid_has_name walks es.gn; :490 grid_nth and :502 grid_line call it for each of the n + 1 lines, for both sides of every item.",
+  "proof": "experiment",
+  "best": "Trial: areas 1.5, 2.7, 7.0; lines 0.7, 1.4, 2.4. The boxes stay the same in 800 random grids.",
+  "common": "rare at this size; usual pages have about ten names and lose well under 1 ms",
+  "fix": "One pass over the names that keeps the smallest matching line, for the first line of a name and for the sides of an area. About 10 lines. Risk: low. 'a 2' and 'span a' still take the slow way.",
+  "files": [
+   "src/ks_grid.goose"
+  ],
+  "lead": "new"
+ },
+ {
+  "id": "font-unicode-range",
+  "title": "unicode-range is parsed by a regular expression, three times for every @font-face",
+  "kind": "time",
+  "repro": "PACKAGES=<node_modules with @fontsource-variable/noto-sans-sc> node tools/perf/findings/run3-new/cases.mjs font-subsets",
+  "case": "A Chinese font in about 100 files, page with 5 characters. With 100 characters 759 / 229, with 1,500: 787 / 276",
+  "goose": 315,
+  "chromium": 50.0,
+  "unit": "ms",
+  "growth": "Linear in files and ranges, paid before the first text shows: about 180 ms for 102 faces and 42,000 regex calls, however little text there is",
+  "cause": "src/web/5-fonts.js:52 fontDescriptor and :233 charRanges, the second called from two places for each face.",
+  "proof": "experiment",
+  "best": "Trial with a native parser: 158, 463 and 548 ms.",
+  "common": "some pages: every page with a Chinese, Japanese or Korean web font from Google Fonts or Fontsource; Latin fonts have 5 to 7 faces and gain about 10 ms at most",
+  "fix": "A native $.unicodeRange(text, asNumbers) in src/ks_web.goose, about 45 lines, used for the descriptor and for the ranges. Without a native: keep the numbers from the first parse, which should save about two thirds (not tried). Risk: the odd forms (wildcards, more than 6 digits, reversed ranges) must be refused as before; the trial was not run against the web platform tests. What is left after this and the next finding is mostly unpacking files (brotli and WOFF2 glyphs, about 4 ms a file).",
+  "files": [
+   "src/web/5-fonts.js",
+   "src/ks_web.goose"
+  ],
+  "lead": "OPEN.md 13"
+ },
+ {
+  "id": "font-extra-files",
+  "title": "Every font file that lists a character is loaded, not only the one that will draw it",
+  "kind": "time",
+  "repro": "PACKAGES=<as above> node tools/perf/findings/run3-new/cases.mjs font-subsets",
+  "case": "Files loaded for 'Hello world 123'",
+  "goose": 5,
+  "chromium": 1,
+  "unit": "files",
+  "growth": "Constant: 4 to 5 files more for any text, because the space is listed by the Cyrillic, extended Latin, Vietnamese, Latin and one Chinese file",
+  "cause": "src/ks_shape.goose:48 face_for and src/ks_css.goose:4785 listed_face set `wanted` on each file not loaded yet whose range has the character. src/ks_shape.goose:236 varied_glyph does much the same.",
+  "proof": "experiment",
+  "best": "Trial: 1 file instead of 5; one Chinese character 2 instead of 5 (Chromium 1). Together with the native ranges 113 ms for 5 characters (158 with the ranges alone); no difference beyond noise for 100 characters and more.",
+  "common": "many pages: every page with a font split by unicode-range. On a real connection it is 4 needless requests",
+  "fix": "Mark only the first not yet loaded file of the same family. A few lines in two files. Risk: when that file turns out to lack the character, the next one has to be asked for then; the trial relies on the new layout after a load for that, and no test of it was made.",
+  "files": [
+   "src/ks_shape.goose",
+   "src/ks_css.goose"
+  ],
+  "lead": "OPEN.md 13"
+ },
+ {
+  "id": "video-paused-seek",
+  "title": "Each seek in a paused film throws the decoder away and decodes again from the key frame; hidden pictures still clear a full buffer",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-new/cases.mjs webm-strip webm-seek-end",
+  "case": "A strip of 20 pictures from one WebM film, drawn to a canvas",
+  "goose": 986,
+  "chromium": 476.8,
+  "unit": "ms",
+  "growth": "With the distance from the key frame: 531 packets decoded for 20 seeks where about 154 do",
+  "cause": "src/web/3-n-media.js:244 `if (s.paused) releaseDecoder(s)` in seekMedia. src/ks_web.goose:4109 (native 1641) fills width x height x 4 bytes with zero for each packet, also when the picture is only decoded to get further: 811 of 2,854 ms.",
+  "proof": "experiment",
+  "best": "Trial with both: 290 ms, faster than Chromium. A single seek near the end gains nothing beyond noise (200 to 186 at 150 s, Chromium 102).",
+  "common": "rare: thumbnails and scrubbing in WebM (VP8) films",
+  "fix": "Drop that line: the pool already holds at most 8 decoders and showVideoFrame starts again when its decoder was taken. Give the codec an empty buffer when the picture is not wanted. Risk: up to 8 decoders of paused films stay in memory; that was not measured.",
+  "files": [
+   "src/web/3-n-media.js",
+   "src/ks_web.goose"
+  ],
+  "lead": "new"
+ },
+ {
+  "id": "grid-max-content-rows",
+  "title": "A high item across a max-content row and minmax(10px,auto) rows grows the wrong rows",
+  "kind": "wrong result",
+  "repro": "node tools/perf/findings/run3-new/grids.mjs",
+  "case": "Height of the first row in the small case of the script; also with columns",
+  "goose": 20,
+  "chromium": 40,
+  "unit": "px",
+  "growth": "Of 400 random grids 104 differ from Chromium with seed 7 and 120 with seed 1",
+  "cause": "src/ks_grid.goose:1535 in track_spread_at: a round written for the lanes of display: grid-lanes grows tracks with a fixed minimum first. Its condition `lane_axis != 2` also lets ordinary items in (0).",
+  "proof": "experiment",
+  "best": "Trial with `lane_axis == 1`: the small case is right, 63 instead of 104 differ with seed 7, still 120 with seed 1. 400 random lane layouts are unchanged. The other differences were not sorted out; some are Chromium's own habits, so 183 is not a count of bugs.",
+  "common": "rare: spanning items over mixed max-content and minmax rows or columns",
+  "fix": "One word in one line. Risk: low, but the grid and grid-lanes web platform tests were not run.",
+  "files": [
+   "src/ks_grid.goose"
+  ],
+  "lead": "new"
+ },
+ {
+  "id": "webaudio-samples",
+  "title": "Web Audio computes sample by sample in interpreted JavaScript",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-new/cases.mjs audio-oscillators audio-filter audio-buffer audio-convolver",
+  "case": "8 oscillators with gain, 2 s rendered offline. 8 with a filter 1,128 / 14.1, 8 buffer sources 903 / 3.6, a 2 s convolver 2,604 / 48",
+  "goose": 1471,
+  "chromium": 9.6,
+  "unit": "ms",
+  "growth": "Linear in nodes and seconds. One oscillator for 2 s takes 198 ms, so about 10 of them can just be played live",
+  "cause": "src/web/4-webaudio.js: add (:243), silence (:266), paramValues (:345), GainNode's process (:479), playOscillator (:1183), the FFT of the convolver (:816 to 905), playBuffer (about :1030), the biquad filter.",
+  "proof": "experiment",
+  "best": "Trial with 5 natives (mix, scale, oscillator, FFT, product): oscillators 204, filters 366, convolver 574, buffer sources 828 (not touched themselves). Samples are the same as before for 4 waves x 3 settings and for the convolver.",
+  "common": "rare: games, music pages; fingerprint scripts render one oscillator",
+  "fix": "About 90 lines in src/ks_web.goose and 20 in JavaScript. First step: mix, scale and oscillator, with constant parameters kept as one number instead of 128. Next: buffer source and biquad. Risk: the trial natives check no types or lengths; real ones must.",
+  "files": [
+   "src/web/4-webaudio.js",
+   "src/ks_web.goose"
+  ],
+  "lead": "OPEN.md 23"
+ },
+ {
+  "id": "large-text-bodies",
+  "title": "A large text body is copied and widened several times on its way from the host to the page",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-new/cases.mjs fetch-large module-frames",
+  "case": "fetch() and text() of 16 MiB. A 4 MB module in 5 frames: 286 / 156",
+  "goose": 214.5,
+  "chromium": 70.7,
+  "unit": "ms",
+  "growth": "Linear, about 14 ms a MiB; Chromium about 4.5. fetch 1/4/16 MiB: 13.0, 55.4, 214.5. Module 1/2/4 MB: 105, 185, 286",
+  "cause": "No single place. fetch: host 1,510 of 3,924 ms CPU (ks_host.native_host and main), page: garbage collector on the text (gc_text) 704, joining the chunks (es_lib join_array) 201, native_bytes 292, ks_engine.handle. Modules: the host's cache_body_u16 (src/ks_host_io.goose:854), and a body is sent by reference only up to 262,144 bytes (src/ks_host_io.goose:2879, src/ks_engine.goose:508), so each frame gets its own copy.",
+  "proof": "profile and source; experiment for the limit",
+  "best": "Trial with the limit at 12 MB: 87, 141, 250 ms for the module, 13% at 4 MB. Nothing for fetch.",
+  "common": "some pages: source maps, large JSON or bundles; one 4 MB module in several frames is rare",
+  "fix": "Raise the limit only with a budget in bytes for all kept bodies: the 512 slots are strong roots, so the trial's plain limit could hold gigabytes. Larger: hand the raw body over once and let the page make the text. Not designed.",
+  "files": [
+   "src/ks_host_io.goose",
+   "src/ks_engine.goose",
+   "host/network.mjs"
+  ],
+  "lead": "OPEN.md 19"
+ },
+ {
+  "id": "module-versions-memory",
+  "title": "A page that loads new versions of one module keeps 206 KB for each, as modules may never be forgotten; #458 did not add to it",
+  "kind": "memory",
+  "repro": "node tools/perf/findings/modules/run.mjs hot-memory",
+  "case": "Memory after 400 versions. Before #458 (5cd6e63) it was 89 in the same runs",
+  "goose": 90,
+  "chromium": null,
+  "unit": "MB",
+  "growth": "Linear, no levelling off up to 1,200 versions. 100/200/400: 26, 48, 90 now; 27, 49, 89 before #458",
+  "cause": "138 KB of the 206 are compiled code: code 21, templates 20, source 17, mark_pc and mark_pos 14 each, debug scopes and bindings 13 each, constants 6. Objects are 62 KB. src/es_core.goose:1556 (mark_pc, mark_pos as i64), :1291 (DebugScope, DebugBind).",
+  "proof": "profile and source",
+  "best": "Not tried. By the sizes: positions in 32 bits about 14 KB a version, debug scopes made only when a debugger asks about 26 KB, together a fifth.",
+  "common": "rare for hot reloading; the same tables are kept for all code on every page",
+  "fix": "Narrow mark_pc and mark_pos to i32 first. Risk: code or sources over 2 GB, which cannot occur. Debug scopes on demand would need the function to be compiled again. The 94 against 85 MB in the task is not from #458: the last collection falls at another moment.",
+  "files": [
+   "src/es_core.goose"
+  ],
+  "lead": "the task's modules-hot-memory"
+ },
+ {
+  "id": "webm-index",
+  "title": "Opening a WebM film reads the header of every block in JavaScript, and films over 20 minutes fail",
+  "kind": "time",
+  "repro": "node tools/perf/findings/run3-new/cases.mjs webm-open",
+  "case": "A film of 1,000 s",
+  "goose": 229,
+  "chromium": 14.2,
+  "unit": "ms",
+  "growth": "Linear in pictures. 60/300/1000 s: 19.5, 93, 229 (16, 59, 201 in another round). Fails above 36,000 pictures (20 minutes at 30 a second) or 100,000 elements",
+  "cause": "src/web/3-m-video.js: videoWebM, webmPushBlock, webmVint, for every block; webmTracks and videoWebM each go through the file once. The collector takes 35 of 164 ms.",
+  "proof": "profile and source",
+  "best": "Not tried.",
+  "common": "rare: long WebM films",
+  "fix": "First step without a native: go through the file once and keep the times in typed arrays. Then a native that walks the clusters. Risk: damaged files and laced blocks.",
+  "files": [
+   "src/web/3-m-video.js"
+  ],
+  "lead": "new"
+ }
+]
