@@ -1859,6 +1859,14 @@ jobs:
             log="out/pr-wpt/html-parser-$host.log"
             timeout 100s node test/html-parser.mjs --check-pinned "${args[@]}" | tee "$log"
           done
+      - &font_files
+        name: Check which files of a font a page loads on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/font-files.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/font-files.mjs
       - &pdf_text
         name: Check text and sheets of PDFs on both Goose hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3091,6 +3099,7 @@ jobs:
       - *gradients
       - *paper
       - *html_parser
+      - *font_files
       - *pdf_text
       - *pdf_curves
       - *pdf_photos

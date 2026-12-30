@@ -44,6 +44,12 @@ fn can_make_space(es: Es&, face: i64, cp: i64) -> bool {
     let metric = space_metric(cp);
     return metric != 0 && face_gid(es, face, 32) != 0 && face_gid(es, face, metric) != 0;
 }
+// Asks for the file of a face, unless an earlier one of the list is on its way:
+// if that has the character, this one isn't needed. It's asked for after all
+// when the text is laid out again with a file that turned out to lack it.
+fn want_file(es: Es&, face: i64, asked: bool&) {
+    if !asked { es.web_fonts[-2 - face].wanted = true; asked = true; }
+}
 // The face that shows a character.
 fn face_for(es: Es&, face: i64, cp: i64) -> i64 {
     if face < BUILTIN_FACES && (cp < 0x250 || !es.hosted) { return face; }
@@ -55,10 +61,11 @@ fn face_for(es: Es&, face: i64, cp: i64) -> i64 {
     var to = face;
     if f.chain >= 0 { to = f.back; }
     var any: i64 = -1;
+    var asked = is_unseen(cp);
     for k in if f.chain >= 0 { f.chain_n } else { 0 } {
         let x = es.links[f.chain + k];
         if !range_has(es, x, cp) { continue; }
-        if x.face < 0 { if !is_unseen(cp) { es.web_fonts[-2 - x.face].wanted = true; } continue; }
+        if x.face < 0 { want_file(es, x.face, asked); continue; }
         if any < 0 { any = x.face; }
         if face_gid(es, x.face, cp) != 0 || (cp >= 0x2007 && can_make_space(es, x.face, cp)) { to = x.face; any = -1; break; }
     }
@@ -230,10 +237,11 @@ fn brought_face(es: Es&, face: i64, cp: i64) -> i64 {
 // The first of them with a glyph for a character and a variation selector.
 fn varied_glyph(es: Es&, face: i64, cp: i64, selector: i64) -> i64, i64 {
     let f = es.faces[face];
+    var asked = false;
     for k in f.chain_n {
         let x = es.links[f.chain + k];
         if !range_has(es, x, cp) { continue; }
-        if x.face < 0 { es.web_fonts[-2 - x.face].wanted = true; continue; }
+        if x.face < 0 { want_file(es, x.face, asked); continue; }
         let g = face_varied(es, x.face, cp, selector);
         if g > 0 { return x.face, g; }
     }
