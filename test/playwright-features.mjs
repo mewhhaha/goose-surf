@@ -336,6 +336,14 @@ const server = createServer(async (q, r) => {
     'last\n01:00:00.000 --> 01:00:02.500\nend',
   ].join('\n\n') + '\n');
   if (pathname === '/timed.css') return send('text/css','body{color:navy}');
+  if (pathname === '/template-for.xhtml') return send('application/xhtml+xml; charset=utf-8',
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>XHTML template-for</title></head><body>' +
+    '<div id="placeholder"><?start name="p"?>Unchanged<?end?></div>' +
+    '<template id="patch" for="p">Changed</template>' +
+    '<div id="placeholder2"><?marker name="m"?>Still</div>' +
+    '<template id="patch2" for="m">Added</template>' +
+    '</body></html>');
   if (pathname === '/404') return send('text/html', 'nope', 404);
   if (PAGES[pathname]) return send('text/html', PAGES[pathname]);
   send('text/plain', 'missing', 404);
