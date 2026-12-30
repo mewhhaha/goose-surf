@@ -1692,6 +1692,13 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/memory-given-back.mjs
           KS_HOST=out/ks-serve timeout 90s node test/memory-given-back.mjs
+      - &kept_code
+        name: Check that the code of scripts and modules is kept while used and no longer on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/kept-code.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/kept-code.mjs
       - &timing
         name: Check performance timeline and clock assertions on all three hosts
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -3057,6 +3064,7 @@ jobs:
       - *kept_text
       - *kept_objects
       - *memory_given_back
+      - *kept_code
       - *timing
       - *timer_clock
       - *idle_input

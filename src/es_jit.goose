@@ -65,13 +65,9 @@ fn jit_take_strs() {}
 fn jit_on_script_gc() {
     jit_g_script_gen += 1;
     jit_g_cut_tmpl = -1;
-    script_cache_g_pack_gen += 1;
-    script_cache_g_cut_min = -1;
 }
 fn jit_on_script_cut(cut: i64) {
     if jit_g_cut_tmpl < 0 || cut < jit_g_cut_tmpl { jit_g_cut_tmpl = cut; }
-    script_cache_g_cut_seq += 1;
-    if script_cache_g_cut_min < 0 || cut < script_cache_g_cut_min { script_cache_g_cut_min = cut; }
 }
 
 // ---------------------------------------------------------------------------

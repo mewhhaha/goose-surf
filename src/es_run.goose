@@ -91,17 +91,57 @@ fn compile_source(es: Es&, start: i64, end: i64, async_top: bool) -> i64 {
     }
     ps_release(shared_ps);
     cs_release(shared_cs);
-    if !async_top && !has_ts && !once && !own_names { es.scripts[es.scripts.len - 1].entry = t; }
+    if has_ts { note_sites(es, t); }
+    if !async_top && !once && !own_names { es.scripts[es.scripts.len - 1].entry = t; }
     return t;
+}
+
+// Tagged templates get their objects per realm and place in the code, and
+// new ones each time a text runs. So code that has some can run once in each
+// realm. A site at its first instruction, which is never a real one, says that
+// it did, and moves and goes with the others.
+fn sites_ran(es: const Es&, t: i64) -> bool {
+    if (es.tmpls[t].flags & TF_SITES) == 0 { return false; }
+    return es.host_obj_cache.contains((world_realm(es.compile_world) << 36) + es.tmpls[t].code_start + 7000000000000);
+}
+fn note_sites(es: Es&, t: i64) {
+    let realm = world_realm(es.compile_world);
+    let pc: i64 = es.tmpls[t].code_start;
+    es.tmpls[t].flags = es.tmpls[t].flags | (TF_SITES as! u16);
+    es.gc_templates.push(TemplateSite { pc: pc, obj: -1, realm: realm });
+    es.host_obj_cache.insert((realm << 36) + pc + 7000000000000, -1);
+}
+
+fn chain_script(es: Es&, i: i64, hash: i64) {
+    es.scripts[i].hash = hash;
+    es.scripts[i].next = dict_or(es.code_at, hash, -1);
+    es.code_at.insert(hash, i);
+}
+// The new source runs with the code of unit `i`. When that was kept with no
+// function of it alive, it is a new script to a debugger.
+fn use_script(es: Es&, i: i64, start: i64) {
+    let unit = es.scripts[i];
+    if (es.tmpls[unit.entry].flags & TF_SITES) != 0 { note_sites(es, unit.entry); }
+    if unit.idle > 0 {
+        es.scripts[i].idle = 0;
+        es.srcs[unit.files].script_id = 0;
+    }
+    es.src.resize(start);
+    es.src_url = -1;
+    es.src_line = 1;
+}
+fn same_script(es: const Es&, i: i64, start: i64, end: i64, url: i64, line: i64) -> bool {
+    let file = es.srcs[es.scripts[i].files];
+    return file.end - file.start == end - start && file.line == line &&
+        (file.url == url || (file.url >= 0 && url >= 0 && str_eq(es, file.url, url))) &&
+        es.src[file.start..file.end] == es.src[start..end];
 }
 
 // Automation installs the same setup scripts in every child document.
 // Reuse only code already retained by the VM. ScriptMark disappears with
-// its bytecode, so a lookup cannot resurrect a collected program; the
-// persistent hash-indexed script_cache also survives pin_scripts(es) while
-// script_cache_sync() evicts any entry truncated/packed by script GC. Each
+// its bytecode, so a lookup cannot resurrect a collected program. Each
 // execution creates a fresh closure bound to the calling world.
-fn script_cache_hash(es: Es&, bytes: const u8[:], url: i64, line: i64, host: i64) -> i64 {
+fn script_hash(es: Es&, bytes: const u8[:], url: i64, line: i64, host: i64) -> i64 {
     var h: u64 = 14695981039346656037;
     h = (h ^ (bytes.len as u64)) * 1099511628211;
     h = (h ^ (line as! u64)) * 1099511628211;
@@ -111,70 +151,30 @@ fn script_cache_hash(es: Es&, bytes: const u8[:], url: i64, line: i64, host: i64
     return h as! i64;
 }
 fn compile_repeated(es: Es&, start: i64, end: i64) -> i64 {
-    if es.hosted && end == es.src.len {
-        script_cache_sync(es);
-        let said = es.src_host;
-        let host = script_host(es, es.compile_world);
-        es.src_host = if said < -1 { said } else { host };
-        let line = es.src_line;
-        let url = fast_source_url(es, start, end);
-        let chash = script_cache_hash(es, es.src[start..end], url, line, host);
-        var already_cached = false;
-        let head = es.script_cache_at.get(chash);
-        if head {
-            var idx: i64 = head;
-            while idx >= 0 {
-                let e = es.script_cache[idx];
-                if e.tmpl >= 0 && e.tmpl < es.tmpls.len && e.src_end <= es.src.len &&
-                   e.src_end - e.src_start == end - start && e.line == line && e.host == host &&
-                   (e.url == url || (e.url >= 0 && url >= 0 && str_eq(es, e.url, url))) &&
-                   es.src[e.src_start..e.src_end] == es.src[start..end] {
-                    already_cached = true;
-                    if !es.redeclare && !(es.eval_code && script_owns_names(es, e.tmpl)) && script_fits(es, e.tmpl, es.compile_world) {
-                        es.src.resize(start);
-                        es.src_url = -1;
-                        es.src_line = 1;
-                        es.src_host = -1;
-                        es.eval_code = false;
-                        return e.tmpl;
-                    }
-                }
-                idx = e.next;
-            }
-        }
-        var i = es.scripts.len;
-        let lo = max(0, i - 32);
-        while i > lo {
-            i -= 1;
-            let unit = es.scripts[i];
-            if unit.entry < 0 { continue; }
-            let file = es.srcs[unit.files];
-            if file.end - file.start != end - start || file.line != line || file.host != host { continue; }
-            if es.src[file.start..file.end] != es.src[start..end] { continue; }
-            if file.url != url && (file.url < 0 || url < 0 || !str_eq(es, file.url, url)) { continue; }
-            if es.redeclare || (es.eval_code && script_owns_names(es, unit.entry)) || !script_fits(es, unit.entry, es.compile_world) { continue; }
-            es.src.resize(start);
-            es.src_url = -1;
-            es.src_line = 1;
+    if !es.hosted || end != es.src.len { return compile_source(es, start, end, false); }
+    let said = es.src_host;
+    let host = script_host(es, es.compile_world);
+    es.src_host = if said < -1 { said } else { host };
+    let line = es.src_line;
+    let url = fast_source_url(es, start, end);
+    let hash = script_hash(es, es.src[start..end], url, line, host);
+    var i = dict_or(es.code_at, hash, -1);
+    while i >= 0 {
+        let unit = es.scripts[i];
+        if unit.out < 0 && es.srcs[unit.files].host == host && same_script(es, i, start, end, url, line) &&
+           !es.redeclare && !(es.eval_code && script_owns_names(es, unit.entry)) &&
+           script_fits(es, unit.entry, es.compile_world) && !sites_ran(es, unit.entry) {
+            use_script(es, i, start);
             es.src_host = -1;
             es.eval_code = false;
             return unit.entry;
         }
-        let t = compile_source(es, start, end, false);
-        if t >= 0 && !already_cached && es.script_cache.len < 512 &&
-           es.scripts.len > 0 && es.scripts[es.scripts.len - 1].entry == t {
-            let prev = dict_or(es.script_cache_at, chash, -1);
-            let eid = es.script_cache.len;
-            let eurl = if url >= 0 { intern(es, url) } else { -1 };
-            es.script_cache.push(ScriptCacheEntry {
-                hash: chash, src_start: start, src_end: end, url: eurl, line: line, host: host,
-                tmpl: t, next: prev,
-            });
-            es.script_cache_at.insert(chash, eid);
-        }
-        return t;
+        i = unit.next;
     }
-    return compile_source(es, start, end, false);
+    i = es.scripts.len;
+    let t = compile_source(es, start, end, false);
+    if t >= 0 && es.scripts[i].entry == t { chain_script(es, i, hash); }
+    return t;
 }
 
 // Parse + compile source as a module. Returns the template of its function
@@ -184,61 +184,43 @@ fn compile_repeated(es: Es&, start: i64, end: i64) -> i64 {
 //   count, (name, request, imported)...  its exports (request -1: a getter,
 //                                in order; name -1: export *)
 //   1 when it awaits at its top level
-fn mod_cache_hash(es: Es&, bytes: const u8[:], url: i64, line: i64) -> i64 {
-    var h: u64 = 14695981039346656037;
-    h = (h ^ (bytes.len as u64)) * 1099511628211;
-    h = (h ^ (line as! u64)) * 1099511628211;
-    if url >= 0 { h = (h ^ str_hash(es, url)) * 1099511628211; }
-    h = fast_hash_u8(bytes, h);
-    return h as! i64;
-}
 inline fn mod_perm_atom(es: Es&, id: i64) -> i64 {
     if id < 0 { return id; }
     if es.strs[id].atom == id && !es.strs[id].managed { return id; }
     return intern(es, id);
 }
 fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
-    // Module records hold template IDs outside the ordinary closure graph.
-    pin_scripts(es);
     let url = fast_source_url(es, start, end);
     let line = es.src_line;
-    let orig_realm = world_realm(es.compile_world);
-    let can_cache = es.hosted && end == es.src.len && (es.realms[orig_realm].debug_mask & 8) == 0;
-    var chash: i64 = 0;
-    if can_cache {
-        chash = mod_cache_hash(es, es.src[start..end], url, line);
-        if es.mod_cache.len > 0 {
-            let head = es.mod_cache_at.get(chash);
-            if head {
-                var idx: i64 = head;
-                while idx >= 0 {
-                    let e = es.mod_cache[idx];
-                    if e.src_end - e.src_start == end - start && e.line == line &&
-                       (e.url == url || (e.url >= 0 && url >= 0 && str_eq(es, e.url, url))) &&
-                       es.src[e.src_start..e.src_end] == es.src[start..end] {
-                        let host = script_host(es, es.compile_world);
-                        if orig_realm != e.orig_realm || host != es.srcs[e.file].host {
-                            es.mod_realm_hosts.insert((orig_realm << 32) | e.file, host);
-                        }
-                        es.mod_out.clear();
-                        es.mod_out.append(es.mod_cache_out[e.out_start..e.out_start + e.out_len]);
-                        es.src.resize(start);
-                        es.src_url = -1;
-                        es.src_line = 1;
-                        return e.tmpl;
-                    }
-                    idx = e.next;
-                }
-            }
+    let realm = world_realm(es.compile_world);
+    let again = es.hosted && end == es.src.len && (es.realms[realm].debug_mask & 8) == 0;
+    // Host -2 is no script's, so modules have chains of their own.
+    let hash = if again { script_hash(es, es.src[start..end], url, line, -2) } else { 0 };
+    var i = if again { dict_or(es.code_at, hash, -1) } else { -1 };
+    while i >= 0 {
+        let unit = es.scripts[i];
+        if unit.out >= 0 && same_script(es, i, start, end, url, line) && !sites_ran(es, unit.entry) {
+            let host = script_host(es, es.compile_world);
+            let key = (realm << 32) | unit.files;
+            if host != es.srcs[unit.files].host { es.mod_realm_hosts.insert(key, host); } else { es.mod_realm_hosts.remove(key); }
+            es.mod_out.clear();
+            for at in unit.constants+unit.out..script_end(es, i).constants { es.mod_out.push(val_unpack(es.consts[at]).n as! i64); }
+            use_script(es, i, start);
+            return unit.entry;
         }
+        i = unit.next;
     }
-    ps_reset_src(shared_ps, false, start, end);
+    let unit = script_mark(es, start);
+    let collect = es.gc_floor > 0 && !es.gc_host;
+    ps_reset_src(shared_ps, collect, start, end);
     let fi = parse_script(shared_ps, es, FN_ASYNC | FN_MODULE | FN_STRICT);
-    let file_idx = es.srcs.len;
+    i = es.scripts.len;
+    es.scripts.push(unit);
     es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: url, line: line });
     es.src_url = -1;
     es.src_line = 1;
     if shared_ps.err {
+        es.script_literals.resize(unit.literals);
         es.thrown_pos = start + shared_ps.err_pos;
         var b: u8[>..] = [];
         b.append(shared_ps.err_msg[..]);
@@ -251,7 +233,7 @@ fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
     if shared_ps.tla { fl = fl | FN_ASYNC; }
     let outer = shared_ps.funcs[fi];
     shared_ps.funcs.push(FnRec { body: outer.body, nbody: outer.nbody, flags: fl, src_start: start, src_end: end, scan: outer.scan });
-    cs_reset(shared_cs, false);
+    cs_reset(shared_cs, collect);
     let t = compile_module(shared_cs, shared_ps, es, fi);
     if shared_cs.err {
         var b: u8[>..] = [];
@@ -277,18 +259,13 @@ fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
     let has_ts = shared_cs.has_template_site;
     ps_release(shared_ps);
     cs_release(shared_cs);
-    if can_cache && (!has_ts || url >= 0) && es.mod_cache.len < 4096 {
-        let out_start = es.mod_cache_out.len;
-        es.mod_cache_out.append(es.mod_out[..]);
-        let prev = dict_or(es.mod_cache_at, chash, -1);
-        let eid = es.mod_cache.len;
-        let eurl = mod_perm_atom(es, url);
-        es.mod_cache.push(ModCacheEntry {
-            hash: chash, src_start: start, src_end: end, url: eurl, line: line,
-            tmpl: t, file: file_idx, orig_realm: orig_realm,
-            out_start: out_start, out_len: es.mod_out.len, next: prev,
-        });
-        es.mod_cache_at.insert(chash, eid);
+    if has_ts { note_sites(es, t); }
+    if again {
+        es.scripts[i].entry = t;
+        es.scripts[i].out = es.consts.len - unit.constants;
+        chain_script(es, i, hash);
+        // The names among them are interned, so they stay.
+        for x in es.mod_out { es.consts.push(val_pack(v_int(x))); }
     }
     return t;
 }

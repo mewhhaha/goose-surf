@@ -504,6 +504,7 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
             // Nothing from the parsed message may be read past this point.
             let before = heap_used(es);
             es.gc_finish = true;   // text too, however little there is
+            es.gc_all_code = true;
             if !gc_collect(es) { reply_error(es, id, "Cannot collect while running script"); return false; }
             give_back(es);
             if !stats { reply_empty(es, id); return false; }
