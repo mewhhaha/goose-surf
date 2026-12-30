@@ -748,7 +748,7 @@ fn layout_place(es: Es&) {
     let rtl = doc_runs_left(es, r);
     es.doc_back = if axis != 0 { axis < 0 } else { rtl };
     es.doc_up = axis != 0 && (rtl != (axis == 2));
-    var mt = if axis == 0 { collapsed_top(es, r, view.w) }
+    var mt = if axis == 0 { laid_top(es, r, view.w) }
         else if es.doc_up { view.y + view.h - b.h - lb_mb(es, b) } else { view.y + lb_mt(es, b) };
     if es.paginating {
         es.page_sheets.clear();
@@ -4213,11 +4213,61 @@ fn top_key(es: const Es&, past: bool) -> i64 {
     if es.axis_sideways { k += 8; }
     return k;
 }
-// What percentages in b are of, before b is laid out.
+// What percentages in b are of. Measuring can lay out what is in b, so that a
+// box that is laid out only tells its width. For one that isn't, percentages of
+// a height are of what is around it, not of what is around top_from.
 fn room_inside(es: Es&, b: i64, cbw: f64) -> f64 {
     let plain = LF_ZERO_EDGES | LF_FIXED_BLOCK_OK;
     if cbw < 0.0 || es.boxes[b].anon || (layout_flags(es, es.boxes[b].st) & plain) == plain && es.fill_box != b && !es.any_justify { return cbw; }
-    return max(0.0, block_width(es, b, cbw) - hedge(es, b));
+    if es.top_laid && es.axis_box < 0 { return max(0.0, es.boxes[b].w - hedge(es, b)); }
+    let ih = es.ih;
+    es.ih = height_around(es, b);
+    let w = block_width(es, b, cbw);
+    es.ih = ih;
+    return max(0.0, w - hedge(es, b));
+}
+// The height that percentages of b are of, for b in the box top_from. The last
+// answer is kept, as the next question is about what is in b.
+recursive fn height_around(es: Es&, b: i64) -> f64 {
+    let up: i64 = es.boxes[b].parent;
+    if up < 0 || up == es.top_from { return es.ih; }
+    if up == top_known { return top_known_h; }
+    let around = height_around(es, up);
+    var size = -1.0;
+    let h = if es.boxes[up].anon { -1.0 } else { height_prop(es, up, X_HEIGHT, around) };
+    if es.boxes[up].anon { size = around; }
+    else if h >= 0.0 { size = max(0.0, clamp_h(es, up, h, around) - vedge(es, up)); }
+    else if quirk_height(es, up) {
+        let node = es.boxes[up].node;
+        if quirk_body(es, up) { size = max(0.0, around - bx_mt(es, up) - bx_mb(es, up) - vedge(es, up)); }
+        else { size = if node >= 0 && es.nodes[node].ns == 0 && es.nodes[node].name == A_BODY { es.icb.h } else { around }; }
+    }
+    top_known = up;
+    top_known_h = size;
+    return size;
+}
+var top_known: i64 = -1;
+var top_known_h: f64 = -1.0;
+// collapsed_top of a box that is laid out.
+recursive fn laid_top(es: Es&, b: i64, cbw: f64, past: bool = false) -> f64 {
+    let was = es.top_laid;
+    es.top_laid = true;
+    let top = collapsed_top(es, b, cbw, past);
+    es.top_laid = was;
+    return top;
+}
+// The same for one that is laid out next, in a box with the height es.ih.
+recursive fn coming_top(es: Es&, b: i64, cbw: f64, past: bool = false) -> f64 {
+    let was = es.top_laid;
+    let from = es.top_from;
+    es.top_laid = false;
+    es.top_from = es.boxes[b].parent;
+    top_known = -1;
+    let top = collapsed_top(es, b, cbw, past);
+    es.top_laid = was;
+    es.top_from = from;
+    top_known = -1;
+    return top;
 }
 // Floats that are `beside` wide come before it.
 recursive fn collapsed_top(es: Es&, b: i64, cbw: f64, past: bool = false, deep: i64 = 0, beside: f64 = 0.0) -> f64 {
@@ -4904,7 +4954,7 @@ recursive fn lay_new(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, bfc: bool) {
             let fill = if cbh >= 0.0 { cbh } else { es.icb.h };
             if node == top { h = max(h, fill - bx_mt(es, b) - bx_mb(es, b)); }
             else if es.nodes[node].name == A_BODY && es.nodes[node].parent == top && es.nodes[node].ns == 0 {
-                let mt = collapsed_top(es, b, bw + bx_ml(es, b) + bx_mr(es, b));
+                let mt = laid_top(es, b, bw + bx_ml(es, b) + bx_mr(es, b));
                 h = max(h, fill - mt - bx_mbo(es, b));
                 if h > content + ve + 0.001 {
                     if kind == BX_FLEX { let _f = lay_flex(es, b, cw, max(0.0, h - ve), cbh); }
@@ -5076,8 +5126,12 @@ recursive fn holds_line(es: const Es&, b: i64) -> bool {
 }
 // Do the margins of this box, which is laid out, meet through it?
 fn laid_through(es: Es&, c: i64, room: f64) -> bool {
-    return es.boxes[c].h == 0.0 && (bx_b0(es, c) < 0.0 || !es.boxes[c].ifc && !holds_line(es, c)) && vedge(es, c) == 0.0 && !is_bfc(es, c) &&
+    let was = es.top_laid;
+    es.top_laid = true;
+    let through = es.boxes[c].h == 0.0 && (bx_b0(es, c) < 0.0 || !es.boxes[c].ifc && !holds_line(es, c)) && vedge(es, c) == 0.0 && !is_bfc(es, c) &&
         (es.boxes[c].anon || s_kw(es, es.boxes[c].st, X_HEIGHT) == W_AUTO || contents_meet(es, c, room));
+    es.top_laid = was;
+    return through;
 }
 // All the margins that meet at the end of b are trimmed: the empty boxes there
 // follow the last one with a height directly, and so do those inside that one.
@@ -5212,7 +5266,7 @@ recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 
             c = es.boxes[c].next;
             continue;
         }
-        var mt = collapsed_top(es, c, available);
+        var mt = coming_top(es, c, available);
         var mt_neg = es.top_neg;
         let floats = es.floats.len > es.fl_mark;
         if (floats || es.top_clears) && !at_top {
@@ -5220,7 +5274,7 @@ recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 
             // margins take the whole box past those floats.
             let end = top_clear_end(es, c);
             if end >= 0.0 {
-                let all = collapsed_top(es, c, available, true);
+                let all = coming_top(es, c, available, true);
                 if y + margin_join(pm, all) >= end || !floats && end == 0.0 { mt = all; mt_neg = es.top_neg; }
             }
         }
@@ -5343,7 +5397,7 @@ recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 
             // A margin that takes it past the floats leaves nothing to clear,
             // unless they are in a parent that the margin moves as well.
             if cleared && !(first_margin && floats_bottom(es, float_side(es, c, X_CLEAR), es.top_floats) > y) {
-                let all = collapsed_top(es, c, available, true);
+                let all = laid_top(es, c, available, true);
                 let reach = if first_margin { margin_join(es.top_gap, all) - es.top_gap } else { margin_join(pm, all) };
                 if y + reach >= clear_y { cleared = false; }
             }
