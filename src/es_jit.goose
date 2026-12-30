@@ -2955,6 +2955,28 @@ fn jit_run_f64_loop(
     return rem, turns_in - rem;
 }
 
+// A bit operation on whatever is not two ordinary numbers: undefined, null,
+// booleans, NaN and very large numbers have fixed values too.
+fn jit_bits_value(u: u64) -> f64, bool {
+    if u < PV_TAG { return binary::f64_of_bits(u), true; }
+    if u == PV_TRUE { return 1.0, true; }
+    return 0.0, u == PV_UNDEF || u == PV_NULL || u == PV_FALSE;
+}
+fn jit_bits_rare(op: u64, ua: u64, ub: u64) -> u64, bool {
+    let fa, a_ok = jit_bits_value(ua);
+    let fb, b_ok = jit_bits_value(ub);
+    if !a_ok || !b_ok { return PV_UNDEF, false; }
+    let r = match op {
+        13, 14 => to_int32(fa) & to_int32(fb),
+        15, 16 => to_int32(fa) | to_int32(fb),
+        17, 18 => to_int32(fa) ^ to_int32(fb),
+        19, 20 => ((to_int32(fa) << (to_uint32(fb) & 31)) as! i32) as i64,
+        21, 22 => to_int32(fa) >> (to_uint32(fb) & 31),
+        _ => to_uint32(fa) >> (to_uint32(fb) & 31),
+    };
+    return binary::bits_of_f64(r as f64), true;
+}
+
 // Tier-A: Pure numeric/bitwise/branch/fused-loop kernel (only 7 args -> all in x86-64 regs!).
 fn jit_run_num(
     ops: const u64[:],
@@ -3084,6 +3106,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             14 => {
@@ -3095,6 +3119,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             15 => {
@@ -3106,6 +3132,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             16 => {
@@ -3117,6 +3145,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             17 => {
@@ -3128,6 +3158,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             18 => {
@@ -3139,6 +3171,13 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
+                return jpc, turns;
+            },
+            19, 21, 23 => {
+                let r, hit = jit_bits_rare(op, regs[b], regs[c]);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             20 => {
@@ -3150,6 +3189,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             22 => {
@@ -3161,6 +3202,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             24 => {
@@ -3172,6 +3215,8 @@ fn jit_run_num(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             25 => {
@@ -4039,6 +4084,8 @@ fn jit_run_mem(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             14, 16, 18, 20, 22, 24 => {
@@ -4057,6 +4104,8 @@ fn jit_run_mem(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[a] = r; jpc += 1; continue; }
                 return jpc, turns;
             },
             25 => {
@@ -5761,6 +5810,8 @@ fn jit_run_call(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, ub);
+                if hit { regs[rbase + a] = r; jpc += 1; continue; }
                 break;
             },
             14, 16, 18, 20, 22, 24 => {
@@ -5778,6 +5829,8 @@ fn jit_run_call(
                         jpc += 1; continue;
                     }
                 }
+                let r, hit = jit_bits_rare(op, ua, binary::bits_of_f64(aux as f64));
+                if hit { regs[rbase + a] = r; jpc += 1; continue; }
                 break;
             },
             25 => {
