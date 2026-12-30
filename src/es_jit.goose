@@ -300,6 +300,7 @@ fn jit_reset_all(es: Es&) {
         jit_rpa_ok[k] = false;
         jit_rpa_ap[k] = -1;
         jit_rps_ver[k] = -1;
+        jit_rps_ok[k] = false;
         jit_re_pver[k] = -1;
         jit_re_proto[k] = -1;
         jit_re_exec[k] = -1;
@@ -314,6 +315,8 @@ fn jit_reset_all(es: Es&) {
        es.jit_consts.len >= es.jit_pre_consts && es.jit_f64s.len >= es.jit_pre_f64s &&
        es.jit_ic.len >= es.jit_pre_ic && es.jit_osr.len >= es.jit_pre_osr &&
        es.jit_tmpl_state.len >= es.jit_pre_tmpls {
+        let node_lim = min(NODE_ICS, es.jit_ic.len);
+        for k in node_lim { es.jit_ic[k] = JIC {}; }
         for i in es.jit_pre_fns {
             let jf = es.jit_fns[i];
             if (jf.flags & JF_INLINED_TRIED) != 0 {
@@ -341,6 +344,9 @@ fn jit_reset_all(es: Es&) {
                 es.jit_ic[k].ver = -1;
                 es.jit_ic[k].gc_gen = -1;
                 es.jit_ic[k].kind = 0;
+                es.jit_ic[k].none_obj = -1;
+                es.jit_ic[k].none_last = -1;
+                es.jit_ic[k].none_gen = -1;
             }
         }
         es.jit_fns.resize(es.jit_pre_fns);
