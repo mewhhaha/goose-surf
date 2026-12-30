@@ -223,6 +223,23 @@ K.frameRemote = key => {
   f.win = windowFor(`frame:${key}`, f.el.src, f.win);
 };
 K.askFrames = () => { for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) f[INNER].askBeforeUnload(); };
+// Tells this document and those in its frames that they go away. They stay after
+// all with `dropped`, when yet another navigation came in between.
+K.tellLeave = (dropped = false) => {
+  for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) f[INNER].tellLeave(dropped);
+  if (dropped) {
+    const told = K.toldLeave;
+    if (told) { K.toldLeave = null; K.hidden = told.hidden; for (const arrive of told.late) queueTask(arrive, 'postMessage'); }
+    return;
+  }
+  if (K.left || K.toldLeave) return;
+  K.toldLeave = { hidden: K.hidden, late: [] };
+  const was = K.leaving;
+  K.leaving = true;
+  if (hasWinListener('pagehide')) fireDocument(new PageTransitionEvent('pagehide', { bubbles:true, cancelable:true }));
+  if (!K.hidden) { K.hidden = true; fireSimple(document, 'visibilitychange', true); }
+  K.leaving = was;
+};
 // This document goes away.
 K.leave = (destroy = false) => {
   if (K.left || K.leaving) return;
@@ -239,7 +256,7 @@ K.leave = (destroy = false) => {
     if (f.place) $.realmGone(f.place, true);
   }
   if (!destroy) {
-    if (hasWinListener('pagehide')) fireDocument(new PageTransitionEvent('pagehide', { bubbles:true, cancelable:true }));
+    K.tellLeave();
     if (hasWinListener('unload')) fireDocument(new Event('unload'));
   }
   if (PIP.el) leavePip();
@@ -876,6 +893,7 @@ const forHost = {
   tabFrom({ key, backward }) { const n = K.frameElement(key); if (n) { K.keyed = true; K.advanceTab(n, backward); } },
   frameScroll({ key, dx, dy }) { const n = K.frameElement(key); if (n) scrollFrom(n, dx, dy); },
   leave(destroy) { K.leave(destroy); },
+  tellLeave(dropped) { K.tellLeave(dropped); },
 };
 K.docUrls = () => [K.url || 'about:blank', K.baseURL ? K.baseURL() : (K.url || 'about:blank')];
 K.captureImages = () => { K.lazyImagesShown(); return forHost.images(); };
@@ -1142,7 +1160,7 @@ K.enterWorker = o => {
     'KeyframeEffect', 'MediaError', 'MediaQueryList', 'MediaQueryListEvent', 'ModelContext', 'OpaqueRange', 'Sanitizer', 'Scheduling', 'ScrollTimeline', 'SequenceEffect',
     'ShadowAnimation', 'SnapEvent', 'TextEvent', 'TimeEvent', 'TimeRanges', 'Tool', 'ToolActivatedEvent', 'ToolCancelEvent', 'Touch', 'TouchList',
     'ViewTimeline', 'ViewTransition', 'ViewTransitionTypeSet',
-    'blur', 'cancelIdleCallback', 'captureEvents', 'closed', 'credentialless', 'customElements', 'devicePixelRatio', 'event', 'external', 'focus',
+    'blur', 'cancelIdleCallback', 'captureEvents', 'closed', 'credentialless', 'customElements', 'devicePixelRatio', 'event', 'external', 'find', 'focus',
     'getSelection', 'innerHeight', 'innerWidth', 'length', 'locationbar', 'menubar', 'moveBy', 'moveTo', 'navigation', 'offscreenBuffering',
     'originAgentCluster', 'outerHeight', 'outerWidth', 'pageXOffset', 'pageYOffset', 'personalbar', 'print', 'releaseEvents', 'requestIdleCallback',
     'requestResize', 'resizeBy', 'resizeTo', 'screenLeft', 'screenTop', 'screenX', 'screenY', 'scroll', 'scrollX', 'scrollY', 'scrollbars', 'status',

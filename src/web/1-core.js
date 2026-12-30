@@ -549,12 +549,17 @@ const reportOf = (callback, e) => (K.realms && $.callbackHook(callback) || repor
 
 // An inline on* attribute compiles on first use.
 const BODY_EVENTS = new Set(['blur', 'error', 'focus', 'load', 'resize', 'scroll', 'afterprint', 'beforeprint', 'beforeunload', 'hashchange', 'languagechange', 'message', 'messageerror', 'offline', 'online', 'pagehide', 'pagereveal', 'pageshow', 'pageswap', 'popstate', 'rejectionhandled', 'storage', 'unhandledrejection', 'unload']);
+// The types that an attribute on an element is for. Others only look like it:
+// onfoo="" is an attribute like any else, also for an event named foo.
+let inlineTypes;
+const inlineType = (node, type) => (inlineTypes ||= new Set([...ON.map(n => handlerTypes[n] || n), ...ON_TOUCH, 'focusin', 'focusout', 'beforecopy', 'beforecut', 'beforepaste', 'webkitfullscreenchange', 'webkitfullscreenerror', 'beginEvent', 'endEvent', 'repeatEvent', 'location', 'promptaction', 'promptdismiss', 'stream', 'validationstatuschange'])).has(type) ||
+  BODY_EVENTS.has(type) && /^(body|frameset)$/.test($.name(node)) || type === 'search' && $.name(node) === 'input';
 const inlineHandler = (node, type) => {
   if (!$.isNode(node) || $.kind(node) !== 1) return null;
   const timing = (type === 'beginEvent' || type === 'repeatEvent' || type === 'endEvent') && $.ns(node) === 1;
   if ((type === 'begin' || type === 'end' || type === 'repeat') && $.ns(node) === 1) return null;
   const src = $.attr(node, 'on' + (timing ? type.slice(0,-5) : lc(type)));
-  if (src === null || type === 'readystatechange' || type === 'visibilitychange' || docInfo(node.ownerDocument) || !K.may('scripts')) return null;
+  if (src === null || !inlineType(node, type) || docInfo(node.ownerDocument) || !K.may('scripts')) return null;
   const cache = node[HAND] || hide(node, HAND, {});
   const key = '@' + type;
   if (!cache[key] || cache[key].src !== src) {
@@ -896,7 +901,11 @@ const hearing = type => {
 };
 const fireSimple = (target, type, bubbles, cancelable) => fire(target, new Event(type, { bubbles: !!bubbles, cancelable: !!cancelable }));
 
+// What a document hears when another takes its place. The host waits for it
+// then, so it has to know of a listener, whose requests are still to go out.
+K.watchForLeave = () => { K.watchLeave = true; $.post('watchLeave', '{}'); };
 const listOf = (t, key) => {
+  if (!K.watchLeave && !K.worker && (key === 'pagehide' || key === 'visibilitychange')) K.watchForLeave();
   if (key === 'pageswap' && t === G && !K.watchSwap) {
     K.watchSwap = true;
     $.post('watchSwap','{}');

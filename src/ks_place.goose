@@ -8505,7 +8505,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         if light {
             if key == n && before == after { style_mark_motion(es, n); }
             else { style_mark(es, n); }
-        }
+        } else if es.nodes[n].ns == 1 { drawing_moved(es, n); }
         if reuse { es.raster_ver = es.dom_ver; }
         return v_undef(), true;
     }
