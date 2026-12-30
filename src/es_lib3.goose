@@ -1558,6 +1558,7 @@ fn init_date(es: Es&) {
     def_fn(es, P_DATE, "getSeconds", 1021, 0);
     def_fn(es, P_DATE, "getMilliseconds", 1022, 0);
     def_fn(es, P_DATE, "getTimezoneOffset", 1023, 0);
+    def_fn(es, P_DATE, "getYear", 1024, 0);
     def_fn(es, P_DATE, "getUTCFullYear", 1015, 0);
     def_fn(es, P_DATE, "getUTCMonth", 1016, 0);
     def_fn(es, P_DATE, "getUTCDate", 1017, 0);
@@ -1645,18 +1646,18 @@ fn date_parts(t: f64) -> DateParts {
     if wd < 0 { wd += 7; }
     return DateParts { y: y, mo: m - 1, d: d, h: msday / 3600000, mi: (msday / 60000) % 60, s: (msday / 1000) % 60, ms: msday % 1000, wd: wd };
 }
-// What the getters 1010 to 1023 answer for a time.
+// What the getters 1010 to 1024 answer for a time.
 fn date_get(id: i64, t: f64) -> f64 {
     if id <= 1011 || t != t { return t; }
     if id == 1023 { return 0.0; }
     let p = date_parts(t);
     let part = match id {
         1015 => p.y, 1016 => p.mo, 1017 => p.d, 1018 => p.wd,
-        1019 => p.h, 1020 => p.mi, 1021 => p.s, _ => p.ms,
+        1019 => p.h, 1020 => p.mi, 1021 => p.s, 1024 => p.y - 1900, _ => p.ms,
     };
     return part as f64;
 }
-fn date_getter(id: i64) -> bool { return id == 1010 || id == 1011 || (id >= 1015 && id <= 1023); }
+fn date_getter(id: i64) -> bool { return id == 1010 || id == 1011 || (id >= 1015 && id <= 1024); }
 fn pad_num(out: u8[>..]&, v: i64, w: i64) {
     var sc: u8[>..] = [];
     format(sc, abs(v));

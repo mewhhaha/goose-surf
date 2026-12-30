@@ -4197,7 +4197,7 @@ recursive fn compile_function(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
     if (fr.flags & FN_SETTER) != 0 { tf = tf | TF_SETTER; }
     if (fr.flags & (FN_METHOD | FN_GETTER | FN_SETTER)) != 0 && (fr.flags & FN_CTOR) == 0 { tf = tf | TF_METHOD; }
     let parent_strict = c.fctx.len > 0 && (es.tmpls[c.fctx[c.fctx.len - 1].tmpl].flags & TF_STRICT) != 0;
-    if (fr.flags & FN_STRICT) != 0 || parent_strict || (fr.flags & (FN_METHOD | FN_CTOR)) != 0 { tf = tf | TF_STRICT; }
+    if (fr.flags & FN_STRICT) != 0 || parent_strict { tf = tf | TF_STRICT; }
     let mark = c.code.len;
     let marks = c.mark_pc.len;
     c.nfns += 1;
