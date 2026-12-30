@@ -121,11 +121,16 @@ SVG title and description, slots and shadow reference targets.
 
 Five differences on each host (four names and one description) disappeared
 when accessibility reads began following the designated shadow target.
-The reflected property still returns the host. The remaining
-`adjacent-inline` discrepancy (`<span>From host</span><label>Label 1</label>`)
-was resolved by joining adjacent rendered inline nodes without inserting
-synthetic spaces while preserving space boundaries for block/atomic-inline
-elements, line breaks, controls, non-empty slots, non-inline pseudo-elements,
-`display: none` subtrees and separate `aria-labelledby`/`aria-describedby`
-references. All 63 browser fields now match Chromium with zero mismatches on
-both hosts; all 301 OS platform `aamtest` URLs remain `unavailable-platform-api`.
+The reflected property still returns the host. Both hosts now compute
+`From hostLabel 1` for `<span>From host</span><label>Label 1</label>`.
+The pilot requires all 63 fields to match.
+
+The separate [whitespace regression suite](../test/playwright-features.mjs)
+checks Chromium 1259 before and after layout changes. Adjacent inline text
+joins unless the author supplies whitespace. A block, a line break or a
+control can separate words. A hidden label can contribute its descendants,
+while a visible label skips hidden text. A subtree under `display: none`
+has no inline boxes, so its referenced children are space-separated.
+
+These local checks contribute no platform receipts to the [WPT ledger](wpt-ledger.md).
+All 301 OS platform URLs remain `unavailable-platform-api` on both hosts.

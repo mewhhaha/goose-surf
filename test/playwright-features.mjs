@@ -13498,8 +13498,8 @@ T.accessibleNameWhitespace = async ({page, context}) => {
     <input id=in-none aria-labelledby="ref-none">`);
   const client = await context.newCDPSession(page);
   try {
-    const {root} = await client.send('DOM.getDocument');
     const axNode = async id => {
+      const {root} = await client.send('DOM.getDocument');
       const {nodeId} = await client.send('DOM.querySelector', {nodeId:root.nodeId, selector:'#' + id});
       const {nodes} = await client.send('Accessibility.getPartialAXTree', {nodeId, fetchRelatives:false});
       return nodes[0];
@@ -13524,6 +13524,130 @@ T.accessibleNameWhitespace = async ({page, context}) => {
       const node = await axNode(id);
       assert.equal(node.name?.value, name, id + ' name');
       if (desc !== undefined) assert.equal(node.description?.value, desc, id + ' description');
+    }
+
+    // Keep these documents small. Partial AX snapshots can walk the entire page.
+    const check = async (rows, extra = '') => {
+      await page.setContent('<!doctype html>' + extra + rows.map(([markup], i) =>
+        '<div role=button id=case' + i + '>' + markup + '</div>').join(''));
+      for (const [i, [markup, expected]] of rows.entries()) {
+        assert.equal((await axNode('case' + i)).name?.value, expected, markup);
+      }
+    };
+    await check([
+      ['<span>A </span><label>B</label><a href="#">C</a>', 'A BC'],
+      ['<a href="#">A</a> \n <span>B</span>', 'A B'],
+      ['<span>A</span>&nbsp;<span>B</span>', 'A\u00a0B'],
+      ['A<wbr>C', 'A C'],
+      ['A<span style="display:contents"><span>B</span><i>D</i></span>C', 'A BD C'],
+      ['A<span style="display:contents"><div>B</div><i>D</i></span>C', 'A B D C'],
+      ['A<span style="display:inline-block"></span>C', 'AC'],
+      ['A<span style="display:inline-block"><br></span>C', 'A C'],
+      ['A<span style="display:inline-flex"> </span>C', 'AC'],
+      ['A<span style="display:inline-grid"><i hidden>D</i></span>C', 'AC'],
+      ['A<span style="display:inline-table">B</span>C', 'A B C'],
+      ['A<span style="display:inline-flex">B</span>C', 'A B C'],
+      ['A<span style="display:inline-grid">B</span>C', 'A B C'],
+      ['A<span style="visibility:hidden">bad<i style="visibility:visible">B</i></span>C', 'ABC'],
+      ['A<span style="display:inline-block" aria-hidden=true>bad</span>C', 'AC'],
+    ]);
+    await check([
+      ['A<slot>B</slot>C', 'A B C'],
+      ['A<slot></slot>C', 'A C'],
+      ['A<x-h><template shadowrootmode=open><slot><i>B</i><i>D</i></slot></template></x-h>C', 'A BD C'],
+      ['A<x-h><template shadowrootmode=open><slot></slot></template><div>B</div><div>D</div></x-h>C', 'A B D C'],
+      ['A<x-h><template shadowrootmode=open><slot name=a></slot></template>bad</x-h>C', 'AC'],
+      ['A<x-h><template shadowrootmode=open><slot style="display:block"></slot></template></x-h>C', 'A C'],
+      ['A<x-h><template shadowrootmode=open>X<x-i><template shadowrootmode=closed>Y<slot></slot>Z</template>B</x-i></template></x-h>C', 'AXY B ZC'],
+    ]);
+    await check([
+      ['A<span role=img>bad</span>C', 'AC'],
+      ['A<span role=img title=B>bad</span>C', 'A B C'],
+      ['A<span role=img aria-label=B>bad</span>C', 'A B C'],
+      ['A<span role=none>B</span><span role=presentation>D</span>C', 'ABDC'],
+      ['A<span role=BUTTON>B</span>C', 'A B C'],
+      ['A<span role=option>B</span><span role=treeitem>D</span>C', 'ABDC'],
+      ['A<span role=group>bad</span><span role=separator>bad</span><span role=progressbar>bad</span>C', 'AC'],
+      ['A<span role=combobox>bad</span><span role=listbox>bad</span>C', 'A C'],
+      ['A<span role=slider aria-valuenow=30></span><span role=scrollbar></span><span role=spinbutton></span>C', 'A 30 50 0 C'],
+      ['A<img role=none alt=bad><img role=presentation alt=bad>C', 'AC'],
+      ['A<img alt="" style="display:block">C', 'A C'],
+      ['A<span alt=bad>B</span>C', 'ABC'],
+      ['A<input value=B aria-label=bad><input type=button value=D>C', 'A B D C'],
+      ['A<input type=password value=B>C', 'A • C'],
+      ['A<select><option>B</option><option>bad</option></select>C', 'A B C'],
+      ['A<button style="display:inline">B</button>C', 'A B C'],
+      ['A<svg></svg>C', 'AC'],
+      ['A<svg><desc>bad</desc><text>B</text><text>D</text></svg>C', 'A B D C'],
+      ['A<svg><title>B</title></svg>C', 'A B C'],
+      ['<span aria-label=" A ">B</span>', ' A '],
+    ]);
+    await check([
+      ['A<span class=block>M</span>C', 'AB M C'],
+      ['A<span class=empty>M</span>C', 'AM C'],
+      ['A<span class=atomic>M</span>C', 'AB MC'],
+      ['A<span class=alt>M</span>C', 'Aicon M iconC'],
+      ['A<span class=silent>M</span>C', 'AMC'],
+      ['A<span class=strings>M</span>C', 'Aa/bDMC'],
+      ['M', ' M '],
+    ], `<style>
+      .block::before{display:block;content:"B"}
+      .empty::before{display:block;content:""}
+      .atomic::before{display:inline-block;content:"B"}
+      .alt::before,.alt::after{content:"B" / "ic" "on"}
+      .silent::before{content:"B" / ""}
+      .strings::before{content:"a/b" "D"}
+      #case6::before,#case6::after{content:" "}
+    </style>`);
+    await page.setContent(`<!doctype html>
+      <span id=visible>A<i hidden>bad</i><i aria-hidden=true>bad</i><i style="visibility:hidden">bad</i>B</span>
+      <div hidden><span id=hidden><span>C</span><span>D</span></span></div>
+      <button id=both aria-labelledby="visible hidden" aria-describedby="hidden visible"></button>
+      <span style="visibility:hidden" id=vis>A<i hidden>B</i>C</span>
+      <button id=desc aria-labelledby=vis aria-describedby=vis></button>
+      <button id=self aria-label=Start aria-labelledby="self visible"></button>
+      <button id=circle aria-labelledby=other>bad</button><span id=other aria-labelledby=circle>A<i>B</i></span>
+      <button id=child>A<span aria-labelledby=visible>bad</span>C</button>
+      <button id=back>A<span aria-labelledby=back>B</span>C</button>
+      <x-h><template shadowrootmode=closed><slot hidden></slot></template><span id=slotted><b>A</b><i>B</i></span></x-h>
+      <button id=through aria-labelledby=slotted></button>
+      <x-h><template shadowrootmode=open></template><span id=unassigned>bad</span></x-h>
+      <button id=missing aria-labelledby=unassigned>fallback</button>
+      <label>A<input id=wrapped type=button value=B>C</label>
+      <label>A<input id=field value=bad title=hint>C</label>`);
+    for (const [id, name, description] of [
+      ['both', 'AB C D', 'C D AB'], ['desc', 'A B C', 'A B C'],
+      ['self', 'Start AB'], ['circle', 'AB'], ['child', 'A AB C'], ['back', 'A ABC'],
+      ['through', 'A B'], ['missing', 'fallback'], ['wrapped', 'A C', 'B'], ['field', 'A C', 'hint'],
+    ]) {
+      const node = await axNode(id);
+      assert.equal(node.name?.value, name, id);
+      assert.equal(node.description?.value, description, id);
+    }
+    await page.setContent('<!doctype html><html style="display:inline"><body><div role=button id=live>A<span>B</span>C</div>');
+    for (const [css, parent, display, name] of [
+      ['display:inline', 'block', 'inline', 'ABC'],
+      ['display:block', 'block', 'block', 'A B C'],
+      ['display:inline', 'block', 'inline', 'ABC'],
+      ['display:inline;float:left', 'block', 'block', 'A B C'],
+      ['display:inline;position:absolute', 'block', 'block', 'A B C'],
+      ['display:inline;position:fixed', 'block', 'block', 'A B C'],
+      ['display:inline', 'flex', 'block', 'A B C'],
+      ['display:inline', 'grid', 'block', 'A B C'],
+      ['display:none', 'block', 'none', 'AC'],
+      ['display:inline', 'block', 'inline', 'ABC'],
+    ]) {
+      await page.evaluate(([css, parent]) => {
+        const el = document.getElementById('live');
+        el.style.display = parent;
+        el.firstElementChild.style.cssText = css;
+      }, [css, parent]);
+      assert.equal((await axNode('live')).name?.value, name, css + ' in ' + parent);
+      assert.deepEqual(await page.evaluate(() => {
+        void document.body.offsetWidth;
+        return [getComputedStyle(document.documentElement).display, getComputedStyle(document.querySelector('span')).display];
+      }), ['block', display]);
+      assert.equal((await axNode('live')).name?.value, name, css + ' after layout');
     }
   } finally { await client.detach(); }
 };

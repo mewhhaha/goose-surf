@@ -8521,6 +8521,32 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
     }
     if id == 1452 {
         if a1.k == VK_NUM {
+            if a1.n == 5.0 && a2.k == VK_STR {
+                // Generated accessible text. Tokenize the computed value so quoted
+                // slashes, escapes and strings inside url() remain distinct.
+                if n < 0 || !in_flat_tree(es, n) { return v_null(), true; }
+                let content = computed(es, n, es.css_names[X_CONTENT], a2.r);
+                if content == W_NONE || content == W_NORMAL || content == A_EMPTY { return v_null(), true; }
+                let s = es.strs[content];
+                let mark = es.vt.len;
+                css_tokens(es, s.start, s.start + s.len);
+                let start = es.units.len;
+                var alt = false;
+                for i in mark..es.vt.len {
+                    let t = es.vt[i];
+                    if t.t == VT_STR { units_add(es, t.s); }
+                    else if t.t == VT_CHAR && t.s == '/' {
+                        es.units.resize(start);
+                        alt = true;
+                    }
+                }
+                es.vt.resize(mark);
+                let text = str_from_tail(es, start);
+                let pair = array_new(es);
+                el_push(es, pair, v_str(text));
+                el_push(es, pair, v_bool(alt));
+                return v_obj(pair), true;
+            }
             if a1.n == 4.0 {
                 // Packed a11y style flags: bit 1 = display:none || visibility:hidden,
                 // bit 2 = ::before has content/overlay, bit 4 = ::after has content/overlay,
