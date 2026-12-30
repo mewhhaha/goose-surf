@@ -216,47 +216,55 @@ fn bytes_store(es: Es&, at: i64, u: u64, little: bool) {
     }
 }
 fn typed_read_num(es: const Es&, at: i64, k: i64) -> f64 {
+    if k == TK_I64 || k == TK_U64 { return bytes_read(es, at, k, true); }
+    return typed_load(es.bytes[..], at, k);
+}
+fn typed_load(bytes: const u8[:], at: i64, k: i64) -> f64 {
     match k {
-        TK_U8, TK_U8C => { return es.bytes[at] as f64; },
-        TK_I8 => { return ((es.bytes[at] as! i8) as i64) as f64; },
-        TK_U16 => { return ((es.bytes[at] as i64) | ((es.bytes[at + 1] as i64) << 8)) as f64; },
+        TK_U8, TK_U8C => { return bytes[at] as f64; },
+        TK_I8 => { return ((bytes[at] as! i8) as i64) as f64; },
+        TK_U16 => { return ((bytes[at] as i64) | ((bytes[at + 1] as i64) << 8)) as f64; },
         TK_I16 => {
-            let u = (es.bytes[at] as i64) | ((es.bytes[at + 1] as i64) << 8);
+            let u = (bytes[at] as i64) | ((bytes[at + 1] as i64) << 8);
             return (if u >= 32768 { u - 65536 } else { u }) as f64;
         },
         TK_U32 => {
-            let u = (es.bytes[at] as u64) | ((es.bytes[at + 1] as u64) << 8) |
-                ((es.bytes[at + 2] as u64) << 16) | ((es.bytes[at + 3] as u64) << 24);
+            let u = (bytes[at] as u64) | ((bytes[at + 1] as u64) << 8) |
+                ((bytes[at + 2] as u64) << 16) | ((bytes[at + 3] as u64) << 24);
             return u as f64;
         },
         TK_I32 => {
-            let u = (es.bytes[at] as i64) | ((es.bytes[at + 1] as i64) << 8) |
-                ((es.bytes[at + 2] as i64) << 16) | ((es.bytes[at + 3] as i64) << 24);
+            let u = (bytes[at] as i64) | ((bytes[at + 1] as i64) << 8) |
+                ((bytes[at + 2] as i64) << 16) | ((bytes[at + 3] as i64) << 24);
             return (if u >= 2147483648 { u - 4294967296 } else { u }) as f64;
         },
         TK_F32 => {
-            let u = (es.bytes[at] as u32) | ((es.bytes[at + 1] as u32) << 8) |
-                ((es.bytes[at + 2] as u32) << 16) | ((es.bytes[at + 3] as u32) << 24);
+            let u = (bytes[at] as u32) | ((bytes[at + 1] as u32) << 8) |
+                ((bytes[at + 2] as u32) << 16) | ((bytes[at + 3] as u32) << 24);
             return binary::f32_of_bits(u) as f64;
         },
         TK_F64 => {
-            let u = (es.bytes[at] as u64) | ((es.bytes[at + 1] as u64) << 8) |
-                ((es.bytes[at + 2] as u64) << 16) | ((es.bytes[at + 3] as u64) << 24) |
-                ((es.bytes[at + 4] as u64) << 32) | ((es.bytes[at + 5] as u64) << 40) |
-                ((es.bytes[at + 6] as u64) << 48) | ((es.bytes[at + 7] as u64) << 56);
+            let u = (bytes[at] as u64) | ((bytes[at + 1] as u64) << 8) |
+                ((bytes[at + 2] as u64) << 16) | ((bytes[at + 3] as u64) << 24) |
+                ((bytes[at + 4] as u64) << 32) | ((bytes[at + 5] as u64) << 40) |
+                ((bytes[at + 6] as u64) << 48) | ((bytes[at + 7] as u64) << 56);
             return f64_from(u);
         },
         TK_F16 => {
-            let u = (es.bytes[at] as u64) | ((es.bytes[at + 1] as u64) << 8);
+            let u = (bytes[at] as u64) | ((bytes[at + 1] as u64) << 8);
             return half_to(u);
         },
-        _ => { return bytes_read(es, at, k, true); },
+        _ => { return 0.0; },
     }
 }
 fn typed_write_num(es: Es&, at: i64, k: i64, x: f64) {
+    if k == TK_I64 || k == TK_U64 { bytes_write(es, at, k, x, true); }
+    else { typed_store(es.bytes[..], at, k, x); }
+}
+fn typed_store(bytes: u8[:], at: i64, k: i64, x: f64) {
     match k {
         TK_U8, TK_I8 => {
-            es.bytes[at] = ((x as! i64) & 255) as! u8;
+            bytes[at] = ((x as! i64) & 255) as! u8;
         },
         TK_U8C => {
             var c = x;
@@ -265,44 +273,44 @@ fn typed_write_num(es: Es&, at: i64, k: i64, x: f64) {
             let f = floor(c);
             var i = f as! i64;
             if c - f > 0.5 || (c - f == 0.5 && (i & 1) == 1) { i += 1; }
-            es.bytes[at] = i as! u8;
+            bytes[at] = i as! u8;
         },
         TK_U16, TK_I16 => {
             let u = x as! i64;
-            es.bytes[at] = (u & 255) as! u8;
-            es.bytes[at + 1] = ((u >> 8) & 255) as! u8;
+            bytes[at] = (u & 255) as! u8;
+            bytes[at + 1] = ((u >> 8) & 255) as! u8;
         },
         TK_U32, TK_I32 => {
             let u = x as! i64;
-            es.bytes[at] = (u & 255) as! u8;
-            es.bytes[at + 1] = ((u >> 8) & 255) as! u8;
-            es.bytes[at + 2] = ((u >> 16) & 255) as! u8;
-            es.bytes[at + 3] = ((u >> 24) & 255) as! u8;
+            bytes[at] = (u & 255) as! u8;
+            bytes[at + 1] = ((u >> 8) & 255) as! u8;
+            bytes[at + 2] = ((u >> 16) & 255) as! u8;
+            bytes[at + 3] = ((u >> 24) & 255) as! u8;
         },
         TK_F32 => {
             let u = binary::bits_of_f32(x as! f32);
-            es.bytes[at] = (u & 255) as! u8;
-            es.bytes[at + 1] = ((u >> 8) & 255) as! u8;
-            es.bytes[at + 2] = ((u >> 16) & 255) as! u8;
-            es.bytes[at + 3] = ((u >> 24) & 255) as! u8;
+            bytes[at] = (u & 255) as! u8;
+            bytes[at + 1] = ((u >> 8) & 255) as! u8;
+            bytes[at + 2] = ((u >> 16) & 255) as! u8;
+            bytes[at + 3] = ((u >> 24) & 255) as! u8;
         },
         TK_F64 => {
             let u = f64_bits(x);
-            es.bytes[at] = (u & 255) as! u8;
-            es.bytes[at + 1] = ((u >> 8) & 255) as! u8;
-            es.bytes[at + 2] = ((u >> 16) & 255) as! u8;
-            es.bytes[at + 3] = ((u >> 24) & 255) as! u8;
-            es.bytes[at + 4] = ((u >> 32) & 255) as! u8;
-            es.bytes[at + 5] = ((u >> 40) & 255) as! u8;
-            es.bytes[at + 6] = ((u >> 48) & 255) as! u8;
-            es.bytes[at + 7] = ((u >> 56) & 255) as! u8;
+            bytes[at] = (u & 255) as! u8;
+            bytes[at + 1] = ((u >> 8) & 255) as! u8;
+            bytes[at + 2] = ((u >> 16) & 255) as! u8;
+            bytes[at + 3] = ((u >> 24) & 255) as! u8;
+            bytes[at + 4] = ((u >> 32) & 255) as! u8;
+            bytes[at + 5] = ((u >> 40) & 255) as! u8;
+            bytes[at + 6] = ((u >> 48) & 255) as! u8;
+            bytes[at + 7] = ((u >> 56) & 255) as! u8;
         },
         TK_F16 => {
             let u = half_of(x);
-            es.bytes[at] = (u & 255) as! u8;
-            es.bytes[at + 1] = ((u >> 8) & 255) as! u8;
+            bytes[at] = (u & 255) as! u8;
+            bytes[at + 1] = ((u >> 8) & 255) as! u8;
         },
-        _ => { bytes_write(es, at, k, x, true); },
+        _ => {},
     }
 }
 fn typed_at(es: const Es&, o: i64, i: i64) -> i64 {
