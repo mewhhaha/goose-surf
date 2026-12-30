@@ -78,7 +78,7 @@ const run = own => {
   class Late { get z() { return 's'; } }
   class Falsy { get z() { return 0; } }
   let astray = 0;
-  for (const what of ['o.z', 'o.z === "s"']) for (const at of [0, 10, 100, 1000]) for (const turns of [3, 300]) {
+  for (const what of ['o.z', 'o.z === "s"']) for (const at of [0, 10, 13, 100, 103, 1000, 1003]) for (const turns of [3, 300]) {
     const test = Function('o', 'turns', `let r = 0; for (let i = 0; i < turns; i++) if (${what}) r += 1; else r += 10; return r`);
     let reads = at;
     const proxy = answer => new Proxy({}, {get() { if (reads-- === 0) { test(new Late(), turns); test(new Falsy(), turns); } return answer; }});
