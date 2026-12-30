@@ -1037,11 +1037,11 @@ fn pdf_ink(es: Es&, page: const PdfStyle&, p: i64, current: i64) -> i64 {
 fn pdf_length(es: Es&, page: const PdfStyle&, p: i64, basis: f64, fallback: f64) -> f64 {
     if page.priority[p] == 0 { return fallback; }
     let v = pdf_value(es, page, p);
-    if v.k == CV_LEN { return v.a; }
-    if v.k == CV_DIM && v.s == U_PCT { return basis * v.a / 100.0; }
+    if v.k == CV_LEN { return css_in_range(v.a); }
+    if v.k == CV_DIM && v.s == U_PCT { return css_in_range(basis * v.a / 100.0); }
     es.cx_st = -1; es.cx_node = -1; es.cx_lh = -1; es.cx_zoom = 1.0;
     if v.k == CV_CALC { return css_calc(es, v.s, page.fs, basis); }
-    if v.k == CV_DIM { return css_abs_px(es, v.a, v.s, page.fs); }
+    if v.k == CV_DIM { return css_in_range(css_abs_px(es, v.a, v.s, page.fs)); }
     return if v.k == CV_KW && v.s == W_AUTO && p >= X_MARGIN_TOP && p <= X_MARGIN_LEFT { 0.0 } else { fallback };
 }
 fn pdf_line_width(es: Es&, page: const PdfStyle&, style: i64, width: i64) -> f64 {
@@ -1119,23 +1119,6 @@ recursive fn pdf_wants(es: Es&, p: Val) {
         let d = m.d;
         if d.prop == X_CONTENT && d.v.k == CV_STR { css_want(es, d.v.s, d.v.source); }
         else if want_bg && d.prop == X_BACKGROUND_IMAGE && d.v.k == CV_STR { css_want(es, d.v.s, d.v.source); }
-        else if d.prop == -3 && es.root_st >= 0 {
-            let prev = es.sub_node;
-            es.sub_node = es.styles[es.root_st].node;
-            let resolved = css_subst_decl(es, d, es.styles[es.root_st].vars);
-            es.sub_node = prev;
-            if resolved >= 0 {
-                let v = es.strs[resolved];
-                let mark = es.decls.len;
-                css_decl(es, d.name, v.start, v.start + v.len, d.imp);
-                for k in mark..es.decls.len {
-                    let e = es.decls[k];
-                    if e.prop == X_CONTENT && e.v.k == CV_STR { css_want(es, e.v.s, e.v.source); }
-                    else if want_bg && e.prop == X_BACKGROUND_IMAGE && e.v.k == CV_STR { css_want(es, e.v.s, e.v.source); }
-                }
-                es.decls.resize(mark);
-            }
-        }
     }
     pdf_margin_want_fonts(es, margins, w, h);
     es.print = old; es.vw = vw; es.vh = vh;
@@ -1216,7 +1199,7 @@ const PDF_BG_PROPS: i64[5] = [X_BACKGROUND_IMAGE, X_BACKGROUND_POSITION, X_BACKG
 fn pdf_sheet(es: Es&, name: i64, index: i64, top: f64) -> PrintSheet {
     // Beyond :first, equal names on the same side share a cascade.
     // Avoid parsing the same declarations for every sheet of a long job.
-    if index >= 3 && es.page_sheets[index - 2].name == name {
+    if index >= 3 && index - 2 < es.page_sheets.len && es.page_sheets[index - 2].name == name {
         var same = es.page_sheets[index - 2];
         same.top = top;
         return same;

@@ -320,12 +320,38 @@ fn pdf_margin_rules(es: Es&, margins: PdfMargins&) {
             let flow = es.css_flow;
             css_decl_list(es, open + 1, close);
             margins.used[position] = true;
-            margins.blocks.push(PdfMarginBlock { parent: parent, position: position,
-                first: margins.decls.len, count: es.decls.len - mark });
-            for j in mark..es.decls.len {
-                let decl = pdf_margin_decl(es, margins, es.decls[j]);
-                margins.decls.push(decl);
+            // Expand substitutions before compiling content. Layout, logical
+            // properties and resource discovery must all see the same tokens.
+            let first = margins.decls.len;
+            let end_decl = es.decls.len;
+            for j in mark..end_decl {
+                let d = es.decls[j];
+                if d.prop != -3 {
+                    let decl = pdf_margin_decl(es, margins, d);
+                    margins.decls.push(decl);
+                    continue;
+                }
+                if es.root_st < 0 { continue; }
+                let old = es.sub_node;
+                es.sub_node = es.styles[es.root_st].node;
+                let resolved = css_subst_decl(es, d, es.styles[es.root_st].vars);
+                es.sub_node = old;
+                if resolved >= 0 {
+                    let v = es.strs[resolved];
+                    css_decl(es, d.name, v.start, v.start + v.len, d.imp);
+                }
+                if es.decls.len == end_decl && dict_or(es.css_ids, d.name, -1) == X_CONTENT {
+                    // Invalid at computed-value time: an earlier label must not win.
+                    es.decls.push(CssDecl { prop: X_CONTENT as i16, name: d.name, v: cv_kw(W_NORMAL), imp: d.imp });
+                }
+                for k in end_decl..es.decls.len {
+                    let decl = pdf_margin_decl(es, margins, es.decls[k]);
+                    margins.decls.push(decl);
+                }
+                es.decls.resize(end_decl);
             }
+            margins.blocks.push(PdfMarginBlock { parent: parent, position: position,
+                first: first, count: margins.decls.len - first });
             es.decls.resize(mark);
             es.css_flow = flow;
         }
@@ -417,22 +443,6 @@ fn pdf_margin_resolve_ex(es: Es&, margins: const PdfMargins&, position: i64, nam
         for i in entry.first..entry.first + entry.count {
             let d = margins.decls[i].d;
             let rank = pdf_decl_rank(d, layer, specificity);
-            if d.prop == -3 {
-                if es.root_st < 0 { continue; }
-                let old = es.sub_node;
-                es.sub_node = es.styles[es.root_st].node;
-                let resolved = css_subst_decl(es, d, es.styles[es.root_st].vars);
-                es.sub_node = old;
-                if resolved < 0 { continue; }
-                let v = es.strs[resolved];
-                let mark = es.decls.len;
-                css_decl(es, d.name, v.start, v.start + v.len, d.imp);
-                for k in mark..es.decls.len {
-                    pdf_margin_apply_decl(style, es.decls[k], rank, mode, rtl, i, winner);
-                }
-                es.decls.resize(mark);
-                continue;
-            }
             pdf_margin_apply_decl(style, d, rank, mode, rtl, i, winner);
         }
     }
@@ -472,7 +482,11 @@ struct PdfMarginMark {
     boxes: i64 = 0, b_edges: i64 = 0, b_ext: i64 = 0,
     frags: i64 = 0, ltext: i64 = 0, slices: i64 = 0,
     turn_memos: i64 = 0, turn_last: i64 = 0, row_cache: i64 = 0,
-    math_dom: i64 = -1, quote_at: i64 = 0,
+    math_dom: i64 = -1, quote_at: i64 = 0, keep_taint: i64 = 0,
+    b_lay: i64 = 0, overflow_cuts: i64 = 0, wide_memos: i64 = 0, wide_last: i64 = 0,
+    lay_memos: i64 = 0, lay_last: i64 = 0, shared_styles: i64 = 0,
+    cx_st: i64 = -1, cx_lh: i64 = -1, cx_node: i64 = -1, cx_flow: i64 = -1, cx_zoom: f64 = 1.0,
+    reg_st: i64 = -1, cvup: i64 = -1, sub_node: i64 = -1, css_flow: bool = false,
 }
 
 fn pdf_margin_save(es: const Es&) -> PdfMarginMark {
@@ -481,12 +495,18 @@ fn pdf_margin_save(es: const Es&) -> PdfMarginMark {
         boxes: es.boxes.len, b_edges: es.b_edges.len, b_ext: es.b_ext.len,
         frags: es.frags.len, ltext: es.ltext.len, slices: es.slices.len,
         turn_memos: es.turn_memos.len, turn_last: es.turn_last.len,
-        row_cache: es.cvals.len / NX, math_dom: es.math_dom, quote_at: es.quote_at,
+        row_cache: es.cvals.len / NX, math_dom: es.math_dom, quote_at: es.quote_at, keep_taint: es.keep_taint,
+        b_lay: es.b_lay.len, overflow_cuts: es.overflow_cuts.len,
+        wide_memos: es.wide_memos.len, wide_last: es.wide_last.len,
+        lay_memos: es.lay_memos.len, lay_last: es.lay_last.len, shared_styles: es.shared_styles.len,
+        cx_st: es.cx_st, cx_lh: es.cx_lh, cx_node: es.cx_node, cx_flow: es.cx_flow, cx_zoom: es.cx_zoom,
+        reg_st: es.reg_st, cvup: es.cvup, sub_node: es.sub_node, css_flow: es.css_flow,
     };
 }
 
 fn pdf_margin_restore(es: Es&, m: PdfMarginMark) {
     for k in m.styles..es.styles.len {
+        if es.fit_styles.count > 0 { es.fit_styles.remove(k); }
         let n = es.styles[k].node;
         if n >= 0 && n < es.nodes.len && es.nodes[n].style == k { es.nodes[n].style = -1; }
     }
@@ -496,7 +516,22 @@ fn pdf_margin_restore(es: Es&, m: PdfMarginMark) {
     }
     es.styles.resize(m.styles);
     es.cvals.resize(m.cvals);
-    es.cvars.resize(m.cvars);
+    css_vars_cut(es, m.cvars);
+    // SVG images may have populated shared templates with offsets into
+    // these temporary style rows. Invalidate both lookup paths together.
+    if es.shared_styles.len > m.shared_styles {
+        es.shared_at.clear(); es.shared_styles.clear();
+        es.shared_rules.clear(); es.shared_hints.clear();
+        es.sh_cache_gen += 1;
+    }
+    es.cx_st = m.cx_st; es.cx_lh = m.cx_lh; es.cx_node = m.cx_node;
+    es.cx_flow = m.cx_flow; es.cx_zoom = m.cx_zoom;
+    es.reg_st = m.reg_st; es.cvup = m.cvup; es.sub_node = m.sub_node; es.css_flow = m.css_flow;
+    es.keep_taint = m.keep_taint;
+    es.b_lay.resize(m.b_lay);
+    es.overflow_cuts.resize(m.overflow_cuts);
+    es.wide_memos.resize(m.wide_memos); es.wide_last.resize(m.wide_last);
+    es.lay_memos.resize(m.lay_memos); es.lay_last.resize(m.lay_last); es.lay_debt.resize(m.lay_last);
     es.style_ext.resize(m.style_ext);
     es.boxes.resize(m.boxes);
     es.b_edges.resize(m.b_edges);
@@ -533,7 +568,7 @@ fn pdf_margin_finalize_style(es: Es&, st: i64) {
     for side in 4 {
         let p = at + X_BORDER_TOP_WIDTH + side;
         let line = at + X_BORDER_TOP_STYLE + side;
-        var width = es.cvals[p].a;
+        var width = max(0.0, css_in_range(es.cvals[p].a));
         let w = width * es.dpr;
         if w > 0.0 && w != floor(w) {
             let whole = if w < 1.0 { 1.0 } else { floor(w + 0.0001) };
@@ -561,6 +596,12 @@ fn pdf_margin_apply_passes(es: Es&, st: i64, decls: const PdfStyle&, skip_conten
     }
     style_font_base(es, st);
     for pass in 2..5 {
+        // Use the same font-size bounds as the document cascade.
+        if pass == 3 {
+            let at = es.styles[st].values + X_FONT_SIZE;
+            let size = css_in_range(s_fs(es, st));
+            es.cvals[at].a = if size < 1.1920928955078125e-7 { 0.0 } else { min(10000.0, size) };
+        }
         for p in NX {
             if decls.priority[p] == 0 || style_pass(p) != pass || pdf_margin_inapplicable(p) ||
                 (skip_content && p == X_CONTENT) { continue; }
@@ -603,7 +644,9 @@ fn pdf_face_pending(es: const Es&, face: i64, r: i64) -> bool {
     for k in f.chain_n {
         let x = es.links[f.chain + k];
         if x.face < 0 {
-            let w = es.web_fonts[-2 - x.face];
+            let slot = -2 - x.face;
+            if slot < 0 || slot >= es.web_fonts.len { continue; }
+            let w = es.web_fonts[slot];
             if w.live && w.face < 0 && !w.wanted && w.realm == r { return true; }
         }
     }
@@ -654,25 +697,19 @@ fn pdf_margin_want_fonts(es: Es&, margins: const PdfMargins&, w: f64, h: f64) {
         var winner: i64 = -1;
         for i in entry.first..entry.first + entry.count {
             let d = margins.decls[i].d;
-            if d.prop == -3 && es.root_st >= 0 {
-                let old = es.sub_node;
-                es.sub_node = es.styles[es.root_st].node;
-                let resolved = css_subst_decl(es, d, es.styles[es.root_st].vars);
-                es.sub_node = old;
-                if resolved >= 0 {
-                    let v = es.strs[resolved];
-                    let dm = es.decls.len;
-                    css_decl(es, d.name, v.start, v.start + v.len, d.imp);
-                    for k in dm..es.decls.len { pdf_margin_apply_decl(decls, es.decls[k], 1, page_mode, page_rtl, i, winner); }
-                    es.decls.resize(dm);
-                }
-                continue;
-            }
             pdf_margin_apply_decl(decls, d, 1, page_mode, page_rtl, i, winner);
         }
         let st = pdf_margin_build_style(es, page_st, entry.position, decls);
-        let raw = if winner >= 0 { margins.decls[winner].raw } else { -1 };
-        pdf_margin_probe_font(es, st, raw);
+        if winner < 0 { pdf_margin_probe_font(es, st, -1); continue; }
+        let label = margins.decls[winner];
+        pdf_margin_probe_font(es, st, label.raw);
+        // A counter or quote makes the label dynamic. Its literal runs can
+        // still be the only glyphs covered by a unicode-range face.
+        for j in label.first..label.first + label.count {
+            if !pdf_has_pending_font(es, es.shown) { break; }
+            let part = margins.parts[j];
+            if part >= 0 { pdf_margin_probe_font(es, st, part); }
+        }
     }
     pdf_margin_restore(es, mark);
 }
@@ -791,7 +828,7 @@ fn pdf_margin_measure_block(es: Es&, b: i64, is_vert: bool, inline_cw: f64) -> f
 }
 
 fn pdf_margin_len_limit(es: Es&, st: i64, prop: i64, cb: f64, edges: f64,
-    c_min: f64, c_max: f64, avail: f64, is_max: bool) -> f64, bool {
+    c_min: f64, c_max: f64, avail: f64) -> f64, bool {
     let v = sv(es, st, prop);
     let border_box = s_kw(es, st, X_BOX_SIZING) == W_BORDER_BOX;
     if v.k == CV_KW {
@@ -802,9 +839,8 @@ fn pdf_margin_len_limit(es: Es&, st: i64, prop: i64, cb: f64, edges: f64,
         return 0.0, false;
     }
     if v.k != CV_LEN && v.k != CV_CALC { return 0.0, false; }
-    let raw = max(0.0, s_len(es, st, prop, cb));
+    let raw = max(0.0, css_in_range(s_len(es, st, prop, cb)));
     let sz = if border_box { max(edges, raw) } else { raw + edges };
-    if is_max { return max(edges, sz), true; }
     return max(edges, sz), true;
 }
 
@@ -814,11 +850,11 @@ fn pdf_margin_axis_spec(es: Es&, st: i64, vertical: bool, cb: f64, edges: f64,
     let min_p = if vertical { X_MIN_HEIGHT } else { X_MIN_WIDTH };
     let max_p = if vertical { X_MAX_HEIGHT } else { X_MAX_WIDTH };
     let avail = max(0.0, cb - m_a - m_b);
-    let min_v, has_min = pdf_margin_len_limit(es, st, min_p, cb, edges, c_min, c_max, avail, false);
-    let max_v, has_max = pdf_margin_len_limit(es, st, max_p, cb, edges, c_min, c_max, avail, true);
+    let min_v, has_min = pdf_margin_len_limit(es, st, min_p, cb, edges, c_min, c_max, avail);
+    let max_v, has_max = pdf_margin_len_limit(es, st, max_p, cb, edges, c_min, c_max, avail);
     let lo = if has_min { max(edges, min_v) } else { edges };
     let hi = if has_max { max(lo, max_v) } else { 1.0e30 };
-    let val, definite = pdf_margin_len_limit(es, st, prop, cb, edges, c_min, c_max, avail, false);
+    let val, definite = pdf_margin_len_limit(es, st, prop, cb, edges, c_min, c_max, avail);
     if !definite { return true, 0.0, lo, hi; }
     return false, max(lo, min(hi, val)), lo, hi;
 }
@@ -834,36 +870,17 @@ fn pdf_margin_solve_axis(es: Es&, st: i64, vertical: bool, cb_start: f64, cb: f6
     let is_auto, fixed_sz, lo, hi = pdf_margin_axis_spec(es, st, vertical, cb, edges, c_min, c_max, u_outer, u_inner);
     var box_sz = fixed_sz;
     if is_auto {
-        box_sz = max(lo, min(hi, cb - u_outer - u_inner));
-        if box_sz + u_outer + u_inner != cb {
-            u_outer = cb - box_sz - u_inner;
-        }
-    } else {
-        if auto_outer && auto_inner {
-            let rem = cb - box_sz;
-            if rem >= 0.0 {
-                u_outer = rem * 0.5;
-                u_inner = rem * 0.5;
-            } else {
-                // Auto margin adjacent to page area must never become negative.
-                u_inner = 0.0;
-                u_outer = rem;
-            }
-        } else if auto_inner {
-            let rem = cb - box_sz - u_outer;
-            if rem >= 0.0 {
-                u_inner = rem;
-            } else {
-                u_inner = 0.0;
-                u_outer = cb - box_sz;
-            }
-        } else if auto_outer {
-            u_outer = cb - box_sz - u_inner;
-        } else {
-            // Overconstrained: ignore outer margin, keeping box anchored toward page area.
-            u_outer = cb - box_sz - u_inner;
-        }
+        let available = cb - u_outer - u_inner;
+        box_sz = max(lo, min(hi, available));
+        if box_sz == available { return box_sz, cb_start + (if outer_first { u_outer } else { u_inner }); }
+        // A min/max constraint made the size definite. Solve again with
+        // the original auto margins, just as for a specified size.
     }
+    if auto_inner {
+        let room = max(0.0, cb - box_sz - u_outer);
+        u_inner = if auto_outer { room * 0.5 } else { room };
+    }
+    u_outer = cb - box_sz - u_inner;
     let pos = if outer_first { cb_start + u_outer } else { cb_start + u_inner };
     return box_sz, pos;
 }
@@ -957,68 +974,59 @@ fn pdf_margin_edge_solve(es: Es&, work: MarginWork[16]&, first: i64, step: i64, 
         max_lim[k] = hi;
     }
 
-    // Step 2: Compute outer min/max sizes along the main axis.
-    var min_outer = [0.0; 3];
-    var max_outer = [0.0; 3];
-    var fixed_outer = [0.0; 3];
-    for k in 3 {
-        let j = idx[k];
-        if !work[j].gen { continue; }
-        let ms = m_start[k] + m_end[k];
-        if !is_auto[k] {
-            fixed_outer[k] = fixed_box[k] + ms;
-            min_outer[k] = fixed_outer[k];
-            max_outer[k] = fixed_outer[k];
-        } else {
-            let bmin = max(min_lim[k], min(max_lim[k], main_min[k] + main_edges[k]));
-            let bmax = max(min_lim[k], min(max_lim[k], main_max[k] + main_edges[k]));
-            min_outer[k] = max(0.0, bmin + ms);
-            max_outer[k] = max(min_outer[k], bmax + ms);
-        }
-    }
-
-    // Step 3: Solve outer main-axis sizes per CSS Page 3 §5.3.2.
-    var outer = [fixed_outer[0], fixed_outer[1], fixed_outer[2]];
-    if work[idx[1]].gen {
-        if is_auto[1] {
-            if is_auto[0] && is_auto[2] && max_outer[0] <= 0.0 && max_outer[1] <= 0.0 && max_outer[2] <= 0.0 {
-                outer[1] = room / 3.0;
-            } else {
-                var c_size = room;
-                for s in [0, 2] {
-                    if is_auto[s] {
-                        var c_s = room / 3.0;
-                        if max_outer[s] > 0.0 || max_outer[1] > 0.0 {
-                            let _ac, c_dist = pdf_margin_distribute(room,
-                                2.0 * min_outer[s], 2.0 * max_outer[s], min_outer[1], max_outer[1]);
-                            c_s = c_dist;
-                        }
-                        c_size = min(c_size, c_s);
-                    } else {
-                        c_size = min(c_size, max(0.0, room - 2.0 * fixed_outer[s]));
-                    }
-                }
-                outer[1] = c_size;
+    // First distribute using intrinsic sizes, then fix boxes that hit a
+    // limit and redistribute their space (§5.3.2.3). Each retry fixes at
+    // least one of the three boxes. Resolve maxima before minima.
+    var outer = [0.0; 3];
+    for _pass in 4 {
+        var min_outer = [0.0; 3];
+        var max_outer = [0.0; 3];
+        for k in 3 {
+            let ms = m_start[k] + m_end[k];
+            outer[k] = fixed_box[k] + ms;
+            if is_auto[k] {
+                min_outer[k] = max(0.0, main_min[k] + main_edges[k] + ms);
+                max_outer[k] = max(min_outer[k], main_max[k] + main_edges[k] + ms);
             }
         }
-        // Clamp center to its own min/max box limits before splitting remaining room.
-        if is_auto[1] {
-            let c_box = max(min_lim[1], min(max_lim[1], outer[1] - m_start[1] - m_end[1]));
-            outer[1] = c_box + m_start[1] + m_end[1];
-        }
-        let half = max(0.0, (room - outer[1]) * 0.5);
-        if is_auto[0] { outer[0] = half; }
-        if is_auto[2] { outer[2] = half; }
-    } else {
-        if is_auto[0] && is_auto[2] {
+        if work[idx[1]].gen {
+            if is_auto[1] {
+                outer[1] = room;
+                for side in [0, 2] {
+                    var center = max(0.0, room - 2.0 * outer[side]);
+                    if is_auto[side] {
+                        center = room / 3.0;
+                        if max_outer[side] > 0.0 || max_outer[1] > 0.0 {
+                            let _double, share = pdf_margin_distribute(room,
+                                2.0 * min_outer[side], 2.0 * max_outer[side], min_outer[1], max_outer[1]);
+                            center = share;
+                        }
+                    }
+                    outer[1] = min(outer[1], center);
+                }
+            }
+            let half = max(0.0, (room - outer[1]) * 0.5);
+            if is_auto[0] { outer[0] = half; }
+            if is_auto[2] { outer[2] = half; }
+        } else if is_auto[0] && is_auto[2] {
             let a, c = pdf_margin_distribute(room, min_outer[0], max_outer[0], min_outer[2], max_outer[2]);
-            outer[0] = a;
-            outer[2] = c;
-        } else if is_auto[0] {
-            outer[0] = max(0.0, room - fixed_outer[2]);
-        } else if is_auto[2] {
-            outer[2] = max(0.0, room - fixed_outer[0]);
+            outer[0] = a; outer[2] = c;
+        } else if is_auto[0] { outer[0] = max(0.0, room - outer[2]); }
+        else if is_auto[2] { outer[2] = max(0.0, room - outer[0]); }
+        var changed = false;
+        for limit in 2 {
+            for k in 3 {
+                if !is_auto[k] { continue; }
+                let size = outer[k] - m_start[k] - m_end[k];
+                if limit == 0 && size > max_lim[k] { fixed_box[k] = max_lim[k]; }
+                else if limit == 1 && size < min_lim[k] { fixed_box[k] = min_lim[k]; }
+                else { continue; }
+                is_auto[k] = false;
+                changed = true;
+            }
+            if changed { break; }
         }
+        if !changed { break; }
     }
 
     // Step 4: Convert outer sizes to border-box sizes and physical positions,
@@ -1102,8 +1110,13 @@ fn pdf_margin_final_layout(es: Es&, w: const MarginWork&, b_out: PdfMarginBox&) 
         es.boxes[b].x = w.x; es.boxes[b].y = w.y;
         es.boxes[b].ax = w.x; es.boxes[b].ay = w.y;
     }
+    // These boxes bypass document placement, which normally propagates
+    // opacity to text fragments and replaced images.
+    let alpha = max(0.0, min(1.0, s_num(es, st, X_OPACITY, 1.0)));
+    bx_set_alpha(es, b, alpha);
     var c = es.boxes[b].first;
     while c >= 0 {
+        bx_set_alpha(es, c, alpha);
         if es.boxes[c].kind == BX_TEXT {
             es.boxes[c].ax = w.x;
             es.boxes[c].ay = w.y;
@@ -1131,6 +1144,7 @@ fn pdf_margin_final_layout(es: Es&, w: const MarginWork&, b_out: PdfMarginBox&) 
 fn pdf_margin_layout(es: Es&, margins: const PdfMargins&, page: const PrintSheet&, index: i64, boxes: PdfMarginBox[16]&) -> bool {
     boxes = [PdfMarginBox {}; 16];
     if !es.print || es.root_st < 0 || margins.blocks.len == 0 { return false; }
+    if es.page_settings.scale <= 0.0 || page.k <= 0.0 { return false; }
     let k = page.k / es.page_settings.scale;
     let f = page.frame;
     let x = [f.inset_x / k, (page.ml - f.padding[3] - f.border[3]) / k,
@@ -1176,9 +1190,9 @@ fn pdf_margin_layout(es: Es&, margins: const PdfMargins&, page: const PrintSheet
         for side in 4 {
             let basis = if side % 2 == 0 { cb_h } else { cb_w };
             w.border[side] = s_px(es, st, X_BORDER_TOP_WIDTH + side);
-            w.padding[side] = max(0.0, s_len(es, st, X_PADDING_TOP + side, basis));
+            w.padding[side] = max(0.0, css_in_range(s_len(es, st, X_PADDING_TOP + side, basis)));
             w.m_auto[side] = s_kw(es, st, X_MARGIN_TOP + side) == W_AUTO;
-            w.m[side] = if w.m_auto[side] { 0.0 } else { s_len(es, st, X_MARGIN_TOP + side, basis) };
+            w.m[side] = if w.m_auto[side] { 0.0 } else { css_in_range(s_len(es, st, X_MARGIN_TOP + side, basis)) };
         }
         if es.boxes[b].first >= 0 {
             if !is_vert {
@@ -1275,11 +1289,11 @@ fn pdf_margin_paint_one(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPa
     if b.text < 0 || b.hidden { return; }
     let right = b.x + b.w;
     let bottom = b.y + b.h;
-    let alpha = if b.style >= 0 { max(0.0, min(1.0, s_num(es, b.style, X_OPACITY, 1.0))) } else { 1.0 };
+    let alpha = max(0.0, min(1.0, s_num(es, b.style, X_OPACITY, 1.0)));
     if alpha <= 0.0 { return; }
     if bg {
         pdf_rect(es, o, g, b.x, b.y, right, bottom, b.background, alpha);
-        if b.style >= 0 && sv(es, b.style, X_BACKGROUND_IMAGE).k == CV_STR {
+        if sv(es, b.style, X_BACKGROUND_IMAGE).k == CV_STR {
             let br = Rect { x: b.x, y: b.y, w: b.w, h: b.h };
             let pr = Rect {
                 x: b.x + b.border[3], y: b.y + b.border[0],
@@ -1319,6 +1333,7 @@ fn pdf_margin_paint_one(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPa
 // layer > 0: all margin boxes in full z-index stacking order (negative, auto/0, positive).
 fn pdf_margin_paint_layer(es: Es&, o: u8[>..]&, images: PdfImages&, page: const PrintSheet&,
     boxes: const PdfMarginBox[16]&, bg: bool, layer: i64) {
+    if es.page_settings.scale <= 0.0 || page.k <= 0.0 { return; }
     let k = page.k / es.page_settings.scale;
     let g = PdfPage { width: page.pw / k, x: 0.0, y: page.ph, top: 0.0, bottom: page.ph / k, k: k };
     var order: i64[16] = [0; 16];

@@ -413,6 +413,89 @@ async function generatedMargins(browser, engine) {
       assert.deepEqual(bands(autoM.sheets[0],350)[2],[[0,'ffffff'],[120,'ffa500'],[180,'ffffff']]);
       assert.deepEqual(bands(autoM.sheets[0],295)[2],[[0,'ffffff']]);
 
+      // The bundled Liberation Serif advances and kern pairs at 18pt,
+      // starting 75pt from the left. Include space-A, space-T and space-Y
+      // in an ordinary document with no generated margin boxes.
+      await capture('body-kerning',`<!doctype html><style>
+        @page{size:400px 300px;margin:60px 100px}
+        body{margin:0;font:24px serif}
+      </style>AV A To W Y`);
+      const bodyWords = execFileSync('pdftotext',['-bbox',join(out,engine+'-margin-body-kerning.pdf'),'-'],{encoding:'utf8'});
+      assert.deepEqual([...bodyWords.matchAll(/<word xMin="([\d.]+)"/g)].map(m=>Number(m[1])),
+        [75,101.86,118.04,140.95,161.45]);
+
+      // Only a literal inside the counter label asks for this font.
+      const subset = await capture('font-range',`<!doctype html><style>
+        @font-face{font-family:Subset;src:url(data:font/ttf;base64,${ahem});unicode-range:U+0051}
+        @page{size:400px 300px;margin:60px 100px;
+          @top-left{content:"Q" counter(page);font:20px/1 Subset;color:blue;vertical-align:top}}
+      </style>`,true);
+      for (const x of [100,110,119]) {
+        const ink = bands(subset.sheets[0],x)[2].slice(-2);
+        assert.equal(ink[0][1],'0000ff');
+        assert.equal(ink[1][0]-ink[0][0],20,'20px Ahem square in counter label');
+      }
+
+      // The first allocation splits 200px evenly. Fixing a side to its
+      // min/max must give the rest to its neighbor. A capped corner with
+      // auto margins is centered in both directions.
+      const limits = await capture('limits',`<!doctype html><style>
+        @page {size:400px 300px; margin:60px 100px; direction:rtl;
+          @top-left {content:""; max-width:40px; background:blue}
+          @top-right {content:""; background:green}
+          @bottom-left {content:""; min-width:120px; background:blue}
+          @bottom-right {content:""; background:green}
+          @bottom-left-corner {content:""; margin:auto; max-width:40px; max-height:20px; background:blue}
+          @right-top {content:""; max-height:40px; background:blue}
+          @right-bottom {content:""; background:green}}
+      </style>`,true);
+      const column = x => bands(limits.sheets[0],x)[2];
+      assert.deepEqual(column(139),[[0,'0000ff'],[60,'ffffff'],[240,'0000ff']]);
+      for (const x of [140,219])
+        assert.deepEqual(column(x),[[0,'008000'],[60,'ffffff'],[240,'0000ff']]);
+      assert.deepEqual(column(220),[[0,'008000'],[60,'ffffff'],[240,'008000']]);
+      assert.deepEqual(column(350),[[0,'ffffff'],[60,'0000ff'],[100,'008000'],[240,'ffffff']]);
+      for (const x of [30,69]) assert.deepEqual(column(x),[[0,'ffffff'],[260,'0000ff'],[280,'ffffff']]);
+      for (const x of [29,70]) assert.deepEqual(column(x),[[0,'ffffff']]);
+
+      await numbers('var-label',`html{--label:"Page " counter(page) " / " counter(pages)}
+        @page{${top('var(--label)')}}`,1,2);
+      const quoted = await capture('quoted',card(`html{--a:var(--b);--b:var(--a)}
+        @page{@top-center{content:var(--a,"Safe")}
+          @bottom-left{content:"stale";content:var(--a)}
+          @bottom-center{quotes:"[" "]" "(" ")";content:close-quote
+            ${'no-open-quote '.repeat(64)}open-quote "N" close-quote ${'no-close-quote '.repeat(64)}
+            open-quote "Q" close-quote}}
+      `),true);
+      const quoteRef = await capture('quoted-ref',card(`@page{@top-center{content:"Safe"}
+        @bottom-center{content:"(N)[Q]"}}`));
+      assertSamePages(quoteRef.sheets,quoted.sheets,'variable cycle and quote depth');
+
+      // Unusable image and font bytes must settle, preserve the surrounding
+      // text, and allow another print with the failed resources cached.
+      await capture('failed-resources',`<!doctype html><style>
+        @font-face{font-family:Broken;src:url(data:font/ttf;base64,WA==)}
+        @page{@top-center{font-family:Broken,serif;content:"OK" url("data:image/png;base64,WA==") "END"}}
+      </style>`,true);
+      const failedText = execFileSync('pdftotext',[join(out,engine+'-margin-failed-resources.pdf'),'-'],{encoding:'utf8'});
+      assert.match(failedText,/OK\s*END/);
+
+      // SVG roots carry their own color and custom property index. Neither
+      // may replace the document's root when the temporary styles go away.
+      const greenSvg = 'data:image/svg+xml;base64,' + Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" style="color:red;--ink:red"><rect width="20" height="20" fill="green"/></svg>'
+      ).toString('base64');
+      const svgPages = await capture('svg-root',card(`html{color:blue;--ink:blue}
+        @page{size:400px 300px;margin:60px 100px;
+          @top-left{content:url("${greenSvg}");vertical-align:top;opacity:0.5}
+          @bottom-center{content:"";background:currentColor}}`),true);
+      assert.equal(svgPages.sheets.length,2);
+      for (const sheet of svgPages.sheets) {
+        const [r,g,b] = sheet.subarray(-400*300*3 + (10*400+110)*3);
+        assert(Math.abs(r-127)<=1 && Math.abs(g-191)<=1 && b===r, 'half-opacity SVG in margin');
+        assert.deepEqual(bands(sheet,180)[2].at(-1),[240,'0000ff']);
+      }
+
       // Inapplicable properties (display:none, position:absolute, float,
       // transform) must not suppress or move margin boxes; viewport units
       // resolve against default page box size (5in x 3in = 480px x 288px).
@@ -475,16 +558,19 @@ async function generatedMargins(browser, engine) {
       // Multi-page document combining margin boxes with a fixed SVG mask-image
       // must keep SVG styles intact across pages when margin arenas reset.
       const maskSvg = 'data:image/svg+xml;base64,' + Buffer.from(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="black"/></svg>'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" style="color:red;--ink:red"><rect width="24" height="24" fill="black"/></svg>'
       ).toString('base64');
       const masked = await capture('margin-plus-svg-mask',`<!doctype html><style>
-        @page {size:300px 200px; margin:40px; @top-center {content:"Page " counter(page); background:yellow}}
+        html {color:blue;--ink:blue}
+        @page {size:300px 200px; margin:40px; @top-center {content:"Page " counter(page); background:yellow}
+          @bottom-center {content:""; background:currentColor}}
         body {margin:0; print-color-adjust:exact}
         .m {position:fixed; right:0; bottom:0; width:24px; height:24px; background:blue; mask-image:url(${maskSvg})}
       </style><div class="m"></div><div>P1</div><div style="break-before:page">P2</div>`,true);
       assert.equal(masked.sheets.length,2,'margin + fixed SVG mask page count');
       for (const sheet of masked.sheets) {
-        assert.deepEqual(bands(sheet,245)[2].slice(-2),[[136,'0000ff'],[160,'ffffff']],'fixed SVG mask on every page');
+        assert.deepEqual(bands(sheet,245)[2].at(-1),[136,'0000ff'],'fixed SVG mask on every page');
+        assert.deepEqual(bands(sheet,150)[2].at(-1),[160,'0000ff'],'document color after SVG mask');
       }
 
       // An out-of-range increment is ignored before applying the next step.
