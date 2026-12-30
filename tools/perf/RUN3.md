@@ -6,7 +6,7 @@ problems [OPEN.md](findings/OPEN.md), the shared checks [check/](check).
 
 ## Plan
 
-A proposal: nothing starts before the go. Numbers are rows of [OPEN.md](findings/OPEN.md). All six tools work, so
+Numbers are rows of [OPEN.md](findings/OPEN.md). All six tools work, so
 there is no round for tools. Every session gets its own branch `bfw/p3-…` from `bfw/p3-base` and its own native numbers;
 the highest in use is 1852.
 
@@ -39,8 +39,8 @@ and fix-wrong (`ks_dom.goose`, `ks_web.goose`). They are told of each other.
 
 ## Rounds
 
-1. **Prepare.** `bfw/p3-base` is `main`, unchanged. `bfw/p3-kit` is that plus `tools/perf/`. The tools were repaired
-   for 5cd6e63. After a move of main, build them again; a missing anchor stops the build and names itself. One session does
+1. **Prepare.** `bfw/p3-base` is `main` at 352611c. `bfw/p3-kit` is that plus `tools/perf/`. The tools were repaired
+   for 352611c. After a move of main, build them again; a missing anchor stops the build and names itself. One session does
    that (stop after 15 minutes a tool) and then runs the repros of [OPEN.md](findings/OPEN.md) again, so that nobody fixes what is gone.
 2. **Profile.** One session an area, about an hour. Areas of the second run: automation, layout, editors, frameworks,
    DOM, calls, data, modules, media, capture, long sessions, benchmarks. Open problems with a known cause need no new

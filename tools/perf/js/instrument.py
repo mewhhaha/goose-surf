@@ -105,7 +105,11 @@ f.sub(r'^ +es\.jit_fp -= 1;', r'\g<0> prof_jit_out(es);', 3, ('fn jit_catch_exc(
 f.sub(r'^            es\.jit_fp = h_jfp;', r'\g<0> prof_jit_out(es);')
 f.sub(r'^fn jit_try_inline_fn\(.*\{', r'\g<0>\n    if prof_calls { return 0; }')
 # Callbacks of forEach and the like
-f.sub(r'^    let nst, nret, _ = jit_exec\((?:.|\n)*?\n    \);', r'    let mark = prof_jit(es, cfn.tmpl as i64, false);\n\g<0>\n    prof_back(mark);', within=('fn jit_run_cb_u64(', 'fn jit_try_arr_hof('))
+f.sub(r'^    let nst, nret, _ = jit_exec\((?:.|\n)*?\n    \);', r'    let mark = prof_jit(es, cfn.tmpl as i64, false);\n\g<0>\n    prof_back(mark);', within=('fn jit_run_cb_u64(', 'fn jit_init_cb_ctx('))
+# The same through the loop below. If that gives up, jit_exec goes on with the frames that are open.
+FAST = 'fn jit_run_cb_fast(', 'fn jit_try_coll_foreach('
+f.sub(r'^    let new_cfp, peak_top, fast_ret_u, done_ok = jit_run_call\((?:.|\n)*?\n    \);', r'    let mark = prof_jit(es, cfn.tmpl as i64, false);\n\g<0>\n    prof_flush(es);\n    if done_ok { prof_back(mark); }', within=FAST)
+f.sub(r'^    let nst, nret, _ = jit_exec\((?:.|\n)*?\n    \);', r'\g<0>\n    prof_back(mark);', within=FAST)
 # The loop that runs whole trees of calls doesn't know `es`. Names are written down after it.
 CALLS = 'fn jit_run_call(', 'fn jit_sync_frames('
 f.sub(r'^( +)let gnslots: i64 = gfn\.nslots;', r'\1prof_call_in(gfn.tmpl as i64, ctx.base_jfp + cfp - 1);\n\g<0>', within=CALLS)

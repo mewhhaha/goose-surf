@@ -1,6 +1,6 @@
 # Still slow, wrong or unstable
 
-What the second run left open, measured again for the third on `main` at 5cd6e63, worst first by what a person would notice.
+What the second run left open, measured again for the third on `main` at 352611c, worst first by what a person would notice.
 Times are ms, Goose Surf / Chromium, medians on one 4-core machine with nothing else running. That machine is faster than
 the one of the second run, for both browsers: compare the ratios with older reports, not the times.
 "→" names the finding (`<area>/findings.json`, id) or the text with the details.
@@ -9,46 +9,49 @@ the one of the second run, for both browsers: compare the ratios with older repo
 
 | # | Problem | Times | Details |
 |---|---|---|---|
-| 1 | Playwright: 20 `getByRole().click()`; 20 `getByText()`; `ariaSnapshot()` of 2,000 rows | 1,350 / 667; 315 / 44; 3,037 / 458 | → all-2/README.md 5. Half of it is Playwright's own script |
-| 2 | 30 keys in an editor: CodeMirror, Slate, CKEditor, Lexical, Quill | 1,295 / 148, 636 / 134, 521 / 117, 325 / 100, 286 / 67 | → editors, all-2/README.md 14 |
-| 3 | 8,000 small messages: frames, Socket.IO, server-sent events; 16,000 to a worker; 200 to a worker, each answered | 809 / 136, 767 / 130, 547 / 17; 1,384 / 168; 59 / 10 | → data `data-event-cost`, `data-worker-messages` |
-| 4 | CKEditor starts; a Playwright trace with snapshots | 1,078 / 214; 810 / 497 | → all-2/README.md 7 |
-| 5 | Libraries that compute: a search index, a CSV file | 1,615 / 111, 333 / 39 | → bench `no-machine-code`, calls. Large, and the author decides on machine code |
-| 6 | **New.** 2,000 named images are added to a form and each is read by name | 3,347 / 139 | → `run3/form-images.mjs`. The time grows with the square of the number |
-| 7 | One text change among 2,000 rows with a container query, `::first-letter`, columns, an anchor, ruby, math or `foreignObject` | 14 to 22 / 0.4 | → layout `keep-unchanged-layout`, all-2/README.md 1 |
-| 8 | Switching a theme on 1,000 elements with transitions | 417 / 61 | → all-2/README.md 6 |
-| 9 | Canvas: thin lines, turned pictures, many shapes | 242 / 2.7, 139 / 17, 130 / 6.5 | → media `canvas-paths`, `canvas-turned-image` |
-| 10 | 2,000 sections with `content-visibility: auto` | 165 / 24 | → layout `skipped-contents-laid-out`, `skipped-first-layout` |
-| 11 | 16 MB: fetch, upload | 128 / 16, 151 to 198 / 35 to 55 | → all-2/README.md 12 |
-| 12 | AES of 4 MB, SHA of 16 MB | 760 / 7.4, 673 / 17 | → data `data-crypto-bytes`. Raw bytes instead of base64 come next |
-| 13 | A Chinese web font in 100 files | 601 / 226 | → media `font-subsets` |
-| 14 | Pasting rich text; Backspace on all of it | 107 / 23; 39 / 3.6 | → editors `rich-text-paste` |
+| 1 | Playwright: 20 `getByRole().click()`; 20 `getByText()`; `ariaSnapshot()` of 2,000 rows | 1,324 / 667; 310 / 43; 2,815 / 421 | → all-2/README.md 5. Half of it is Playwright's own script |
+| 2 | 30 keys in an editor: CodeMirror, Slate, CKEditor, Lexical, Quill | 1,253 / 132, 579 / 114, 463 / 101, 300 / 81, 267 / 66 | → editors, all-2/README.md 14 |
+| 3 | 8,000 small messages: frames, Socket.IO, server-sent events; 16,000 to a worker; 200 to a worker, each answered | 761 / 128, 739 / 126, 543 / 16; 1,276 / 158; 58 / 9 | → data `data-event-cost`, `data-worker-messages` |
+| 4 | CKEditor starts; a Playwright trace with snapshots | 1,041 / 198; 701 / 363 | → all-2/README.md 7 |
+| 5 | Libraries that compute: a search index, a CSV file | 1,469 / 103, 328 / 36 | → bench `no-machine-code`, calls. Large, and the author decides on machine code |
+| 6 | **New.** 2,000 named images are added to a form and each is read by name | 3,293 / 139 | → `run3/form-images.mjs`. The time grows with the square of the number |
+| 7 | One text change among 2,000 rows with a container query, `::first-letter`, columns, an anchor, ruby, math or `foreignObject` | 14 to 16 / 0.4 | → layout `keep-unchanged-layout`, all-2/README.md 1 |
+| 8 | Switching a theme on 1,000 elements with transitions | 400 / 53 | → all-2/README.md 6 |
+| 9 | Canvas: thin lines, turned pictures, many shapes | 232 / 2.5, 130 / 16, 124 / 6.6 | → media `canvas-paths`, `canvas-turned-image` |
+| 10 | 2,000 sections with `content-visibility: auto` | 166 / 25 | → layout `skipped-contents-laid-out`, `skipped-first-layout` |
+| 11 | 16 MB: fetch, upload | 134 / 18, 158 to 215 / 38 to 55 | → all-2/README.md 12 |
+| 12 | AES of 4 MB, SHA of 16 MB | 721 / 6.3, 617 / 17 | → data `data-crypto-bytes`. Raw bytes instead of base64 come next |
+| 13 | A Chinese web font in 100 files | 552 / 201 | → media `font-subsets` |
+| 14 | Pasting rich text; Backspace on all of it | 102 / 19; 36 / 2.7 | → editors `rich-text-paste` |
 | 15 | Replacing 20 custom elements with a shadow root, beside 1,000 rows | 3.8 / 0.8 | → frameworks, `run3/shadow-replace.mjs` |
-| 16 | 20 presses of Tab: `focusgroup`; one `tabindex`; an open popover | 900 / 26; 121 / 30; 91 / 27 | → all-2/README.md 15 |
-| 17 | One cell changes in a table of 2,000 rows | 21 / 5.3 | → layout `table-cells-measured-again` |
-| 18 | A large PNG (1,000 by 1,000) | 73 / 18 | → media `png-load` |
-| 19 | A 4 MB module in 4 frames | 614 / 309 | → modules `modules-text-copied` |
-| 20 | 12 MB of JSON: parse, stringify, sort with a function | 131 / 38, 111 / 26, 9.9 / 3.3 | → longrun `json-large`, bench `sort-callback` |
-| 21 | 200 style writes on an element with many properties, layout read after each; positions of 400 SVG letters | 87 / 1.7; 192 / 2.0 | → all-2/README.md 20; `scale.mjs` |
+| 16 | 20 presses of Tab: `focusgroup`; one `tabindex`; an open popover | 888 / 24; 112 / 36; 82 / 28 | → all-2/README.md 15 |
+| 17 | One cell changes in a table of 2,000 rows | 20 / 5.3 | → layout `table-cells-measured-again` |
+| 18 | A large PNG (1,000 by 1,000) | 71 / 15 | → media `png-load` |
+| 19 | A 4 MB module in 4 frames | 573 / 252 | → modules `modules-text-copied` |
+| 20 | 12 MB of JSON: parse, stringify, sort with a function | 128 / 36, 109 / 25, 9.9 / 2.8 | → longrun `json-large`, bench `sort-callback` |
+| 21 | 200 style writes on an element with many properties, layout read after each; positions of 400 SVG letters | 77 / –; 184 / 2.0 | → all-2/README.md 20; `scale.mjs` |
 | 22 | classList.contains, dataset, getComputedStyle; small innerHTML | 2.7 / 0.03, 6.7 / 0.05, 0.7 / 0.2 µs; 22 / 1.1 µs | → dom `wrapper-objects-slow`, `small-innerhtml` |
-| 23 | Web Audio, 2 s rendered | 1,015 / 7.9 | → media `audio-render` |
-| 24 | Pages with opacity are not repainted in part | 5.5 / – | → capture `capture-partial`. The same page without opacity takes 1.9 |
+| 23 | Web Audio, 2 s rendered | 1,021 / 8.0 | → media `audio-render` |
+| 24 | Pages with opacity are not repainted in part | 5.6 / – | → capture `capture-partial`. The same page without opacity takes 1.7 |
+
+#458 made calls through Comlink about a fifth faster (3,200 calls: 1,248 before, 953 now) and changed nothing else here by
+more than the noise.
 
 **Gone or good enough.** One text change among 2,000 rows now takes 1.9 (Chromium 0.4) on plain pages, scrolled ones, with
-a dialog, a popover, a frame and `contain-intrinsic-size`. 1,000 small module files take 216 / 446, SVG noise 36 / 48.
+a dialog, a popover, a frame and `contain-intrinsic-size`. 1,000 small module files take 187 / 356, SVG noise 34 / 48.
 
-Not measured again: the start (16 for Goose Surf, Chromium not run), `:last-child` on pages of 100 to 400 rows
+Not measured again: the start (15 for Goose Surf, Chromium not run), `:last-child` on pages of 100 to 400 rows
 (`final/README.md`, 3).
 
 ## Memory
 
-- A page that reloads one module 400 times holds 85 MB, Chromium 57. → modules `modules-hot-memory`
+- A page that reloads one module 400 times holds 94 MB, Chromium 58. #458 added about 9. → modules `modules-hot-memory`
 - 3 s after 12 MB of JSON a page holds 175 MB, Chromium 97.
 - Not measured again: the node table never gets shorter; the process grows by 4 to 5 KB a page while crawling, up to 62 MiB.
 
 ## Crashes and wrong results
 
-`node tools/perf/findings/run3/faults.mjs [CASE...] [--chromium]` shows these. All were seen on 5cd6e63.
+`node tools/perf/findings/run3/faults.mjs [CASE...] [--chromium]` shows these. All were seen on 352611c.
 
 - The page ends: CSS `blur()` and `drop-shadow()` of 1e9 px, `text-shadow` of 1e15 px, 20,000 nested `save()` with `clip()`.
 - `sendBeacon` in `pagehide` never arrives.
