@@ -55,6 +55,17 @@ try {
   const tag = (src, more = '') => `<script type=module src="${src}" ${more} onload="log.push('load')" onerror="log.push('error')"></script>`;
   const sent = path => asked.find(a => a.path === path);
 
+  check('uninitialized namespace bindings', await load(tag('/early.js'), {
+    '/early.js': 'import "./reader.js"; export let x = 1;',
+    '/reader.js': `import * as ns from './early.js';
+      for (const f of [() => Object.keys(ns), () => Object.hasOwn(ns, 'x'),
+          () => Object.prototype.propertyIsEnumerable.call(ns, 'x'),
+          () => Object.getOwnPropertyDescriptor(ns, 'x'), () => Object.isSealed(ns),
+          () => Object.isFrozen(ns), () => Object.freeze(ns), () => Object.seal(ns)]) {
+        try { log.push(String(f())); } catch (e) { log.push(e.name); }
+      }`,
+  }), [...Array(8).fill('ReferenceError'), 'load']);
+
   // ECMAScript 10.4.6 sorts all export names as strings. V8 still puts
   // integer names first in numeric order when running the comparison.
   let exportOrder = '10,2,inc,x';
@@ -70,9 +81,12 @@ try {
       Object.getOwnPropertyDescriptor(ns, 'x').value, Reflect.set(ns, 'x', 9),
       Reflect.defineProperty(ns, 'x', {value: 2}), Reflect.defineProperty(ns, 'x', {value: 3}));
     try { Object.freeze(ns); } catch (e) { log.push(e.name); }
+    log.push(Object.prototype.__lookupGetter__.call(ns, 'x') === undefined);
+    try { Object.prototype.__defineGetter__.call(ns, 'x', () => 3); } catch (e) { log.push(e.name); }
+    log.push(ns.x);
   </script>`, {
     '/bindings.js': 'export let x = 1; export function inc() { x++; } export { x as "2", x as "10" };',
-  }), [exportOrder, true, false, true, false, 1, true, true, false, 2, false, true, false, 'TypeError']);
+  }), [exportOrder, true, false, true, false, 1, true, true, false, 2, false, true, false, 'TypeError', true, 'TypeError', 2]);
 
   // Variables of a loop at the top of a module are new each time round.
   check('closures in loops', await load(`<script type=module>

@@ -817,6 +817,11 @@ recursive fn from_property_descriptor(es: Es&, o: i64, key: i64) -> Val, bool {
 }
 
 recursive fn owns(es: Es&, o: i64, key: i64) -> Val, bool {
+    if es.objs[o].cls == OC_MODULE && !key_is_sym(key) {
+        if own_prop(es, o, key) < 0 { return v_bool(false), true; }
+        let _, ok = get_from(es, o, key, v_obj(o));
+        return v_bool(true), ok;
+    }
     if es.objs[o].cls == OC_PROXY {
         let d, ok = proxy_get_own_descriptor(es, o, key);
         return v_bool(d.k == VK_OBJ), ok;
@@ -1151,6 +1156,21 @@ fn freeze_obj(es: Es&, o: i64, freeze: bool) {
     if freeze && es.objs[o].cls == OC_ARGUMENTS { for i in min(es.objs[o].el_len as i64, 31) { unshare_arg(es, o, i, el_get(es, o, i)); } }
     if freeze && has_elements(es, o) { es.objs[o].pv = pv_tag(VK_BOOL, 0); }
 }
+// A namespace is sealed. Each export descriptor reads its live binding,
+// which can still be uninitialized during a cycle. The first writable
+// export settles a freeze check, but sealing reads all the descriptors.
+recursive fn module_integrity(es: Es&, o: i64, freeze: bool) -> bool, bool {
+    var p = es.objs[o].first;
+    while p >= 0 {
+        let key = es.props[p].key;
+        if !key_is_sym(key) {
+            let _, ok = get_from(es, o, key, v_obj(o));
+            if !ok || freeze { return false, ok; }
+        }
+        p = es.props[p].next;
+    }
+    return true, true;
+}
 fn is_frozen(es: Es&, o: i64, check_write: bool) -> bool {
     if es.objs[o].extensible { return false; }
     if es.objs[o].seed_idx >= 0 { seed_materialize_all_props(es, o); }
@@ -1160,7 +1180,6 @@ fn is_frozen(es: Es&, o: i64, check_write: bool) -> bool {
         if unseen_key(es, es.props[p].key) { p = es.props[p].next; continue; }
         let fl = es.props[p].flags;
         if (fl & PF_CONF) != 0 { return false; }
-        if check_write && es.objs[o].cls == OC_MODULE && !key_is_sym(es.props[p].key) { return false; }
         if check_write && (fl & PF_ACCESSOR) == 0 && (fl & PF_WRITE) != 0 { return false; }
         p = es.props[p].next;
     }
@@ -1727,8 +1746,11 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         112, 114 => {
             if a0.k == VK_OBJ {
                 if es.objs[a0.r].cls == OC_WASM_OBJ { return v_undef(), throw_type(es, "Cannot prevent extensions"); }
-                if id == 112 && es.objs[a0.r].cls == OC_MODULE && !is_frozen(es, a0.r, true) {
-                    return v_undef(), throw_type(es, "Cannot freeze module bindings");
+                if es.objs[a0.r].cls == OC_MODULE {
+                    let accepted, ok = module_integrity(es, a0.r, id == 112);
+                    if !ok { return v_undef(), false; }
+                    if !accepted { return v_undef(), throw_type(es, "Cannot freeze module bindings"); }
+                    return a0, true;
                 }
                 freeze_obj(es, a0.r, id == 112);
             }
@@ -1736,6 +1758,10 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         },
         113, 115 => {
             if a0.k != VK_OBJ { return v_bool(true), true; }
+            if es.objs[a0.r].cls == OC_MODULE {
+                let result, ok = module_integrity(es, a0.r, id == 113);
+                return v_bool(result), ok;
+            }
             return v_bool(is_frozen(es, a0.r, id == 113)), true;
         },
         116 => {
@@ -1827,6 +1853,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 let e, ok4 = get(es, d, A_ENUMERABLE);
                 return v_bool(ok4 && truthy(es, e)), ok4;
             }
+            if es.objs[o].cls == OC_MODULE && !key_is_sym(key) { return owns(es, o, key); }
             if !has_own(es, o, key) { return v_bool(false), true; }
             return v_bool(own_enumerable(es, o, key)), true;
         },
@@ -1904,6 +1931,10 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             while o >= 0 {
                 let p = own(es, o, key);
                 if p >= 0 {
+                    if es.objs[o].cls == OC_MODULE {
+                        let _, checked = owns(es, o, key);
+                        return v_undef(), checked;
+                    }
                     let acc = prop_access(es.props[p]);
                     if (es.props[p].flags & PF_ACCESSOR) != 0 && es.accessors[acc].getter >= 0 { return v_obj(es.accessors[acc].getter), true; }
                     return v_undef(), true;
@@ -1916,6 +1947,11 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             let key, ok = to_key(es, a0);
             if !ok || this.k != VK_OBJ { return v_undef(), ok; }
             let fv = arg(es, ab, argc, 1);
+            if es.objs[this.r].cls == OC_MODULE {
+                let _, checked = owns(es, this.r, key);
+                if !checked { return v_undef(), false; }
+                return v_undef(), throw_type(es, "Cannot redefine module binding");
+            }
             if fv.k == VK_OBJ { put_accessor(es, this.r, key, fv.r, -1, PF_ENUM | PF_CONF); }
             return v_undef(), true;
         },

@@ -1310,6 +1310,10 @@ recursive fn define_own(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
 // Own enumerable/all keys in spec order. include: 1 strings, 2 symbols; enum_only.
 // Appends keys to es.ktmp. Callers take a mark before and resize back after use.
 recursive fn own_keys(es: Es&, obj: i64, strings: bool, symbols: bool, enum_only: bool) -> bool {
+    if enum_only && strings && es.objs[obj].cls == OC_MODULE {
+        let _, ok = module_integrity(es, obj, false);
+        if !ok { return false; }
+    }
     if es.objs[obj].cls == OC_PROXY {
         let start = es.ktmp.len;
         let ok = proxy_own_keys(es, obj, strings, symbols, enum_only);
