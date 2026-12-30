@@ -241,6 +241,14 @@ class EventBytes extends Buffer {
   }
   keep() { void this.bytes; }
 }
+// As the constructor makes them, which runs much slower.
+const eventBytes = length => {
+  const b = Object.create(EventBytes.prototype);
+  b._bytes = null;
+  b.length = length;
+  b.gone = false;
+  return b;
+};
 const decoderFor = () => null;
 class TextDecoder {
   constructor(label = 'utf-8') {
