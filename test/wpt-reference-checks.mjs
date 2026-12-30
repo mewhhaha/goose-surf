@@ -56,6 +56,277 @@ export async function checkReferences(dir, upstream) {
   assert.equal(identical.reftest.href,control.alternatives[0].href);
   assert.match(identical.reason,/byte-equal but mismatch expected/);
 
+  const makePng = (pixels) => {
+    const png = new PNG({width:pixels.length, height:1});
+    for (let i = 0; i < pixels.length; i++) {
+      const [r, g, b, a = 255] = pixels[i];
+      png.data[i * 4] = r;
+      png.data[i * 4 + 1] = g;
+      png.data[i * 4 + 2] = b;
+      png.data[i * 4 + 3] = a;
+    }
+    return PNG.sync.write(png);
+  };
+  const makeMockPage = (docs, startUrl) => {
+    let current = startUrl;
+    let shots = 0;
+    const makeDocObj = (url, spec) => {
+      const links = (spec.links ?? []).map(({rel, href}) => ({
+        rel,
+        href: new URL(href, url).href,
+        getAttribute(k) { return k === 'rel' ? rel : href; },
+      }));
+      const metas = (spec.fuzzy ?? []).map(content => ({
+        localName: 'meta',
+        getAttribute(k) { return k === 'content' ? content : 'fuzzy'; },
+      }));
+      return {
+        baseURI: url,
+        documentElement: { classList: { contains: () => Boolean(spec.waiting) } },
+        querySelector: () => null,
+        querySelectorAll(q) {
+          if (q.startsWith('link')) return links;
+          if (q.includes('fuzzy')) return metas;
+          return [];
+        },
+      };
+    };
+    return {
+      get shots() { return shots; },
+      url: () => current,
+      async goto(href) {
+        current = href;
+        const spec = docs[href];
+        if (!spec || spec.status >= 400) {
+          return { status: () => spec?.status ?? 404 };
+        }
+        return { status: () => spec.status ?? 200 };
+      },
+      async evaluate(fn) {
+        const spec = docs[current];
+        if (typeof fn === 'string') return 0;
+        if (fn === readReftest) {
+          if (spec?.metaError) throw new Error(spec.metaError);
+          if (!spec?.links?.length) return null;
+          return readReftest(makeDocObj(current, spec), new URL(current));
+        }
+        return Boolean(spec?.waiting);
+      },
+      async screenshot() {
+        const spec = docs[current];
+        if (spec?.shotError) throw new Error(spec.shotError);
+        if (current === startUrl) shots++;
+        return spec.png;
+      },
+    };
+  };
+  const runFixture = async (docs, startUrl) => {
+    const start = new URL(startUrl);
+    const page = makeMockPage(docs, startUrl);
+    const info = await page.evaluate(readReftest);
+    assert(info, `expected reftest links on ${startUrl}`);
+    const result = await runReftest(page, {
+      ...info,
+      origin: start.origin,
+      pathname: start.pathname,
+      hrefUrl: start.href,
+      testPath: start.pathname + start.search,
+    }, 31000, Date.now() + 31000);
+    return { result, shots: page.shots };
+  };
+
+  const pGreen = makePng([[0, 128, 0], [0, 128, 0]]);
+  const pRed = makePng([[255, 0, 0], [255, 0, 0]]);
+  const pBlue = makePng([[0, 0, 255], [0, 0, 255]]);
+  const pDiff1_200 = makePng([[0, 128, 0], [200, 128, 0]]);
+  const pDiff1_50 = makePng([[0, 128, 0], [50, 128, 0]]);
+  const pDiff2_200 = makePng([[200, 128, 0], [200, 128, 0]]);
+
+  // Nested chain A == B != C (like #201) retains both depth-1 and depth-2 comparisons.
+  {
+    const base = 'http://localhost/nested-ok/';
+    const docs = {
+      [base + 'test.html']: { png: pGreen, links: [{ rel: 'match', href: 'ref.html' }] },
+      [base + 'ref.html']: { png: pGreen, links: [{ rel: 'mismatch', href: 'notref.html' }] },
+      [base + 'notref.html']: { png: pRed },
+    };
+    const { result, shots } = await runFixture(docs, base + 'test.html');
+    assert.equal(result.actual, 'PASS');
+    assert.equal(shots, 1);
+    assert.equal(result.reftest.nested, true);
+    assert.equal(result.reftest.comparisons.length, 2);
+    assert.equal(result.reftest.comparisons[0].depth, 1);
+    assert.equal(result.reftest.comparisons[1].depth, 2);
+    assert.equal(result.reftest.comparisons[1].rel, 'mismatch');
+    // Cached nested reference still traverses depth-2 on a second test sharing ref.html.
+    docs[base + 'test2.html'] = { png: pGreen, links: [{ rel: 'match', href: 'ref.html' }] };
+    const { result: second } = await runFixture(docs, base + 'test2.html');
+    assert.equal(second.actual, 'PASS');
+    assert.equal(second.reftest.comparisons.length, 2);
+    assert.equal(second.reftest.comparisons[0].refCached, true);
+    assert.equal(second.reftest.comparisons[1].depth, 2);
+  }
+
+  // Nested failure A == B == C where B != C must FAIL and retain both links.
+  {
+    const base = 'http://localhost/nested-fail/';
+    const docs = {
+      [base + 'test.html']: { png: pGreen, links: [{ rel: 'match', href: 'ref.html' }] },
+      [base + 'ref.html']: { png: pGreen, links: [{ rel: 'match', href: 'leaf.html' }] },
+      [base + 'leaf.html']: { png: pRed },
+    };
+    const { result } = await runFixture(docs, base + 'test.html');
+    assert.equal(result.actual, 'FAIL');
+    assert.equal(result.reftest.comparisons.length, 2);
+    assert.equal(result.reftest.comparisons[0].match, true);
+    assert.equal(result.reftest.comparisons[1].match, false);
+  }
+
+  // Disjunction over nested positives: first positive fails at depth 2, second positive succeeds.
+  {
+    const base = 'http://localhost/nested-or/';
+    const docs = {
+      [base + 'test.html']: {
+        png: pGreen,
+        links: [{ rel: 'match', href: 'bad-branch.html' }, { rel: 'match', href: 'good-branch.html' }],
+      },
+      [base + 'bad-branch.html']: { png: pGreen, links: [{ rel: 'match', href: 'red.html' }] },
+      [base + 'red.html']: { png: pRed },
+      [base + 'good-branch.html']: { png: pGreen, links: [{ rel: 'mismatch', href: 'blue.html' }] },
+      [base + 'blue.html']: { png: pBlue },
+    };
+    const { result } = await runFixture(docs, base + 'test.html');
+    assert.equal(result.actual, 'PASS');
+    assert.equal(result.reftest.comparisons.length, 4);
+  }
+
+  // Cycles (self-loop, 3-node match cycle, 2-node mismatch cycle) must be rejected as ERROR.
+  for (const [name, docs] of [
+    ['self', {
+      'http://localhost/cyc-self/a.html': { png: pGreen, links: [{ rel: 'match', href: 'a.html' }] },
+    }],
+    ['match-3', {
+      'http://localhost/cyc-3/a.html': { png: pGreen, links: [{ rel: 'match', href: 'b.html' }] },
+      'http://localhost/cyc-3/b.html': { png: pGreen, links: [{ rel: 'match', href: 'c.html' }] },
+      'http://localhost/cyc-3/c.html': { png: pGreen, links: [{ rel: 'match', href: 'a.html' }] },
+    }],
+    ['mismatch-2', {
+      'http://localhost/cyc-mm/a.html': { png: pGreen, links: [{ rel: 'match', href: 'b.html' }] },
+      'http://localhost/cyc-mm/b.html': { png: pGreen, links: [{ rel: 'mismatch', href: 'a.html' }] },
+    }],
+  ]) {
+    const startUrl = Object.keys(docs)[0];
+    const { result } = await runFixture(docs, startUrl);
+    assert.equal(result.actual, 'ERROR', name);
+    assert.match(result.reason, /cycle/, name);
+    assert(result.reftest.comparisons.some(c => c.cycle === true), name);
+  }
+
+  // Missing HTTP 404 target on a mismatch link must ERROR (never falsely pass).
+  {
+    const base = 'http://localhost/missing-404/';
+    const docs = {
+      [base + 'test.html']: { png: pGreen, links: [{ rel: 'mismatch', href: 'absent.html' }] },
+    };
+    const { result } = await runFixture(docs, base + 'test.html');
+    assert.equal(result.actual, 'ERROR');
+    assert.match(result.reason, /HTTP 404/);
+    assert.equal(result.reftest.comparisons.length, 1);
+  }
+
+  // Per-reference fuzzy applies ONLY to its declared link, never leaking to sibling mismatch.
+  {
+    const base = 'http://localhost/per-ref-fuzzy/';
+    const docs = {
+      [base + 'test.html']: {
+        png: pGreen,
+        links: [
+          { rel: 'match', href: 'ref-fuzzy.html' },
+          { rel: 'mismatch', href: 'ref-exact-mismatch.html' },
+        ],
+        fuzzy: ['ref-fuzzy.html:0-200;0-1'],
+      },
+      [base + 'ref-fuzzy.html']: { png: pDiff1_200 },
+      [base + 'ref-exact-mismatch.html']: { png: pDiff1_50 },
+    };
+    const { result } = await runFixture(docs, base + 'test.html');
+    assert.equal(result.actual, 'PASS');
+    assert.deepEqual(result.reftest.comparisons[0].fuzzy, {
+      minDiff: 0, maxDiff: 200, minPixels: 0, maxPixels: 1, target: base + 'ref-fuzzy.html',
+    });
+    assert.equal(result.reftest.comparisons[1].fuzzy, null);
+
+    // Same images with global unqualified fuzzy MUST fail mismatch because delta=50 is within 0-200;0-1.
+    const globalDocs = {
+      [base + 'global.html']: {
+        png: pGreen,
+        links: [
+          { rel: 'match', href: 'ref-fuzzy.html' },
+          { rel: 'mismatch', href: 'ref-exact-mismatch.html' },
+        ],
+        fuzzy: ['0-200;0-1'],
+      },
+      [base + 'ref-fuzzy.html']: { png: pDiff1_200 },
+      [base + 'ref-exact-mismatch.html']: { png: pDiff1_50 },
+    };
+    const { result: globalRes } = await runFixture(globalDocs, base + 'global.html');
+    assert.equal(globalRes.actual, 'FAIL');
+  }
+
+  // Exact inclusive fuzzy lower/upper bounds, zero-diff exemptions, nested-target fuzzy, and malformed fuzzy rejection.
+  {
+    const base = 'http://localhost/fuzzy-bounds/';
+    // Exact 200;1 matches pDiff1_200, rejects byte-equal (pGreen), rejects delta=50, rejects 2 pixels.
+    for (const [name, png, fuzzy, expected] of [
+      ['exact-in-range', pDiff1_200, ['r.html:200;1'], 'PASS'],
+      ['exact-byte-equal-below-min', pGreen, ['r.html:200;1'], 'FAIL'],
+      ['below-min-diff', pDiff1_50, ['r.html:200;1'], 'FAIL'],
+      ['above-max-diff', pDiff1_200, ['r.html:128;1'], 'FAIL'],
+      ['above-max-pixels', pDiff2_200, ['r.html:200;1'], 'FAIL'],
+      ['zero-diff-min-pixels-0', pGreen, ['r.html:128;0-1'], 'PASS'],
+      ['zero-diff-min-diff-0', pGreen, ['r.html:0-128;1'], 'PASS'],
+      ['unmatched-target', pGreen, ['other.html:0-200;0-1'], 'ERROR'],
+      ['malformed-bounds', pGreen, ['r.html:10-5;0-1'], 'ERROR'],
+    ]) {
+      const docs = {
+        [base + name + '.html']: { png: pGreen, links: [{ rel: 'match', href: 'r.html' }], fuzzy },
+        [base + 'r.html']: { png },
+      };
+      // Use distinct target URL per subcase so refShotCache stays isolated.
+      docs[base + name + '.html'].links[0].href = name + '-r.html';
+      docs[base + name + '.html'].fuzzy = fuzzy.map(f => f.replace('r.html:', name + '-r.html:'));
+      docs[base + name + '-r.html'] = { png };
+      const { result } = await runFixture(docs, base + name + '.html');
+      assert.equal(result.actual, expected, name);
+    }
+
+    // Multiple <meta name=fuzzy>: specific overrides default; nested target applies its own fuzzy.
+    const nestedFuzzyDocs = {
+      [base + 'nf-root.html']: {
+        png: pGreen,
+        links: [
+          { rel: 'match', href: 'nf-mid.html' },
+          { rel: 'mismatch', href: 'nf-neg.html' },
+        ],
+        fuzzy: ['0-10;0-1', 'nf-mid.html:0-50;0-1'],
+      },
+      [base + 'nf-mid.html']: {
+        png: pDiff1_50,
+        links: [{ rel: 'match', href: 'nf-leaf.html' }],
+        fuzzy: ['nf-leaf.html:150-200;1-1'],
+      },
+      [base + 'nf-leaf.html']: { png: pDiff1_200 }, // delta vs nf-mid is 150 on 1 pixel!
+      [base + 'nf-neg.html']: { png: pDiff1_50 },   // delta vs nf-root is 50 > default maxDiff=10 -> mismatch PASS!
+    };
+    const { result: nfRes } = await runFixture(nestedFuzzyDocs, base + 'nf-root.html');
+    assert.equal(nfRes.actual, 'PASS');
+    assert.equal(nfRes.reftest.comparisons.length, 3);
+    assert.equal(nfRes.reftest.comparisons[0].fuzzy.maxDiff, 50);
+    assert.equal(nfRes.reftest.comparisons[1].depth, 2);
+    assert.equal(nfRes.reftest.comparisons[1].fuzzy.minDiff, 150);
+    assert.equal(nfRes.reftest.comparisons[2].fuzzy.maxDiff, 10);
+  }
+
   let count = 0;
   for (let n=1; n<=4; n++) {
     for (let mask=0; mask<4**n; mask++) {

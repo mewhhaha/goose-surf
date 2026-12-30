@@ -1111,6 +1111,59 @@ class UnifiedAllNineTypes(unittest.TestCase):
         self.cli('--receipts', 'foreign-receipts.json', '--snapshot', 'snapshot.json',
                  '--test262', str(t_ok), out='mx4', error='mixed trees or runs')
 
+    def test_nested_reftest_evidence_pair_and_v2_replay(self):
+        # Verify Surf --pair receipts carrying nested reftest link comparisons and
+        # cycle-rejected ERROR outcomes ingest into v2 receipts and replay identically.
+        pair_res = {
+            '/css/css-display/ref-ok.html': {
+                'actual': 'PASS', 'theirs': 'UNLISTED', 'pass': 0, 'failed': [],
+                'reason': 'reftest [mismatch] [d1 match] byte-equal; [d2 mismatch] diff=67',
+                'reftest': {
+                    'rel': 'mismatch', 'href': 'http://web-platform.test:8000/notref.html',
+                    'nested': True, 'fuzzy': None, 'diffPixels': 67, 'totalPixels': 480000,
+                    'worstDelta': 255, 'refCached': False,
+                    'comparisons': [
+                        {'from': 'http://web-platform.test:8000/css/css-display/ref-ok.html',
+                         'to': 'http://web-platform.test:8000/mid.html', 'rel': 'match',
+                         'depth': 1, 'match': True, 'diffPixels': 0, 'worstDelta': 0},
+                        {'from': 'http://web-platform.test:8000/mid.html',
+                         'to': 'http://web-platform.test:8000/notref.html', 'rel': 'mismatch',
+                         'depth': 2, 'match': True, 'diffPixels': 67, 'worstDelta': 255},
+                    ],
+                },
+            },
+            '/css/css-display/ref-fail.html': {
+                'actual': 'ERROR', 'theirs': 'UNLISTED', 'pass': 0, 'failed': [],
+                'reason': 'reftest [cycle] reftest cycle detected',
+                'reftest': {
+                    'rel': 'match', 'href': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                    'nested': True, 'fuzzy': None, 'diffPixels': 0, 'totalPixels': 0,
+                    'worstDelta': 0, 'refCached': False,
+                    'comparisons': [
+                        {'from': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                         'to': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                         'rel': 'match', 'depth': 1, 'cycle': True, 'error': 'reftest cycle detected'},
+                    ],
+                },
+            },
+        }
+        p_res, _ = self.save('nested-node.json', pair_res)
+        p_sum, _ = self.save('nested-node-summary.json', summary(
+            total=2, actual={'PASS': 1, 'ERROR': 1},
+            coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
+        ))
+        out1 = self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum), out='nested-v2')
+        rec = json.loads((out1 / 'receipts.json').read_bytes())
+        self.assertEqual(rec['version'], 2)
+        self.assertEqual(rec['commit'], SNAPSHOT['commit'])
+        self.assertEqual(
+            {r['url']: r['status'] for r in rec['rows']},
+            {'/css/css-display/ref-ok.html': 'pass', '/css/css-display/ref-fail.html': 'harness_error'},
+        )
+        out2 = self.cli('--receipts', str(out1 / 'receipts.json'), out='nested-v2-replay')
+        for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((out1 / name).read_bytes(), (out2 / name).read_bytes())
+
 
 if __name__ == '__main__':
     unittest.main()

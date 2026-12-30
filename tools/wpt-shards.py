@@ -163,13 +163,13 @@ def load_cases(inventory, selection, pin):
     return [cases[url] for url in sorted(cases)], baseline
 
 
-def defer(case, host):
+def defer(case, host, *, defer_nested=False):
     kind, url = case['type'], case['url']
     if kind == 'print-reftest':
         return 'print comparison unavailable'
     if kind not in RUNNER:
         return 'other test type'
-    if case.get('nested'):
+    if defer_nested and case.get('nested'):
         return 'nested reference chain'
     if case['global'] == 'jsshell':
         return 'requires JS shell'
@@ -193,17 +193,20 @@ def defer(case, host):
     return None
 
 
-def generate(inventory, selection, size):
+def generate(inventory, selection, size, *, historical_setup=None, defer_nested=False):
     config = setup()
+    if historical_setup is not None:
+        config = {**config, **historical_setup}
     cases, baseline = load_cases(inventory, selection, config['wpt'])
     files = {}
-    plan = {'version': 2, 'setup': config, 'size': size, 'baseline': baseline,
+    version = 2 if (historical_setup is not None or defer_nested) else 3
+    plan = {'version': version, 'setup': config, 'size': size, 'baseline': baseline,
             'coverageSha256': digest(encode(cases)), 'cases': cases, 'hosts': {}}
     for host in HOSTS:
         groups = defaultdict(list)
         deferred = {}
         for case in cases:
-            reason = defer(case, host)
+            reason = defer(case, host, defer_nested=defer_nested)
             if reason:
                 deferred[case['url']] = reason
             else:
@@ -408,7 +411,7 @@ def execute(directory, dest, host, shard, config):
                 shutil.copyfile(checked_path(path), dest / path.name)
 
 
-def reconcile(dest, host, shard, urls, config, build):
+def reconcile(dest, host, shard, urls, config, build, cases_by_url=None):
     checked_path(dest)
     check(all(p.is_file() and not p.is_symlink() for p in dest.iterdir()),
           f'invalid receipt file in {dest}')
@@ -454,10 +457,30 @@ def reconcile(dest, host, shard, urls, config, build):
             reason = harness.get('message')
         check(result['actual'] == actual and result['reason'] == reason and result['failed'] == failed
               and type(result['pass']) is int and result['pass'] == len(subtests) - len(failed), f'{url}: conflicting per-test output')
-        if actual in ('PASS', 'FAIL'):
-            if shard['type'] == 'reftest':
+        if shard['type'] == 'reftest':
+            if actual in ('PASS', 'FAIL'):
                 check(str(reason).startswith('reftest ['), f'{url}: missing screenshot comparison')
-            elif shard['type'] == 'crashtest':
+            reftest = row.get('reftest')
+            if reftest is not None:
+                check(isinstance(reftest, dict) and encode(result.get('reftest')) == encode(reftest),
+                      f'{url}: conflicting reftest comparison evidence')
+                comparisons = reftest.get('comparisons')
+                check(isinstance(comparisons, list) and bool(comparisons),
+                      f'{url}: missing reftest link evidence')
+                for comp in comparisons:
+                    check(isinstance(comp, dict) and comp.get('rel') in ('match', 'mismatch')
+                          and isinstance(comp.get('from'), str) and bool(comp['from'])
+                          and isinstance(comp.get('to'), str) and bool(comp['to'])
+                          and type(comp.get('depth')) is int and comp['depth'] >= 1,
+                          f'{url}: invalid reftest link record')
+                if actual == 'PASS':
+                    check(all(not comp.get('cycle') and not comp.get('error') for comp in comparisons),
+                          f'{url}: passing reftest has incomplete or cyclic link')
+                    if cases_by_url and cases_by_url.get(url, {}).get('nested'):
+                        check(any(comp['depth'] >= 2 for comp in comparisons),
+                              f'{url}: nested reftest passed without traversing nested link')
+        elif actual in ('PASS', 'FAIL'):
+            if shard['type'] == 'crashtest':
                 check(str(reason).startswith('crashtest:'), f'{url}: missing crash check')
             else:
                 # The executor falls back to aggregate counts only when the
@@ -665,12 +688,13 @@ def load_verified_input(path, plan, files, index, *, allow_retry_run=False):
         check(type(raw_attempt) is int and raw_attempt == attempt and raw_run == run,
               'run.json disagrees with report')
         check(directories <= {Path(n).stem for n in names}, 'unexpected receipt directory')
+        cases_by_url = {c['url']: c for c in plan['cases']}
         for name in names:
             host, shard = index[name]
             dest = path / Path(name).stem
             check(dest.is_dir() and not dest.is_symlink(), f'missing receipt directory: {name}')
             check(not (dest / 'setup-error').exists(), f'shard has setup-error: {name}')
-            rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], builds[host])
+            rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], builds[host], cases_by_url)
             label_attempt(rows, attempt)
             check(encode(rows) == encode({url: results[host][url] for url in rows}),
                   'report.json disagrees with raw receipts')
@@ -1129,6 +1153,7 @@ def measure(args, plan, files):
     shard_receipts = {}
     if (root / 'setup-error').exists():
         errors['setup'] = (root / 'setup-error').read_text()
+    cases_by_url = {c['url']: c for c in plan['cases']}
     for host in HOSTS:
         for name in names:
             if 'setup' in errors:
@@ -1140,7 +1165,7 @@ def measure(args, plan, files):
                 dest = root / Path(name).stem
                 if (dest / 'setup-error').exists():
                     raise ValueError((dest / 'setup-error').read_text())
-                rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], run['builds'][host])
+                rows = reconcile(dest, host, shard, json.loads(files[name]), plan['setup'], run['builds'][host], cases_by_url)
                 label_attempt(rows, attempt)
                 shard_receipts[name] = shard_receipt_meta(dest, host, shard)
                 results_by_host[host].update(rows)

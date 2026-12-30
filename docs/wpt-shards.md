@@ -95,10 +95,15 @@ python3 tools/wpt-shards.py run out/MANIFEST.json all out/shards --size 5 --rece
 python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --receipts out/results
 ```
 
-The size-five plan has SHA-256 `767d3a0d0c043b0840ff136accb34e9fe8f1dbf9c68ef20eb16990e4a9361072`.
-Two generations matched byte for byte. Each host had zero gaps and zero
-duplicate variants across its shards and deferrals. Node had 15,034 shards
-covering 71,222 candidates and native had 13,336 covering 63,967.
+The current version-3 size-five plan has SHA-256
+`a3cf00312f92de6989186609361d83010c11af73ee77ad8c0c9f7591747aca76`
+(superseding the frozen `#203` version-2 snapshot plan
+`767d3a0d0c043b0840ff136accb34e9fe8f1dbf9c68ef20eb16990e4a9361072` once
+`#477` enabled nested reference traversal and reference-specific fuzzy
+ranges). Two generations matched byte for byte. Each host had zero gaps
+and zero duplicate variants across its shards and deferrals. Node has
+15,093 shards covering 71,523 candidates and native has 13,395 covering
+64,268 (including all 301 nested reference URLs).
 
 Use `runner` instead of `all` for the four-type denominator, or give a JSON
 array file of exact root-relative URLs for a smaller experiment. Keep the
@@ -123,8 +128,10 @@ the runner's server lock, patches and [loading policy](loading-policy.md).
 The Node host uses `host/ks-serve.mjs` and `web-platform.test`. Native uses
 `KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1` with `localhost` and
 `127.0.0.1`. Native HTTPS remains deferred. So do routes the runner cannot
-select, proxy and subdomain setups, JS shell tests, print comparisons,
-nested reference chains and crash cases the executor would misclassify.
+select, proxy and subdomain setups, JS shell tests, print comparisons
+and crash cases the executor would misclassify. Nested reference chains
+are now traversed directly and rejected as `ERROR` when cyclic or
+incomplete, retaining per-link comparison evidence.
 
 `run.json` binds the requested shards and builds to the plan. Each shard
 directory holds the runner log, exit code, raw protocol report, per-URL
@@ -139,18 +146,19 @@ failure produces a nonzero tool exit and leaves affected URLs unrun.
 
 [Issue #476](https://github.com/mewhhaha/goose-surf/issues/476) schedules
 resumable, bounded execution of all supported size-five primary shards
-(15,034 Node / 13,336 native shards) in the non-blocking
+(15,093 Node / 13,395 native shards) in the non-blocking
 [Scheduled WPT shards](../.github/workflows/wpt-shards-scheduled.yml)
 workflow without triggering on `pull_request` or enlarging the PR gate.
 
 The issue tracks 1,570 outstanding ordinary `/svg/` cases. The full
 `--feature svg` filter includes every planned screen test, regardless of
-past coverage. Of 2,098 pinned SVG URLs, Node can run 1,572 in 338 shards
-and native can run 1,559 in 335 shards. The 13 HTTPS cases are Node-only.
-The other 526 URLs stay in the inventory, including 515 manual or visual
-cases, eight print tests, two crash routing mismatches and one nested
-reference. Progress shows tested versus planned URLs alongside the count
-outside the plan.
+past coverage. Of 2,098 pinned SVG URLs, Node can run 1,573 in 338 shards
+and native can run 1,560 in 335 shards (including the nested SVG
+reference `text-shadow-03.html` enabled by `#477`). The 13 HTTPS cases
+are Node-only. The other 525 URLs stay in the inventory, including 515
+manual or visual cases, eight print tests and two crash routing
+mismatches. Progress shows tested versus planned URLs alongside the
+count outside the plan.
 
 ### Bounded slicing, resumption and checkpoint merging
 
@@ -254,7 +262,7 @@ with configurable `host`, `start_shard`, `shard_count`, `batch_index`,
 `feature_filter`, `time_budget`, and `resume_from_cache` inputs. It builds
 Goose Surf once so Node and native share one exact `ksEngineSha256`,
 verifies `MANIFEST.json` (`eafdc124...`) and the size-five plan
-(`767d3a0d...`), advances same-build checkpoints via `actions/cache` only
+(`a3cf0031...`), advances same-build checkpoints via `actions/cache` only
 on `runAttempt=1`, retains raw per-shard reports, logs, exit codes and
 build hashes in per-host `wpt-shards-raw-*` artifacts even on partial or
 errored runs, and publishes the merged unified current-tree ledger,
