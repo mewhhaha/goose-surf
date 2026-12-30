@@ -2234,6 +2234,15 @@ fn svg_style(es: Es&, root: i64) {
     es.rule_stale = true;
     for i in n { let a = es.act_held[i]; es.act.push(a); }
 }
+// An animation in the file of a picture took a step: style that file again and
+// paint what shows it.
+fn drawing_moved(es: Es&, n: i64) {
+    let top = node_root(es, n);
+    if top == es.doc || nd_host(es, top) >= 0 || es.doc_realm.contains(top) { return; }
+    var c = es.nodes[top].first;
+    while c >= 0 { es.nodes[c].style = -1; c = es.nodes[c].next; }
+    es.raster_ver = -1;
+}
 // Paints an svg element over device pixels, from (x, y); k device pixels make
 // one of its own.
 fn svg_draw(es: Es&, n: i64, x: f64, y: f64, w: f64, h: f64, k: f64) {

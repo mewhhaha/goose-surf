@@ -322,6 +322,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-file-encodings.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-file-encodings.mjs
+      - &svg_image_steps
+        name: Check SVG pictures that move on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/svg-image-steps.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/svg-image-steps.mjs
       - &svg_file_names
         name: Check SVG images with other characters and prefixes on both hosts
         env:
@@ -3219,6 +3226,7 @@ jobs:
       - *svg_layers
       - *svg_file_text
       - *svg_file_encodings
+      - *svg_image_steps
       - *svg_file_names
       - *svg_boxes_frames
       - *kept_drawings
