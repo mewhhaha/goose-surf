@@ -43,6 +43,24 @@ try {
       }, [change, part, property]);
       assert.deepEqual(got, wanted, `${name}${doctype ? '' : ', without a doctype'}`);
     }
+    // Check geometry apart from timing. After each rotation a different row
+    // must lose its border and change the size inherited by its child.
+    const item = '<div class=row><span></span></div>';
+    await page.setContent(`${doctype}<style>
+      .row{--h:8px}.row:first-child{--h:14px}.row+.row{border-top:1px solid}
+      .row span{display:block;height:var(--h)}
+    </style><main>${item.repeat(200)}</main>`);
+    const sizes = await page.evaluate(() => {
+      const list = document.querySelector('main');
+      const read = () => [list.offsetHeight, list.firstChild.offsetHeight, list.lastChild.offsetHeight];
+      const result = [read()];
+      for (let i = 0; i < 3; i++) {
+        list.append(list.firstChild);
+        result.push(read());
+      }
+      return result;
+    });
+    assert.deepEqual(sizes, Array.from({length: 4}, () => [14 + 199 * 9, 14, 9]), 'rotating rows ' + doctype);
   }
   if (!reference) {
     for (const doctype of ['<!doctype html>', '']) {

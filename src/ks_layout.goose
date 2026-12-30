@@ -4475,7 +4475,13 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     let was_laid = es.boxes[b].laid;
     if li >= 0 && (was_laid == es.lay_gen || !es.keeping) {
         let bl = es.b_lay[li];
-        if (bfc || es.flow_reuse) && bl.lw == bw && bl.lh == bh && bl.lc == cbh && b != es.pad_shim_box { if es.boxes[b].pct { es.pct_miss += 1; } return; }
+        // Intrinsic measurement can change descendants without resizing b.
+        // Let lay_known restore them if the saved size still matches.
+        if (bfc || es.flow_reuse) && bl.lw == bw && bl.lh == bh && bl.lc == cbh && b != es.pad_shim_box &&
+            !(es.storing && es.boxes[b].kind == BX_GRID && b < es.lay_in.len && es.lay_in[b] == LAY_NOT) {
+            if es.boxes[b].pct { es.pct_miss += 1; }
+            return;
+        }
         // A one-line block with a fixed origin only changes its right edge.
         if es.flow_reuse && bl.line_fit >= 0.0 && bw >= bl.line_fit && bl.lh == bh && bl.lc == cbh {
             es.boxes[b].w = bw;
