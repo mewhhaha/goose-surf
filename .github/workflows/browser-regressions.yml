@@ -1817,6 +1817,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/grid-placement.mjs
           KS_HOST=out/ks-serve timeout 60s node test/grid-placement.mjs
+      - &grid_named_lines
+        name: Check grid lines found by their names on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/grid-named-lines.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/grid-named-lines.mjs
       - &style_writes
         name: Check inline style writes, computed names and sheet scans on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3097,6 +3105,7 @@ jobs:
       - *shrunk_pictures
       - *layout
       - *grid_placement
+      - *grid_named_lines
       - *gradients
       - *paper
       - *html_parser

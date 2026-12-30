@@ -485,9 +485,23 @@ fn grid_has_name(es: const Es&, nm: i64, col: bool, name: i64, line: i64) -> boo
     for i in nm..es.gn.len { let g = es.gn[i]; if g.col == col && g.line == line && g.name == name { return true; } }
     return false;
 }
+// The first line called `name` after line l, or n + 1, and the last one
+// before l, or -1. Both go through the names once, however many lines there are.
+fn grid_next(es: const Es&, nm: i64, col: bool, name: i64, l: i64, n: i64) -> i64 {
+    var at = n + 1;
+    for i in nm..es.gn.len { let g = es.gn[i]; if g.name == name && g.col == col && g.line > l && g.line < at { at = g.line; } }
+    return at;
+}
+fn grid_previous(es: const Es&, nm: i64, col: bool, name: i64, l: i64) -> i64 {
+    var at: i64 = -1;
+    for i in nm..es.gn.len { let g = es.gn[i]; if g.name == name && g.col == col && g.line < l && g.line > at { at = g.line; } }
+    return at;
+}
 // The k-th line called `name` of the n + 1 there are; all that come after
 // them, or before for a negative k, have it too.
 fn grid_nth(es: const Es&, nm: i64, col: bool, name: i64, k: i64, n: i64) -> i64 {
+    if k == 1 { return grid_next(es, nm, col, name, -1, n); }
+    if k == -1 { return grid_previous(es, nm, col, name, n + 1); }
     var left = k;
     if k > 0 {
         for l in n + 1 { if grid_has_name(es, nm, col, name, l) { left -= 1; if left == 0 { return l; } } }
@@ -525,7 +539,8 @@ fn grid_line(es: Es&, st: i64, p: i64, n: i64, nm: i64, col: bool, is_end: bool)
     if name >= 0 && num == 0 {
         // an area's own line comes first
         let full = grid_name_side(es, name, is_end);
-        for l in n + 1 { if grid_has_name(es, nm, col, full, l) { return 1, l, -1; } }
+        let l = grid_next(es, nm, col, full, -1, n);
+        if l <= n { return 1, l, -1; }
         return 1, grid_nth(es, nm, col, name, 1, n), -1;
     }
     if name >= 0 { return 1, grid_nth(es, nm, col, name, num, n), -1; }
@@ -541,6 +556,7 @@ fn grid_span(es: Es&, st: i64, p0: i64, p1: i64, n: i64, nm: i64, col: bool) -> 
     if k0 == 1 {
         if k1 != 2 { return v0, 1; }
         if n1 < 0 { return v0, v1; }
+        if v1 == 1 { return v0, min(max(1, grid_next(es, nm, col, n1, v0, n) - v0), 10000); }
         var l = v0;
         var left = v1;
         while left > 0 && l < v0 + 10000 { l += 1; if l > n || grid_has_name(es, nm, col, n1, l) { left -= 1; } }
@@ -549,6 +565,7 @@ fn grid_span(es: Es&, st: i64, p0: i64, p1: i64, n: i64, nm: i64, col: bool) -> 
     if k1 == 1 {
         if k0 != 2 { return v1 - 1, 1; }
         if n0 < 0 { return v1 - v0, v0; }
+        if v0 == 1 { let l = max(min(v1 - 1, grid_previous(es, nm, col, n0, v1)), v1 - 10000); return l, v1 - l; }
         var l = v1;
         var left = v0;
         while left > 0 && l > v1 - 10000 { l -= 1; if l < 0 || grid_has_name(es, nm, col, n0, l) { left -= 1; } }
