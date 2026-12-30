@@ -1345,7 +1345,8 @@ const selectFrom = (s, a, ao, b, bo) => {
 };
 const selAnchor = s => { const { c, back } = s[SEL]; return back ? [c.ec, c.eo] : [c.sc, c.so]; };
 // Words, lines and characters, over the text of a document as it is shown.
-const UNSEEN = ['script', 'style', 'head', 'template', 'title', 'textarea', 'select', 'option'];
+const UNSEEN = ['template', 'textarea', 'select', 'option'];
+const SEARCH_UNSEEN = ['script', 'style', 'head', 'title'];
 // Caret movement and editing commands must agree on which subtrees
 // have editable contents. An object can switch to its fallback children.
 const isAtomicEditChild = (n, reading = false) => {
@@ -1373,7 +1374,7 @@ const runKind = (n, visible, editing) => {
   if (k === 3) return visible && $.style($.parent(n), 'visibility') !== 'visible' ? '' : 'text';
   if (k !== 1) return '';
   const atom = editing && isAtomicEditChild(n, editing === 'reading');
-  if (!atom && UNSEEN.includes($.name(n))) return '';
+  if (!atom && (UNSEEN.includes($.name(n)) || visible === 'found' && SEARCH_UNSEEN.includes($.name(n)))) return '';
   const d = $.style(n, 'display');
   if (d === 'none' || visible && $.style(n, 'content-visibility') === 'hidden' && !(visible === 'found' && isUntilFound(n))) return '';
   return atom ? 'atom' : d;
@@ -1964,7 +1965,21 @@ class Selection {
       if (lc0[SELR].start < lc0[SELR].end) return (K.rawValue ? K.rawValue(lc0) : lc0.value).slice(lc0[SELR].start, lc0[SELR].end);
     }
     if (!r || r.collapsed) return '';
-    if ($.root(r.startContainer) !== document || K.inFrame) return rangeTexts(r).filter(([n]) => !blocked(n)).map(([n, s, e]) => $.data(n).slice(s, e)).join('');
+    if ($.root(r.startContainer) !== document || K.inFrame) {
+      const shown = n => {
+        if (blocked(n)) return false;
+        let e = $.parent(n);
+        while (e && $.kind(e) === 11) e = $.hostOf(e);
+        if (!e || $.kind(e) !== 1) return true;
+        if (unselectable(e) || $.style(e, 'visibility') !== 'visible') return false;
+        for (; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) {
+          if ($.kind(e) !== 1) continue;
+          if ($.style(e, 'display') === 'none' || $.style(e, 'content-visibility') === 'hidden') return false;
+        }
+        return true;
+      };
+      return rangeTexts(r).filter(([n]) => shown(n)).map(([n, s, e]) => $.data(n).slice(s, e)).join('');
+    }
     if (K.shadows) {
       // Keep the shadow/slot path when the selection involves a host.
       // An unrelated root must not turn hidden or unselectable text

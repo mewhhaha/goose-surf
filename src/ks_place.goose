@@ -5932,7 +5932,32 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
     var best: i64 = -1;
     var into = 0.0;
     var best_box: i64 = -1;
+    var best_img = false;
     for r in boxes_in_order(es) {
+        let rq = es.boxes[r];
+        if !rq.anon && !rq.cut && rq.node >= 0 && es.nodes[rq.node].ns == 0 && es.nodes[rq.node].name == A_IMG &&
+           (rq.kind == BX_REPL || rq.ctl == CT_ALT_INLINE) && (rq.w > 0.0 || rq.h > 0.0) &&
+           es.nodes[rq.node].parent >= 0 {
+            var p: i64 = rq.node;
+            while p >= 0 && p != root { let up = es.nodes[p].parent; if up < 0 { p = nd_host(es, p); } else { p = up; } }
+            if p >= 0 {
+                let ix, iy, ok = tf_in(es, lb_tf(es, rq), vx + es.doc_sx, vy + es.doc_sy);
+                if ok {
+                    let x0 = rq.ax;
+                    let y0 = rq.ay;
+                    let dy = max(0.0, max(y0 - iy, iy - (y0 + rq.h)));
+                    let dx = max(0.0, max(x0 - ix, ix - (x0 + rq.w)));
+                    let lst = if rq.parent >= 0 && es.boxes[rq.parent].st >= 0 { es.boxes[rq.parent].st } else { rq.st };
+                    let vert = rq.vertical_stack || (lst >= 0 && writing_axis(s_kw(es, lst, X_WRITING_MODE)) != 0);
+                    let line = if vert { dx } else { dy };
+                    let along = if vert { dy } else { dx };
+                    if line < best_y || line == best_y && (along < best_x || along == best_x && box_before(es, r, best_box)) {
+                        best_y = line; best_x = along; best = r; best_box = r; best_img = true;
+                        into = if vert { iy - y0 } else { ix - x0 };
+                    }
+                }
+            }
+        }
         let first = es.boxes[r].f0;
         // The pieces of a text box follow each other: look at it once.
         var b: i64 = -1;
@@ -5964,12 +5989,28 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
             let line = if q.vertical_stack { dx } else { dy };
             let along = if q.vertical_stack { dy } else { dx };
             if line < best_y || line == best_y && (along < best_x || along == best_x && box_before(es, b, best_box)) {
-                best_y = line; best_x = along; best = i; best_box = b;
+                best_y = line; best_x = along; best = i; best_box = b; best_img = false;
                 into = if q.vertical_stack { y - y0 } else { x - x0 };
             }
         }
     }
     if best < 0 { return -1, 0; }
+    if best_img {
+        let q = es.boxes[best];
+        let n = q.node;
+        let par = es.nodes[n].parent;
+        var idx: i64 = 0;
+        var prev = es.nodes[n].prev;
+        while prev >= 0 { idx += 1; prev = es.nodes[prev].prev; }
+        let lst = if q.parent >= 0 && es.boxes[q.parent].st >= 0 { es.boxes[q.parent].st } else { q.st };
+        let vert = q.vertical_stack || (lst >= 0 && writing_axis(s_kw(es, lst, X_WRITING_MODE)) != 0);
+        let wm = if lst >= 0 { s_kw(es, lst, X_WRITING_MODE) } else { W_HORIZONTAL_TB };
+        if vert && wm == W_SIDEWAYS_LR { into = q.h - into; }
+        let rev = lst >= 0 && s_kw(es, lst, X_DIRECTION) == W_RTL;
+        let half = (if vert { q.h } else { q.w }) * 0.5;
+        let after = (into > half) != rev;
+        return par, idx + (if after { 1 } else { 0 });
+    }
     let f = es.frags[best];
     let q = es.boxes[f.box];
     var at: i64 = 0;
