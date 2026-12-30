@@ -4678,6 +4678,8 @@ struct JCallCtx {
     cur_str_proto: i32 = P_STRING as i32,
     cur_arr_plain: bool = false,
     trap_cfp: i64 = -1,
+    iter_plain_proto: i32 = -1,
+    iter_plain_ver: i32 = -1,
 }
 
 // Out-of-line cold helpers for jit_run_call (keeps jit_run_call compact and register-light).
@@ -6896,7 +6898,8 @@ fn jit_run_call(
                 let it_u = regs[rbase + a];
                 if it_u < PV_TAG || ((it_u >> 32) & 0xFFFF) != VK_OBJ { jpc += 1; continue; }
                 let ito = ((it_u as! u32) as! i32) as i64;
-                if objs[ito].cls == OC_ITER { objs[ito].a = ITK_DONE; jpc += 1; continue; }
+                // Without a return method the rest stays for the next reader.
+                if objs[ito].cls == OC_ITER && objs[ito].count == 0 && ctx.iter_plain_ver == lver && ctx.iter_plain_proto == objs[ito].proto { jpc += 1; continue; }
                 break;
             },
             120 => { // JOP_TRY_PUSH
@@ -10265,6 +10268,7 @@ fn jit_init_cb_ctx(es: Es&, fw: i64, cb_base_jfp: i64, cb_base_jhp: i64) -> JCal
         cur_obj_proto: obj_p, cur_arr_proto: arr_p, cur_str_proto: str_p,
         cur_arr_plain: cur_arr_plain,
         trap_cfp: -1,
+        iter_plain_proto: es.iter_plain_proto, iter_plain_ver: es.iter_plain_ver,
     }, true;
 }
 
@@ -10337,6 +10341,7 @@ recursive fn jit_run_cb_fast(
     ctx.fobj = cb; ctx.outer_env = cb_outer; ctx.this_u = c_this; ctx.argc = cb_argc;
     ctx.turns = JIT_LOOP_TURNS; ctx.world = fw; ctx.osr_env = -1; ctx.osr_base = 0;
     ctx.init_cfp = 0; ctx.jhp = cb_base_jhp;
+    ctx.iter_plain_proto = es.iter_plain_proto; ctx.iter_plain_ver = es.iter_plain_ver;
     let new_cfp, peak_top, fast_ret_u, done_ok = jit_run_call(
         es.jit_ops[..], es.jit_f64s[..], es.jit_consts[..], es.jit_regs[..],
         es.objs[..], es.props[..], es.els[..], es.strs[..], es.units[..], es.nodes[..], es.bytes[..],
@@ -11366,6 +11371,7 @@ recursive fn jit_exec(
                 cur_str_proto: cur_str_proto,
                 cur_arr_plain: cur_arr_plain,
                 trap_cfp: if es.page_trap >= 0 { es.page_trap - es.fp - 1 } else { -1 },
+                iter_plain_proto: es.iter_plain_proto, iter_plain_ver: es.iter_plain_ver,
             };
             let new_cfp, peak_top, fast_ret_u, done_ok = jit_run_call(
                 es.jit_ops[..], es.jit_f64s[..], es.jit_consts[..], es.jit_regs[..],

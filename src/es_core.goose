@@ -1495,6 +1495,7 @@ root struct Es {
     array_proto_ver: i64 = -1,
     string_iter_ver: i64 = -1,
     string_iter_ok: bool = false,
+    iter_plain_proto: i32 = -1, iter_plain_ver: i32 = -1, // see iter_no_return
     regexp_proto_ver: i64 = -1,
     regexp_proto: i64 = -1,
     regexp_ctor_slot: i64 = -1,
