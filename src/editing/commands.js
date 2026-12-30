@@ -2923,6 +2923,8 @@ function forceValue(node, command, newValue, strikeTag) {
                 if (command == "strikethrough" && isHtmlElement(node, "s")) return false;
                 if (command == "bold" && (isHtmlElement(node, "strong")
                     || (cssStylingFlag && !reordered && isHtmlElement(node, "b")))) return false;
+                if (command == "forecolor" && (cssStylingFlag ? isHtmlElement(node, "font")
+                    : newValue && parseSimpleColor(newValue) && isHtmlElement(node, "span"))) return false;
                 return isSimpleModifiableElement(node)
                     && areEquivalentValues(command, getSpecifiedCommandValue(node, command), newValue)
                     && areLooselyEquivalentValues(command, getEffectiveCommandValue(node, command), newValue);
@@ -3345,6 +3347,7 @@ function setSelectionValue(command, newValue, restoring) {
         && !start.nextSibling && isEditable(wrapper)
         && isHtmlElement(wrapper, command == "underline" ? "u" : ["s", "strike"])
         && !wrapper.attributes.length && (end == wrapper.parentNode
+            || (end == wrapper.nextSibling && !getActiveRange().endOffset)
             || (end.parentNode == wrapper.nextSibling && isModifiableElement(end.parentNode)))) {
             isolateRun(start, start);
         }
@@ -3352,14 +3355,21 @@ function setSelectionValue(command, newValue, restoring) {
 
     if (command == "fontsize" || command == "fontname" || command == "forecolor") {
         var selected = getAllEffectivelyContainedNodes(getActiveRange(), isEditable);
+        var changingColor = command == "forecolor" && !cssStylingFlag && newValue && parseSimpleColor(newValue)
+            && selected.some(function(node) {
+                return isFormattableNode(node)
+                    && !areLooselyEquivalentValues(command, getEffectiveCommandValue(node, command), newValue);
+            });
         for (var i = 0; i < selected.length; i++) {
             var n = selected[i], parent = n.parentNode;
             if (!isHtmlElement(parent, ["font", "span"]) || !isEditable(parent)
             || !isModifiableElement(parent) || !isInlineNode(parent)
             || getSpecifiedCommandValue(parent, command) === null
             || isEffectivelyContained(parent, getActiveRange())
-            || areLooselyEquivalentValues(command, getEffectiveCommandValue(parent, command), newValue)
             || areLooselyEquivalentValues(command, getEffectiveCommandValue(parent.parentNode, command), newValue)) continue;
+            var sameColor = areLooselyEquivalentValues(command, getEffectiveCommandValue(parent, command), newValue);
+            if (sameColor && !(changingColor && isHtmlElement(parent, "span") && isSimpleModifiableElement(parent)
+                && areLooselyEquivalentValues(command, getEffectiveCommandValue(n, command), newValue))) continue;
             var last = n;
             while (last.nextSibling && isEffectivelyContained(last.nextSibling, getActiveRange())) {
                 last = last.nextSibling;
@@ -3372,11 +3382,33 @@ function setSelectionValue(command, newValue, restoring) {
     // active range.
     //
     // "For each element in element list, clear the value of element."
+    var cleared = false;
     getAllEffectivelyContainedNodes(getActiveRange(), function(node) {
         return isEditable(node) && node.nodeType == Node.ELEMENT_NODE;
     }).forEach(function(element) {
-        clearValue(element, command);
+        if (clearValue(element, command).length) cleared = true;
     });
+
+    // When CSS mode replaces an inner color inside a legacy <font> of the
+    // target color, split the legacy <font> so the edited run uses CSS.
+    if (command == "forecolor" && cssStylingFlag && cleared) {
+        var styledNodes = getAllEffectivelyContainedNodes(getActiveRange(), isEditable);
+        for (var i = 0; i < styledNodes.length; i++) {
+            var n = styledNodes[i], parent = n.parentNode;
+            if (!isHtmlElement(parent, "font") || !isEditable(parent)
+            || !isSimpleModifiableElement(parent) || !isInlineNode(parent)
+            || getSpecifiedCommandValue(parent, command) === null
+            || isEffectivelyContained(parent, getActiveRange())
+            || !areLooselyEquivalentValues(command, getEffectiveCommandValue(parent, command), newValue)
+            || areLooselyEquivalentValues(command, getEffectiveCommandValue(parent.parentNode, command), newValue)) continue;
+            var last = n;
+            while (last.nextSibling && isEffectivelyContained(last.nextSibling, getActiveRange())) {
+                last = last.nextSibling;
+            }
+            isolateRun(n, last);
+            clearValue(parent, command);
+        }
+    }
 
     // "Let node list be all editable nodes effectively contained in the active
     // range.
@@ -4272,6 +4304,11 @@ function listItemAt(node) {
     return null;
 }
 
+function isProtectedInlineChild(node) {
+    return isHtmlElement(node) && node.contentEditable == "false" && isInlineNode(node)
+        && (isEditable(node.parentNode) || isEditingHost(node.parentNode));
+}
+
 // Query and apply the command to the same blocks. A selection starting
 // and ending inside the rows belongs to the cells, even when extending
 // the range covered the whole table. The table itself can be selected.
@@ -4279,8 +4316,7 @@ function listTargets(newRange) {
     return getContainedNodes(newRange, function(node) {
         // A protected inline box can move with the line that contains it.
         // Never descend into it to edit its contents.
-        if (isHtmlElement(node) && node.contentEditable == "false" && isInlineNode(node)
-        && (isEditable(node.parentNode) || isEditingHost(node.parentNode))) return true;
+        if (isProtectedInlineChild(node)) return true;
         if (isHtmlElement(node, "div") && node.firstChild == node.lastChild
         && isHtmlElement(node.firstChild, ["ol", "ul"])) return false;
         return isEditable(node) && !isIndentationElement(node)
@@ -5258,6 +5294,13 @@ function deleteSelection(flags) {
     if (isEditable(endNode)
     && endNode.nodeType == Node.TEXT_NODE) {
         endNode.deleteData(0, endOffset);
+        // Remove collapsible leading newlines exposed at line start.
+        var leadingNewlines = endNode.data[0] == "\n" && followsLineBreak(endNode)
+            && !preservesNewlines(endNode.parentNode) && endNode.data.match(/^\n+/);
+        if (leadingNewlines && (leadingNewlines[0].length < endNode.data.length
+            || hasVisibleChild(getBlockNodeOf(endNode)))) {
+            endNode.deleteData(0, leadingNewlines[0].length);
+        }
     }
 
     // A terminal preserved newline needs a placeholder for the
@@ -5967,7 +6010,9 @@ function canonicalizeWhitespace(node, offset, fixCollapsedSpace, editText) {
         // host, set end offset to one plus end node's index, then set end node
         // to its parent."
         } else if (endOffset == getNodeLength(endNode)
-        && !precedesLineBreak(endNode)
+        && (!precedesLineBreak(endNode)
+            || (!isHtmlElement(endNode, "br") && !isBlockNode(endNode)
+                && getPosition(endNode, endOffset, node, offset) == "before"))
         && inSameEditingHost(endNode, endNode.parentNode)) {
             endOffset = 1 + getNodeIndex(endNode);
             endNode = endNode.parentNode;
@@ -6810,7 +6855,7 @@ function justifySelection(alignment) {
     // is editable; node is an allowed child of "div"; and node's alignment
     // value is not alignment."
     nodeList = getContainedNodes(newRange, function(node) {
-        return isEditable(node)
+        return (isEditable(node) || isProtectedInlineChild(node))
             && isAllowedChild(node, "div")
             && getAlignmentValue(node) != alignment;
     });
@@ -7013,7 +7058,7 @@ function deletePlaceholder(range, back) {
         if (!back && isHtmlElement(node.nextSibling, ["div", "p"]) && isEditable(node.nextSibling)) {
             var display = getComputedStyle(node).display;
             if (display != "inline-block" && display != "inline-grid" && display != "inline-flex"
-            && !(display == "flex" && !isHtmlElement(child, "br"))) return false;
+            && !((display == "flex" || display == "grid") && !isHtmlElement(child, "br"))) return false;
             var next = node.nextSibling;
             node.remove();
             placeParagraphCaret(next.firstChild && next.firstChild.nodeType == Node.TEXT_NODE ? next.firstChild : next);
@@ -8259,7 +8304,7 @@ commands.indent = {
         // is an allowed child of "div" or "ol" and if the last member of node
         // list (if any) is not an ancestor of node, append node to node list."
         nodeList = getContainedNodes(newRange, function(node) {
-            return isEditable(node)
+            return (isEditable(node) || isProtectedInlineChild(node))
                 && (isAllowedChild(node, "div")
                 || isAllowedChild(node, "ol"));
         });
@@ -8574,6 +8619,17 @@ commands.inserthtml = {
 
         var range = getActiveRange();
         if (replaceEmptyListItem(frag, range)) return true;
+        // Unwrap a plain preformatted paste when already inside a <pre>.
+        if (frag.firstChild == frag.lastChild && isHtmlElement(frag.firstChild, "pre")
+        && !frag.firstChild.attributes.length
+        && [].every.call(frag.firstChild.childNodes, isInlineNode)
+        && getInclusiveAncestors(range.startContainer).some(function(n) { return isHtmlElement(n, "pre") })) {
+            var pre = frag.firstChild;
+            while (pre.firstChild) frag.insertBefore(pre.firstChild, pre);
+            frag.removeChild(pre);
+            lastChild = frag.lastChild;
+            if (!lastChild) return true;
+        }
         var descendants = getDescendants(frag);
         var pasted = new Set(frag.childNodes);
         var hasElements = !!frag.firstElementChild;
@@ -8613,6 +8669,50 @@ commands.inserthtml = {
         if (offset != range.startOffset) {
             range.setStart(container, offset);
             range.collapse(true);
+        }
+        var insertsVisible = hasElements || [].some.call(frag.childNodes, function(node) {
+            return node.nodeType == Node.TEXT_NODE && node.data.length;
+        });
+        // Pasting visible content replaces a lone preserved newline placeholder.
+        var loneNewline = container.nodeType == Node.TEXT_NODE && !offset ? container
+            : isBlockNode(container) && !offset && container.childNodes.length == 1
+                && container.firstChild.nodeType == Node.TEXT_NODE ? container.firstChild : null;
+        if (insertsVisible && loneNewline && loneNewline.data == "\n"
+        && !loneNewline.previousSibling && !loneNewline.nextSibling
+        && isEditable(loneNewline) && isBlockNode(loneNewline.parentNode)
+        && preservesNewlines(loneNewline.parentNode)) {
+            if (container == loneNewline) {
+                range.setStartBefore(loneNewline);
+                range.collapse(true);
+                container = range.startContainer;
+                offset = range.startOffset;
+            }
+            loneNewline.parentNode.removeChild(loneNewline);
+        }
+        if (isBlockNode(container)) {
+            // A caret after an editable inline element holding the block's
+            // sole placeholder <br> inserts before that <br> rather than
+            // turning it into a visible line break.
+            var prev = offset ? container.childNodes[offset - 1] : null;
+            if (prev && prev.nodeType == Node.ELEMENT_NODE && isEditable(prev) && isInlineNode(prev)
+            && [].every.call(container.childNodes, function(child) { return child == prev || !isVisible(child); })) {
+                var innerBr = null, onlyBr = true;
+                for (var desc = nextNode(prev), stop = nextNodeDescendants(prev); desc && desc != stop; desc = nextNode(desc)) {
+                    if (isHtmlElement(desc, "br") && isEditable(desc) && isCollapsedLineBreak(desc) && !innerBr) {
+                        innerBr = desc;
+                    } else if (isVisible(desc) || isHtmlElement(desc, "br")) {
+                        onlyBr = false;
+                        break;
+                    }
+                }
+                if (onlyBr && innerBr) {
+                    range.setStartBefore(innerBr);
+                    range.collapse(true);
+                    if (insertsVisible) innerBr.parentNode.removeChild(innerBr);
+                    container = range.startContainer;
+                    offset = range.startOffset;
+                }
+            }
         }
         if (isBlockNode(container)) {
             // A caret after the final placeholder denotes the same
@@ -9083,7 +9183,7 @@ commands.insertparagraph = {
 
         // Preserve the bare first line of an emptied editor when moving
         // pending typing styles into a new paragraph.
-        if (node == editHost && !offset && isBlockNode(editHost) && hasOverrides()
+        if (!replacingSelection && node == editHost && !offset && isBlockNode(editHost) && hasOverrides()
         && editHost.firstChild == editHost.lastChild && isHtmlElement(editHost.firstChild, "br")
         && !editHost.firstChild.attributes.length && isEditable(editHost.firstChild)
         && isAllowedChild(defaultSingleLineContainerName, editHost)) {

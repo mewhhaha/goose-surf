@@ -245,6 +245,7 @@ export async function editingBlockJoins({page,reference}) {
   ].map(html => [true,html]));
   if (!reference) await beforeinputTargetRanges({page});
   await beforeinputDeletionSafety({page});
+  await editingTreeF12({page, reference});
 }
 
 // Regression checks for beforeinput getTargetRanges() across Backspace,
@@ -796,4 +797,71 @@ export async function beforeinputDeletionSafety({page}) {
     assert.deepEqual(await page.evaluate(() => readDeletion()), [[true, 0], expected, inputs], action);
   }
   await page.evaluate(() => { document.onbeforeinput = null; });
+}
+
+// Trailing space canonicalization with a following block sibling, table
+// replacement insertParagraph, empty display:grid and white-space:nowrap
+// forwardDelete, and insertHTML pre/placeholder cases (#501).
+async function editingTreeF12({page, reference}) {
+  await page.setContent('<!doctype html><div id="editor" contenteditable></div><p id="after">after</p>');
+  const f12 = await page.evaluate(() => {
+    const host = document.getElementById('editor'), sel = getSelection();
+    const run = (html, setup, cmds) => {
+      host.innerHTML = html;
+      host.focus();
+      setup(host, sel);
+      for (const [op, val = ''] of cmds) document.execCommand(op, false, val);
+      return host.innerHTML;
+    };
+    return {
+      spaceAfterBold: run('<b>a@b</b>', (h, s) => s.collapse(h, 1), [['insertText', ' ']]),
+      spaceAfterMulti: run('<b>a</b><i>@</i><u>b</u>', (h, s) => s.collapse(h, 3), [['insertText', ' ']]),
+      deleteAfterBrNbsp: run(' <span contenteditable="false">A</span><br><br>\xa0; <span contenteditable="false">B</span> ; <span contenteditable="false">C</span> ',
+        (h, s) => s.collapse(h.childNodes[4], 0), [['delete']]),
+      paraTableDiv: run('<table><tbody><tr><td>foo</td></tr></tbody></table>',
+        (h, s) => s.setBaseAndExtent(h, 0, h, 1), [['defaultParagraphSeparator', 'div'], ['insertParagraph']]),
+      paraTableP: run('<table><tbody><tr><td>foo</td></tr></tbody></table>',
+        (h, s) => s.setBaseAndExtent(h, 0, h, 1), [['defaultParagraphSeparator', 'p'], ['insertParagraph']]),
+      forwardDeleteGrid: run('<div style="display:grid"><span><br></span></div><div>abc</div>',
+        (h, s) => s.collapse(h.firstChild.firstChild, 0), [['forwardDelete']]),
+      forwardDeleteNowrap: run('<div style="white-space:nowrap">f\nbar</div>',
+        (h, s) => s.collapse(h.firstChild.firstChild, 0), [['forwardDelete']]),
+      insertHtmlPreNewline: run('<div style="white-space:pre">\n</div>',
+        (h, s) => s.collapse(h.firstChild.firstChild, 0), [['insertHTML', 'X']]),
+      insertHtmlPreLineNewline: run('<div style="white-space:pre-line">\n</div>',
+        (h, s) => s.collapse(h.firstChild.firstChild, 0), [['insertHTML', 'X']]),
+      insertHtmlPreCaret: run('<pre>1234</pre>',
+        (h, s) => s.collapse(h.firstChild.firstChild, 2), [['insertHTML', '<pre>abc</pre>']]),
+      insertHtmlPreRange: run('<pre>1234</pre>',
+        (h, s) => s.setBaseAndExtent(h.firstChild.firstChild, 1, h.firstChild.firstChild, 3), [['insertHTML', '<pre>abc</pre>']]),
+      insertHtmlPreLocked: run('<pre contenteditable="false"><span contenteditable>1234</span></pre>',
+        (h, s) => { const t = h.firstChild.firstChild.firstChild; s.setBaseAndExtent(t, 0, t, 4); }, [['insertHTML', '<pre>abc</pre>']]),
+      insertHtmlInlineBrText: run('<p><!--foo--><span><br></span><!--bar--></p>',
+        (h, s) => s.collapse(h.firstChild, 2), [['insertHTML', 'abc']]),
+      insertHtmlInlineBrComment: run('<p><!--foo--><span><br></span><!--bar--></p>',
+        (h, s) => s.collapse(h.firstChild, 2), [['insertHTML', '<!--abc-->']]),
+      insertHtmlInlineBrNested: run('<p><span><!--foo--><br><!--bar--></span></p>',
+        (h, s) => s.collapse(h.firstChild, 1), [['insertHTML', 'abc']]),
+    };
+  });
+  console.log('edit tree f12',JSON.stringify(f12));
+  if (!reference) {
+    assert.deepEqual(f12, {
+      spaceAfterBold: '<b>a@b</b>&nbsp;',
+      spaceAfterMulti: '<b>a</b><i>@</i><u>b</u>&nbsp;',
+      deleteAfterBrNbsp: ' <span contenteditable="false">A</span><br>&nbsp;; <span contenteditable="false">B</span> ; <span contenteditable="false">C</span> ',
+      paraTableDiv: '<div><br></div><div><br></div>',
+      paraTableP: '<p><br></p><p><br></p>',
+      forwardDeleteGrid: '<div>abc</div>',
+      forwardDeleteNowrap: '<div style="white-space:nowrap">bar</div>',
+      insertHtmlPreNewline: '<div style="white-space:pre">X</div>',
+      insertHtmlPreLineNewline: '<div style="white-space:pre-line">X</div>',
+      insertHtmlPreCaret: '<pre>12abc34</pre>',
+      insertHtmlPreRange: '<pre>1abc4</pre>',
+      insertHtmlPreLocked: '<pre contenteditable="false"><span contenteditable="">abc</span></pre>',
+      insertHtmlInlineBrText: '<p><!--foo--><span>abc</span><!--bar--></p>',
+      insertHtmlInlineBrComment: '<p><!--foo--><span><!--abc--><br></span><!--bar--></p>',
+      insertHtmlInlineBrNested: '<p><span><!--foo-->abc<!--bar--></span></p>',
+    });
+  }
 }

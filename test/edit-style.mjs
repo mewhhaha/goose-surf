@@ -48,8 +48,8 @@ export async function formattingSteps({page,reference}) {
       ['styleWithCSS true',fonts,'0.0.1.0:0','0.0.1.0:2','......',{css:true,brown:true}],
       ['foreColor #0000ff',reference
         ? '<p><span style="color: blue;">ab</span><font style="color: rgb(0, 0, 255);">cd</font><span style="color: blue;">ef</span></p>'
-        : '<p><font color="blue">abcdef</font></p>',
-        reference ? '0.1.0:0' : '0.0.1:0',reference ? '0.1.0:2' : '0.0.1:2','......',{css:true}],
+        : '<p><font color="blue">ab</font><span style="color: rgb(0, 0, 255);">cd</span><font color="blue">ef</font></p>',
+        '0.1.0:0','0.1.0:2','......',{css:true}],
     ]],
     ['block',1,2,[
       ['','<p>abc</p>','0.0:1','0.0:2','...'],
@@ -153,4 +153,49 @@ export async function formattingSteps({page,reference}) {
   console.log('format boundary',JSON.stringify(boundary));
   assert.deepEqual(boundary,reference ? [true,true,'ab<b>c</b>'+locked,true,true,'c']
     : [false,false,'abc'+locked,true,true,'cd']);
+
+  // Decoration splits, CSS/legacy foreColor boundaries, and protected inline
+  // spans under indent/justify commands (#501).
+  await page.setContent('<!doctype html><div contenteditable id="edit"></div>');
+  const f12 = await page.evaluate(() => {
+    const host = document.getElementById('edit'), sel = getSelection();
+    const run = (html, setup, cmds) => {
+      host.innerHTML = html;
+      host.focus();
+      setup(host, sel);
+      for (const [op, val = ''] of cmds) document.execCommand(op, false, val);
+      return host.innerHTML;
+    };
+    const lockedLine = ' <span contenteditable="false">A</span> ; <span contenteditable="false">B</span> ; <span contenteditable="false">C</span> ';
+    const all = (h, s) => s.setBaseAndExtent(h, 0, h, h.childNodes.length);
+    return {
+      underlineEnd: run('foo<u>bar</u>baz', (h, s) => s.setBaseAndExtent(h.childNodes[1].firstChild, 2, h.childNodes[2], 0),
+        [['styleWithCSS', 'true'], ['underline']]),
+      foreColorLegacySplit: run('<span style="color:brown">foo</span><span style="color:#0000ff">bar</span>',
+        (h, s) => s.setBaseAndExtent(h.firstChild.firstChild, 2, h.lastChild.firstChild, 1),
+        [['styleWithCSS', 'false'], ['foreColor', '#0000FF']]),
+      foreColorNestedSame: run('<span style="color: #00f">foo<span style="color: brown">bar</span>baz</span>',
+        (h, s) => { const t = h.firstChild.childNodes[1].firstChild; s.setBaseAndExtent(t, 0, t, 3); },
+        [['styleWithCSS', 'false'], ['foreColor', '#0000FF']]),
+      indentCss: run(lockedLine, all, [['styleWithCSS', 'true'], ['indent']]),
+      indentLegacy: run(lockedLine, all, [['styleWithCSS', 'false'], ['indent']]),
+      justifyCenter: run(lockedLine, all, [['styleWithCSS', 'true'], ['defaultParagraphSeparator', 'div'], ['justifyCenter']]),
+      justifyFull: run(lockedLine, all, [['styleWithCSS', 'true'], ['defaultParagraphSeparator', 'div'], ['justifyFull']]),
+      justifyRight: run(lockedLine, all, [['styleWithCSS', 'true'], ['defaultParagraphSeparator', 'div'], ['justifyRight']]),
+    };
+  });
+  console.log('format f12',JSON.stringify(f12));
+  const lockedSpans = '<span contenteditable="false">A</span> ; <span contenteditable="false">B</span> ; <span contenteditable="false">C</span> ';
+  assert.equal(f12.underlineEnd, 'foo<u>ba</u>rbaz');
+  assert.equal(f12.foreColorLegacySplit,
+    '<span style="color:brown">fo</span><font color="#0000ff">ob</font><span style="color:#0000ff">ar</span>');
+  assert.equal(f12.foreColorNestedSame,
+    reference ? '<font color="#0000ff">foobarbaz</font>' : '<span style="color: #00f">foobarbaz</span>');
+  if (!reference) {
+    assert.equal(f12.indentCss, '<blockquote style="margin: 0 0 0 40px; border: none; padding: 0px;"> ' + lockedSpans + '</blockquote>');
+    assert.equal(f12.indentLegacy, '<blockquote> ' + lockedSpans + '</blockquote>');
+    assert.equal(f12.justifyCenter, '<div style="text-align: center"> ' + lockedSpans + '</div>');
+    assert.equal(f12.justifyFull, '<div style="text-align: justify"> ' + lockedSpans + '</div>');
+    assert.equal(f12.justifyRight, '<div style="text-align: right"> ' + lockedSpans + '</div>');
+  }
 }
