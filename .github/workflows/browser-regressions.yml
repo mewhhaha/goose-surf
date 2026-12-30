@@ -2361,6 +2361,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-remainder.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-remainder.mjs
+      - &compiled_elements
+        name: Check typed arrays and strings in compiled loops on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-elements.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-elements.mjs
       - &compiled_dom_calls
         name: Check DOM calls from compiled loops on both hosts
         env:
@@ -3094,6 +3101,7 @@ jobs:
       - *compiled_frames
       - *compiled_new
       - *compiled_remainder
+      - *compiled_elements
       - *compiled_dom_calls
       - *forms
       - *listboxes
