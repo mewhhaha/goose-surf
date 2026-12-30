@@ -514,6 +514,7 @@ const textEditing = (tag, iface) => ({
     const next = v.slice(0, s) + text + v.slice(e);
     const value = tag === 'input' ? sanitize(this, next, inputType($.attr(this, 'type'))) : next;
     $.setValue(this, value); hide(this, DIRTY, true);
+    if (K.clearControlUndo) K.clearControlUndo(this);
     // Removing a URL prefix or suffix can expose whitespace that was
     // previously internal. Include the trimmed edge in the deletion.
     const prefix = Math.min(s, value.length);
@@ -536,6 +537,7 @@ const setValue = (n, v) => { editValueRanges(n, 0, Infinity, 0); $.setValue(n, v
 K.typeChanged = (n, old, now) => {
   const a = inputType(old), b = inputType(now);
   if (a === b) return;
+  if (K.clearControlUndo) K.clearControlUndo(n);
   if (ranges.length) {
     for (const r of ranges) if (r.control === n) disconnectValueRange(r);
   }
@@ -945,6 +947,7 @@ const resetControl = c => {
     hide(c, DIRTY, false);
     hide(c, EDITED, false);
     hide(c, BYUSER, false);
+    if (K.clearControlUndo) K.clearControlUndo(c);
     // Resetting to the same value preserves the range and its direction.
     if (old !== null && c[SELR]) {
       const restored = rawValue(c);
