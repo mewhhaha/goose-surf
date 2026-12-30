@@ -1,3 +1,34 @@
+// WebIDL enum conversion uses ToNumber (including after valueOf).
+const glEnum = v => +v >>> 0;
+const glPointer = v => {
+  const n = Math.trunc(+v) % 2 ** 64;
+  if (!Number.isFinite(n)) return 0;
+  if (n >= 2 ** 63) return n - 2 ** 64;
+  if (n < -(2 ** 63)) return n + 2 ** 64;
+  return n;
+};
+const glSource = data => G.ArrayBuffer.isView(data) || isBuffer(data);
+// Resolve the byte range after argument conversions, which can detach the source.
+// A detached BufferSource supplies zero bytes, even for a DataView.
+const glBytes = (data, offset = 0, count = 0) => {
+  if (isBuffer(data)) {
+    if ($.detached(data)) data = new G.Uint8Array(0);
+    else data = new G.Uint8Array(data);
+    if (!offset && !count) return data;
+  }
+  if (!G.ArrayBuffer.isView(data)) throw new TypeError('Expected an ArrayBuffer or view');
+  const buffer = data.buffer;
+  let length = 0;
+  if (!$.detached(buffer)) length = data.byteLength;
+  const unit = data.BYTES_PER_ELEMENT || 1, start = offset * unit;
+  if (start < 0 || start > length) return null;
+  let size = length - start;
+  if (count) size = count * unit;
+  if (size > length - start) return null;
+  if (!size) return new G.Uint8Array(0);
+  return new G.Uint8Array(buffer, data.byteOffset + start, size);
+};
+
 // Software WebGL 1. Compile straight-line vector expressions to operations
 // on the page VM. Goose rasterizes clipped triangles into the canvas bitmap.
 (() => {
@@ -308,7 +339,7 @@
       b.data = null;
     }
     bindBuffer(target,o){
-      target = toULong(target);
+      target = glEnum(target);
       if (o != null && !(o instanceof WebGLBuffer)) throw new TypeError('Expected WebGLBuffer');
       const s = this[STATE];
       if (target !== C.ARRAY_BUFFER && target !== C.ELEMENT_ARRAY_BUFFER) return error(s,C.INVALID_ENUM);
@@ -322,49 +353,41 @@
     }
     bufferData(target,data,usage){
       const s = this[STATE];
-      target = toULong(target);
-      const isBuf = G.ArrayBuffer.isView(data) || data instanceof G.ArrayBuffer ||
-        (G.SharedArrayBuffer && data instanceof G.SharedArrayBuffer);
+      target = glEnum(target);
+      const source = glSource(data);
       let size;
-      if (data != null && !isBuf) {
-        const raw = +data;
-        size = Number.isFinite(raw) ? Math.trunc(raw) : 0;
-      }
-      usage = toULong(usage);
+      if (data != null && !source) size = glPointer(data);
+      usage = glEnum(usage);
       const b = boundBuffer(s,target);
       if (!b) return;
       if (![C.STREAM_DRAW,C.STATIC_DRAW,C.DYNAMIC_DRAW].includes(usage)) return error(s,C.INVALID_ENUM);
       if (data == null) return error(s,C.INVALID_VALUE);
-      if (isBuf) {
-        size = data.byteLength;
-        if (size > 64*1024*1024) return error(s,C.INVALID_VALUE);
-        const bytes = new G.ArrayBuffer(size);
-        if (size) new G.Uint8Array(bytes).set(G.ArrayBuffer.isView(data) ?
-          new G.Uint8Array(data.buffer,data.byteOffset,size) : new G.Uint8Array(data));
-        b.data = new G.DataView(bytes);
-      } else {
-        if (size < 0 || size > 64*1024*1024) return error(s,C.INVALID_VALUE);
-        b.data = new G.DataView(new G.ArrayBuffer(size));
+      let view;
+      if (source) {
+        view = glBytes(data);
+        size = view.byteLength;
       }
+      if (size < 0 || size > 64*1024*1024) return error(s,C.INVALID_VALUE);
+      const bytes = new G.ArrayBuffer(size);
+      if (view && size) new G.Uint8Array(bytes).set(view);
+      b.data = new G.DataView(bytes);
       b.usage = usage;
     }
     bufferSubData(target,offset,data){
       const s = this[STATE];
-      target = toULong(target);
-      const rawOff = +offset, at = Number.isFinite(rawOff) ? Math.trunc(rawOff) : 0;
-      if (data instanceof G.ArrayBuffer || (G.SharedArrayBuffer && data instanceof G.SharedArrayBuffer)) data = new G.Uint8Array(data);
-      if (!G.ArrayBuffer.isView(data)) throw new TypeError('Expected an ArrayBuffer or view');
+      target = glEnum(target);
+      const at = glPointer(offset), view = glBytes(data);
       const b = boundBuffer(s,target);
       if (!b) return;
       const size = b.data?.byteLength || 0;
-      if (at < 0 || at > size - data.byteLength) return error(s,C.INVALID_VALUE);
-      if (data.byteLength) new G.Uint8Array(b.data.buffer).set(
-        new G.Uint8Array(data.buffer,data.byteOffset,data.byteLength), at);
+      if (at > 2147483647) return error(s,C.INVALID_OPERATION);
+      if (at < 0 || at > size - view.byteLength) return error(s,C.INVALID_VALUE);
+      if (view.byteLength) new G.Uint8Array(b.data.buffer).set(view, at);
     }
     getBufferParameter(target,name){
       const s = this[STATE];
-      target = toULong(target);
-      name = toULong(name);
+      target = glEnum(target);
+      name = glEnum(name);
       if (target !== C.ARRAY_BUFFER && target !== C.ELEMENT_ARRAY_BUFFER) {
         error(s,C.INVALID_ENUM);
         return null;

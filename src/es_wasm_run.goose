@@ -175,6 +175,8 @@ fn w_ea(es: const Es&, mem: i64, a: u64, off: i64, n: i64) -> i64 {
 fn w_over(a: u64, n: u64, len: i64) -> bool { let l = len as! u64; return n > l || a > l - n; }
 
 // --------------------------------------------------------- tables, memories
+// Only normalized JS addresses reach this point. Unlike Wasm i64 operands,
+// these must pass the sign and width checks in wasmInfo before narrowing.
 fn w_u64_arg(es: const Es&, v: Val) -> u64 {
     if v.k == VK_BIG { return big_to_u64(es, v.r); }
     return max(0.0, v.n) as! u64;
@@ -3239,6 +3241,10 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         1555 => { // wasmTableDo(table, 0 get | 1 set | 2 grow, index, value)
             let t = a0.n as! i64;
             let n = w_u64_arg(es, a2);
+            if a1.n != 2.0 && n >= (es.w_tabs[t].len as! u64) {
+                throw_range(es, "WebAssembly.Table index out of bounds");
+                return v_undef(), false;
+            }
             if a1.n == 0.0 { return w_to_js(es, es.w_tabs[t].t, es.w_te[es.w_tabs[t].start + (n as! i64)]); }
             let x, ok = w_from_js(es, es.w_tabs[t].t, a3);
             if !ok { return v_undef(), false; }
@@ -3331,6 +3337,16 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
                     let val = arg(es, ab, argc, 4).n as! i64;
                     es.w_od[ob.start + idx] = (val as! u64) & 65535;
                     return v_undef(), true;
+                },
+                10 => { // ToBigInt for a JS address, without i64's modulo reduction
+                    let b, ok = to_bigint(es, a1);
+                    if !ok { return v_undef(), false; }
+                    let _, negative, fits = big_short(es, b);
+                    if negative || !fits {
+                        throw_type(es, "Address must be in the unsigned 64-bit range");
+                        return v_undef(), false;
+                    }
+                    return v_big(b), true;
                 },
                 _ => { return v_undef(), true; },
             }

@@ -17,12 +17,16 @@
     return view;
   };
   const bytes = (s, data, offset=0, count=0) => {
-    if (data instanceof G.ArrayBuffer || (G.SharedArrayBuffer && data instanceof G.SharedArrayBuffer)) data = new G.Uint8Array(data);
-    if (!G.ArrayBuffer.isView(data)) throw new TypeError('Expected an ArrayBuffer or view');
-    const size = data.BYTES_PER_ELEMENT || 1, start = (+offset >>> 0)*size;
-    const length = count ? (+count >>> 0)*size : data.byteLength-start;
-    if (length < 0 || start+length > data.byteLength) return error(s, 0x501);
-    return new G.Uint8Array(data.buffer, data.byteOffset+start, length);
+    const view = glBytes(data, glEnum(offset), glEnum(count));
+    if (!view) return error(s, 0x501);
+    return view;
+  };
+  // Upload srcOffset is unsigned long long. Its high bit already puts it
+  // outside every supported view, so a negative signed remainder also fails.
+  const upload = (s, data, offset, count) => {
+    const view = glBytes(data, glPointer(offset), glEnum(count));
+    if (!view) return error(s, 0x501);
+    return view;
   };
   const present = s => {
     if (!pending.delete(s) || s.lost || s.canvas.id < 0) return;
@@ -319,34 +323,39 @@
         }
       }
       bufferData(target, data, usage, offset, count) {
-        const s = this[STATE], t = toULong(target);
-        if (!s.webgl1 && arguments.length >= 4) {
-          if (!G.ArrayBuffer.isView(data)) throw new TypeError('Expected an ArrayBufferView');
-          const u = toULong(usage), view = bytes(s, data, offset, count);
+        const s = this[STATE], t = glEnum(target);
+        const ranged = !s.webgl1 && arguments.length >= 4;
+        if (ranged && !G.ArrayBuffer.isView(data)) throw new TypeError('Expected an ArrayBufferView');
+        if (glSource(data)) {
+          const u = glEnum(usage);
+          let view;
+          if (ranged) view = upload(s, data, offset, count);
+          else view = glBytes(data);
           if (view) sendBytes(s, 'bufferData', [t, view.byteLength, u], view);
           return;
         }
-        if (data == null) { toULong(usage); return error(s, C.INVALID_VALUE); }
-        if (G.ArrayBuffer.isView(data) || data instanceof G.ArrayBuffer ||
-            (G.SharedArrayBuffer && data instanceof G.SharedArrayBuffer)) {
-          const u = toULong(usage), view = bytes(s, data);
-          if (view) sendBytes(s, 'bufferData', [t, view.byteLength, u], view);
-          return;
-        }
-        const raw = +data, size = Number.isFinite(raw) ? Math.trunc(raw) : 0, u = toULong(usage);
-        if (size < 0) return error(s, C.INVALID_VALUE);
+        const size = glPointer(data), u = glEnum(usage);
+        if (data == null || size < 0) return error(s, C.INVALID_VALUE);
         send(s, 'bufferData', [t, size, u]);
       }
       bufferSubData(target, dst, data, offset, count) {
-        const s = this[STATE], view = bytes(s,data,offset,count);
-        if (view) sendBytes(s,'bufferSubData',[+target,+dst],view);
+        const s = this[STATE], t = glEnum(target), at = glPointer(dst);
+        let view;
+        if (!s.webgl1 && arguments.length >= 4) {
+          if (!G.ArrayBuffer.isView(data)) throw new TypeError('Expected an ArrayBufferView');
+          view = upload(s, data, offset, count);
+        } else view = glBytes(data);
+        if (!view) return;
+        if (at < 0) return error(s, C.INVALID_VALUE);
+        if (at > 2147483647) return error(s, C.INVALID_OPERATION);
+        sendBytes(s,'bufferSubData',[t,at],view);
       }
       getBufferSubData(target, src, data, offset, count) {
         const s = this[STATE], view = bytes(s,data,offset,count);
         if (view) receive(s,'getBufferSubData',[+target,+src],view);
       }
       getBufferParameter(target, name) {
-        const s = this[STATE], t = +target, key = +name;
+        const s = this[STATE], t = glEnum(target), key = glEnum(name);
         if (![C.ARRAY_BUFFER,C.ELEMENT_ARRAY_BUFFER,C.COPY_READ_BUFFER,C.COPY_WRITE_BUFFER,
             C.PIXEL_PACK_BUFFER,C.PIXEL_UNPACK_BUFFER,C.TRANSFORM_FEEDBACK_BUFFER,C.UNIFORM_BUFFER].includes(t) ||
             (key !== C.BUFFER_SIZE && key !== C.BUFFER_USAGE)) {
@@ -443,6 +452,7 @@
       ['samplerParameteri','Sampler',0],['samplerParameterf','Sampler',0],['compileShader','Shader',0],['validateProgram','Program',0]
     ]) {
       proto[op] = function(...args) {
+        if (op === 'bindBuffer') args[0] = glEnum(args[0]);
         const s = this[STATE], id = getId(s,type,args[slot],op.startsWith('bind') || op.startsWith('framebuffer'));
         if (id < 0) return;
         args[slot] = id;

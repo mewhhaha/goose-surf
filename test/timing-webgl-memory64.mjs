@@ -2,6 +2,7 @@
 // WebAssembly memory64/table64 64-bit address precision and growth bounds).
 // KS_HOST names a native host; without it the Node host runs. --chromium compares.
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
@@ -255,19 +256,74 @@ function runContracts(isWorker, isChromiumFlag) {
   resizeBuf.resize(131072);
   const resizeAfter = [resizeBuf.byteLength, resizeMem.buffer === resizeBuf];
 
-  const badLimits = [
-    tryErr(() => new WebAssembly.Table({address: 'i64', element: 'externref', initial: 9007199254740993n, maximum: 9007199254740992n})),
-    tryErr(() => new WebAssembly.Memory({address: 'i64', initial: -1n})),
-    tryErr(() => new WebAssembly.Memory({address: 'i64', initial: 18446744073709551616n})),
-    tryErr(() => new WebAssembly.Memory({address: 'i64', initial: 1})),
-    tryErr(() => new WebAssembly.Memory({address: 'i32', initial: 1n})),
-    tryErr(() => jsMem.grow(-1n)),
-    tryErr(() => jsMem.grow(18446744073709551616n)),
-    tryErr(() => jsTab.grow(-1n)),
-    tryErr(() => jsTab.grow(18446744073709551616n)),
-    tryErr(() => jsTab.get(18446744073709551615n)),
-    tryErr(() => jsTab.set(18446744073709551615n, null)),
-  ];
+  // Distinguish invalid JS addresses from valid addresses outside this instance.
+  const check = (name, f, expected = null) => {
+    const actual = tryErr(f);
+    if (actual !== expected) throw new Error(`${name}: expected ${expected}, got ${actual}`);
+  };
+  const makeMem = (initial, maximum) => new WebAssembly.Memory({address:'i64', initial, maximum});
+  const makeTab = (initial, maximum) => new WebAssembly.Table({address:'i64', element:'externref', initial, maximum});
+  const boundedMem = makeMem(1n, 2n), boundedTab = makeTab(1n, 2n);
+  for (const x of [-1n, 0n, 1n, 2n**32n-1n, 2n**32n, 2n**53n-1n, 2n**53n, 2n**53n+1n,
+      2n**63n-1n, 2n**63n, 2n**64n-1n, 2n**64n, 2n**100n, -(2n**64n)]) {
+    let invalid = null, tooLarge = null;
+    if (x < 0n || x >= 2n**64n) invalid = 'TypeError';
+    if (x > 1n) tooLarge = 'RangeError';
+    const failure = invalid || tooLarge;
+    check('table initial '+x, () => makeTab(x), failure);
+    check('memory initial '+x, () => makeMem(x), failure);
+    check('table maximum '+x, () => makeTab(0n, x), invalid);
+    // Chromium 1259 rejects even the two 32-bit boundary maxima here.
+    // Surf accepts declarations up to the Wasm memory64 limit of 2^48 pages.
+    let memoryLimit = invalid;
+    if (!invalid && (x > 2n**48n || (isChromiumFlag && x >= 2n**32n-1n))) memoryLimit = 'RangeError';
+    check('memory maximum '+x, () => makeMem(0n, x), memoryLimit);
+    check('table get '+x, () => jsTab.get(x), failure);
+    check('table set '+x, () => jsTab.set(x, 'value'), failure);
+    check('memory grow '+x, () => boundedMem.grow(x), failure);
+    check('table grow '+x, () => boundedTab.grow(x), failure);
+    if (!invalid && jsTab.type && makeTab(0n, x).type().maximum !== x) throw new Error('inexact table limit '+x);
+  }
+  if (boundedMem.buffer.byteLength !== 131072 || boundedTab.length !== 2n) throw new Error('growth changed size');
+  check('bounded memory', () => boundedMem.grow(1n), 'RangeError');
+  check('bounded table', () => boundedTab.grow(1n), 'RangeError');
+  check('inverted 53-bit limits', () => makeTab(2n**53n+1n, 2n**53n), 'RangeError');
+  check('export mismatch', () => new WebAssembly.Instance(makeTableImportMod(2n**64n-2n), {m:{t:exportedTab}}), 'LinkError');
+  for (const make of [makeMem, makeTab]) {
+    check('initial > maximum', () => make(2n, 1n), 'RangeError');
+    for (const v of [1, Object(1), {valueOf() { return 1; }}]) {
+      check('i64 initial', () => make(v), 'TypeError');
+      check('i64 maximum', () => make(0n, v), 'TypeError');
+      check('i64 grow', () => make(0n).grow(v), 'TypeError');
+      check('i64 get', () => jsTab.get(v), 'TypeError');
+      check('i64 set', () => jsTab.set(v, 0), 'TypeError');
+    }
+    for (const v of ['1', Object(1n), {valueOf() { return 1n; }}]) {
+      const obj = make(v, 2n);
+      if (obj.grow(v) !== 1n) throw new Error('i64 conversion');
+      jsTab.set(v, 42);
+      if (jsTab.get(v) !== 42) throw new Error('table64 index conversion');
+    }
+  }
+  for (const C of [WebAssembly.Memory, WebAssembly.Table]) {
+    const make = (initial, maximum) => new C({element:'externref', initial, maximum});
+    const obj = make(1, 2);
+    for (const v of [1n, Object(1n), {valueOf() { return 1n; }}]) {
+      check('i32 initial', () => make(v), 'TypeError');
+      check('i32 maximum', () => make(0, v), 'TypeError');
+      check('i32 grow', () => obj.grow(v), 'TypeError');
+      if (C === WebAssembly.Table) {
+        check('i32 get', () => obj.get(v), 'TypeError');
+        check('i32 set', () => obj.set(v, 0), 'TypeError');
+      }
+    }
+    if (obj.type && (obj.type().minimum !== 1 || obj.type().maximum !== 2)) throw new Error('i32 reflection');
+  }
+  if (!isChromiumFlag) {
+    for (const obj of [boundedMem, boundedTab]) {
+      if (obj.type().minimum !== 2n || obj.type().maximum !== 2n) throw new Error('i64 reflection');
+    }
+  }
 
   const wasm = {
     wasmMem: [memOver === -1n, memSizeAfterOver === 1n, memAltOk, memRecover === 1n, memSizeAfterRecover === 2n],
@@ -277,19 +333,121 @@ function runContracts(isWorker, isChromiumFlag) {
     linking: [link2p53p1TooBig, link2p53p1Exact, linkU64MaxTooBig, linkU64MaxExact],
     typeReflection,
     resizable: [...resizeBefore, ...resizeAfter],
-    badLimits,
   };
 
   return {timing, webgl, wasm};
 }
 
+// Exercise the upload bindings even when the static host has no GLES renderer.
+// Record the commands at the graphics boundary. Chromium uses a live context.
+function bufferContracts(source) {
+  const calls = [];
+  let gl = document.createElement('canvas').getContext('webgl2');
+  const live = !!gl;
+  if (!live) {
+    if (!source) throw new Error('Chromium WebGL2 unavailable');
+    const K = {};
+    const bridge = {
+      symbol: Symbol, detached: b => b.detached,
+      graphics(id, op, args, buffer, output, start, size) {
+        if (op === 'create') return 1;
+        if (op === 'getError') return 0;
+        let bytes = [];
+        if (buffer) bytes = [...new Uint8Array(buffer, start, size)];
+        calls.push([op, args, bytes]);
+      },
+    };
+    Function('G', 'K', '$', 'tag', 'hide', 'isBuffer', source)(self, K, bridge, () => {},
+      (obj, key, value) => { obj[key] = value; },
+      v => v instanceof ArrayBuffer || v instanceof SharedArrayBuffer);
+    K.initWebGL2();
+    gl = K.createGL2({}, {w: 1, h: 1});
+  }
+  const t = gl.ARRAY_BUFFER, u = gl.STATIC_DRAW;
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const rejects = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw new Error('Expected TypeError from '+f);
+  };
+  const test = (ctx, ranged) => {
+    const name = ranged ? 'WebGL2' : 'WebGL1';
+    if (live || !ranged) ctx.bindBuffer(t, ctx.createBuffer());
+    const upload = (v, size, error = 0) => {
+      const before = calls.length;
+      ctx.bufferData(t + 2**32, v, String(u));
+      check(ctx.getError() === error, name+' upload error '+size);
+      if (live || !ranged) check(ctx.getBufferParameter(t, ctx.BUFFER_SIZE) === size, name+' size '+size);
+      else if (error) check(calls.length === before, 'invalid upload was sent');
+      else {
+        const [op, args] = calls.at(-1);
+        check(op === 'bufferData' && args[0] === t && args[1] === size && args[2] === u, 'upload command '+size);
+      }
+    };
+    for (const v of [0, NaN, Infinity, -Infinity, 2**64]) upload(v, 0);
+    for (const v of ['16', {valueOf() { return 16; }}]) upload(v, 16);
+    for (const v of [null, undefined, -1]) upload(v, 16, ctx.INVALID_VALUE);
+    for (const v of [16n, Symbol(), {valueOf() { return 16n; }}]) {
+      rejects(() => ctx.bufferData(t, v, u));
+      rejects(() => ctx.bufferData(v, 8, u));
+      rejects(() => ctx.bufferData(t, 8, v));
+      rejects(() => ctx.bufferSubData(v, 0, new Uint8Array(1)));
+      rejects(() => ctx.bufferSubData(t, v, new Uint8Array(1)));
+    }
+    for (const v of [null, undefined, 0, -1, NaN, Infinity, -Infinity, '16', {}, 16n, Symbol()])
+      rejects(() => ctx.bufferSubData(t, 0, v));
+    const a = new Uint8Array([0,1,2,3,4,5]);
+    const b = new ArrayBuffer(4), dv = new DataView(b), ta = new Uint8Array(b);
+    b.transfer();
+    for (const [v, n] of [[a.buffer,6], [new SharedArrayBuffer(8),8], [a.subarray(1,4),3],
+        [new DataView(a.buffer,2,2),2], [b,0], [dv,0], [ta,0]]) {
+      upload(v,n);
+      ctx.bufferSubData(String(t), Infinity, v);
+      check(ctx.getError() === 0, name+' subdata '+n);
+    }
+    if (!ranged) {
+      ctx.bufferData(t, a, u, 1n);
+      ctx.bufferSubData(t, 0, a, 1n);
+      check(ctx.getError() === 0 && ctx.getBufferParameter(t, ctx.BUFFER_SIZE) === 6, 'extra WebGL1 args');
+    }
+  };
+  test(document.createElement('canvas').getContext('webgl'), false);
+  test(gl, true);
+  const a = new Uint16Array([0,11,22,33,44,55]).subarray(1);
+  for (const v of [null, undefined, 16, a.buffer, new SharedArrayBuffer(4)]) {
+    rejects(() => gl.bufferData(t, v, u, 0));
+    rejects(() => gl.bufferSubData(t, 0, v, 0));
+  }
+  for (const v of [0n, Symbol()]) {
+    rejects(() => gl.bufferData(t, a, u, v));
+    rejects(() => gl.bufferSubData(t, 0, a, 0, v));
+  }
+  for (const off of [-1, 2**32, a.length + 1]) {
+    gl.bufferData(t, a, u, off);
+    check(gl.getError() === gl.INVALID_VALUE, 'srcOffset '+off);
+  }
+  gl.bufferData(t, a, u, 1, '0');
+  gl.bufferSubData(t, 2, a, 3, 2);
+  check(gl.getError() === 0, 'ranged uploads');
+  if (live) {
+    const out = new Uint16Array(4);
+    gl.getBufferSubData(t, 0, out);
+    check(String(out) === '22,44,55,55', 'WebGL2 readback');
+  } else {
+    const [data, sub] = calls.slice(-2);
+    check(String(data) === 'bufferData,34962,8,35044,22,0,33,0,44,0,55,0', 'source bytes '+data);
+    check(String(sub) === 'bufferSubData,34962,2,44,0,55,0', 'subdata bytes '+sub);
+  }
+  return live;
+}
+
 const server = createServer((req, res) => {
   if (req.url === '/worker.js') {
-    res.writeHead(200, {'content-type': 'text/javascript'});
+    res.writeHead(200, {'content-type': 'text/javascript', 'cross-origin-embedder-policy': 'require-corp'});
     res.end(`onmessage = e => { try { postMessage((${runContracts})(true, e.data)); } catch (err) { postMessage({error: String(err)}); } };`);
     return;
   }
-  res.writeHead(200, {'content-type': 'text/html'});
+  res.writeHead(200, {'content-type': 'text/html', 'cross-origin-opener-policy': 'same-origin',
+    'cross-origin-embedder-policy': 'require-corp'});
   res.end('<!doctype html><title>502 controls</title>');
 }).listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -310,6 +468,24 @@ try {
   }
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  let bindings = '';
+  if (!isChromium) bindings = ['9-webgl.js','9-webgl2.js'].map(file =>
+    readFileSync(new URL('../src/web/'+file, import.meta.url), 'utf8')).join('\n');
+  const live = await page.evaluate(bufferContracts, bindings);
+  console.log('WebGL2 uploads', live ? 'live' : 'binding commands only');
+  if (!isChromium) {
+    const session = await page.context().newCDPSession(page);
+    await page.evaluate(() => {
+      const t = new WebAssembly.Table({address:'i64', element:'externref', initial:1n, maximum:2n**64n-1n});
+      const m = new WebAssembly.Memory({address:'i64', initial:0n, maximum:2n**48n});
+      t.set(0n, t.type().maximum);
+      self.checkLimits = () => t.get(0n) === 2n**64n-1n && t.type().maximum === t.get(0n)
+        && m.type().maximum === 2n**48n && m.grow(1n) === 0n;
+    });
+    await session.send('HeapProfiler.collectGarbage');
+    assert.equal(await page.evaluate(() => self.checkLimits()), true, 'limits and externref after GC');
+    await session.detach();
+  }
   const windowRes = await page.evaluate(({fn, ch}) => eval(`(${fn})`)(false, ch), {fn: runContracts.toString(), ch: isChromium});
   const workerRes = await page.evaluate(ch => new Promise((resolve, reject) => {
     const w = new Worker('/worker.js');
@@ -380,10 +556,6 @@ try {
       assert.deepEqual(res.wasm.typeReflection, [true, true, true, true], `${scope} table64 u64 type()`);
     }
     assert.deepEqual(res.wasm.resizable, [true, 65536, 131072, 131072, true], `${scope} memory64 resizable`);
-    assert.deepEqual(res.wasm.badLimits, [
-      'RangeError', 'TypeError', 'TypeError', 'TypeError', 'TypeError',
-      'TypeError', 'TypeError', 'TypeError', 'TypeError', 'RangeError', 'RangeError',
-    ], `${scope} memory64/table64 invalid limits`);
   }
   console.log(`PASS timing-webgl-memory64 (${isChromium ? 'chromium' : process.env.KS_HOST ? 'native' : 'node'})`);
 } finally {

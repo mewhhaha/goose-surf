@@ -300,24 +300,23 @@ wasmClass(Instance, 'Instance');
 const descriptor = (d, what) => { if (d === null || (typeof d !== 'object' && typeof d !== 'function')) throw new TypeError(`${what}: Argument 0 must be a descriptor`); return d; };
 // A number of pages or elements, or where one is.
 const toAddress = (v, big, what) => {
-  if (big) {
-    v = G.BigInt(typeof v === 'number' ? fail0(what) : v);
-    if (v < 0n || v > 18446744073709551615n) throw new TypeError(`${what} must be in the unsigned 64-bit range`);
-    return v;
-  }
-  if (typeof v === 'bigint' || typeof v === 'symbol') throw new TypeError(`${what} must be convertible to a valid number`);
-  v = Number(v);
+  // ToBigInt and ToNumber check the primitive *after* object coercion.
+  if (big) return $.wasmInfo(10, v);
+  v = +v;
   if (!Number.isFinite(v)) throw new TypeError(`${what} must be convertible to a valid number`);
   v = Math.trunc(v);
   if (v < 0 || v > 4294967295) throw new TypeError(`${what} must be in the unsigned long range`);
   return v;
 };
-const fail0 = what => { throw new TypeError(`${what} must be a BigInt`); };
 const addressType = (v, what) => { if (v === undefined) return false; v = str(v); if (v !== 'i32' && v !== 'i64') throw new TypeError(`${what}: Address type must be "i32" or "i64"`); return v === 'i64'; };
 const VALUE_TYPES = { i32: 1, i64: 2, f32: 3, f64: 4, v128: 5, anyfunc: 17, funcref: 17, externref: 21, anyref: 25, eqref: 27, i31ref: 29, structref: 31, arrayref: 33, nullref: 35, nullfuncref: 19, nullexternref: 23, exnref: 37, nullexnref: 39 };
 const VALUE_TYPE_NAMES = { 1: 'i32', 2: 'i64', 3: 'f32', 4: 'f64', 5: 'v128', 17: 'funcref', 19: 'nullfuncref', 21: 'externref', 23: 'nullexternref', 25: 'anyref', 27: 'eqref', 29: 'i31ref', 31: 'structref', 33: 'arrayref', 35: 'nullref', 37: 'exnref', 39: 'nullexnref' };
 const valueType = (v, what) => { v = str(v); if (!hasOwn(VALUE_TYPES, v)) throw new TypeError(`${what}: Invalid value type "${v}"`); return VALUE_TYPES[v]; };
-const givenBack = (n, big) => (big ? G.BigInt(n) : n);
+const addressBigInt = G.BigInt;
+const givenBack = (n, big) => {
+  if (big) return addressBigInt(n);
+  return n;
+};
 
 const Memory = class Memory {
   constructor(descriptor_) {
@@ -356,7 +355,7 @@ const Memory = class Memory {
   type() {
     const id = wasmThis(this, 'Memory', 'type()'), big = $.wasmInfo(2, id, 2), max = $.wasmInfo(2, id, 1);
     const out = { minimum: givenBack($.wasmInfo(2, id, 0) / 65536, big), shared: !!$.wasmInfo(2, id, 3) };
-    if (max !== -1) out.maximum = givenBack(max, big);
+    if (max !== -1) out.maximum = max;
     return out;
   }
   toFixedLengthBuffer() { return wasmBuffer(wasmThis(this, 'Memory', 'toFixedLengthBuffer()'), -1); }
@@ -412,7 +411,7 @@ const Table = class Table {
   type() {
     const id = wasmThis(this, 'Table', 'type()'), big = $.wasmInfo(1, id, 2), max = $.wasmInfo(1, id, 1);
     const out = { element: VALUE_TYPE_NAMES[$.wasmInfo(1, id, 3)] || 'funcref', minimum: givenBack($.wasmInfo(1, id, 0), big) };
-    if (max !== -1) out.maximum = givenBack(max, big);
+    if (max !== -1) out.maximum = max;
     return out;
   }
   grow(delta, value) {
@@ -424,12 +423,10 @@ const Table = class Table {
   }
   get(index) {
     const id = wasmThis(this, 'Table', 'get()'), big = $.wasmInfo(1, id, 2), i = toAddress(index, big, 'WebAssembly.Table.get(): Argument 0');
-    if (i >= givenBack($.wasmInfo(1, id, 0), big)) throw new RangeError(`WebAssembly.Table.get(): invalid address ${i} in table`);
     return $.wasmTableDo(id, 0, i);
   }
   set(index, value) {
     const id = wasmThis(this, 'Table', 'set()'), big = $.wasmInfo(1, id, 2), i = toAddress(index, big, 'WebAssembly.Table.set(): Argument 0'), type = $.wasmInfo(1, id, 3);
-    if (i >= givenBack($.wasmInfo(1, id, 0), big)) throw new RangeError(`WebAssembly.Table.set(): invalid address ${i} in table`);
     $.wasmTableDo(id, 1, i, arguments.length < 2 ? (type === 21 ? undefined : null) : value);
   }
 };
