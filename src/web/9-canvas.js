@@ -1201,7 +1201,8 @@ const textSetup = (c, text) => {
   let l = $.textPath(text, families, font, null);
   // Shaping selects the faces needed by these characters. If a face was
   // already cached, shape again with it before returning metrics or drawing.
-  if (K.fontsNow(false, true)) l = $.textPath(text, families, font, null);
+  // It may lack a character, which then asks for the next one.
+  while (K.fontsNow(false, true)) l = $.textPath(text, families, font, null);
   const align = s.align === 'start' ? (rtl ? 'right' : 'left') : s.align === 'end' ? (rtl ? 'left' : 'right') : s.align;
   const left = align === 'right' ? l[0] : align === 'center' ? l[0] / 2 : 0;
   const up = baselineOffset(l, s.baseline);

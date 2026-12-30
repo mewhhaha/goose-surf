@@ -153,6 +153,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/worker-bytes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/worker-bytes.mjs
+      - &message_events
+        name: Check the events of small messages on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/message-events.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/message-events.mjs
       - &class_static_order
         name: Check the order of static class members on both hosts
         env:
@@ -484,6 +491,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/isolated-members.mjs
           KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
+      - &node_getters
+        name: Check getters of nodes and classes in compiled loops on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/node-getters.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/node-getters.mjs
       - &hover_leaves
         name: Check what is hovered after the element under the pointer goes on both hosts
         env:
@@ -1749,6 +1764,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/memory-given-back.mjs
           KS_HOST=out/ks-serve timeout 90s node test/memory-given-back.mjs
+      - &shared_text_cost
+        name: Check that strings which share text count once for collections on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/shared-text-cost.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/shared-text-cost.mjs
       - &kept_code
         name: Check that the code of scripts and modules is kept while used and no longer on both hosts
         env:
@@ -1948,6 +1971,14 @@ jobs:
             log="out/pr-wpt/html-parser-$host.log"
             timeout 100s node test/html-parser.mjs --check-pinned "${args[@]}" | tee "$log"
           done
+      - &font_files
+        name: Check which files of a font a page loads on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/font-files.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/font-files.mjs
       - &pdf_text
         name: Check text and sheets of PDFs on both Goose hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2123,6 +2154,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/rich-text-edits.mjs
           KS_HOST=out/ks-serve timeout 60s node test/rich-text-edits.mjs
+      - &paste_blocks
+        name: Check pasting blocks into a paragraph on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/paste-blocks.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/paste-blocks.mjs
       - &editor_text
         name: Check long texts in editors and ranges on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2488,6 +2527,41 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-remainder.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-remainder.mjs
+      - &iterators_left_early
+        name: Check iterators that a loop or a pattern leaves early on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/iterators-left-early.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/iterators-left-early.mjs
+      - &property_notes
+        name: Check where compiled code remembers properties to be on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/property-notes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/property-notes.mjs
+      - &compiled_builtins
+        name: Check built-in methods in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-builtins.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-builtins.mjs
+      - &compiled_bits
+        name: Check bit operations on values that are not numbers on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-bits.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-bits.mjs
+      - &compiled_gaps
+        name: Check array holes and ends in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-gaps.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-gaps.mjs
       - &compiled_elements
         name: Check typed arrays and strings in compiled loops on both hosts
         env:
@@ -2780,6 +2854,30 @@ jobs:
                   values = [round(t['cpuMs'] / t[count], 4) for t in data]
                   print(mode, kind, 'CPU ms per ' + count, values, 'median', statistics.median(values))
           PY
+      - &webaudio_samples
+        name: Check offline sound sample for sample on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/webaudio-samples.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/webaudio-samples.mjs
+      - &video_seeking
+        name: Check seeks in paused films on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/video-seeking.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/video-seeking.mjs
+      - &webm_files
+        name: Open long, unusual and damaged WebM files on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/webm-files.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/webm-files.mjs
       - &media
         name: Verify timed text, built-in VP8 decoding, codec refusal and Chromium playback
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -3232,6 +3330,7 @@ jobs:
       - *kept_text
       - *kept_objects
       - *memory_given_back
+      - *shared_text_cost
       - *kept_code
       - *timing
       - *timeline_names
@@ -3246,6 +3345,7 @@ jobs:
       - *gradients
       - *paper
       - *html_parser
+      - *font_files
       - *pdf_text
       - *pdf_curves
       - *pdf_photos
@@ -3266,6 +3366,11 @@ jobs:
       - *compiled_frames
       - *compiled_new
       - *compiled_remainder
+      - *iterators_left_early
+      - *property_notes
+      - *compiled_builtins
+      - *compiled_bits
+      - *compiled_gaps
       - *compiled_elements
       - *compiled_dom_calls
       - *forms
@@ -3287,6 +3392,9 @@ jobs:
       - *letter_paint
       - *measured_edges
       - *kept_positioned
+      - *webaudio_samples
+      - *video_seeking
+      - *webm_files
       - *media
       - *page_replies
       - *private_file_bytes
@@ -3324,6 +3432,7 @@ jobs:
       - *queue_operations
       - *structured_clones
       - *worker_bytes
+      - *message_events
       - *class_static_order
       - *many_properties
       - *node_regressions
@@ -3370,6 +3479,7 @@ jobs:
       - *has_focus_empty
       - *selection_depth
       - *isolated_members
+      - *node_getters
       - *hover_leaves
       - *fragment_ranges
       - *animation_effect_changes
@@ -3394,6 +3504,7 @@ jobs:
       - *decorations
       - *sheet_rules
       - *rich_text_edits
+      - *paste_blocks
       - *retained
       - *editor_text
       - *word_steps

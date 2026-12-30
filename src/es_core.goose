@@ -749,7 +749,8 @@ struct WebFont { family: i64, lo: f64, hi: f64, slant: i64, face: i64, realm: i6
     wide_lo: f64 = 100.0, wide_hi: f64 = 100.0, lean_lo: f64 = 0.0, lean_hi: f64 = 0.0, // widths in percent and angles in degrees
     auto: i64 = 0,                  // 1: weight, 2: width, 4: style are left to the file
     asc: f64 = -1.0, desc: f64 = -1.0, gap: f64 = -1.0, scale: f64 = 1.0, // overrides, in ems
-    axes: i64 = -1, feats: i64 = -1 } // its variation settings and features, as text
+    axes: i64 = -1, feats: i64 = -1, // its variation settings and features, as text
+    optional: bool = false } // `font-display`: the page may do without it
 // What a style asks of a family.
 struct FontAsk { weight: f64 = 400.0, slant: i64 = 0, lean: f64 = 0.0, width: f64 = 100.0, synthesis: i64 = 3 }
 // A face made for one of those.
@@ -1335,6 +1336,7 @@ struct JFn {
     osr_len: i32 = 0,
     ic_start: i32 = 0,
     ic_len: i32 = 0,
+    leaf: bool = false, // answered by the host in the page's own world, called like others in an isolated one
     short: bool = false, // interpreted when interpreted code calls it
 }
 struct JOsr {
@@ -1350,6 +1352,10 @@ struct JIC {
     ver: i32 = -1,
     gc_gen: i32 = 0,
     kind: i32 = 0,
+    // This object had no such key of its own while this was its last property.
+    none_obj: i32 = -1,
+    none_last: i32 = -1,
+    none_gen: i32 = -1,
 }
 struct JFrame {
     fn_id: i32 = -1,
@@ -1451,7 +1457,7 @@ root struct Es {
     gc_free: i64 = -1, gc_holes: i64 = 0, gc_epoch: u32 = 1,
     gc_base_bigs: i64 = 0, gc_big_live: bool[>..] = [], gc_limb_next: i64 = 0, gc_limb_due: i64 = 8388608,
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
-    gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
+    gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0, gc_text_end: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
     gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
     // Strings from here on, and the recycled IDs in text_given from
@@ -1503,6 +1509,7 @@ root struct Es {
     array_proto_ver: i64 = -1,
     string_iter_ver: i64 = -1,
     string_iter_ok: bool = false,
+    iter_plain_proto: i32 = -1, iter_plain_ver: i32 = -1, // see iter_no_return
     regexp_proto_ver: i64 = -1,
     regexp_proto: i64 = -1,
     regexp_ctor_slot: i64 = -1,
@@ -1744,6 +1751,8 @@ root struct Es {
     radio_roots: dictionary<i64, bool> = dictionary<i64, bool> {}, // those trees
     radio_ver: i64 = -1,
     render_all: i64 = 0,   // last change that may affect any document
+    asked_ver: i64 = -1,   // the version at which `settled` found every document calm
+    asked_at: i64 = 0,     // and when it was asked, in ticks
     scroll_seq: i64 = 0,   // how often anything was scrolled
     render_tree: i64 = 0,  // last mutation in any connected document
     cls_pool: i64[>..] = [],       // elements' class names as atoms
@@ -2810,7 +2819,11 @@ fn manage_result(es: Es&, id: i64) -> i64 {
     }
     es.strs[slot].managed = true;
     es.gc_candidates.push(slot);
-    es.gc_text_size += es.strs[slot].len + 32;
+    // Strings can share their text, such as the steps of a long one that is
+    // put together piece by piece. Count only text not counted before.
+    let end = es.strs[slot].start + es.strs[slot].len;
+    es.gc_text_size += min(es.strs[slot].len, max(0, end - es.gc_text_end)) + 32;
+    es.gc_text_end = max(es.gc_text_end, end);
     return slot;
 }
 fn text_escape(es: Es&, v: Val) {

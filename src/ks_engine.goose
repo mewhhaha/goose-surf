@@ -92,6 +92,8 @@ recursive fn dispatch_tasks(es: Es&) {
         es.task_head = 0;
     }
 }
+const ASK_AGAIN: i64 = 20; // 2 ms
+
 // Run what is due, then tell the host when to wake the page.
 recursive fn settle(es: Es&) {
     run_microtasks(es);
@@ -101,9 +103,14 @@ recursive fn settle(es: Es&) {
     run_microtasks(es);
     // Timers can dispatch load or another event that posts a message.
     if es.page_tasks.len > 0 { dispatch_tasks(es); }
+    // Of many small messages in a row, only some have to ask the documents:
+    // the last one does, and one that changed what they look like.
+    let version = max(es.render_all, es.render_tree) + es.scroll_seq;
+    if version == es.asked_ver && es.now_ticks - es.asked_at < ASK_AGAIN && ks_linux::stdin_has_line() { return; }
     // An animation can end while a document is asked. What it tells the page
     // is run here, as nothing else may come, and that can be news again.
     var again = true;
+    var wait = true; // can what the documents have to tell wait a little?
     for pass in 3 {
         if !again { break; }
         again = false;
@@ -118,7 +125,8 @@ recursive fn settle(es: Es&) {
             let start = page_ticks(es);
             let calm, ok = hook0(es, "settled");
             es.realms[r].calm_alone = ok && calm.k == VK_NUM && calm.n == 1.0;
-            es.realms[r].calm = if !ok || !truthy(es, calm) { -1 } else if es.realms[r].calm_alone { own } else { any };
+            if !ok || !truthy(es, calm) { wait = false; }
+            es.realms[r].calm = if !ok || !truthy(es, calm) || (calm.k == VK_NUM && calm.n == 3.0) { -1 } else if es.realms[r].calm_alone { own } else { any };
             if es.job_head < es.jobs.len {
                 run_microtasks(es);
                 es.realms[r].calm = -1;
@@ -127,6 +135,8 @@ recursive fn settle(es: Es&) {
             task_over(es, r, start);
         }
     }
+    es.asked_ver = if wait { max(es.render_all, es.render_tree) + es.scroll_seq } else { -1 };
+    es.asked_at = page_ticks(es);
 }
 // A subscriber can ask to receive the next frame before its callback
 // is due. Queue at most one request in the main document and leave
