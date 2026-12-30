@@ -1340,6 +1340,7 @@ struct JFn {
     osr_len: i32 = 0,
     ic_start: i32 = 0,
     ic_len: i32 = 0,
+    short: bool = false, // interpreted when interpreted code calls it
 }
 struct JOsr {
     bc_off: i32 = 0,
