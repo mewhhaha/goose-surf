@@ -603,7 +603,25 @@ class Document extends Node {
   writeln(...a) { const s = writtenText(a, 'Document writeln'); noXML(this); K.write(this, s + '\n'); }
   open(...a) { if (a.length > 2) { if (docInfo(this)) fail('InvalidAccessError', 'The document has no window associated.'); return windowOpen(...a); } noXML(this); K.open(this); return this; }
   close() { noXML(this); K.close(this); }
-  execCommand(c, ui = false, v = '') { c = lc(c); v = K.typesNeeded && c === 'inserthtml' ? K.compliant('TrustedHTML', v, 'Document execCommand') : str(v); noXML(this); return this === document && !!K.execCommand(c, v); } queryCommandSupported(c) { return edits(this, 'Supported', c, false); } queryCommandEnabled(c) { return edits(this, 'Enabled', c, false); } queryCommandState(c) { return edits(this, 'State', c, false); } queryCommandIndeterm(c) { return edits(this, 'Indeterm', c, false); } queryCommandValue(c) { return edits(this, 'Value', c, ''); } startViewTransition(cb) { const p = Promise.resolve().then(cb); return { finished: p, ready: p, updateCallbackDone: p, skipTransition() {} }; }
+  execCommand(c, ui = false, v = '') {
+    checkDocumentReceiver(this);
+    need(1, arguments, "'execCommand' on 'Document'");
+    c = lc(c);
+    // A borrowed method edits the receiver's document with its own policy,
+    // command guard, clipboard and selection.
+    const home = K.keeperOf(this);
+    const policy = home || K;
+    if (policy.typesNeeded && c === 'inserthtml') v = policy.compliant('TrustedHTML', v, 'Document execCommand');
+    else v = str(v);
+    noXML(this);
+    return !!home && home.document === this && !home.left && !!home.execCommand(c, v);
+  }
+  queryCommandSupported(c) { return edits(this, 'Supported', arguments, false); }
+  queryCommandEnabled(c) { return edits(this, 'Enabled', arguments, false); }
+  queryCommandState(c) { return edits(this, 'State', arguments, false); }
+  queryCommandIndeterm(c) { return edits(this, 'Indeterm', arguments, false); }
+  queryCommandValue(c) { return edits(this, 'Value', arguments, ''); }
+  startViewTransition(cb) { const p = Promise.resolve().then(cb); return { finished: p, ready: p, updateCallbackDone: p, skipTransition() {} }; }
   get designMode() { return this[DESIGN] || 'off'; }
   set designMode(v) { v = lc(v); if (v === 'on' || v === 'off') hide(this, DESIGN, v); }
   get bgColor() { return bodyAttr(this, 'bgcolor'); } set bgColor(v) { bodyAttr(this, 'bgcolor', nullStr(v)); }
@@ -615,7 +633,15 @@ class Document extends Node {
 }
 const DESIGN = $.symbol('design mode');
 const bodyAttr = (d, n, v) => { const b = d.body; if (!b || $.name(b) !== 'body') return ''; if (v === undefined) return $.attr(b, n) || ''; b.setAttribute(n, nullStr(v)); };
-const edits = (d, ask, c, or) => { c = lc(c); noXML(d); return d === document ? K.editing(ask, c, or) : or; };
+const edits = (d, ask, args, or) => {
+  checkDocumentReceiver(d);
+  need(1, args, `'queryCommand${ask}' on 'Document'`);
+  const c = lc(args[0]);
+  noXML(d);
+  const home = K.keeperOf(d);
+  if (!home) return or;
+  return home.editing(ask, c, or);
+};
 const noXML = d => { if (isXML(d)) fail('InvalidStateError', 'Only HTML documents support dynamic markup insertion.'); };
 mixParentNode(Document, 9);
 mixin(Document, DocumentOrShadow);

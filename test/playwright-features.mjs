@@ -15012,6 +15012,138 @@ T.editingCommandArgumentComparison = async ({page}) => {
       assert.deepEqual([type,data,trusted,cancelable,targetIsHost],['input',null,true,false,true]);
     }
   }
+  // WebIDL receiver, arity, XML/detached-document, useCSS, recursion,
+  // nested text-control query isolation, and hidden clipboard enablement.
+  await page.setContent('<!doctype html><div id="ce" contenteditable><h1><b><i>hello <input id="inp" value="abc"></i></b></h1></div><div id="ce2" contenteditable>xyz</div>');
+  const validation = await page.evaluate(() => {
+    const tryCall = fn => { try { return ['ok', fn()]; } catch (e) { return ['err', e.name]; } };
+    const badArg = { toString() { throw new Error('COERCED'); } };
+    const xml = document.implementation.createDocument(null, 'r', null);
+    const detached = document.implementation.createHTMLDocument('d');
+    const methods = [
+      'execCommand', 'queryCommandSupported', 'queryCommandEnabled',
+      'queryCommandState', 'queryCommandIndeterm', 'queryCommandValue',
+    ];
+    const arities = methods.map(m => Document.prototype[m].length);
+    const badEmpty = methods.map(m => tryCall(() => Document.prototype[m].call({})));
+    const badReceiver = methods.map(m => tryCall(() => Document.prototype[m].call({}, badArg)));
+    const zeroArgs = methods.map(m => tryCall(() => document[m]()));
+    const xmlZeroArgs = methods.map(m => tryCall(() => xml[m]()));
+    const xmlBadArg = methods.map(m => tryCall(() => xml[m](badArg)));
+    const xmlValidArg = methods.map(m => tryCall(() => xml[m]('bold')));
+    const detachedValid = methods.map(m => tryCall(() => detached[m]('bold')));
+    const undefArg = methods.map(m => tryCall(() => document[m](undefined)));
+    const unknown = methods.map(m => document[m]('nonexistent-command-499'));
+
+    const inp = document.querySelector('#inp');
+    const ce = document.querySelector('#ce');
+    const ce2 = document.querySelector('#ce2');
+    getSelection().selectAllChildren(ce.querySelector('i'));
+    inp.focus();
+    inp.setSelectionRange(1, 2);
+    const useCssSupported = document.queryCommandSupported('useCSS');
+    const useCssEnabled = document.queryCommandEnabled('useCSS');
+    const useCssFalse = document.execCommand('useCSS', false, 'false');
+    const cssOn = document.queryCommandState('styleWithCSS');
+    const useCssTrue = document.execCommand('useCSS', false, 'true');
+    const cssOff = document.queryCommandState('styleWithCSS');
+    const nested = {
+      boldState: document.queryCommandState('bold'),
+      italicState: document.queryCommandState('italic'),
+      boldIndeterm: document.queryCommandIndeterm('bold'),
+      boldEnabled: document.queryCommandEnabled('bold'),
+      boldExec: document.execCommand('bold'),
+      formatBlockVal: document.queryCommandValue('formatBlock'),
+      dpsVal: document.queryCommandValue('defaultParagraphSeparator'),
+    };
+
+    // Recursive execCommand calls from input handlers must be rejected.
+    const tmp = document.createElement('input');
+    tmp.value = 'abc';
+    document.body.append(tmp);
+    tmp.focus();
+    tmp.setSelectionRange(1, 2);
+    let recUndo = null;
+    const onDel = () => { if (recUndo === null) recUndo = document.execCommand('undo'); };
+    tmp.addEventListener('input', onDel);
+    document.execCommand('delete');
+    tmp.removeEventListener('input', onDel);
+    const afterDelVal = tmp.value;
+    let recRedo = null;
+    const onUndo = () => { if (recRedo === null) recRedo = document.execCommand('redo'); };
+    tmp.addEventListener('input', onUndo);
+    document.execCommand('undo');
+    tmp.removeEventListener('input', onUndo);
+    const afterUndoVal = tmp.value;
+    tmp.remove();
+
+    ce2.focus();
+    getSelection().collapse(ce2.firstChild, 1);
+    let richRecUndo = null;
+    const onIns = () => { if (richRecUndo === null) richRecUndo = document.execCommand('undo'); };
+    ce2.addEventListener('input', onIns);
+    document.execCommand('insertText', false, 'Q');
+    ce2.removeEventListener('input', onIns);
+    const richHtml = ce2.innerHTML;
+
+    // Hidden contenteditable must not report copy/cut/paste as enabled.
+    getSelection().setBaseAndExtent(ce2.firstChild, 0, ce2.firstChild, 2);
+    ce2.style.display = 'none';
+    const hiddenClip = [
+      document.queryCommandEnabled('copy'),
+      document.queryCommandEnabled('cut'),
+      document.queryCommandEnabled('paste'),
+    ];
+    ce2.style.display = '';
+
+    return {
+      arities, badEmpty, badReceiver, zeroArgs, xmlZeroArgs, xmlBadArg, xmlValidArg,
+      detachedValid, undefArg, unknown,
+      useCss: [useCssSupported, useCssEnabled, useCssFalse, cssOn, useCssTrue, cssOff],
+      nested,
+      recursive: [recUndo, afterDelVal, recRedo, afterUndoVal, richRecUndo, richHtml],
+      hiddenClip,
+    };
+  });
+  assert.deepEqual(validation, {
+    arities: [1, 1, 1, 1, 1, 1],
+    badEmpty: Array(6).fill(['err', 'TypeError']),
+    badReceiver: Array(6).fill(['err', 'TypeError']),
+    zeroArgs: Array(6).fill(['err', 'TypeError']),
+    xmlZeroArgs: Array(6).fill(['err', 'TypeError']),
+    xmlBadArg: Array(6).fill(['err', 'Error']),
+    xmlValidArg: Array(6).fill(['err', 'InvalidStateError']),
+    detachedValid: [...Array(5).fill(['ok', false]), ['ok', '']],
+    undefArg: [...Array(5).fill(['ok', false]), ['ok', '']],
+    unknown: [false, false, false, false, false, ''],
+    useCss: [true, true, true, true, true, false],
+    nested: {
+      boldState: false, italicState: false, boldIndeterm: false,
+      boldEnabled: false, boldExec: false, formatBlockVal: '', dpsVal: 'div',
+    },
+    recursive: [false, 'ac', false, 'abc', false, 'xQyz'],
+    hiddenClip: [false, false, false],
+  });
+  await page.setContent('<!doctype html><iframe></iframe>');
+  assert.deepEqual(await page.evaluate(() => {
+    getSelection().collapse(document, 0);
+    const frame = document.querySelector('iframe').contentDocument;
+    const n = frame.createElement('textarea');
+    frame.body.append(n);
+    n.focus();
+    frame.execCommand('styleWithCSS', false, 'true');
+    frame.execCommand('defaultParagraphSeparator', false, 'p');
+    const proto = Document.prototype;
+    return [
+      proto.execCommand.call(frame, 'insertText', false, 'ok'), n.value,
+      proto.queryCommandSupported.call(frame, 'bold'),
+      proto.queryCommandEnabled.call(frame, 'insertText'),
+      proto.queryCommandState.call(frame, 'styleWithCSS'),
+      proto.queryCommandIndeterm.call(frame, 'bold'),
+      proto.queryCommandValue.call(frame, 'defaultParagraphSeparator'),
+      document.queryCommandValue('defaultParagraphSeparator'),
+    ];
+  }), [true,'ok',true,true,true,false,'p','div']);
 };
 
 T.editingBlockFormatStateComparison = async ({page}) => {
@@ -15079,6 +15211,393 @@ T.textControlCommandHistory = async ({page}) => {
       events:['deleteContentBackward','historyUndo','historyRedo'],
     });
   }
+
+  // setRangeText, form.reset, and input.type changes clear text-control history
+  // (including preventing deleted password text from resurrecting as plaintext).
+  await page.setContent(`<!doctype html>
+    <form id="f">
+      <input id="inp" value="init">
+      <textarea id="ta">init</textarea>
+    </form>
+    <input id="pw" type="password" value="secret">
+    <input id="lim" maxlength="3" value="abc">
+    <input id="seed" value="public-clip">
+    <div id="outer" contenteditable>outer<input id="inner" value="abc"></div>
+  `);
+  const historyChecks = await page.evaluate(() => {
+    const f = document.querySelector('#f');
+    const inp = document.querySelector('#inp');
+    const ta = document.querySelector('#ta');
+    const pw = document.querySelector('#pw');
+    const lim = document.querySelector('#lim');
+    const outer = document.querySelector('#outer');
+    const inner = document.querySelector('#inner');
+
+    // setRangeText clears undo/redo.
+    inp.focus();
+    inp.value = 'abc';
+    inp.setSelectionRange(1, 2);
+    document.execCommand('delete');
+    const srtBefore = document.queryCommandEnabled('undo');
+    inp.setRangeText('ZZ', 0, 2);
+    const srtAfter = [document.queryCommandEnabled('undo'), document.execCommand('undo'), inp.value];
+
+    // form.reset() clears undo/redo on both <input> and <textarea>.
+    inp.value = 'abc';
+    inp.setSelectionRange(1, 2);
+    document.execCommand('delete');
+    ta.focus();
+    ta.value = 'def';
+    ta.setSelectionRange(1, 2);
+    document.execCommand('delete');
+    f.reset();
+    inp.focus();
+    const resetInp = [document.queryCommandEnabled('undo'), document.execCommand('undo'), inp.value];
+    ta.focus();
+    const resetTa = [document.queryCommandEnabled('undo'), document.execCommand('undo'), ta.value];
+
+    // Changing input.type from password -> text clears undo so deleted secrets never resurrect.
+    pw.focus();
+    pw.setSelectionRange(0, 6);
+    document.execCommand('delete');
+    const pwUndoBeforeType = document.queryCommandEnabled('undo');
+    pw.type = 'text';
+    const pwAfterType = [document.queryCommandEnabled('undo'), document.execCommand('undo'), pw.value];
+
+    // No-op edits (maxLength full, collapsed empty insertText, stripped newline in <input>)
+    // must not push bogus undo entries or wipe redo.
+    lim.focus();
+    lim.setSelectionRange(3, 3);
+    document.execCommand('insertText', false, 'd');
+    const afterMaxLen = [document.queryCommandEnabled('undo'), lim.value];
+    document.execCommand('insertText', false, '');
+    document.execCommand('insertText', false, '\n');
+    const afterEmptyAndNl = [document.queryCommandEnabled('undo'), lim.value];
+    // Real edit -> undo -> redo stack preserved across no-op insertText.
+    lim.setSelectionRange(2, 3);
+    document.execCommand('delete');
+    document.execCommand('undo');
+    const redoBeforeNoop = document.queryCommandEnabled('redo');
+    lim.setSelectionRange(3, 3);
+    document.execCommand('insertText', false, 'z');
+    const redoAfterNoop = document.queryCommandEnabled('redo');
+
+    // Live OpaqueRange (createValueRange) stays within bounds on undo/redo.
+    const vr = inp.createValueRange(0, 4);
+    inp.focus();
+    inp.value = 'abcd';
+    inp.setSelectionRange(0, 4);
+    document.execCommand('delete');
+    const vr2 = inp.createValueRange(0, 0);
+    document.execCommand('undo');
+    const vrUndo = [vr.startOffset, vr.endOffset, vr2.startOffset, vr2.endOffset];
+
+    // Control inside contenteditable keeps its own history isolated from the outer host.
+    outer.focus();
+    getSelection().collapse(outer.firstChild, 5);
+    document.execCommand('insertText', false, '!');
+    inner.focus();
+    inner.setSelectionRange(1, 2);
+    document.execCommand('delete');
+    document.execCommand('undo');
+    const nestedIsolation = [inner.value, outer.firstChild.data];
+
+    return {
+      srtBefore, srtAfter, resetInp, resetTa,
+      pwUndoBeforeType, pwAfterType,
+      afterMaxLen, afterEmptyAndNl, redoBeforeNoop, redoAfterNoop,
+      vrUndo, nestedIsolation,
+    };
+  });
+  assert.deepEqual(historyChecks, {
+    srtBefore: true,
+    srtAfter: [false, false, 'ZZ'],
+    resetInp: [false, false, 'init'],
+    resetTa: [false, false, 'init'],
+    pwUndoBeforeType: true,
+    pwAfterType: [false, false, ''],
+    afterMaxLen: [false, 'abc'],
+    afterEmptyAndNl: [false, 'abc'],
+    redoBeforeNoop: true,
+    redoAfterNoop: true,
+    vrUndo: [0, 0, 0, 0],
+    nestedIsolation: ['abc', 'outer!'],
+  });
+
+  // Keyboard Ctrl+Z must survive beforeinput mutations (clearing .value, readOnly, hidden)
+  // without crashing or clobbering, and hidden controls must reject Ctrl+Z.
+  await page.setContent('<!doctype html><input id="a" value="abc"><input id="b" value="abc"><input id="c" value="abc"><input id="pw" type="password" value="secret"><input id="seed" value="public-clip">');
+  await page.evaluate(() => {
+    for (const id of ['a', 'b', 'c']) {
+      const el = document.getElementById(id);
+      el.focus();
+      el.setSelectionRange(1, 2);
+      document.execCommand('delete');
+    }
+    document.getElementById('a').addEventListener('beforeinput', e => {
+      if (e.inputType === 'historyUndo') e.target.value = 'override';
+    });
+    document.getElementById('b').addEventListener('beforeinput', e => {
+      if (e.inputType === 'historyUndo') e.target.readOnly = true;
+    });
+    const c = document.getElementById('c');
+    c.focus();
+    c.style.display = 'none';
+  });
+  await page.keyboard.press('Control+KeyZ');
+  await page.evaluate(() => document.getElementById('a').focus());
+  await page.keyboard.press('Control+KeyZ');
+  await page.evaluate(() => document.getElementById('b').focus());
+  await page.keyboard.press('Control+KeyZ');
+  assert.deepEqual(await page.evaluate(() => [
+    document.getElementById('a').value,
+    document.getElementById('b').value,
+    document.getElementById('c').value,
+  ]), ['override', 'ac', 'ac']);
+
+  // Password clipboard security boundary + local undo/redo isolation.
+  await page.evaluate(() => {
+    const seed = document.getElementById('seed');
+    seed.focus();
+    seed.select();
+    document.execCommand('copy');
+  });
+  const pwSec = await page.evaluate(() => {
+    const pw = document.getElementById('pw');
+    const seed = document.getElementById('seed');
+    const heard = [];
+    for (const ev of ['copy', 'cut', 'input']) pw.addEventListener(ev, e => heard.push(e.type + ':' + (e.inputType || '')));
+    pw.focus();
+    pw.setSelectionRange(0, 6);
+    const enCopy = document.queryCommandEnabled('copy');
+    const enCut = document.queryCommandEnabled('cut');
+    document.execCommand('copy');
+    document.execCommand('cut');
+    const valAfterCopyCut = pw.value;
+    // Local delete/undo/redo works without leaking to clipboard.
+    pw.setSelectionRange(1, 3);
+    document.execCommand('delete');
+    const afterDel = pw.value;
+    document.execCommand('undo');
+    const afterUndo = pw.value;
+    // Clipboard must still contain 'public-clip', never 'secret'.
+    seed.value = '';
+    seed.focus();
+    document.execCommand('paste');
+    return { enCopy, enCut, valAfterCopyCut, afterDel, afterUndo, pasted: seed.value, heard };
+  });
+  assert.deepEqual(pwSec, {
+    enCopy: false,
+    enCut: false,
+    valAfterCopyCut: 'secret',
+    afterDel: 'sret',
+    afterUndo: 'secret',
+    pasted: 'public-clip',
+    heard: ['input:deleteContentBackward', 'input:historyUndo'],
+  });
+};
+
+T.editingClipboardBoundaries = async ({page}) => {
+  await page.setContent('<!doctype html><input value=abc><input type=password value=secret><div contenteditable>one</div><div contenteditable>two</div>');
+  const results = await page.evaluate(() => {
+    const [n, pw] = document.querySelectorAll('input');
+    const [a, b] = document.querySelectorAll('div');
+    n.focus();
+    n.select();
+    const events = [];
+    n.oninput = e => events.push(e.inputType);
+    document.execCommand('paste');
+    const empty = [n.value, n.selectionStart, n.selectionEnd, document.queryCommandEnabled('undo'), events];
+    document.execCommand('copy');
+    const heard = [];
+    pw.oncopy = pw.oncut = e => heard.push(e.type);
+    n.addEventListener('beforecopy', () => { pw.focus(); pw.select(); }, { once:true });
+    document.execCommand('copy');
+    Object.defineProperty(pw, 'type', { value: 'text' });
+    const blocked = [document.queryCommandEnabled('copy'), document.queryCommandEnabled('cut')];
+    document.execCommand('copy');
+    document.execCommand('cut');
+    a.focus();
+    getSelection().setBaseAndExtent(a.firstChild, 0, b.firstChild, 1);
+    const cross = ['cut','paste'].map(c => [document.queryCommandEnabled(c), document.execCommand(c)]);
+    getSelection().selectAllChildren(b);
+    b.style.display = 'none';
+    const hidden = document.execCommand('copy');
+    n.oninput = null;
+    n.focus();
+    n.select();
+    document.execCommand('paste');
+    return {empty, heard, blocked, cross, hidden, text:[a.textContent,b.textContent,pw.value,n.value]};
+  });
+  assert.deepEqual(results, {
+    empty:['abc',0,3,false,['insertFromPaste']], heard:[], blocked:[false,false],
+    cross:[[false,false],[false,false]], hidden:false, text:['one','two','secret','abc'],
+  });
+};
+
+T.editingCommandListeners = async ({page}) => {
+  await page.setContent('<!doctype html><input value=abc><div contenteditable>abc</div>');
+  const results = await page.evaluate(async () => {
+    const n = document.querySelector('input');
+    const seen = [];
+    const nested = [];
+    const after = [];
+    window.addEventListener('error', e => e.preventDefault());
+    const fail = e => {
+      seen.push(e.type);
+      nested.push(document.execCommand('selectAll'));
+      throw new Error('test listener ' + e.type);
+    };
+    n.focus();
+    for (const type of ['copy', 'cut', 'paste', 'input']) {
+      n.select();
+      n.addEventListener(type, fail, { once: true });
+      if (type === 'input') document.execCommand('insertText', false, 'x');
+      else document.execCommand(type);
+      after.push(document.execCommand('selectAll'));
+    }
+    const host = document.querySelector('div');
+    host.focus();
+    getSelection().collapse(host.firstChild, 0);
+    host.addEventListener('beforeinput', fail, { once: true });
+    document.execCommand('paste');
+    after.push(document.execCommand('insertText', false, 'y'));
+
+    // selectionchange runs in a later task, after the guard has unwound.
+    n.focus();
+    await new Promise(resolve => {
+      n.addEventListener('selectionchange', e => {
+        seen.push(e.type);
+        resolve();
+        throw new Error('test selectionchange');
+      }, { once: true });
+      document.execCommand('insertText', false, 'z');
+    });
+    after.push(document.execCommand('undo'));
+    return { seen, nested, after };
+  });
+  assert.deepEqual(results, {
+    seen: ['copy','cut','paste','input','beforeinput','selectionchange'],
+    nested: Array(5).fill(false),
+    after: Array(6).fill(true),
+  });
+};
+
+T.textControlBeforeInput = async ({page}) => {
+  for (const key of ['z', 'Backspace', 'Control+KeyZ']) {
+    await page.setContent('<!doctype html><form></form>');
+    const results = [];
+    for (const mutation of ['value', 'disable', 'readOnly', 'remove', 'throw']) {
+      await page.evaluate(({key, mutation}) => {
+        const n = window.field = document.createElement('input');
+        document.querySelector('form').append(n);
+        n.value = 'abcd';
+        n.focus();
+        n.setSelectionRange(1, 3);
+        if (key === 'Control+KeyZ') document.execCommand('delete');
+        n.addEventListener('beforeinput', () => {
+          if (mutation === 'value') n.value = 'override';
+          if (mutation === 'disable') n.disabled = true;
+          if (mutation === 'readOnly') n.readOnly = true;
+          if (mutation === 'remove') n.remove();
+          if (mutation === 'throw') throw new Error('test beforeinput');
+        }, {once:true});
+      }, {key, mutation});
+      await page.keyboard.press(key);
+      results.push(await page.evaluate(() => field.value));
+    }
+    if (key === 'z') assert.deepEqual(results, ['overridez','abcd','abcd','abcd','azd']);
+    if (key === 'Backspace') assert.deepEqual(results, ['overrid','abcd','abcd','abcd','ad']);
+    if (key === 'Control+KeyZ') assert.deepEqual(results, ['override','ad','ad','ad','abcd']);
+  }
+  // Replacing the whole stack during undo must not pop the new edit.
+  await page.evaluate(() => {
+    field.value = 'old';
+    field.select();
+    document.execCommand('delete');
+    field.onbeforeinput = () => {
+      field.value = 'new';
+      document.execCommand('insertText', false, '!');
+    };
+  });
+  await page.keyboard.press('Control+KeyZ');
+  assert.deepEqual(await page.evaluate(() => [field.value, document.execCommand('undo'), field.value]), ['new!',true,'new']);
+};
+
+T.textControlLimits = async ({page}) => {
+  await page.setContent('<!doctype html><input value=a maxlength=2><textarea maxlength=3></textarea>');
+  const result = await page.evaluate(() => {
+    const input = document.querySelector('input'), area = document.querySelector('textarea');
+    const events = [];
+    document.oninput = e => events.push(e.data);
+    const insert = text => document.execCommand('insertText', false, text);
+    input.focus();
+    input.setSelectionRange(1, 1);
+    for (const text of ['😀', '\r', '\n', '\r\n', '']) insert(text);
+    input.defaultValue = 'b';
+    const untouched = [input.value, document.queryCommandEnabled('undo'), events.length];
+    input.setSelectionRange(1, 1);
+    insert('\r\nx');
+    const mixed = input.value;
+    input.select();
+    insert('😀x');
+    const replaced = [input.value, input.selectionStart];
+    area.focus();
+    insert('a😀x');
+    const full = [area.value, area.selectionStart];
+    area.select();
+    insert('\r\n😀');
+    return {untouched, mixed, replaced, full, normalized:area.value, events};
+  });
+  assert.deepEqual(result, {
+    untouched:['b',false,0], mixed:'bx', replaced:['😀',2], full:['a😀',3],
+    normalized:'\n😀', events:['x','😀','a😀','\n😀'],
+  });
+};
+
+T.passwordHistoryBoundaries = async ({page}) => {
+  await page.setContent('<!doctype html><form><input type=password></form><iframe></iframe>');
+  const rows = await page.evaluate(() => {
+    const n = document.querySelector('input');
+    const other = document.querySelector('iframe').contentWindow;
+    const mutations = [
+      () => { n.type = 'text'; },
+      () => n.setAttribute('type', 'text'),
+      () => n.removeAttribute('type'),
+      () => n.setRangeText('x', 0, 0),
+      () => n.form.reset(),
+      () => { n.value = ''; },
+      () => { n.defaultValue = 'fresh'; },
+      () => n.setAttribute('value', 'new'),
+      () => other.Element.prototype.setAttribute.call(n, 'type', 'text'),
+    ];
+    return mutations.map(mutate => {
+      n.type = 'password';
+      n.defaultValue = '';
+      n.value = 'secret';
+      n.focus();
+      n.select();
+      document.execCommand('delete');
+      const hadUndo = document.queryCommandEnabled('undo');
+      mutate();
+      return [hadUndo, document.queryCommandEnabled('undo'), document.execCommand('undo'),
+        document.execCommand('redo'), n.value];
+    });
+  });
+  const clean = [true, false, false, false, ''];
+  assert.deepEqual(rows, [clean, clean, clean, [true,false,false,false,'x'], clean, clean, clean, clean, clean]);
+  // Redo can also hold a secret when the original edit was an insertion.
+  assert.deepEqual(await page.evaluate(() => {
+    const n = document.querySelector('input');
+    n.type = 'password';
+    n.value = '';
+    n.focus();
+    document.execCommand('insertText', false, 'secret');
+    document.execCommand('undo');
+    const before = document.queryCommandEnabled('redo');
+    n.removeAttribute('type');
+    return [before, document.queryCommandEnabled('redo'), document.execCommand('redo'), n.value];
+  }), [true,false,false,'']);
 };
 
 T.editingMixedCommandsComparison = async ({page}) => {

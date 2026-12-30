@@ -521,7 +521,7 @@ K.focus = (n, o) => {
   if (old) {
     keyReleased();
     if (composing?.n === old) endComposition();
-    const history = undoStacks.get(old);
+    const history = treeState.undoStacks.get(old);
     if (history) history.group = null;
     commitChange(old);
     $.focus(null);
@@ -1054,14 +1054,17 @@ const placeCaretStart = host => {
   selected(theSelection, r);
   return r;
 };
-const undoStacks = new WeakMap();
+// A borrowed setter can invalidate a field's history from another frame.
 const historyOf = el => {
-  let h = undoStacks.get(el);
-  if (!h) { h = { undo: [], redo: [], group: null }; undoStacks.set(el, h); }
+  let h = treeState.undoStacks.get(el);
+  if (h?.document !== document) {
+    h = { document, undo: [], redo: [], group: null };
+    treeState.undoStacks.set(el, h);
+  }
   return h;
 };
 K.clearControlUndo = el => {
-  const h = undoStacks.get(el);
+  const h = treeState.undoStacks.get(el);
   if (h) { h.undo.length = 0; h.redo.length = 0; h.group = null; }
 };
 // History holds the nodes and changed spans of an edit. Serializing the
@@ -1187,33 +1190,42 @@ const editTargets = r => r ? [new G.StaticRange({
   startContainer: r.startContainer, startOffset: r.startOffset,
   endContainer: r.endContainer, endOffset: r.endOffset
 })] : [];
+const finishControlEdit = (n, start, end) => {
+  syncControl(n);
+  caret(n, start, end);
+  revealCaret(n, end);
+  const inLight = $.root(n) === document;
+  queueTask(() => { fire(inLight ? n : document, new Event('selectionchange', { bubbles: inLight })); });
+};
 const runHistory = (n, redo, fromExec = false) => {
   const inputType = redo ? 'historyRedo' : 'historyUndo';
   if (isEditable(n)) {
-    if ($.attr(n, 'readonly') !== null || $.disabled(n)) return false;
+    if (!writableControl(n)) return false;
     const h = historyOf(n);
     const from = redo ? h.redo : h.undo, to = redo ? h.undo : h.redo;
-    if (!from.length) return false;
+    const snap = from.at(-1);
+    if (!snap) return false;
     if (!fromExec && !fire(n, new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, data: null, inputType }))) return false;
+    if (!writableControl(n) || from.at(-1) !== snap) return false;
     h.group = null;
     const r = editRange(n);
     to.push({ value: rawValue(n), start: r.start, end: r.end });
-    const snap = from.pop();
+    from.pop();
     userEdits(n);
+    editValueRanges(n, 0, Infinity, 0);
     $.setValue(n, snap.value);
-    syncControl(n);
-    caret(n, snap.start, snap.end);
-    revealCaret(n, snap.end);
+    finishControlEdit(n, snap.start, snap.end);
     fire(n, new InputEvent('input', { bubbles: true, composed: true, data: null, inputType }));
     return true;
   }
   const host = richHost(n);
-  if (!host) return false;
+  if (!host || !takesEdits(host)) return false;
   const h = historyOf(host);
   const from = redo ? h.redo : h.undo, to = redo ? h.undo : h.redo;
   if (fromExec && !from.length) return false;
   // History operations restore a selection but have no target ranges.
   if (!fromExec && !fire(host, new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, data: null, inputType }))) return false;
+  if (!takesEdits(host)) return false;
   h.group = null;
   if (from.length) {
     const entry = from.pop();
@@ -1941,26 +1953,44 @@ const deletionStep = (host, r, back, word) => {
   if (cmpPoint(c, o, n, offset) > 0) return newRange(n, offset, c, o);
   return newRange(c, o, n, offset);
 };
-// Replace [s, e) of a control with text, with beforeinput and input events.
 // Nothing can be typed into an editor that isn't shown.
 const takesEdits = n => {
+  if (!$.connected(n) || docOf(n) !== document) return false;
   if ($.style(n, 'visibility') !== 'visible' || $.style(n, 'content-visibility') === 'hidden' || $.locked(n, false)) return false;
   for (let e = n; e; e = flatUp(e)) if ($.kind(e) === 1 && $.style(e, 'display') === 'none') return false;
   return true;
 };
-const editControl = (n, s, e, text, inputType, data, fromExec = false, still = null) => {
-  if ($.attr(n, 'readonly') !== null || $.disabled(n) || !takesEdits(n)) return false;
+const writableControl = n => $.focus() === n && isEditable(n) && $.attr(n, 'readonly') === null && !$.disabled(n) && takesEdits(n);
+const editControl = (n, text, inputType, data, fromExec = false, still = null, word = false) => {
+  if (!writableControl(n)) return false;
   if (!fromExec && !fire(n, new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, data, inputType }))) return false;
-  if (still && !still()) return false;
-  if (!fromExec && (inputType === 'insertText' || inputType === 'insertLineBreak' || inputType === 'insertFromPaste') && !fire(n, K.newTextEvent('textInput', { bubbles: true, cancelable: true, composed: true, view: G, data: data ?? (inputType === 'insertFromPaste' ? '' : '\n') }))) return false;
-  if (!takesEdits(n) || still && !still()) return false;
-  if (inputType === 'insertFromPaste' && $.name(n) === 'input') { text = text.replace(/\r\n|[\r\n]/g, ' '); if (data !== null) data = text; }
+  if (!fromExec && (inputType === 'insertText' || inputType === 'insertLineBreak' || inputType === 'insertFromPaste')) {
+    if (!writableControl(n) || still && !still()) return false;
+    const init = { bubbles: true, cancelable: true, composed: true, view: G, data: data ?? '\n' };
+    if (!fire(n, K.newTextEvent('textInput', init))) return false;
+  }
+  if (!writableControl(n) || still && !still()) return false;
+
+  // Event handlers may have replaced the value and moved the selection.
   const v = rawValue(n);
+  let { start: s, end: e } = editRange(n);
+  if (s === e && inputType === 'deleteContentBackward') {
+    if (!s) return true;
+    s = characterEdge(v, s, false, true);
+    if (word) while (s > 0 && !(/\s/.test(v[s - 1]) && !/\s/.test(v[s]))) s--;
+  } else if (s === e && inputType === 'deleteContentForward') {
+    if (e >= v.length) return true;
+    e = characterEdge(v, e, true, true);
+    if (word) while (e < v.length && !/\s/.test(v[e])) e++;
+  }
+  // Normalize before counting UTF-16 units. Removed CR/LF must not consume space.
+  if ($.name(n) === 'textarea') text = text.replace(/\r\n?/g, '\n');
+  else if (inputType === 'insertFromPaste') text = text.replace(/\r\n|[\r\n]/g, ' ');
+  else text = text.replace(/[\r\n]+/g, '');
   if ($.name(n) === 'input' && n.type === 'number' && text) {
     text = numberChars(v.slice(0, s), text, v.slice(e));
     if (!text && s === e) return false;
   }
-  recordControlUndo(n, inputType);
   const mx = $.name(n) === 'textarea' || TEXTY.includes(n.type) || n.type === 'email' ? n.maxLength : -1;
   if (text && mx >= 0) {
     let room = Math.max(0, mx - (v.length - (e - s)));
@@ -1968,16 +1998,20 @@ const editControl = (n, s, e, text, inputType, data, fromExec = false, still = n
     if (room < text.length && /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(room - 1, room + 1))) room--;
     text = text.slice(0, room);
   }
-  if ($.name(n) === 'input') text = text.replace(/[\r\n]+/g, '');
-  userEdits(n);
-  $.setValue(n, v.slice(0, s) + text + v.slice(e));
-  editValueRanges(n, s, e, text.length);
-  syncControl(n);
-  caret(n, s + text.length);
-  historyOf(n).caret = s + text.length;
-  revealCaret(n, s + text.length);
-  const inLight = $.root(n) === document;
-  queueTask(() => { fire(inLight ? n : document, new Event('selectionchange', { bubbles: inLight })); });
+  // An explicit paste with an empty local clipboard still notifies the
+  // editor. It must not delete selected text or touch either history stack.
+  const emptyPaste = inputType === 'insertFromPaste' && !data;
+  if (!emptyPaste) {
+    if (s === e && !text) return true;
+    recordControlUndo(n, inputType);
+    userEdits(n);
+    $.setValue(n, v.slice(0, s) + text + v.slice(e));
+    editValueRanges(n, s, e, text.length);
+    const at = s + text.length;
+    historyOf(n).caret = at;
+    finishControlEdit(n, at, at);
+  }
+  if (data !== null) data = text;
   fire(n, new InputEvent('input', { bubbles: true, composed: true, data, inputType }));
   return true;
 };
@@ -2199,7 +2233,7 @@ K.insertText = text => {
   if (composing && composing.n === $.focus()) { K.composition({text},true); return; }
   const n = $.focus();
   if (!n) return;
-  if (isEditable(n)) { const r = editRange(n); editControl(n, r.start, r.end, text, 'insertText', text); return; }
+  if (isEditable(n)) { editControl(n, text, 'insertText', text); return; }
   const h = richHost(n);
   if (h) editRich(h, (r, host) => {
     if (plainHost(host) || (!editCommands && r.collapsed && $.kind(r.startContainer) === 3 && !/\s/.test(text))) insertRich(r, text); else editCommand('inserttext', text);
@@ -2207,14 +2241,11 @@ K.insertText = text => {
 };
 const deleteText = (n, back, word, fromExec = false) => {
   if (isEditable(n)) {
-    if ($.attr(n, 'readonly') !== null || $.disabled(n)) return false;
-    const r = editRange(n), v = rawValue(n);
-    let s = r.start, e = r.end;
-    if (s === e) {
-      if (back) { if (s === 0) return true; s = characterEdge(v, s, false, true); if (word) while (s > 0 && !(/\s/.test(v[s - 1]) && !/\s/.test(v[s]))) s--; }
-      else { if (e >= v.length) return true; e = characterEdge(v, e, true, true); if (word) while (e < v.length && !/\s/.test(v[e])) e++; }
-    }
-    return editControl(n, s, e, '', back ? 'deleteContentBackward' : 'deleteContentForward', null, fromExec);
+    const r = editRange(n);
+    if (r.start === r.end && (back && !r.start || !back && r.end === rawValue(n).length)) return writableControl(n);
+    let type = 'deleteContentForward';
+    if (back) type = 'deleteContentBackward';
+    return editControl(n, '', type, null, fromExec, null, word);
   }
   const h = richHost(n);
   if (!h) return;
@@ -2336,17 +2367,23 @@ const pasteMarkup = html => {
   });
   return box.innerHTML;
 };
-const isPassword = n => !!n && isEditable(n) && n.type === 'password';
+const isPassword = n => !!n && $.name(n) === 'input' && inputType($.attr(n, 'type')) === 'password';
+const visibleCopyStart = r => {
+  let el = r.startContainer;
+  if ($.kind(el) !== 1) el = $.parent(el);
+  return !!el && ($.kind(el) !== 1 || takesEdits(el));
+};
 // Whether there was something to copy.
 const copySelection = n => {
+  if (isPassword(n)) return false;
   if (n && isEditable(n)) {
     const r = editRange(n);
-    if (r.start === r.end || isPassword(n)) return false;
+    if (r.start === r.end || !takesEdits(n)) return false;
     K.copied([['text/plain', rawValue(n).slice(r.start, r.end)]]);
     return true;
   }
   const r = selRange0();
-  if (!r || r.collapsed) return false;
+  if (!r || r.collapsed || !visibleCopyStart(r)) return false;
   K.copied([['text/plain', theSelection.toString()], ['text/html', selectionMarkup(r)]]);
   return true;
 };
@@ -2360,21 +2397,21 @@ const copyOrCut = (cut, fromExec) => {
     if (isPassword(n)) return true;
     if (!cut) {
       clipEvent('beforecopy', clipTarget(n));
+      if (isPassword($.focus())) return true;
       return !clipEvent('copy', clipTarget($.focus())) || copySelection($.focus());
     }
     if (!fromExec) clipEvent('beforecut', clipTarget(n));
+    if (isPassword($.focus())) return true;
     if (!clipEvent('cut', clipTarget($.focus()))) return true;
     n = $.focus();
     if (n && isEditable(n)) {
       const r = editRange(n);
-      if (r.start === r.end || $.attr(n, 'readonly') !== null || $.disabled(n) || isPassword(n) || !takesEdits(n)) return false;
-      copySelection(n);
-      editControl(n, r.start, r.end, '', 'deleteByCut', null, fromExec);
+      if (r.start === r.end || !writableControl(n) || !copySelection(n)) return false;
+      editControl(n, '', 'deleteByCut', null, fromExec);
       return true;
     }
     const r = selRange0(), host = r && !r.collapsed && K.richHost(r.startContainer);
-    if (!host || !takesEdits(host)) return false;
-    copySelection(n);
+    if (!host || host !== K.richHost(r.endContainer) || !takesEdits(host) || !copySelection(n)) return false;
     if (!fromExec) editRich(host, () => { editCommand('delete', ''); }, 'deleteByCut', null);
     else if (recordEdit(host, 'deleteByCut', () => editCommand('delete', '')) !== false) fire(host, new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteByCut', data: null }));
     return true;
@@ -2385,10 +2422,16 @@ const pasteInto = (plain, fromExec = false) => {
   const number = clipNumber;
   const still = () => number === clipNumber;
   if (!clipEvent('paste', clipTarget($.focus()), pairs)) return true;
+  if (!still()) return false;
   const n = $.focus(), text = clipOf('text/plain') ?? null;
-  if (n && isEditable(n) && (pairs.length || fromExec)) { const r = editRange(n); return editControl(n, r.start, r.end, text ?? '', 'insertFromPaste', text ?? (fromExec ? '' : null), fromExec, still); }
+  if (n && isEditable(n)) {
+    if (!text && !fromExec) return false;
+    return editControl(n, text ?? '', 'insertFromPaste', text ?? '', fromExec, still);
+  }
   const h = n && richHost(n);
-  if (!h || !pairs.length) return false;
+  if (!h || !takesEdits(h) || !pairs.length) return false;
+  const selection = selRange0();
+  if (selection && (K.richHost(selection.startContainer) !== h || K.richHost(selection.endContainer) !== h)) return false;
   const html = plain ? undefined : clipOf('text/html');
   const simple = plainHost(h);
   if (text === null && (simple || html === undefined)) return false;
@@ -2404,28 +2447,37 @@ const CONTROL_EXTRA = new Set(['cut', 'copy', 'paste', 'undo', 'redo', 'selectal
 K.editing = (ask, c, or) => {
   if (ask === 'Supported' && CONTROL_EXTRA.has(c)) return true;
   const n = $.focus();
-  if (ask === 'Enabled' && n && isEditable(n)) {
-    const writable = $.attr(n, 'readonly') === null && !$.disabled(n) && takesEdits(n);
-    const r = editRange(n);
-    switch (c) {
-      case 'selectall': return true;
-      case 'copy': return r.start !== r.end && !isPassword(n);
-      case 'cut': return writable && r.start !== r.end && !isPassword(n);
-      case 'paste': case 'delete': case 'forwarddelete': case 'inserttext': case 'inserthtml': return writable;
-      case 'insertparagraph': case 'insertlinebreak': return writable && $.name(n) === 'textarea';
-      case 'undo': return writable && historyOf(n).undo.length > 0;
-      case 'redo': return writable && historyOf(n).redo.length > 0;
-      case 'stylewithcss': case 'defaultparagraphseparator': return true;
-      default: return false;
+  if (ask === 'Enabled' && (c === 'copy' || c === 'cut') && isPassword(n)) return false;
+  if (n && isEditable(n)) {
+    if (ask === 'Enabled') {
+      const writable = writableControl(n);
+      const r = editRange(n);
+      switch (c) {
+        case 'selectall': return true;
+        case 'copy': return r.start !== r.end && takesEdits(n);
+        case 'cut': return writable && r.start !== r.end;
+        case 'paste': case 'delete': case 'forwarddelete': case 'inserttext': case 'inserthtml': return writable;
+        case 'insertparagraph': case 'insertlinebreak': return writable && $.name(n) === 'textarea';
+        case 'undo': return writable && historyOf(n).undo.length > 0;
+        case 'redo': return writable && historyOf(n).redo.length > 0;
+        case 'stylewithcss': case 'usecss': case 'defaultparagraphseparator': return true;
+        default: return false;
+      }
     }
+    if (ask === 'State') return c === 'stylewithcss' ? commands().queryCommandState(c) : false;
+    if (ask === 'Indeterm') return false;
+    if (ask === 'Value') return c === 'defaultparagraphseparator' ? commands().queryCommandValue(c) : '';
   }
   if (ask === 'Enabled' && ['copy', 'cut', 'paste'].includes(c)) {
     const r = selRange0();
-    return !!r && (c === 'paste' || !r.collapsed) && (c === 'copy' || !!K.richHost(r.startContainer));
+    if (!r) return false;
+    if (c === 'copy') return !r.collapsed && visibleCopyStart(r);
+    const host = K.richHost(r.startContainer);
+    return (c === 'paste' || !r.collapsed) && !!host && host === K.richHost(r.endContainer) && takesEdits(host);
   }
   if (ask === 'Enabled' && (c === 'undo' || c === 'redo')) {
     const host = n && richHost(n);
-    return !!host && !!undoStacks.get(host)?.[c].length;
+    return !!host && takesEdits(host) && historyOf(host)[c].length > 0;
   }
   if (ask === 'Enabled' && !['selectall', 'stylewithcss', 'usecss', 'defaultparagraphseparator'].includes(c)) {
     const r = selRange0(), host = r && K.richHost(r.startContainer);
@@ -2437,39 +2489,34 @@ const COMMAND_INPUT = { inserttext: 'insertText', insertparagraph: 'insertParagr
 const editCommand = (c, v, byKey = false) => { try { return commands().execCommand(c, false, v, undefined, byKey); } catch { return false; } };
 let executing = false;
 K.execCommand = (c, v) => {
-  if (c === 'copy' || c === 'cut') return copyOrCut(c === 'cut', true);
-  // The clipboard only holds what this document copied, so that a page can
-  // paste without being asked for a permission.
-  if (c === 'paste') return pasteInto(false, true);
-  if (c === 'stylewithcss' || c === 'defaultparagraphseparator') return editCommand(c, v);
-  const n = $.focus();
-  if (n && isEditable(n)) {
-    if (c === 'selectall') { selectAll(n); return true; }
-    if (!takesEdits(n)) return false;
-    if (c === 'undo') return runHistory(n, false, true);
-    if (c === 'redo') return runHistory(n, true, true);
-    if (executing) return false;
-    executing = true;
-    try {
-      const r = editRange(n);
-      switch (c) {
-        case 'inserttext': return editControl(n, r.start, r.end, v, 'insertText', v, true);
-        case 'inserthtml': { const frag = fragmentFrom(document.body || document.documentElement, v); const txt = $.text(frag); return editControl(n, r.start, r.end, txt, 'insertText', txt, true); }
-        case 'insertparagraph': return $.name(n) === 'textarea' ? editControl(n, r.start, r.end, '\n', 'insertParagraph', null, true) : false;
-        case 'insertlinebreak': return $.name(n) === 'textarea' ? editControl(n, r.start, r.end, '\n', 'insertLineBreak', null, true) : false;
-        case 'delete': case 'forwarddelete': return deleteText(n, c === 'delete', false, true);
-        default: return false;
-      }
-    } finally { executing = false; }
-  }
-  switch (c) {
-    case 'selectall': selectAll(n); return true;
-    case 'undo': return !!n && runHistory(n, false, true);
-    case 'redo': return !!n && runHistory(n, true, true);
-  }
   if (executing) return false;
   executing = true;
   try {
+    if (c === 'copy' || c === 'cut') return copyOrCut(c === 'cut', true);
+    // The clipboard only holds what this document copied, so that a page can
+    // paste without being asked for a permission.
+    if (c === 'paste') return pasteInto(false, true);
+    if (c === 'stylewithcss' || c === 'usecss' || c === 'defaultparagraphseparator') return editCommand(c, v);
+    const n = $.focus();
+    if (n && isEditable(n)) {
+      if (c === 'selectall') { selectAll(n); return true; }
+      if (!takesEdits(n)) return false;
+      if (c === 'undo') return runHistory(n, false, true);
+      if (c === 'redo') return runHistory(n, true, true);
+      switch (c) {
+        case 'inserttext': return editControl(n, v, 'insertText', v, true);
+        case 'inserthtml': { const frag = fragmentFrom(document.body || document.documentElement, v); const txt = $.text(frag); return editControl(n, txt, 'insertText', txt, true); }
+        case 'insertparagraph': return $.name(n) === 'textarea' ? editControl(n, '\n', 'insertParagraph', null, true) : false;
+        case 'insertlinebreak': return $.name(n) === 'textarea' ? editControl(n, '\n', 'insertLineBreak', null, true) : false;
+        case 'delete': case 'forwarddelete': return deleteText(n, c === 'delete', false, true);
+        default: return false;
+      }
+    }
+    switch (c) {
+      case 'selectall': selectAll(n); return true;
+      case 'undo': return !!n && runHistory(n, false, true);
+      case 'redo': return !!n && runHistory(n, true, true);
+    }
     const was = theSelection.rangeCount ? theSelection.getRangeAt(0).startContainer : null;
     const host = was && $.kind(was) !== 1 ? richHost($.parent(was)) : was && richHost(was);
     if (host && !takesEdits(host)) return false;
@@ -2495,7 +2542,7 @@ const charKey = (p, text) => {
   const n = $.focus();
   if (!n) { if (text === ' ') defaultKey(p); return; }
   if (text === '\r' || text === '\n') {
-    if ($.name(n) === 'textarea') { const r = editRange(n); editControl(n, r.start, r.end, '\n', 'insertLineBreak', null); }
+    if ($.name(n) === 'textarea') { editControl(n, '\n', 'insertLineBreak', null); }
     else if (isEditable(n)) { commitChange(n); implicitSubmit(n); }
     else if (['input', 'button', 'a', 'summary'].includes($.name(n)) || labelStop(n)) {
       if ($.name(n) === 'input' && (n.type === 'checkbox' || n.type === 'radio')) implicitSubmit(n);
