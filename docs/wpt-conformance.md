@@ -93,3 +93,48 @@ node tools/wpt-test262.mjs --full out/MANIFEST.json >out/200/plan.json
 python3 -B tools/wpt-non-automatic.py --manifest out/MANIFEST.json --wpt out/wpt \
   --plan out/200/plan.json --verify docs/wpt-non-automatic/summary.json
 ```
+
+## Unified current-tree ledger (`--current-tree`)
+
+To publish or verify a single-tree conformance summary across all nine manifest types without mixing historical builds ([Issue #475](https://github.com/mewhhaha/goose-surf/issues/475)), use `tools/wpt-conformance.py --current-tree`. The historical cross-build union in [docs/wpt-conformance/summary.json](wpt-conformance/summary.json) (`version: 1`) remains frozen and verified separately by the default command above.
+
+```sh
+# Build a version-2 single-tree conformance summary and export per-URL ledger files:
+python3 -B tools/wpt-conformance.py --current-tree \
+  --manifest out/MANIFEST.json \
+  --snapshot out/current-snapshot.json \
+  --archive out/issue-wpt-results.zip "$ARCHIVE_SHA256" \
+  --shards out/shards/report.json --shards-plan out/shards-plan \
+  --print out/print-node/results.json --print out/print-native/results.json \
+  --test262 out/262-node.json --test262 out/262-native.json \
+  --manual-evidence out/manual-audit.json out/manual-evidence \
+  --wdspec out/wdspec-node.json --wdspec out/wdspec-native.json \
+  --aamtest out/aam-node.json --aamtest out/aam-native.json \
+  --out out/current-tree-ledger \
+  > out/current-tree-conformance.json
+
+# Verify exact bytes directly against the raw receipts:
+python3 -B tools/wpt-conformance.py --current-tree \
+  --manifest out/MANIFEST.json \
+  --snapshot out/current-snapshot.json \
+  --archive out/issue-wpt-results.zip "$ARCHIVE_SHA256" \
+  --shards out/shards/report.json --shards-plan out/shards-plan \
+  --print out/print-node/results.json --print out/print-native/results.json \
+  --test262 out/262-node.json --test262 out/262-native.json \
+  --manual-evidence out/manual-audit.json out/manual-evidence \
+  --wdspec out/wdspec-node.json --wdspec out/wdspec-native.json \
+  --aamtest out/aam-node.json --aamtest out/aam-native.json \
+  --verify out/current-tree-conformance.json
+
+# Or audit an exported wpt-ledger.py directory byte-for-byte from receipts.json:
+python3 -B tools/wpt-conformance.py --current-tree \
+  --manifest out/MANIFEST.json \
+  --ledger out/current-tree-ledger \
+  > out/current-tree-ledger-audit.json
+python3 -B tools/wpt-conformance.py --current-tree \
+  --manifest out/MANIFEST.json \
+  --ledger out/current-tree-ledger \
+  --verify out/current-tree-ledger-audit.json
+```
+
+The current-tree summary (`version: 2`) enforces exact zero-gap, zero-overlap accounting across the pinned 133,634-URL manifest (`73,016` primary + `60,618` non-automatic = `133,634`), records `snapshot` (`tree`, `run`, `commit`, `runAttempt`, `builds`), pins input SHA-256 digests in `evidenceSha256` and ledger file digests in `ledgerSha256`, and references the preserved historical summary separately under `historical`. For each host and each of the nine manifest types, `first` sums to `urls`, `exercised` counts only validated first-attempt `pass`, `fail`, and `timeout` outcomes, `notExercised` is `urls - exercised`, `withReceipt` is `urls - unrun`, and `retries` / `unattributed` stay separate without ever altering first-attempt counts. Pending `manual-required`, `unavailable-platform-api`, `unsupported`, `harness_error`, `setup_error`, `skipped`, `incomplete`, `conflicting`, and `unrun` states receive zero exercised credit. See [docs/wpt-ledger.md](wpt-ledger.md) for the exact per-receipt validation contracts.

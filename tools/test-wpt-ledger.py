@@ -240,5 +240,720 @@ class Ledger(unittest.TestCase):
                     self.assertEqual(sum(group['hosts'][host]['first'].values()), group['denominator'])
 
 
+def make_build(host, commit=SNAPSHOT['commit'], engine='e'*64, host_sha=None, extra=None):
+    data = dict(
+        gitCommit=commit,
+        hostMode=host,
+        ksEngineSha256=engine,
+        hostSha256=host_sha or ('1'*64 if host == 'node' else '2'*64),
+    )
+    if extra:
+        data.update(extra)
+    return data
+
+
+def make_print_doc(seed='a'):
+    return dict(
+        pdf=sha256((seed + '-pdf').encode()).hexdigest(),
+        count=1,
+        pages=[dict(number=1, width=480, height=288, blank=False,
+                    rgb=sha256((seed + '-rgb').encode()).hexdigest())],
+    )
+
+
+def make_t262_trace(src_url, *, parse_fail=False, mode='script', phase=None,
+                    errors=(), report=0, outer=0, resources=(), problem=None):
+    if problem is not None:
+        return dict(problem=problem)
+    scripts = [
+        '/resources/testharness.js',
+        '/resources/testharnessreport.js',
+        '/resources/test262/test262-reporter.js',
+        '/resources/test262/test262-provider.js',
+        '/third_party/test262/harness/assert.js',
+        '/third_party/test262/harness/sta.js',
+    ]
+    failed = []
+    if parse_fail:
+        failed.append(src_url)
+    else:
+        scripts.append(src_url)
+    phases = [phase] if phase else ([] if mode != 'module' else ['evaluation'])
+    return dict(
+        reports=[report],
+        completion=dict(status=0, tests=[['Test', outer]]),
+        child=dict(started=True, errors=list(errors)),
+        scripts=sorted(scripts),
+        failed=sorted(failed),
+        resources=list(resources),
+        phases=phases,
+    )
+
+
+class UnifiedAllNineTypes(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'test/scorecard-manifest.json', 'test/wpt-suite.mjs'):
+            (self.root / name).parent.mkdir(exist_ok=True)
+            shutil.copyfile(ROOT / name, self.root / name)
+        self.urls = {
+            'testharness': [
+                '/dom/basic.html',
+                '/dom/conflict.html',
+                '/dom/variant.html?a=1&b=2',
+                '/dom/variant.html?b=2&a=1',
+            ],
+            'reftest': ['/css/css-display/ref-ok.html', '/css/css-display/ref-fail.html'],
+            'crashtest': ['/css/css-display/no-crash.html', '/css/css-display/do-crash.html'],
+            'print-reftest': [
+                '/css/css-page/ok-print.html',
+                '/css/css-page/fuzzy-print.html',
+                '/css/css-page/fail-print.html',
+                '/infrastructure/reftest/testdriver-print.html',
+            ],
+            'wdspec': [
+                '/webdriver/tests/classic/get_title/get.py',
+                '/webdriver/tests/bidi/session/status/status.py',
+                '/webdriver/tests/interop/shared_id_node.py',
+                '/infrastructure/webdriver/tests/test_load_file.py',
+            ],
+            'visual': [
+                '/css/CSS2/colors/color-applies-to-010.xht',
+                '/css/CSS2/colors/color-pending.xht',
+            ],
+            'manual': [
+                '/css/css-backgrounds/background-attachment-local.html',
+                '/css/css-backgrounds/manual-pending.html',
+                '/css/css-backgrounds/manual-blocked.html',
+            ],
+            'aamtest': [
+                '/core-aam/aamtests/role/button.py',
+                '/mathml-aam/aamtests/attribute/mmultiscripts.py',
+            ],
+            'test262': [
+                '/infrastructure/test262/basic.test262.html',
+                '/infrastructure/test262/negative-parse.test262.html',
+                '/infrastructure/test262/basic-failure.test262.html',
+                '/infrastructure/test262/setup-err.test262.html',
+                '/infrastructure/test262/timeout.test262.html',
+                '/third_party/test262/harness/assert.test262.html',
+            ],
+        }
+        self.blobs = {
+            url: sha256(url.encode()).hexdigest()[:40]
+            for group in self.urls.values() for url in group
+        }
+        self.build_manifest()
+        self.save('snapshot.json', SNAPSHOT)
+
+    def save(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(data).encode()
+        path.write_bytes(raw)
+        return path, sha256(raw).hexdigest()
+
+    def build_manifest(self):
+        items = {'support': {'img.png': ['0'*40, []]}}
+        for url in self.urls['testharness']:
+            source = url.split('?')[0][1:]
+            leaf = items.setdefault('testharness', {}).setdefault(source, [self.blobs[url]])
+            leaf.append([None if url == '/' + source else url[1:], {}])
+        for url in self.urls['reftest']:
+            items.setdefault('reftest', {})[url[1:]] = [self.blobs[url], [None, [['/ref.html', '==']], {}]]
+        for url in self.urls['crashtest']:
+            items.setdefault('crashtest', {})[url[1:]] = [self.blobs[url], [None, {}]]
+        print_meta = {
+            '/css/css-page/ok-print.html': ([['/ref.html', '==']], {}),
+            '/css/css-page/fuzzy-print.html': ([['/ref.html', '==']], {'fuzzy': [[None, [[0, 2], [0, 5]]]]}),
+            '/css/css-page/fail-print.html': ([['/ref.html', '==']], {}),
+            '/infrastructure/reftest/testdriver-print.html': ([['/ref.html', '==']], {'testdriver': True}),
+        }
+        for url in self.urls['print-reftest']:
+            refs, meta = print_meta[url]
+            items.setdefault('print-reftest', {})[url[1:]] = [self.blobs[url], [None, refs, meta]]
+        for kind in ('wdspec', 'visual', 'manual', 'aamtest'):
+            for url in self.urls[kind]:
+                items.setdefault(kind, {})[url[1:]] = [self.blobs[url], [None, {}]]
+        for url in self.urls['test262']:
+            src = url[1:].removesuffix('.test262.html') + '.js'
+            items.setdefault('test262', {})[src] = [self.blobs[url], [url[1:], {}]]
+
+        manifest_path, manifest_sha = self.save('manifest.json', dict(version=9, url_base='/', items=items))
+        self.manifest_sha = manifest_sha
+        all_urls = [u for group in self.urls.values() for u in group]
+        runner = sorted(u for k in ('testharness', 'reftest', 'crashtest', 'print-reftest') for u in self.urls[k])
+        types_counts = {'support': [1, 0, 0]}
+        for k, group in self.urls.items():
+            sources = len(items[k])
+            types_counts[k] = [sources, len(group), len(group)]
+        areas = Counter('/'.join(u.split('/')[1:3 if u.startswith('/css/') else 2]) for u in all_urls)
+        counts = dict(types=types_counts, areas=dict(areas))
+        self.save('tools/wpt-shards-baseline.json', dict(
+            wpt=PIN,
+            sourceFiles=sum(v[0] for v in types_counts.values()),
+            allUrls=len(all_urls),
+            runnerUrls=len(runner),
+            manifestSha256=manifest_sha,
+            countsSha256=sha256((json.dumps(counts, sort_keys=True, indent=2) + '\n').encode()).hexdigest(),
+            runnerSha256=sha256(''.join(u + '\n' for u in runner).encode()).hexdigest(),
+            missingReceipts=dict(node=len(runner), native=len(runner), either=len(runner)),
+        ))
+
+    def cli(self, *options, out='out', error=None):
+        proc = subprocess.run([sys.executable, '-B', 'tools/wpt-ledger.py', 'manifest.json', out, *options],
+                              cwd=self.root, capture_output=True, text=True)
+        directory = self.root / out
+        if error:
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(error, proc.stderr)
+            self.assertFalse(directory.exists())
+            return None
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return directory
+
+    def make_shards_plan_and_report(self, results_by_host=None):
+        # Generate a real wpt-shards.py plan over our synthetic manifest.
+        proc = subprocess.run([sys.executable, '-B', 'tools/wpt-shards.py', 'plan', 'manifest.json', 'all', 'plan', '--size', '2'],
+                              cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        plan = json.loads((self.root / 'plan/plan.json').read_bytes())
+        plan_sha = sha256((self.root / 'plan/plan.json').read_bytes()).hexdigest()
+        results_by_host = results_by_host or {
+            'node': {
+                '/dom/conflict.html': {'actual': 'FAIL', 'theirs': 'PASS', 'reason': 'diff', 'pass': 0, 'failed': []},
+                '/css/css-display/ref-ok.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'reftest [== 0px]', 'pass': 0, 'failed': []},
+                '/css/css-display/ref-fail.html': {'actual': 'FAIL', 'theirs': 'PASS', 'reason': 'reftest [== 10px]', 'pass': 0, 'failed': []},
+                '/css/css-display/no-crash.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'crashtest: ok', 'pass': 0, 'failed': []},
+                '/css/css-display/do-crash.html': {'actual': 'CRASH', 'theirs': 'PASS', 'reason': 'crashtest: crash', 'pass': 0, 'failed': []},
+            },
+            'native': {
+                '/css/css-display/ref-ok.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'reftest [== 0px]', 'pass': 0, 'failed': []},
+                '/css/css-display/ref-fail.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'reftest [== 0px]', 'pass': 0, 'failed': []},
+            },
+        }
+        chosen_shards = []
+        hosts_out = {}
+        builds = {}
+        for host in ('node', 'native'):
+            entry = plan['hosts'][host]
+            host_res = {}
+            for shard in entry['shards']:
+                urls = json.loads((self.root / 'plan' / shard['tests']).read_bytes())
+                if any(u in results_by_host.get(host, {}) for u in urls):
+                    chosen_shards.append(shard['tests'])
+                    for u in urls:
+                        host_res[u] = results_by_host[host].get(
+                            u, {'actual': 'PASS', 'theirs': 'PASS', 'reason': None, 'pass': 1, 'failed': []})
+            if host_res:
+                builds[host] = make_build(host)
+            modes_map = {}
+            for c in plan['cases']:
+                modes_map.setdefault((c['type'], c['global'], c['protocol']), []).append(c)
+
+            def calc(cases):
+                counts = Counter(host_res[c['url']]['actual'] for c in cases if c['url'] in host_res)
+                unsup = sum(1 for c in cases if c['url'] in entry['deferred'])
+                tested = sum(counts[k] for k in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH'))
+                return dict(denominator=len(cases), tested=tested, unrun=len(cases) - tested,
+                            unsupported=unsup, firstAttempt=dict(counts))
+
+            primary = [c for c in plan['cases'] if c['type'] in ('testharness', 'reftest', 'crashtest', 'print-reftest')]
+            hosts_out[host] = dict(
+                **calc(plan['cases']),
+                runner=calc(primary),
+                modes=[dict(type=t, global_=g, protocol=p, **calc(b)) for (t, g, p), b in sorted(modes_map.items())],
+                results=host_res,
+            )
+            for m in hosts_out[host]['modes']:
+                m['global'] = m.pop('global_')
+        report = dict(errors={}, run=dict(planSha256=plan_sha, shards=chosen_shards, builds=builds), hosts=hosts_out)
+        return self.save('shards-report.json', report)[0], report
+
+    def make_print_receipt(self, host='node', version=3):
+        results = [
+            dict(url='/css/css-page/ok-print.html', feature='/css/css-page',
+                 refs=[['/ref.html', '==']], meta={}, status='PASS', test=make_print_doc('t1'),
+                 **(dict(ref=make_print_doc('r1'), pairs=[dict(testPage=1, refPage=1, difference=None)])
+                    if version == 2 else
+                    dict(comparisons=[dict(ref=make_print_doc('r1'), status='PASS',
+                                           pairs=[dict(testPage=1, refPage=1, difference=None)])]))),
+            dict(url='/css/css-page/fail-print.html', feature='/css/css-page',
+                 refs=[['/ref.html', '==']], meta={}, status='FAIL', test=make_print_doc('t2'),
+                 **(dict(ref=make_print_doc('r2'), pairs=[dict(testPage=1, refPage=1, difference='pixels')])
+                    if version == 2 else
+                    dict(comparisons=[dict(ref=make_print_doc('r2'), status='FAIL',
+                                           pairs=[dict(testPage=1, refPage=1, difference='pixels')])]))),
+            dict(url='/infrastructure/reftest/testdriver-print.html', feature='/infrastructure/reftest',
+                 refs=[['/ref.html', '==']], meta={'testdriver': True}, status='UNSUPPORTED', reason='testdriver'),
+        ]
+        if version == 3:
+            results.insert(1, dict(
+                url='/css/css-page/fuzzy-print.html', feature='/css/css-page',
+                refs=[['/ref.html', '==']], meta={'fuzzy': [[None, [[0, 2], [0, 5]]]]}, status='PASS',
+                test=make_print_doc('tf'),
+                comparisons=[dict(ref=make_print_doc('rf'), status='PASS',
+                                  pairs=[dict(testPage=1, refPage=1, difference=None,
+                                              maxDifference=2, totalPixels=4)])]))
+        paper = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=True,
+                     margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
+        receipt = dict(
+            version=version, pin=PIN, manifestSha256=self.manifest_sha,
+            tree=SNAPSHOT['tree'], commit=SNAPSHOT['commit'], mode=host, run='print-local',
+            dpi=96, paper=paper, build=make_build(host),
+            selection=[r['url'] for r in results], results=results,
+        )
+        return receipt
+
+    def make_test262_receipt(self, host='node'):
+        rows = [
+            dict(wpt=PIN, type='test262', url='/infrastructure/test262/basic.test262.html',
+                 host=host, path='infrastructure/test262/basic.js',
+                 blob=self.blobs['/infrastructure/test262/basic.test262.html'],
+                 mode='script', negative=None,
+                 trace=make_t262_trace('/infrastructure/test262/basic.js'),
+                 observedPhase=None, observedType=None, status='pass'),
+            dict(wpt=PIN, type='test262', url='/infrastructure/test262/negative-parse.test262.html',
+                 host=host, path='infrastructure/test262/negative-parse.js',
+                 blob=self.blobs['/infrastructure/test262/negative-parse.test262.html'],
+                 mode='script', negative=dict(phase='parse', type='SyntaxError'),
+                 trace=make_t262_trace('/infrastructure/test262/negative-parse.js', parse_fail=True,
+                                       errors=[dict(setup=False, type='SyntaxError')]),
+                 observedPhase='parse', observedType='SyntaxError', status='pass'),
+            dict(wpt=PIN, type='test262', url='/infrastructure/test262/basic-failure.test262.html',
+                 host=host, path='infrastructure/test262/basic-failure.js',
+                 blob=self.blobs['/infrastructure/test262/basic-failure.test262.html'],
+                 mode='script', negative=None,
+                 trace=make_t262_trace('/infrastructure/test262/basic-failure.js',
+                                       errors=[dict(setup=False, type='Test262Error')], report=1, outer=1),
+                 observedPhase='runtime', observedType='Test262Error', status='fail', reason='assertion'),
+            dict(wpt=PIN, type='test262', url='/infrastructure/test262/setup-err.test262.html',
+                 host=host, path='infrastructure/test262/setup-err.js',
+                 blob=self.blobs['/infrastructure/test262/setup-err.test262.html'],
+                 mode='script', negative=None,
+                 trace=make_t262_trace('/infrastructure/test262/setup-err.js', problem='navigation'),
+                 status='harness_setup', reason='navigation'),
+            dict(wpt=PIN, type='test262', url='/infrastructure/test262/timeout.test262.html',
+                 host=host, path='infrastructure/test262/timeout.js',
+                 blob=self.blobs['/infrastructure/test262/timeout.test262.html'],
+                 mode='script', negative=None,
+                 trace=make_t262_trace('/infrastructure/test262/timeout.js', problem='timeout'),
+                 status='timeout'),
+            dict(wpt=PIN, type='test262', url='/third_party/test262/harness/assert.test262.html',
+                 host=host, path='third_party/test262/harness/assert.js',
+                 blob=self.blobs['/third_party/test262/harness/assert.test262.html'],
+                 mode='script', negative=None, trace=None, status='unsupported', reason='harness-source'),
+        ]
+        return dict(
+            version=1, planSha256='f'*64, manifestSha256=self.manifest_sha, vendor='d'*40,
+            host=host, build=make_build(host, extra=dict(tree=SNAPSHOT['tree'])),
+            indexes=[0], attempt=1,
+            totals=dict(cohort=6, selected=6, attempted=5, unrun=1, semanticDenominator=3,
+                        **{'pass': 2, 'fail': 1, 'harness_setup': 1, 'timeout': 1, 'unsupported': 1}),
+            rows=rows,
+        )
+
+    def make_manual_evidence(self):
+        img1 = (ROOT / 'docs/rendering-examples/line-break-anywhere-001/goose.png').read_bytes()
+        img2 = (ROOT / 'docs/rendering-examples/line-break-anywhere-001/goose-ref.png').read_bytes()
+        # Extract PNG dimensions from IHDR (bytes 16..24) so viewport matches png_size().
+        import struct
+        w1, h1 = struct.unpack_from('>II', img1, 16)
+        w2, h2 = struct.unpack_from('>II', img2, 16)
+        surf = dict(gitCommit=SNAPSHOT['commit'], gitTree=SNAPSHOT['tree'])
+        ev_root = self.root / 'manual-ev'
+        ev_root.mkdir(exist_ok=True)
+        audit_obj = {}
+
+        def add_card(key, host, url, kind, frames, checks, state, verdict=None, reason=None):
+            card = dict(host=host, surf=surf, wpt=PIN, manifestSha256=self.manifest_sha,
+                        url=url, kind=kind, criterion='check', checks=list(checks),
+                        frames=list(frames), expectedResponses={url: dict(status=200)})
+            folder = ev_root / key
+            folder.mkdir(exist_ok=True)
+            if state == 'blocked':
+                attempt = dict(card=card, execution='blocked', reason=reason)
+                (folder / 'attempt.json').write_bytes(json.dumps(attempt).encode())
+                audit_obj[key] = dict(card=card, execution='blocked', state='blocked', verdict=None, reason=reason)
+                return
+            prod = make_build(host, extra=dict(gitTree=SNAPSHOT['tree']))
+            captures = {}
+            for idx, name in enumerate(frames):
+                raw_png = img1 if idx == 0 else img2
+                w, h = (w1, h1) if idx == 0 else (w2, h2)
+                (folder / (name + '.png')).write_bytes(raw_png)
+                captures[name] = dict(sha256=sha256(raw_png).hexdigest(), viewport=[w, h], windowScroll=[0, 0])
+            attempt = dict(card=card, execution='executed', status='manual-required', verdict=None,
+                           producer=prod, responses={url: dict(status=200)}, captures=captures)
+            att_bytes = json.dumps(attempt).encode()
+            (folder / 'attempt.json').write_bytes(att_bytes)
+            att_sha = sha256(att_bytes).hexdigest()
+            rec = dict(card=card, execution='executed', state=state, verdict=verdict,
+                       attemptSha256=att_sha, producer=prod)
+            if state == 'reviewed':
+                obs = {c: dict(met=(verdict == 'PASS'), note='checked ' + c) for c in checks}
+                if kind == 'manual' and 'catVisibleBefore' in obs:
+                    obs['catVisibleBefore']['met'] = True
+                review = dict(kind='human', reviewer='reviewer-1', attemptSha256=att_sha,
+                              observations=obs, verdict=verdict)
+                rev_bytes = json.dumps(review).encode()
+                (folder / 'review.json').write_bytes(rev_bytes)
+                rec.update(reviewer='reviewer-1', reviewSha256=sha256(rev_bytes).hexdigest())
+            audit_obj[key] = rec
+
+        add_card('node-vis-pass', 'node', '/css/CSS2/colors/color-applies-to-010.xht', 'visual',
+                 ['view'], ['greenText'], 'reviewed', verdict='PASS')
+        add_card('node-vis-pend', 'node', '/css/CSS2/colors/color-pending.xht', 'visual',
+                 ['view'], ['greenText'], 'manual-required')
+        add_card('node-man-fail', 'node', '/css/css-backgrounds/background-attachment-local.html', 'manual',
+                 ['before', 'after'], ['catVisibleBefore', 'catScrolledOut'], 'reviewed', verdict='FAIL')
+        add_card('node-man-pend', 'node', '/css/css-backgrounds/manual-pending.html', 'manual',
+                 ['before', 'after'], ['catVisibleBefore', 'catScrolledOut'], 'manual-required')
+        add_card('node-man-block', 'node', '/css/css-backgrounds/manual-blocked.html', 'manual',
+                 ['before', 'after'], ['catVisibleBefore', 'catScrolledOut'], 'blocked', reason='missing display')
+        return self.save('manual-audit.json', audit_obj)[0], ev_root, audit_obj
+
+    def make_wdspec_receipt(self, host='node', runner='wptrunner-pytest'):
+        rows = [
+            dict(url='/webdriver/tests/classic/get_title/get.py', family='classic',
+                 status='pass', subtests={'pass': 3}),
+            dict(url='/webdriver/tests/bidi/session/status/status.py', family='bidi',
+                 status='unsupported', reason='bidi unsupported'),
+            dict(url='/infrastructure/webdriver/tests/test_load_file.py', family='infrastructure',
+                 status='timeout'),
+        ]
+        if runner == 'unsupported':
+            rows = [dict(url=r['url'], family=r['family'], status='unsupported', reason='runner unsupported')
+                    for r in rows]
+        return dict(
+            version=1, type='wdspec', wpt=PIN, manifestSha256=self.manifest_sha,
+            tree=SNAPSHOT['tree'], commit=SNAPSHOT['commit'], host=host,
+            build=make_build(host), runner=runner, attempt=1, rows=rows,
+        )
+
+    def make_aamtest_receipt(self, host='node', provider='none'):
+        if provider == 'none':
+            rows = [
+                dict(url='/core-aam/aamtests/role/button.py', fixtures=['atspi', 'axapi', 'uia'],
+                     status='unavailable-platform-api', reason='headless host lacks OS accessibility provider'),
+                dict(url='/mathml-aam/aamtests/attribute/mmultiscripts.py', fixtures=['axapi'],
+                     status='unavailable-platform-api', reason='headless host lacks OS accessibility provider'),
+            ]
+        else:
+            rows = [
+                dict(url='/core-aam/aamtests/role/button.py', fixtures=['atspi', 'axapi', 'uia'],
+                     status='pass', subtests={'pass': 4}),
+                dict(url='/mathml-aam/aamtests/attribute/mmultiscripts.py', fixtures=['axapi'],
+                     status='unavailable-platform-api', reason='axapi only on macOS'),
+            ]
+        return dict(
+            version=1, type='aamtest', wpt=PIN, manifestSha256=self.manifest_sha,
+            tree=SNAPSHOT['tree'], commit=SNAPSHOT['commit'], host=host,
+            build=make_build(host), provider=provider, sourcesSha256='9'*64, attempt=1, rows=rows,
+        )
+
+    def test_all_nine_manifest_types_and_all_twelve_statuses_with_replay(self):
+        # Primary pair covers testharness (pass, conflict with shards, harness_error, skipped, incomplete missing)
+        self.save('pair-res.json', {
+            '/dom/basic.html': {'actual': 'PASS'},
+            '/dom/conflict.html': {'actual': 'PASS'},
+            '/dom/variant.html?a=1&b=2': {'actual': 'ERROR'},
+            '/dom/variant.html?b=2&a=1': {'actual': 'SKIP'},
+        })
+        self.save('pair-sum.json', summary(
+            build=make_build('node'), total=4,
+            actual={'PASS': 2, 'ERROR': 1, 'SKIP': 1},
+            coverage=dict(ok=False, missing=['/webdriver/tests/interop/shared_id_node.py'],
+                          duplicates=[], unexpected=[]),
+        ))
+        shards_path, _ = self.make_shards_plan_and_report()
+        print_node, _ = self.save('print-node.json', self.make_print_receipt('node', version=3))
+        t262_node, _ = self.save('t262-node.json', self.make_test262_receipt('node'))
+        manual_path, ev_dir, _ = self.make_manual_evidence()
+        wd_node, _ = self.save('wd-node.json', self.make_wdspec_receipt('node'))
+        aam_node, _ = self.save('aam-node.json', self.make_aamtest_receipt('node', provider='none'))
+
+        args_a = [
+            '--snapshot', 'snapshot.json',
+            '--pair', 'pair-res.json', 'pair-sum.json',
+            '--shards', str(shards_path), '--shards-plan', 'plan',
+            '--print', str(print_node),
+            '--test262', str(t262_node),
+            '--manual-evidence', str(manual_path), str(ev_dir),
+            '--wdspec', str(wd_node),
+            '--aamtest', str(aam_node),
+        ]
+        out_a = self.cli(*args_a, out='unified-a')
+        report = json.loads((out_a / 'summary.json').read_bytes())
+        total_urls = sum(len(v) for v in self.urls.values())
+        self.assertEqual(report['totals']['denominator'], total_urls)
+        self.assertEqual(set(report['types']), set(self.urls))
+        node_first = report['totals']['hosts']['node']['first']
+        # Every single one of the 12 truthful statuses is present!
+        expected_twelve = {
+            'pass', 'fail', 'timeout', 'harness_error', 'setup_error', 'skipped',
+            'unsupported', 'incomplete', 'manual-required', 'unavailable-platform-api',
+            'conflicting', 'unrun',
+        }
+        # Note: add one unrun URL? Wait: every node URL had a receipt except let's check!
+        # Let's check which node URLs are unrun: native has unrun; on node all 29 have receipts except?
+        rows_by_url = {json.loads(line)['url']: json.loads(line)
+                       for line in (out_a / 'coverage.jsonl').read_bytes().splitlines()}
+        self.assertEqual(rows_by_url['/dom/conflict.html']['hosts']['node']['first'], 'conflicting')
+        self.assertEqual(rows_by_url['/dom/conflict.html']['hosts']['node']['attempts'][0]['observed'], ['fail', 'pass'])
+        self.assertEqual(rows_by_url['/css/css-display/do-crash.html']['hosts']['node']['first'], 'fail')
+        self.assertEqual(rows_by_url['/infrastructure/reftest/testdriver-print.html']['hosts']['node']['first'], 'unsupported')
+        self.assertEqual(rows_by_url['/css/CSS2/colors/color-applies-to-010.xht']['hosts']['node']['first'], 'pass')
+        self.assertEqual(rows_by_url['/css/CSS2/colors/color-pending.xht']['hosts']['node']['first'], 'manual-required')
+        self.assertEqual(rows_by_url['/css/css-backgrounds/background-attachment-local.html']['hosts']['node']['first'], 'fail')
+        self.assertEqual(rows_by_url['/css/css-backgrounds/manual-pending.html']['hosts']['node']['first'], 'manual-required')
+        self.assertEqual(rows_by_url['/css/css-backgrounds/manual-blocked.html']['hosts']['node']['first'], 'setup_error')
+        self.assertEqual(rows_by_url['/core-aam/aamtests/role/button.py']['hosts']['node']['first'], 'unavailable-platform-api')
+        self.assertEqual(rows_by_url['/webdriver/tests/interop/shared_id_node.py']['hosts']['node']['first'], 'incomplete')
+        self.assertEqual(rows_by_url['/dom/variant.html?a=1&b=2']['hosts']['node']['first'], 'harness_error')
+        self.assertEqual(rows_by_url['/dom/variant.html?b=2&a=1']['hosts']['node']['first'], 'skipped')
+        self.assertEqual(rows_by_url['/infrastructure/test262/timeout.test262.html']['hosts']['node']['first'], 'timeout')
+        self.assertEqual(rows_by_url['/infrastructure/test262/setup-err.test262.html']['hosts']['node']['first'], 'setup_error')
+        self.assertEqual(rows_by_url['/third_party/test262/harness/assert.test262.html']['hosts']['node']['first'], 'unsupported')
+        # Union of node + native statuses covers all 12 statuses (native has unrun; node has all 11 receipt states).
+        observed_all = set(node_first) | set(report['totals']['hosts']['native']['first'])
+        self.assertEqual(observed_all, expected_twelve)
+        for host in ('node', 'native'):
+            self.assertEqual(sum(report['totals']['hosts'][host]['first'].values()), total_urls)
+            for dim in ('types', 'features'):
+                self.assertEqual(sum(g['denominator'] for g in report[dim].values()), total_urls)
+                for group in report[dim].values():
+                    self.assertEqual(sum(group['hosts'][host]['first'].values()), group['denominator'])
+
+        # Byte-identical replay from normalized receipts.json AND reordered CLI arguments.
+        out_replay = self.cli('--receipts', str(out_a / 'receipts.json'), out='unified-replay')
+        args_b = [
+            '--snapshot', 'snapshot.json',
+            '--aamtest', str(aam_node),
+            '--wdspec', str(wd_node),
+            '--manual', str(manual_path),
+            '--test262', str(t262_node),
+            '--print', str(print_node),
+            '--shards', str(shards_path),
+            '--pair', 'pair-res.json', 'pair-sum.json',
+        ]
+        out_b = self.cli(*args_b, out='unified-b')
+        for path in out_a.iterdir():
+            self.assertEqual(path.read_bytes(), (out_replay / path.name).read_bytes())
+            self.assertEqual(path.read_bytes(), (out_b / path.name).read_bytes())
+
+    def test_shards_validation_and_retry_rejection(self):
+        shards_path, base = self.make_shards_plan_and_report()
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(shards_path), '--shards-plan', 'plan', out='ok')
+        # Second workflow attempt must not establish first-attempt outcomes.
+        self.save('snap2.json', dict(SNAPSHOT, runAttempt=2))
+        out2 = self.cli('--snapshot', 'snap2.json', '--shards', str(shards_path), out='retry-run')
+        rep2 = json.loads((out2 / 'summary.json').read_bytes())
+        self.assertNotIn('pass', rep2['totals']['hosts']['node']['first'])
+        self.assertGreater(rep2['totals']['hosts']['node']['retries']['pass'], 0)
+        self.assertGreater(rep2['totals']['hosts']['node']['first']['incomplete'], 0)
+
+        # Tampered shard reports must fail.
+        cases = [
+            (dict(base, errors={'node-0000.json': 'failed'}), 'errors present'),
+            (dict(base, run=dict(base['run'], planSha256='0'*64)), 'shard plan digest mismatch'),
+            (dict(base, run=dict(base['run'], shards=base['run']['shards'] + [base['run']['shards'][0]])), 'duplicate'),
+        ]
+        for bad, msg in cases:
+            p, _ = self.save('bad-shards.json', bad)
+            self.cli('--snapshot', 'snapshot.json', '--shards', str(p), '--shards-plan', 'plan', out='bad', error=msg)
+
+        # Retry substitution flag on an individual result entry must fail.
+        retried = json.loads(json.dumps(base))
+        first_url = next(iter(retried['hosts']['node']['results']))
+        retried['hosts']['node']['results'][first_url]['retried'] = True
+        p, _ = self.save('retried-shards.json', retried)
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(p), out='bad2', error='retry substitution')
+
+        # Negative mode counts / boolean counts must fail.
+        neg = json.loads(json.dumps(base))
+        neg['hosts']['node']['modes'][0]['firstAttempt']['PASS'] = -1
+        p, _ = self.save('neg-shards.json', neg)
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(p), out='bad3', error='invalid shard mode')
+
+    def test_print_v2_v3_and_audited_report_validation(self):
+        # v2 local receipt works and v3 audited report works.
+        p2, _ = self.save('p2.json', self.make_print_receipt('node', version=2))
+        self.cli('--snapshot', 'snapshot.json', '--print', str(p2), out='out-p2')
+        p3 = self.make_print_receipt('node', version=3)
+        p3_nat = self.make_print_receipt('native', version=3)
+        rows = []
+        for url in sorted(self.urls['print-reftest']):
+            n_res = next(r for r in p3['results'] if r['url'] == url)
+            nat_res = next(r for r in p3_nat['results'] if r['url'] == url)
+            rows.append(dict(
+                url=url, refs=n_res['refs'], meta=n_res['meta'],
+                receipts=dict(
+                    node={k: v for k, v in n_res.items() if k not in ('url', 'feature', 'refs', 'meta')},
+                    native={k: v for k, v in nat_res.items() if k not in ('url', 'feature', 'refs', 'meta')},
+                ),
+            ))
+        audited = dict(
+            version=3, pin=PIN, manifestSha256=self.manifest_sha, dpi=96, paper=p3['paper'],
+            snapshot=dict(
+                tree=SNAPSHOT['tree'], commit=SNAPSHOT['commit'], engine='e'*64,
+                selection=p3['selection'],
+                hosts=dict(
+                    node=dict(sha256='3'*64, build=make_build('node'), run='r1',
+                              totals=dict(Counter(r['status'] for r in p3['results']))),
+                    native=dict(sha256='4'*64, build=make_build('native'), run='r2',
+                                totals=dict(Counter(r['status'] for r in p3_nat['results']))),
+                ),
+            ),
+            rows=rows,
+        )
+        aud_path, _ = self.save('print-audited.json', audited)
+        out_aud = self.cli('--snapshot', 'snapshot.json', '--print', str(aud_path), out='out-paud')
+        rep = json.loads((out_aud / 'summary.json').read_bytes())
+        self.assertEqual(rep['types']['print-reftest']['hosts']['node']['first'],
+                         {'pass': 2, 'fail': 1, 'unsupported': 1})
+
+        # Unsupported testdriver credited as PASS must fail.
+        forged = json.loads(json.dumps(p3))
+        forged['results'][-1].update(status='PASS', test=make_print_doc('x'),
+                                     comparisons=[dict(ref=make_print_doc('y'), status='PASS',
+                                                       pairs=[dict(testPage=1, refPage=1, difference=None)])])
+        bad_p, _ = self.save('bad-print.json', forged)
+        self.cli('--snapshot', 'snapshot.json', '--print', str(bad_p), out='bad-p', error='unsupported')
+
+        # Fuzzy limit exceeded while claiming difference=None must fail.
+        bad_fuzzy = json.loads(json.dumps(p3))
+        bad_fuzzy['results'][1]['comparisons'][0]['pairs'][0]['maxDifference'] = 9
+        bad_fp, _ = self.save('bad-fuzzy.json', bad_fuzzy)
+        self.cli('--snapshot', 'snapshot.json', '--print', str(bad_fp), out='bad-fp', error='fuzzy threshold')
+
+        # Verdict disagreeing with pairs must fail.
+        bad_v = json.loads(json.dumps(p3))
+        bad_v['results'][2]['status'] = 'PASS'
+        bad_vp, _ = self.save('bad-v.json', bad_v)
+        self.cli('--snapshot', 'snapshot.json', '--print', str(bad_vp), out='bad-vp', error='print verdict mismatch')
+
+    def test_test262_trace_and_integrity_rejection(self):
+        base = self.make_test262_receipt('node')
+        # Forged pass on a failing assertion trace must be rejected.
+        forged = json.loads(json.dumps(base))
+        forged['rows'][2]['status'] = 'pass'
+        forged['rows'][2].pop('reason')
+        forged['totals']['pass'] += 1
+        forged['totals']['fail'] -= 1
+        p, _ = self.save('t262-forged.json', forged)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p), out='bad-t1', error='verdict mismatch')
+
+        # Retry attempt=2 must be rejected.
+        retried = json.loads(json.dumps(base))
+        retried['attempt'] = 2
+        p, _ = self.save('t262-retry.json', retried)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p), out='bad-t2', error='retry substitution')
+
+        # Source blob mismatch vs manifest must be rejected.
+        bad_blob = json.loads(json.dumps(base))
+        bad_blob['rows'][0]['blob'] = '0'*40
+        p, _ = self.save('t262-blob.json', bad_blob)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p), out='bad-t3', error='source blob mismatch')
+
+        # Duplicate URL variant in rows must be rejected.
+        dup = json.loads(json.dumps(base))
+        dup['rows'].append(dict(dup['rows'][0]))
+        p, _ = self.save('t262-dup.json', dup)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p), out='bad-t4', error='duplicate or unknown')
+
+    def test_manual_and_visual_evidence_rejection(self):
+        manual_path, ev_dir, audit_obj = self.make_manual_evidence()
+        # Pending manual-required claiming verdict PASS must fail.
+        bad = json.loads(json.dumps(audit_obj))
+        bad['node-vis-pend']['verdict'] = 'PASS'
+        p, _ = self.save('bad-man.json', bad)
+        self.cli('--snapshot', 'snapshot.json', '--manual', str(p), out='bm1', error='cannot supply verdict')
+
+        # Reviewed claiming PASS without reviewer must fail.
+        bad2 = json.loads(json.dumps(audit_obj))
+        bad2['node-vis-pass']['reviewer'] = '   '
+        p, _ = self.save('bad-man2.json', bad2)
+        self.cli('--snapshot', 'snapshot.json', '--manual', str(p), out='bm2', error='human reviewer')
+
+        # Tampered PNG on disk must fail --manual-evidence.
+        png_path = ev_dir / 'node-vis-pass/view.png'
+        orig_png = png_path.read_bytes()
+        png_path.write_bytes(orig_png[:-1] + bytes([orig_png[-1] ^ 1]))
+        self.cli('--snapshot', 'snapshot.json', '--manual-evidence', str(manual_path), str(ev_dir),
+                 out='bm3', error='changed manual PNG')
+        png_path.write_bytes(orig_png)
+
+    def test_wdspec_and_aamtest_strict_validation(self):
+        # Accept stock wptrunner-pytest and OS provider atspi (with axapi-only remaining unavailable-platform-api).
+        wd_p, _ = self.save('wd-ok.json', self.make_wdspec_receipt('node', runner='wptrunner-pytest'))
+        aam_p, _ = self.save('aam-atspi.json', self.make_aamtest_receipt('node', provider='atspi'))
+        out_ok = self.cli('--snapshot', 'snapshot.json', '--wdspec', str(wd_p), '--aamtest', str(aam_p), out='ok-wa')
+        rep = json.loads((out_ok / 'summary.json').read_bytes())
+        self.assertEqual(rep['types']['aamtest']['hosts']['node']['first'],
+                         {'pass': 1, 'unavailable-platform-api': 1})
+        self.assertEqual(rep['types']['wdspec']['hosts']['node']['first'],
+                         {'pass': 1, 'unsupported': 1, 'timeout': 1, 'unrun': 1})
+
+        # Reject local Classic smoke / CDP for wdspec, and reject unsupported runner claiming pass.
+        for runner, msg in [('local-classic-smoke', 'stock wptrunner-pytest'),
+                            ('cdp', 'stock wptrunner-pytest')]:
+            p, _ = self.save('wd-bad.json', self.make_wdspec_receipt('node', runner=runner))
+            self.cli('--snapshot', 'snapshot.json', '--wdspec', str(p), out='bw', error=msg)
+        bad_unsup = self.make_wdspec_receipt('node', runner='wptrunner-pytest')
+        bad_unsup['runner'] = 'unsupported'
+        p, _ = self.save('wd-bad2.json', bad_unsup)
+        self.cli('--snapshot', 'snapshot.json', '--wdspec', str(p), out='bw2', error='unsupported wdspec runner')
+        # Reject wdspec pass with failing subtest.
+        bad_sub = self.make_wdspec_receipt('node', runner='wptrunner-pytest')
+        bad_sub['rows'][0]['subtests'] = {'pass': 2, 'fail': 1}
+        p, _ = self.save('wd-bad3.json', bad_sub)
+        self.cli('--snapshot', 'snapshot.json', '--wdspec', str(p), out='bw3', error='subtest outcomes disagree')
+
+        # Reject CDP/classic provider or provider='none' claiming pass, or atspi claiming pass on axapi-only URL!
+        for provider in ('cdp', 'classic'):
+            bad_aam = self.make_aamtest_receipt('node', provider='atspi')
+            bad_aam['provider'] = provider
+            p, _ = self.save('aam-bad.json', bad_aam)
+            self.cli('--snapshot', 'snapshot.json', '--aamtest', str(p), out='ba1', error='OS accessibility')
+        bad_none = self.make_aamtest_receipt('node', provider='atspi')
+        bad_none['provider'] = 'none'
+        p, _ = self.save('aam-bad2.json', bad_none)
+        self.cli('--snapshot', 'snapshot.json', '--aamtest', str(p), out='ba2', error='unavailable platform API')
+        bad_mismatch = self.make_aamtest_receipt('node', provider='atspi')
+        bad_mismatch['rows'][1] = dict(url='/mathml-aam/aamtests/attribute/mmultiscripts.py',
+                                       fixtures=['axapi'], status='pass', subtests={'pass': 1})
+        p, _ = self.save('aam-bad3.json', bad_mismatch)
+        self.cli('--snapshot', 'snapshot.json', '--aamtest', str(p), out='ba3', error='does not apply')
+
+    def test_reject_incompatible_trees_commits_and_mixed_engine_builds(self):
+        p_ok, _ = self.save('p-ok.json', self.make_print_receipt('node'))
+        t_ok, _ = self.save('t-ok.json', self.make_test262_receipt('node'))
+        # Incompatible tree in test262 receipt
+        bad_tree = self.make_test262_receipt('node')
+        bad_tree['build']['tree'] = '9'*40
+        p_bt, _ = self.save('t-bt.json', bad_tree)
+        self.cli('--snapshot', 'snapshot.json', '--print', str(p_ok), '--test262', str(p_bt),
+                 out='mx1', error='tree mismatch')
+        # Incompatible engine binary hash between print (node) and test262 (native)
+        bad_eng = self.make_test262_receipt('native')
+        bad_eng['build']['ksEngineSha256'] = '9'*64
+        p_be, _ = self.save('t-be.json', bad_eng)
+        self.cli('--snapshot', 'snapshot.json', '--print', str(p_ok), '--test262', str(p_be),
+                 out='mx2', error='mixed engine builds')
+        # Incompatible host binary hash between two node receipts
+        bad_host = self.make_test262_receipt('node')
+        bad_host['build']['hostSha256'] = '8'*64
+        p_bh, _ = self.save('t-bh.json', bad_host)
+        self.cli('--snapshot', 'snapshot.json', '--print', str(p_ok), '--test262', str(p_bh),
+                 out='mx3', error='mixed node host builds')
+        # Incompatible normalized receipts tree combined with snapshot
+        self.save('foreign-receipts.json', dict(version=1, pin=PIN, tree='c'*40, run=SNAPSHOT['run'], rows=[]))
+        self.cli('--receipts', 'foreign-receipts.json', '--snapshot', 'snapshot.json',
+                 '--test262', str(t_ok), out='mx4', error='mixed trees or runs')
+
+
 if __name__ == '__main__':
     unittest.main()
