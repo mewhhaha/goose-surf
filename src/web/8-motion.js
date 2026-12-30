@@ -4886,4 +4886,64 @@ K.motionFrame = () => {
 };
 const resetTimeline = () => { if (K.renderHeld) return; motionAt = null; soonDirty = true; lastNowClock = NaN; if (clockDriven) sampledVersion = -1; };
 K.wake = () => { resetTimeline(); if (pendingEffects.size || painted.size || svgTracks.size || svgSamples.size) K.motion(); };
+// Temporarily reconcile CSS transitions and root scroll/view timelines for
+// print capture (mode 1: subframe, mode 2: paginated root; 0: restore).
+let printSaved = null;
+const isRootScrollTimeline = line => {
+  if (!(line instanceof ScrollTimeline) || line[MOTION].unresolved) return false;
+  const { subject, insets, axis: requested, source, nearest, pseudo } = line[MOTION];
+  if (pseudo && !subject) return false;
+  const [el] = insets || nearest ? viewSource(subject || nearest, requested, pseudo) || [] : [source, requested];
+  return !!el && el === docOf(el).scrollingElement;
+};
+K.printMotion = mode => {
+  if (!mode) {
+    if (!printSaved) return;
+    for (const [box, text] of printSaved) applyMotion(box, text);
+    printSaved = null;
+    return;
+  }
+  if (!painted.size && !held.size) return;
+  const paginated = mode === 2;
+  const byBox = new Map();
+  const skip = new Set();
+  const consider = a => {
+    const st = a[MOTION], s = st.effect && st.effect[MOTION];
+    if (!s || st.replaceState === 'removed') return;
+    const box = effectBox(s);
+    if (!box) return;
+    if (st.kind === 'transition' || (paginated && isRootScrollTimeline(st.timeline))) {
+      skip.add(box);
+      return;
+    }
+    let list = byBox.get(box);
+    if (!list) byBox.set(box, list = []);
+    list.push(a);
+  };
+  for (const a of live) consider(a);
+  for (const a of held.values()) if (!live.has(a)) consider(a);
+  if (!skip.size) return;
+  printSaved = new Map();
+  for (const box of skip) {
+    const prev = painted.has(box) ? painted.get(box) : held.get(box)?.[MOTION].declaration ?? null;
+    if (prev === null || prev === undefined) continue;
+    printSaved.set(box, prev);
+    const list = byBox.get(box);
+    if (!list || !list.length) {
+      applyMotion(box, null);
+      continue;
+    }
+    list.sort(compositeOrder);
+    let text = '';
+    if (list.length === 1) {
+      const a = list[0], s = a[MOTION].effect[MOTION];
+      text = sampleInto(a, null, effectNow(s));
+    } else {
+      const m = new Map();
+      for (const a of list) sampleInto(a, m, effectNow(a[MOTION].effect[MOTION]));
+      for (const [k, v] of m) text += (text ? ';' : '') + k + ':' + v;
+    }
+    applyMotion(box, text || null);
+  }
+};
 if (K._prejit) K._prejit.push(bezier(0.25, 0.1, 0.25, 1));
