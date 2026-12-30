@@ -251,7 +251,7 @@ class EventBytes extends Buffer {
 // As the constructor makes them, which runs much slower.
 const eventBytes = length => {
   const b = Object.create(EventBytes.prototype);
-  b._bytes = null;
+  b._bytes = b._kept = null;
   b.length = length;
   b.gone = false;
   return b;
