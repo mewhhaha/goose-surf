@@ -679,47 +679,44 @@ fn json_quote_utf8(es: const Es&, sid: i64, out: u8[>..]&) {
             for k in rlen { out[dst + k] = es.units[base + from_ + k] as! u8; }
         }
         if i >= slen { break; }
-        let c = es.units[base + i] as i64;
-        if c == 34 { out.push(92); out.push(34); i += 1; }
-        else if c == 92 { out.push(92); out.push(92); i += 1; }
-        else if c == 10 { out.push(92); out.push(110); i += 1; }
-        else if c == 13 { out.push(92); out.push(114); i += 1; }
-        else if c == 9 { out.push(92); out.push(116); i += 1; }
-        else if c == 8 { out.push(92); out.push(98); i += 1; }
-        else if c == 12 { out.push(92); out.push(102); i += 1; }
+        let c: i64 = es.units[base + i];
+        if c == 34 { out.append("\\\""); i += 1; }
+        else if c == 92 { out.append("\\\\"); i += 1; }
+        else if c == 10 { out.append("\\n"); i += 1; }
+        else if c == 13 { out.append("\\r"); i += 1; }
+        else if c == 9 { out.append("\\t"); i += 1; }
+        else if c == 8 { out.append("\\b"); i += 1; }
+        else if c == 12 { out.append("\\f"); i += 1; }
         else if c < 32 {
-            out.append("\\u00");
-            out.push(hex[(c >> 4) & 15]);
-            out.push(hex[c & 15]);
+            out.append(['\\', 'u', '0', '0', hex[(c >> 4) & 15], hex[c & 15]]);
             i += 1;
         } else if c < 0x800 {
-            out.push((0xC0 | (c >> 6)) as! u8);
-            out.push((0x80 | (c & 63)) as! u8);
+            out.append([(0xC0 | (c >> 6)) as! u8, (0x80 | (c & 63)) as! u8]);
             i += 1;
         } else if c >= 0xD800 && c < 0xDC00 && i + 1 < slen {
-            let c2 = es.units[base + i + 1] as i64;
+            let c2: i64 = es.units[base + i + 1];
             if c2 >= 0xDC00 && c2 < 0xE000 {
                 let cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00);
-                out.push((0xF0 | (cp >> 18)) as! u8);
-                out.push((0x80 | ((cp >> 12) & 63)) as! u8);
-                out.push((0x80 | ((cp >> 6) & 63)) as! u8);
-                out.push((0x80 | (cp & 63)) as! u8);
+                out.append([
+                    (0xF0 | (cp >> 18)) as! u8,
+                    (0x80 | ((cp >> 12) & 63)) as! u8,
+                    (0x80 | ((cp >> 6) & 63)) as! u8,
+                    (0x80 | (cp & 63)) as! u8,
+                ]);
                 i += 2;
             } else {
-                out.append("\\u");
-                out.push(hex[(c >> 12) & 15]); out.push(hex[(c >> 8) & 15]);
-                out.push(hex[(c >> 4) & 15]); out.push(hex[c & 15]);
+                out.append(['\\', 'u', hex[(c >> 12) & 15], hex[(c >> 8) & 15], hex[(c >> 4) & 15], hex[c & 15]]);
                 i += 1;
             }
         } else if c >= 0xD800 && c < 0xE000 {
-            out.append("\\u");
-            out.push(hex[(c >> 12) & 15]); out.push(hex[(c >> 8) & 15]);
-            out.push(hex[(c >> 4) & 15]); out.push(hex[c & 15]);
+            out.append(['\\', 'u', hex[(c >> 12) & 15], hex[(c >> 8) & 15], hex[(c >> 4) & 15], hex[c & 15]]);
             i += 1;
         } else {
-            out.push((0xE0 | (c >> 12)) as! u8);
-            out.push((0x80 | ((c >> 6) & 63)) as! u8);
-            out.push((0x80 | (c & 63)) as! u8);
+            out.append([
+                (0xE0 | (c >> 12)) as! u8,
+                (0x80 | ((c >> 6) & 63)) as! u8,
+                (0x80 | (c & 63)) as! u8,
+            ]);
             i += 1;
         }
     }
@@ -1189,13 +1186,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         host_out_buf.append(",\"wallTime\":"); host_append_sec_val(es, v_ts, host_out_buf);
         host_out_buf.append(",\"initiator\":{\"type\":\"parser\"},\"redirectHasExtraInfo\":false,\"type\":\""); str_utf8(es, v_type.r, host_out_buf);
         host_out_buf.append("\",\"frameId\":\""); str_utf8(es, v_fid.r, host_out_buf);
-        host_out_buf.append("\",\"hasUserGesture\":false}}\n");
-        // Frame 2: Network.requestServedFromCache
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"hasUserGesture\":false}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.requestServedFromCache\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
-        host_out_buf.append("\"}}\n");
-        // Frame 3: Network.responseReceived
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\"}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"loaderId\":"); str_utf8(es, v_ldr.r, host_out_buf);
         host_out_buf.append(",\"timestamp\":"); host_append_sec_val(es, v_ts, host_out_buf);
@@ -1220,18 +1213,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         host_out_buf.append(",\"protocol\":\""); str_utf8(es, v_proto.r, host_out_buf);
         host_out_buf.append("\",\"alternateProtocolUsage\":\"unspecifiedReason\",\"securityState\":\""); str_utf8(es, v_sec.r, host_out_buf);
         host_out_buf.append("\"},\"hasExtraInfo\":false,\"frameId\":\""); str_utf8(es, v_fid.r, host_out_buf);
-        host_out_buf.append("\"}}\n");
-        // Frame 4: Network.dataReceived
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\"}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.dataReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"timestamp\":"); host_append_sec_val(es, v_ts, host_out_buf);
         host_out_buf.append(",\"dataLength\":");
         if v_blen.k == VK_NUM { format_int(host_out_buf, v_blen.n as! i64); } else { str_utf8(es, v_blen.r, host_out_buf); }
         host_out_buf.append(",\"encodedDataLength\":");
         if v_blen.k == VK_NUM { format_int(host_out_buf, v_blen.n as! i64); } else { str_utf8(es, v_blen.r, host_out_buf); }
-        host_out_buf.append("}}\n");
-        // Frame 5: Network.loadingFinished
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.loadingFinished\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"timestamp\":"); host_append_sec_val(es, v_ts, host_out_buf);
         host_out_buf.append(",\"encodedDataLength\":");
@@ -1325,9 +1314,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.requestWillBeSentExtraInfo\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"associatedCookies\":[],\"headers\":"); str_utf8(es, v_reqh.r, host_out_buf);
-        host_out_buf.append("}}\n");
-        // Frame 2: Network.responseReceivedExtraInfo
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.responseReceivedExtraInfo\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"blockedCookies\":[],\"headers\":"); host_out_buf.append(host_hdr_buf[..]);
         if !is_h2 {
@@ -1343,9 +1330,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             }
             host_out_buf.append("\\r\\n\"");
         }
-        host_out_buf.append(",\"resourceIPAddressSpace\":\"Local\",\"statusCode\":200}}\n");
-        // Frame 3: Network.responseReceived
-        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append(",\"resourceIPAddressSpace\":\"Local\",\"statusCode\":200}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
         host_out_buf.append("\",\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
         host_out_buf.append("\",\"loaderId\":"); str_utf8(es, v_ldr.r, host_out_buf);
         host_out_buf.append(",\"timestamp\":"); host_append_sec_val(es, v_ts, host_out_buf);
