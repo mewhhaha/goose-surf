@@ -79,6 +79,13 @@ try {
   await page.setContent('<!doctype html><style>body { margin: 0; font: 14px/18px Arial }</style><body><div style="display: grid; position: absolute; min-width: 40%"><span id=a style="display: grid; aspect-ratio: 2 / 1"><p id=b style="margin: 0; display: inline-flex; width: max-content; height: 50%">seven nine</p></span></div><div style="position: sticky"></div>');
   const [outer, inner] = await page.evaluate(() => ['a', 'b'].map(id => document.getElementById(id).offsetHeight));
   if (Math.abs(inner * 2 - outer) > 1) wrong.push(`half of ${outer}px is ${inner}px`);
+  // Where a positioned box stands in the text goes by whether it was inline, though its style is that of a block.
+  await page.setContent('<!doctype html><style>body { margin: 0; font: 14px/18px Arial }</style><body><div>some words of text<div id=t style="position: fixed; display: flex"></div></div>');
+  const stands = await page.evaluate(() => {
+    const t = document.getElementById('t');
+    return ['flex', 'inline-flex', 'flex', 'inline-block', 'block'].map(d => { t.style.display = d; const {x, y} = t.getBoundingClientRect(); return x > 50 && y === 0 ? 'after' : x === 0 && y === 18 ? 'below' : `at ${x}, ${y}`; }).join(' ');
+  });
+  if (stands !== 'below after below after below') wrong.push(`a fixed box stands ${stands} the text`);
   assert.deepEqual(wrong, [], wrong.join('\n'));
   await browser.close();
   console.log('ok');

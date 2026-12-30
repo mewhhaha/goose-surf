@@ -6594,7 +6594,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
     if old < 0 || nst < 0 { return false; }
     let a = es.styles[old];
     let b = es.styles[nst];
-    if a.fabs != b.fabs || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep { return false; }
+    if a.fabs != b.fabs || a.was_inline != b.was_inline || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep { return false; }
     // A control that loses its native look has other lines, too.
     if (a.dressed != 0) != (b.dressed != 0) && s_kw(es, nst, X_APPEARANCE) != W_NONE { return false; }
     // Layout has made styles out of this one, for some of its text.
@@ -7005,7 +7005,7 @@ fn styles_anim_self_only(es: const Es&, old: i64, nst: i64) -> bool {
     if es.snaps.len > 0 || es.starts.len > 0 || es.funcs.count > 0 { return false; }
     let a = es.styles[old];
     let b = es.styles[nst];
-    if a.fabs != b.fabs || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep || a.own_color != b.own_color { return false; }
+    if a.fabs != b.fabs || a.was_inline != b.was_inline || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep || a.own_color != b.own_color { return false; }
     if a.extra >= 0 || b.extra >= 0 {
         let ea = if a.extra >= 0 { es.style_ext[a.extra] } else { StyleExtra {} };
         let eb = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
