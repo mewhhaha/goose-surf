@@ -4885,6 +4885,11 @@ fn css_finite(x: f64) -> f64 {
     // to the precision of a float
     return ((max(-33554400.0, min(33554400.0, x))) as f32) as f64;
 }
+// The same without a change to lengths that can be used as they are.
+fn css_in_range(x: f64) -> f64 {
+    if x != x { return 0.0; }
+    return max(-33554400.0, min(33554400.0, x));
+}
 fn css_finite_num(x: f64) -> f64 {
     if x != x { return 0.0; }
     return max(-3.4028234663852886e38, min(3.4028234663852886e38, x));
@@ -5725,6 +5730,8 @@ fn style_all(es: Es&) {
     style_row_gen += 1;
     font_cache_gen += 1;
     es.feats_used = false;
+    es.feats_seen = 0;
+    es.feats_at = -1;
     es.feat_of.clear();
     es.font_axes.clear();
     es.caps_st.clear();
@@ -7092,7 +7099,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let m0 = es.css_moving.len;
     let e0 = es.css_easing.len;
     es.sd_inc = true;
-    alike_old = -1;
+    for i in ALIKE_PAIRS { alike_old[i] = -1; }
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
         es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
@@ -7500,16 +7507,7 @@ recursive fn style_alike(es: const Es&, old: i64, now: i64, up: bool = false) ->
         left = x.next;
         right = y.next;
     }
-    // Many elements in a row share their values, before and after.
-    if a.values != b.values && (a.values as i64 != alike_old || b.values as i64 != alike_now) {
-        for p in NX {
-            let x = es.cvals[a.values + p];
-            let y = es.cvals[b.values + p];
-            if !cv_same(es, x, y) || !text_same(es, x.source, y.source) { return false; }
-        }
-        alike_old = a.values;
-        alike_now = b.values;
-    }
+    if a.values != b.values && !values_alike(es, a.values, b.values) { return false; }
     if a.extra < 0 && b.extra < 0 { return true; }
     let x = if a.extra >= 0 { es.style_ext[a.extra] } else { StyleExtra {} };
     let y = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
@@ -7520,8 +7518,27 @@ recursive fn style_alike(es: const Es&, old: i64, now: i64, up: bool = false) ->
     return style_alike(es, x.before, y.before, true) && style_alike(es, x.after, y.after, true) && style_alike(es, x.marker, y.marker, true) &&
         style_alike(es, x.first_line, y.first_line, true) && style_alike(es, x.backdrop, y.backdrop, true) && style_alike(es, x.glyph, y.glyph, true);
 }
-var alike_old: i64 = -1;    // rows of computed values that were found to be the same
-var alike_now: i64 = -1;
+// Two rows of computed values. Many elements of a list share theirs, before and
+// after, but the kinds of elements in a row of it take turns: the answers for
+// the last pairs are kept until the next pass over the styles.
+const ALIKE_PAIRS: i64 = 32;
+var alike_old: i32[32] = [-1; 32];
+var alike_now: i32[32] = [-1; 32];
+var alike_said: bool[32] = [false; 32];
+fn values_alike(es: const Es&, old: i64, now: i64) -> bool {
+    let at = (old / NX * 7 + now / NX) % ALIKE_PAIRS;
+    if alike_old[at] as i64 == old && alike_now[at] as i64 == now { return alike_said[at]; }
+    var same = true;
+    for p in NX {
+        let x = es.cvals[old + p];
+        let y = es.cvals[now + p];
+        if !cv_same(es, x, y) || !text_same(es, x.source, y.source) { same = false; break; }
+    }
+    alike_old[at] = old as i32;
+    alike_now[at] = now as i32;
+    alike_said[at] = same;
+    return same;
+}
 recursive fn style_branch(es: Es&, c: i64, forced: bool) {
     let orig_dirty = es.nodes[c].sdirty;
     let f = forced || orig_dirty != 0 || es.nodes[c].style < 0;
@@ -7560,6 +7577,8 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
             let moving = es.css_moving.len + es.css_easing.len;
             style_element(es, c);
             if es.css_moving.len + es.css_easing.len == moving { style_put_back(es, c, old); }
+            // Its own style doesn't say that its first letter has another.
+            if es.any_letter && es.kept_ok && !es.restyled && letter_near(es, c) { es.keep_notes.push(KeepNote { node: c, deep: true }); }
             if es.nodes[c].sdirty == 0 { es.sd_nodes.push(c); }
             let nst2 = es.nodes[c].style;
             if (orig_dirty == 4 || orig_dirty == 5) && !forced && old >= 0 && nst2 >= 0 && styles_anim_self_only(es, old, nst2) {
@@ -10068,6 +10087,17 @@ fn motion_swap(es: Es&, st: i64, head: i64) {
 // Are two values of one property the same?
 fn cv_same(es: const Es&, a: CVal, b: CVal) -> bool {
     return a.k == b.k && a.a == b.a && a.b == b.b && (a.s == b.s || (a.k == CV_STR || a.k == CV_SIZE || a.k == CV_ANCHOR) && str_eq(es, a.s, b.s));
+}
+// Do the transition-* properties of two elements say the same, and mean the same longhands?
+fn same_transitions(es: Es&, a: i64, b: i64) -> bool {
+    style_now(es);
+    if a < 0 || b < 0 || es.nodes[a].style < 0 || es.nodes[b].style < 0 { return false; }
+    let x: i64 = es.nodes[a].style;
+    let y: i64 = es.nodes[b].style;
+    for p in [X_TRANSITION_PROPERTY, X_TRANSITION_DURATION, X_TRANSITION_DELAY, X_TRANSITION_TIMING_FUNCTION, X_TRANSITION_BEHAVIOR, X_DIRECTION, X_WRITING_MODE, X_TEXT_ORIENTATION] {
+        if !cv_same(es, sv(es, x, p), sv(es, y, p)) { return false; }
+    }
+    return true;
 }
 // Puts what moves on an element over its style in a first line too.
 fn style_moved(es: Es&, st: i64, n: i64) {
@@ -12954,6 +12984,8 @@ fn css_var_add(es: Es&, entry: CssVar) {
 // Drop the entries from `len` on, which only a passing scope had.
 fn css_vars_cut(es: Es&, len: i64) {
     es.cvars.resize(len);
+    es.feats_seen = min(es.feats_seen, len);
+    if es.feats_at >= len { es.feats_at = -1; }
     if es.own_vars >= len { es.own_vars = -1; }
 }
 // Index the declarations that win in a list that goes on at `stop`, if it is

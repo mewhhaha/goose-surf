@@ -74,15 +74,15 @@ fn keep_joined(es: Es&, n: i64) {
 fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; } }
 // Nothing on the page goes by more than its own box, for now.
 fn keep_fits(es: const Es&) -> bool {
-    return !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
-        !es.any_letter && pe_line < 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
-        !es.svg_has_foreign && !es.any_parts && !es.cq_used &&
-        !es.has_anchor_names && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
-        !es.has_fit && !es.has_text_trim && !es.has_initial && es.col_runs.len == 0 && !es.framed_sizes &&
+    return !es.print && !es.paginating && !es.has_emphasis &&
+        !(es.any_letter && es.restyled) && pe_line < 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
+        !es.svg_has_foreign && !es.any_parts &&
+        !es.anchor_asked && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
+        !es.has_fit && !es.has_text_trim && !es.has_initial && !es.framed_sizes &&
         !es.realms[es.shown].frame_hidden && !es.realms[es.shown].layout_off;
 }
 fn keep_side(es: const Es&) -> i64 {
-    return es.tcells.len + es.trows.len + es.tcols.len + es.tedge.len + es.tlines.len + es.tc.len + es.gsz.len + es.ginfo.len * 4 +
+    return es.ruby_lines.len + es.ruby_atoms.len + es.cells_kept.len + es.cols_kept.len + es.tcells.len + es.trows.len + es.tcols.len + es.tedge.len + es.tlines.len + es.tc.len + es.gsz.len + es.ginfo.len * 4 +
         es.gabs.len + es.gap_edges.len + es.gap_cells.len + es.overflow_cuts.len + es.b_edges.len + es.b_ext.len;
 }
 // What was kept has been replaced often enough to be thrown away with the rest.
@@ -104,6 +104,10 @@ fn keep_begin(es: Es&) -> bool {
     es.svg_has_foreign = false; es.svg_has_blend = false;
     let restyled = es.restyled;
     var changed: i64 = 0;
+    // With so much new, little stays, and the new boxes would only take more memory beside the old ones.
+    // But starting over looks at all nodes, also those of earlier pages: not for a small part of them.
+    // The answer to a query often changes a part of each of many things alike.
+    let most = max(es.kept_boxes / (if es.cq_again { 8 } else { 1 }), es.nodes.len / 16);
     for i in es.kept_list.len {
         let n: i64 = es.kept_list[i];
         if !restyled && n < had && node_plain(es.nodes[n], es.kept[n]) { continue; }
@@ -114,18 +118,18 @@ fn keep_begin(es: Es&) -> bool {
         if same && es.nodes[n].data == k.data && es.nodes[n].child_ver == k.kids { if st != k.style { es.kept[n].style = st; } continue; }
         es.kept[n].style = st; es.kept[n].data = es.nodes[n].data; es.kept[n].kids = es.nodes[n].child_ver; es.kept[n].listed = true;
         if es.nodes[n].kind != 0 { changed += 1; }
+        if changed > most { break; }
         if n >= had || es.nodes[n].kind == 0 { continue; }
         keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, st) });
     }
-    // With so much new, little stays, and the new boxes would only take more memory beside the old ones.
-    // But starting over looks at all nodes, also those of earlier pages: not for a small part of them.
-    if changed > es.kept_boxes && changed * 16 > es.nodes.len { es.keep_notes.clear(); old_styles_free(es); return false; }
+    if changed > most { es.keep_notes.clear(); old_styles_free(es); return false; }
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
     keep_skipped(es, true);
     // What is in the top layer is found on the way through what it is in.
     for t in es.tops { keep_mark(es, t, DIRT_OWN); }
+    for n in es.keep_loose { keep_mark(es, n, DIRT_DEEP); }
     es.keeping = true;
     es.lay_gen += 1;
     es.keep_deep = 0;
@@ -358,11 +362,32 @@ fn box_own(es: Es&, pb: i64, n: i64, st: i64, kind: i64) -> i64 {
     box_fill(es, b, pb, n, st, kind);
     return b;
 }
+// What is in b is cut up while it is laid out, and what is known of the pieces
+// is only of one layout. So its element is made again in the next, with all that
+// is in it. What is beside it can stay.
+fn keep_apart(es: Es&, b: i64) {
+    if !es.storing && !es.keeping { return; }
+    var at = b;
+    while at >= 0 && (es.boxes[at].node < 0 || es.nodes[es.boxes[at].node].kind != NK_ELEMENT) { at = es.boxes[at].parent; }
+    if at < 0 { return; }
+    let n = es.boxes[at].node;
+    if es.keep_loose.len == 0 || es.keep_loose[es.keep_loose.len - 1] != n { es.keep_loose.push(n); }
+}
+// The same for ruby and formulas. A part of ruby that is in none gets one around it, with what is beside it.
+fn keep_apart_inline(es: Es&, b: i64, part: bool) {
+    let n = es.boxes[b].node;
+    var up: i64 = es.boxes[b].parent;
+    if !part && !(n >= 0 && es.nodes[n].ns == 2 && up >= 0 && es.boxes[up].kind == BX_MATH) { keep_apart(es, b); }
+    if !part || ruby_in(es, up) || ruby_rtc(es, up) { return; }
+    while up >= 0 && (es.boxes[up].inl || es.boxes[up].anon) { up = es.boxes[up].parent; }
+    if up >= 0 { keep_apart(es, up); }
+}
 // Nothing is known of box b.
 fn keep_forget(es: Es&, b: i64) {
     if b < es.lay_last.len { es.lay_last[b] = -1; es.lay_debt[b] = -1; }
     if b < es.lay_in.len { es.lay_in[b] = -1; }
     if b < es.wide_last.len { es.wide_last[b] = -1; }
+    if b < es.row_at.len { es.row_at[b] = -1; }
 }
 // What it is laid out for doesn't hold in this layout, and the boxes in it can ask.
 fn keep_reset(es: Es&, b: i64) {
@@ -403,7 +428,6 @@ fn keep_box(es: Es&, n: i64, pb: i64) -> bool {
 // if the counts of what goes by its surroundings are still what they were.
 fn keep_tell(es: Es&, n: i64, taint: i64, items: i64) {
     let st: i64 = es.nodes[n].style;
-    if es.styles[st].cols { es.keep_cols = true; }
     if (layout_flags(es, st) & LF_ZERO_EDGES) == 0 {
         for p in X_MARGIN_TOP..X_PADDING_LEFT + 1 { if s_pct(es, st, p) { es.keep_taint += 1; break; } }
     }
@@ -465,7 +489,7 @@ fn keep_sweep(es: Es&) -> bool {
         es.boxes[b].open = BOX_DEAD;
         keep_forget(es, b);
     }
-    return keep_fits(es) && !es.keep_cols;
+    return keep_fits(es);
 }
 fn in_placed(es: const Es&, b: i64) -> bool {
     var up = b;
@@ -533,9 +557,11 @@ fn keep_end(es: Es&) {
     es.kept_shown = es.shown;
     es.kept_vw = es.vw;
     es.kept_vh = es.vh;
-    es.kept_ok = es.storing && keep_fits(es) && !es.keep_cols;
-    // The notes were for nothing: ruby and columns, for instance, show only on the way. They will next time too.
-    if !es.kept_ok && !es.kept_full && !es.flow_reuse { es.keep_rest = if lay_has_ruby { 16 } else { 4 }; }
+    // With a first letter or some ruby in everything, too little stays to be worth the notes.
+    let loose = es.keep_loose.len > 4 && es.keep_loose.len * 16 > es.kept_list.len;
+    es.kept_ok = es.storing && keep_fits(es) && !loose;
+    // The notes were for nothing: some things show only on the way. They will next time too.
+    if !es.kept_ok && !es.kept_full && !es.flow_reuse { es.keep_rest = if loose { 32 } else { 4 }; }
     if !es.kept_ok { es.keeping = false; es.kept_full = true; es.kept_list.clear(); return; }
     if !es.keeping {
         es.kept_boxes = es.boxes.len;
@@ -550,7 +576,7 @@ fn keep_end(es: Es&) {
 // would only be thrown away.
 fn keep_worth(es: const Es&) -> bool {
     let resized = es.kept_doc == es.doc && es.kept_shown == es.shown && (es.kept_vw != es.vw || es.kept_vh != es.vh);
-    return !resized && es.keep_rest == 0 && es.boxes.len < KEEP_MOST && keep_fits(es) && !es.keep_cols;
+    return !resized && es.keep_rest == 0 && es.boxes.len < KEEP_MOST && keep_fits(es);
 }
 // Does the layout of b come to what it did before, for the same size asked?
 // A block that isn't alone also goes by the floats beside it.

@@ -183,7 +183,10 @@ fn seg_quad(es: Es&, x0: f64, y0: f64, cx: f64, cy: f64, x1: f64, y1: f64) {
 fn acc_line(es: Es&, w: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) { acc_rows(es, w, 0, h, x0, y0, x1, y1); }
 // The same for a buffer that holds only the rows from `top` to h. The edge is
 // followed from the first row on, so that it rounds as in a whole buffer.
-fn acc_rows(es: Es&, w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) {
+fn acc_rows(es: Es&, w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) { acc_edge(es.acc[..], es.cv_spans[0..0], w, top, h, x0, y0, x1, y1); }
+// spans: for each row from `top` on the first and the last number that an edge
+// added to, or nothing for who doesn't ask.
+fn acc_edge(acc: f64[:], spans: i64[:], w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) {
     if y0 == y1 { return; }
     var dir = 1.0;
     var ax = x0; var ay = y0; var bx = x1; var by = y1;
@@ -208,7 +211,7 @@ fn acc_rows(es: Es&, w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f6
         let last = (w - 2) as f64;
         if xa < 0.0 {
             if xb <= 0.0 { xb = 0.0; }
-            else { let out = d * xa / (xa - xb); es.acc[row] += out; d -= out; }
+            else { let out = d * xa / (xa - xb); acc[row] += out; d -= out; }
             xa = 0.0;
         }
         if xb > last {
@@ -220,26 +223,31 @@ fn acc_rows(es: Es&, w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f6
         let x0i = x0f as! i64;
         let x1c = ceil_f(xb);
         let x1i = x1c as! i64;
+        if spans.len > 0 {
+            let at = (yi - top) * 2;
+            spans[at] = min(spans[at], x0i);
+            spans[at + 1] = max(spans[at + 1], max(x0i + 1, x1i));
+        }
         if x1i <= x0i + 1 {
             let m = 0.5 * (xa + xb) - x0f;
-            es.acc[row + x0i] += d - d * m;
-            es.acc[row + x0i + 1] += d * m;
+            acc[row + x0i] += d - d * m;
+            acc[row + x0i + 1] += d * m;
         } else {
             let s = 1.0 / (xb - xa);
             let f0 = xa - x0f;
             let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0);
             let f1 = xb - x1c + 1.0;
             let am = 0.5 * s * f1 * f1;
-            es.acc[row + x0i] += d * a0;
-            if x1i == x0i + 2 { es.acc[row + x0i + 1] += d * (1.0 - a0 - am); }
+            acc[row + x0i] += d * a0;
+            if x1i == x0i + 2 { acc[row + x0i + 1] += d * (1.0 - a0 - am); }
             else {
                 let a1 = s * (1.5 - f0);
-                es.acc[row + x0i + 1] += d * (a1 - a0);
-                for xi in x0i + 2..x1i - 1 { es.acc[row + xi] += d * s; }
+                acc[row + x0i + 1] += d * (a1 - a0);
+                for xi in x0i + 2..x1i - 1 { acc[row + xi] += d * s; }
                 let a2 = a1 + ((x1i - x0i - 3) as f64) * s;
-                es.acc[row + x1i - 1] += d * (1.0 - a2 - am);
+                acc[row + x1i - 1] += d * (1.0 - a2 - am);
             }
-            es.acc[row + x1i] += d * am;
+            acc[row + x1i] += d * am;
         }
         x = xn;
     }
@@ -1780,7 +1788,7 @@ fn draw_shadow(es: Es&, st: i64, s: const Shape&, within: bool, bare: bool = fal
                 let t = es.vt[i];
                 if t.t == VT_DIM || t.t == VT_NUM || (t.t == VT_FUNC && css_is_math(es, t.s)) {
                     if t.t == VT_FUNC || (t.t == VT_DIM && t.s != U_PX) { cacheable = false; }
-                    let d = css_calc_tok(es, t, fs_for(es, st), 0.0);
+                    let d = css_in_range(css_calc_tok(es, t, fs_for(es, st), 0.0));
                     if k == 0 { l0 = d; } else if k == 1 { l1 = d; } else if k == 2 { l2 = d; } else { l3 = d; }
                     k += 1;
                 }
@@ -1826,7 +1834,7 @@ fn draw_shadow(es: Es&, st: i64, s: const Shape&, within: bool, bare: bool = fal
         if inset { spread = 0.0 - spread; }
         var o = shape_outset(s, spread);
         o.x0 += l0 * z; o.x1 += l0 * z; o.y0 += l1 * z; o.y1 += l1 * z;
-        let blur = l2 * z;
+        let blur = min(l2 * z, CV_SHAPE_BLUR * 2.0);
         let r = max(max(max(o.tl, o.tr), max(o.br, o.bl)), max(max(down_of(o.tl, o.tlv), down_of(o.tr, o.trv)), max(down_of(o.br, o.brv), down_of(o.bl, o.blv))));
         let cx = (o.x0 + o.x1) / 2.0;
         let cy = (o.y0 + o.y1) / 2.0;
@@ -4679,7 +4687,7 @@ fn text_shadow_layer(es: Es&, st: i64, mark: i64, end: i64) -> i64, f64, f64, f6
     while i < end {
         let t = es.vt[i];
         if t.t == VT_DIM || t.t == VT_NUM || (t.t == VT_FUNC && css_is_math(es, t.s)) {
-            let d = css_calc_tok(es, t, fs_for(es, st), 0.0);
+            let d = css_in_range(css_calc_tok(es, t, fs_for(es, st), 0.0));
             if k == 0 { l0 = d; } else if k == 1 { l1 = d; } else { l2 = max(0.0, d); }
             k += 1;
         }
@@ -4740,7 +4748,7 @@ fn draw_shadows_at(es: Es&, st: i64, f: Frag, x: f64, y: f64, fi: i64 = -1, from
         let py = es.p_y;
         es.p_x -= l0;
         es.p_y -= l1;
-        blur_text(es, st, f, x, y, l2 * es.p_s / 2.0, color, fi, from, to);
+        blur_text(es, st, f, x, y, min(l2 * es.p_s / 2.0, CV_SHAPE_BLUR), color, fi, from, to);
         es.p_x = px;
         es.p_y = py;
     }
@@ -4780,8 +4788,21 @@ fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, 
             if p < a || p >= b { es.sh_buf[yy * w + xx] = 0.0; }
         } }
     }
+    let a = ((color & 255) as f64) / 255.0;
+    if r > 255 {
+        // Averages are as fast for any size.
+        let at = es.cv_cov.len;
+        for i in w * h { es.cv_cov.push(es.sh_buf[i]); }
+        cv_blur(es, w, h, sigma);
+        for py in max(y0, es.cy0)..min(y1, es.cy1) { for px in max(x0, es.cx0)..min(x1, es.cx1) {
+            let t = es.cv_cov[at + (py - y0) * w + px - x0];
+            if t > 0.002 { blend(es, px, py, color, a * t); }
+        } }
+        es.cv_cov.resize(at);
+        return;
+    }
     var ks: f64[512] = [0.0; 512];
-    let rr = min(r, 255);
+    let rr = r;
     var sum = 0.0;
     for i in 0..(rr * 2 + 1) { let d = (i - rr) as f64; let g = m_exp(0.0 - d * d / (2.0 * sigma * sigma)); ks[i] = g; sum += g; }
     for yy in h { for xx in w {
@@ -4789,7 +4810,6 @@ fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, 
         for i in max(0 - rr, 0 - xx)..(min(rr, w - 1 - xx) + 1) { t += es.sh_buf[yy * w + xx + i] * ks[i + rr]; }
         es.sh_tmp[yy * w + xx] = t / sum;
     } }
-    let a = ((color & 255) as f64) / 255.0;
     for yy in h { for xx in w {
         let px = x0 + xx;
         let py = y0 + yy;
@@ -5719,6 +5739,10 @@ recursive fn paint_range(es: Es&, lo: i64, hi: i64) {
         let next_i = if d.k == 3 || d.k == 4 || d.k == DL_CAPTURED { d.f as i64 } else { i + 1 };
         if d.k == DL_CAPTURED { i = if es.vt_whole { i + 1 } else { next_i }; continue; }
         if d.k == DL_APART { i = d.f; continue; }
+        if es.band_now >= 0 {
+            let rng = es.band_ranges[i];
+            if rng == 0xFFFFFFFF || es.band_now < (rng & 65535) as i64 || es.band_now > (rng >> 16) as i64 { i = next_i; continue; }
+        }
         if strip {
             let rng = es.band_ranges[i];
             if rng == 0xFFFFFFFF { i = next_i; continue; }
@@ -8823,7 +8847,7 @@ fn band_shadow_bounds(es: Es&, st: i64, ay0: f64, ay1: f64) -> f64, f64, bool {
         while i < end && !(es.vt[i].t == VT_CHAR && es.vt[i].s == ',') {
             let t = es.vt[i];
             if t.t == VT_DIM || t.t == VT_NUM || (t.t == VT_FUNC && css_is_math(es, t.s)) {
-                let d = css_calc_tok(es, t, fs_for(es, st), 0.0);
+                let d = css_in_range(css_calc_tok(es, t, fs_for(es, st), 0.0));
                 if k == 1 { l1 = d; } else if k == 2 { l2 = d; } else if k == 3 { l3 = d; }
                 k += 1;
             } else if t.t == VT_IDENT && str_eq_ascii(es, t.s, "inset") {
@@ -8890,6 +8914,25 @@ fn band_line_reach(es: Es&, box: i64) -> f64 {
 // Computes per-band content signatures from the display list so unchanged bands
 // reuse cached PNG bytes with zero framebuffer allocation and dirty bands paint
 // only into a tiny L2-resident 16-row strip buffer.
+// A group that is only see-through can be cut into bands. Not one that holds
+// so much that painting it once a band would take longer than all of it once.
+fn band_group_cuts(es: Es&, d: DItem, i: i64) -> bool {
+    let q = es.boxes[d.box];
+    return q.st >= 0 && lb_tf(es, q) < 0 && !inner_effects(es, q.st) && s_kw(es, q.st, X_MIX_BLEND_MODE) == W_NORMAL &&
+        es.clips[max(q.clip, 0)].r < 0 && (d.f as i64) - i <= BAND_GROUP_ITEMS;
+}
+// What the items of a group show besides themselves: how much of it, and where
+// its layer ends.
+fn band_group_hash(es: Es&, d: DItem, i: i64, around: u64, ordinal: i64) -> u64 {
+    let q = es.boxes[d.box];
+    let x0, y0, x1, y1 = items_bounds(es, i + 1, d.f, -1);
+    let cl = es.clips[max(q.clip, 0)];
+    var h = bh_mix(bh_mix(around | 1, ordinal as! u64), q.node as! u64);
+    h = bh_f64(h, s_num(es, q.st, X_OPACITY, 1.0));
+    h = bh_f64(bh_f64(bh_f64(bh_f64(h, x0), y0), x1), y1);
+    return bh_f64(bh_f64(bh_f64(bh_f64(h, cl.x0), cl.y0), cl.x1), cl.y1);
+}
+let BAND_GROUP_ITEMS = 256;
 fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
     if !es.band_allow || !es.frame_allow || es.print || es.any_blend || es.has_emphasis ||
         es.sel_lo.len > 0 || es.hi_spans.len > 0 ||
@@ -8909,8 +8952,27 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
     }
     es.band_ranges.clear();
     es.band_ranges.resize(es.dl.len, 0xFFFFFFFF);
+    // The groups around an item: where they start and end, and their hashes.
+    var g_at: i64[16] = [0; 16];
+    var g_end: i64[16] = [0; 16];
+    var g_hash: u64[16] = [0; 16];
+    var groups: i64 = 0;
+    var ordinal: i64 = 0;
+    var past: i64 = 0;
     for i in es.dl.len {
+        if i < past { continue; }
+        while groups > 0 && i >= g_end[groups - 1] { groups -= 1; band_group_close(es, g_at[groups], g_end[groups]); }
         let d = es.dl[i];
+        if d.k == 4 {
+            if es.any_backdrop || groups == 16 || !band_group_cuts(es, d, i) { es.band_ranges.clear(); return false; }
+            if s_num(es, es.boxes[d.box].st, X_OPACITY, 1.0) <= 0.0 { past = d.f; continue; }
+            ordinal += 1;
+            g_at[groups] = i; g_end[groups] = d.f;
+            g_hash[groups] = band_group_hash(es, d, i, if groups > 0 { g_hash[groups - 1] } else { 0 }, ordinal);
+            groups += 1;
+            continue;
+        }
+        let around = if groups > 0 { g_hash[groups - 1] } else { 0 as u64 };
         if d.k != 1 && d.k != 2 { es.band_ranges.clear(); return false; }
         let bd = if d.k == 2 { es.frags[d.f].box } else { d.box };
         if bd >= 0 && es.boxes[bd].ext >= 0 && es.b_ext[es.boxes[bd].ext].copies_n > 0 {
@@ -8995,6 +9057,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
                 h = band_hash_cval(es, h, bsh);
             }
             if img_h != 0 { h = bh_mix(h, img_h); }
+            if around != 0 { h = bh_mix(h, around); }
             for b in b0..b1 + 1 {
                 es.band_sig[b] = bh_mix(es.band_sig[b], h);
                 if i32_cur < es.band_dl_lo[b] { es.band_dl_lo[b] = i32_cur; }
@@ -9056,6 +9119,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
             h = bh_mix(h, f.n as! u64);
             let s0 = f.s as i64;
             for k in f.n { h = bh_mix(h, es.ltext[s0 + k] as u64); }
+            if around != 0 { h = bh_mix(h, around); }
             for b in b0..b1 + 1 {
                 es.band_sig[b] = bh_mix(es.band_sig[b], h);
                 if i32_cur < es.band_dl_lo[b] { es.band_dl_lo[b] = i32_cur; }
@@ -9063,6 +9127,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
             }
         }
     }
+    while groups > 0 { groups -= 1; band_group_close(es, g_at[groups], g_end[groups]); }
     let prev_ok = can_reuse && es.band_has_prev && es.band_w == es.pw && es.band_h == es.ph &&
         es.band_bg == bg && es.band_px == es.p_x && es.band_py == es.p_y &&
         es.band_count == count && es.png_bands.len == count;
@@ -9089,6 +9154,19 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
     es.fb.clear();
     return true;
 }
+// A group is painted in all the bands that something in it is in, from its own
+// item on.
+fn band_group_close(es: Es&, at: i64, end: i64) {
+    var b0: u32 = 65535; var b1: u32 = 0;
+    for i in at + 1..end {
+        let rng = es.band_ranges[i];
+        if rng == 0xFFFFFFFF { continue; }
+        b0 = min(b0, rng & 65535); b1 = max(b1, rng >> 16);
+    }
+    if b0 > b1 { return; }
+    es.band_ranges[at] = b0 | (b1 << 16);
+    for b in (b0 as i64)..(b1 as i64) + 1 { es.band_dl_lo[b] = min(es.band_dl_lo[b], at as! i32); }
+}
 fn band_paint_strip(es: Es&, band_idx: i64, start: i64, bh: i64, bg: i64) {
     let orig_py = es.p_y;
     let orig_ph = es.ph;
@@ -9100,13 +9178,22 @@ fn band_paint_strip(es: Es&, band_idx: i64, start: i64, bh: i64, bg: i64) {
     es.cm_for = -1;
     let lo = es.band_dl_lo[band_idx] as i64;
     let hi = es.band_dl_hi[band_idx] as i64;
+    es.frame_clip = InkRect { x: 0, y: 0, end: es.pw, bottom: bh };
+    var next = lo;
     for i in lo..hi {
+        if i < next { continue; }
+        let d = es.dl[i];
+        next = if d.k == 4 { d.f as i64 } else { i + 1 };
         let rng = es.band_ranges[i];
         if rng == 0xFFFFFFFF { continue; }
         let b0 = (rng & 65535) as i64;
         let b1 = (rng >> 16) as i64;
         if band_idx < b0 || band_idx > b1 { continue; }
-        paint_item(es, es.dl[i]);
+        if d.k == 4 {
+            es.band_now = band_idx;
+            paint_effects(es, d.box, i + 1, d.f);
+            es.band_now = -1;
+        } else { paint_item(es, d); }
     }
     es.p_y = orig_py;
     es.ph = orig_ph;

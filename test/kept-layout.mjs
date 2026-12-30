@@ -86,11 +86,11 @@ function tools() {
     for (let y = 4; y < 400; y += 45) for (let x = 4; x < 600; x += 90) out.push(`at ${x},${y} ${document.elementFromPoint(x, y)?.localName}`);
     return out;
   };
-  // Nothing is kept of a page with columns, nor from it to the next.
+  // Nothing is kept of a page with a foreignObject, nor from it to the next.
   window.fresh = () => {
     const x = document.createElement('div');
-    x.style.cssText = 'columns:2;position:absolute';
-    x.textContent = 'x';
+    x.style.cssText = 'position:absolute';
+    x.innerHTML = '<svg width="9" height="9"><foreignObject width="9" height="9"></foreignObject></svg>';
     document.documentElement.append(x);
     document.body.offsetHeight;
     x.remove();

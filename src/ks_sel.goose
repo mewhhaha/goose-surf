@@ -1924,6 +1924,44 @@ fn sel_form_owner(es: Es&, n: i64) -> i64 {
     while p >= 0 && !is_el(es, p, A_FORM) { p = es.nodes[p].parent; }
     return p;
 }
+fn is_listed(es: const Es&, n: i64) -> bool {
+    let nm = es.nodes[n].name;
+    return nm == A_INPUT_TAG || nm == A_BUTTON || nm == A_SELECT || nm == A_TEXTAREA || nm == A_OBJECT ||
+        str_eq_ascii(es, nm, "fieldset") || str_eq_ascii(es, nm, "output");
+}
+// What form f has by a name or id: its controls, or its images if there are none
+// and they count. Undefined for none, the element if it is the only one, true for
+// more. Null if a custom element or a reference target has a say in it.
+fn form_named(es: Es&, f: i64, key: i64, images: bool) -> Val {
+    let root = node_root(es, f);
+    var control: i64 = -1; var image: i64 = -1; var more = false;
+    var n = node_next(es, root, root);
+    while n >= 0 {
+        let c = n;
+        n = node_next(es, n, root);
+        if es.nodes[c].kind != NK_ELEMENT || es.nodes[c].ns != 0 { continue; }
+        let name = attr_get(es, c, A_NAME_ATTR); let id = attr_get(es, c, A_ID);
+        if (name < 0 || !str_eq(es, name, key)) && (id < 0 || !str_eq(es, id, key)) { continue; }
+        let listed = is_listed(es, c);
+        if !listed {
+            if (es.nodes[c].state & ((NS_CUSTOM | NS_FORM_ASSOC) as u16)) != 0 { return v_null(); }
+            if !images || es.nodes[c].name != A_IMG { continue; }
+        } else if es.nodes[c].name == A_INPUT_TAG && input_type_is(es, c, "image") { continue; }
+        let owner = sel_form_owner(es, c);
+        if owner < 0 {
+            let said = attr_get(es, c, A_FORM);
+            if said >= 0 && es.strs[said].len > 0 { return v_null(); }
+        }
+        if owner != f { continue; }
+        if listed {
+            if control >= 0 { return v_bool(true); }
+            control = c;
+        } else if image >= 0 { more = true; } else { image = c; }
+    }
+    if control >= 0 { return v_node(es, control); }
+    if more { return v_bool(true); }
+    return if image >= 0 { v_node(es, image) } else { v_undef() };
+}
 // The place in es.radios of the first radio button in the group of n, or -1.
 // Groups hold for their whole tree until one of its controls changes form, name
 // or type, so they are all collected at once.

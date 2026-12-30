@@ -706,7 +706,18 @@ for (const [c, t] of [['SVGPolylineElement', 'polyline'], ['SVGPolygonElement', 
 }
 // The letters of a text: [x, y, how far it takes the text, how it's turned, up, down, units,
 // how much less its glyph is turned, how far under its place its baseline is, if it is read from right to left].
-const lettersOf = n => { svgReceiver(n, ['text', 'textPath', 'tspan']); const a = $.svgInfo(n, 5) || [], out = []; for (let i = 0; i < a.length; i += 10) { const l = a.slice(i, i + 10); for (let k = 0; k < l[6]; k++) out.push(l); } return out; };
+const readLetters = n => { const a = $.svgInfo(n, 5) || [], out = []; for (let i = 0; i < a.length; i += 10) { const l = a.slice(i, i + 10); for (let k = 0; k < l[6]; k++) out.push(l); } return out; };
+// Scripts ask for one letter after another. The answer for the last text is kept as long as nothing has been laid out anew.
+let letteredText = null, letteredAt = -1, lettered = null;
+const lettersOf = n => {
+  svgReceiver(n, ['text', 'textPath', 'tspan']);
+  if (letteredAt >= 0 && $.renderVersion(4) === letteredAt && letteredText.deref() === n) return lettered;
+  lettered = readLetters(n);
+  // -1 when the answer is not that of a finished layout.
+  letteredAt = $.renderVersion(4);
+  letteredText = letteredAt < 0 ? null : new WeakRef(n);
+  return lettered;
+};
 const letterAt = (n, i, what) => { need(1, [i].filter(x => x !== undefined), `'${what}' on 'SVGTextContentElement'`); i = i >>> 0; const l = lettersOf(n); if (i >= l.length) fail('IndexSizeError', `Failed to execute '${what}' on 'SVGTextContentElement': The charnum provided (${i}) is greater than or equal to the maximum bound (${l.length}).`); return l[i]; };
 const letterPoint = (c, end) => { const r = c[3] * Math.PI / 180, along = end !== !!c[9] ? c[2] : 0; return svgPoint(c[0] + Math.sin(r) * c[8] + Math.cos(r) * along, c[1] - Math.cos(r) * c[8] + Math.sin(r) * along); };
 const lettersLong = l => { let sum = 0; l.forEach((c, i) => { if (c !== l[i - 1]) sum += c[2]; }); return sum; };

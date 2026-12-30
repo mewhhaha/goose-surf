@@ -1463,7 +1463,7 @@ recursive fn svg_layer_area(es: Es&, n: i64, st: i64, depth: i64, area: i64[4], 
                 let f = filter_ref(es, t, v.source);
                 if f >= 0 && svg_is(es, f, "filter") && !filter_private(es, f) { url = f; urls += 1; }
             }
-            else if str_eq_ascii(es, t.s, "blur") { reach += blur_reach(filter_px(es, st, t) * es.p_s); }
+            else if str_eq_ascii(es, t.s, "blur") { reach += blur_reach(blur_px(es, filter_px(es, st, t)) * es.p_s); }
             else if str_eq_ascii(es, t.s, "drop-shadow") { let x, y, d, _c = shadow_of(es, st, t); reach += max(abs_f(x), abs_f(y)) * es.p_s + 1.0 + blur_reach(d * es.p_s); }
         }
         es.vt.resize(mark);
@@ -2233,6 +2233,15 @@ fn svg_style(es: Es&, root: i64) {
     es.act.clear();
     es.rule_stale = true;
     for i in n { let a = es.act_held[i]; es.act.push(a); }
+}
+// An animation in the file of a picture took a step: style that file again and
+// paint what shows it.
+fn drawing_moved(es: Es&, n: i64) {
+    let top = node_root(es, n);
+    if top == es.doc || nd_host(es, top) >= 0 || es.doc_realm.contains(top) { return; }
+    var c = es.nodes[top].first;
+    while c >= 0 { es.nodes[c].style = -1; c = es.nodes[c].next; }
+    es.raster_ver = -1;
 }
 // Paints an svg element over device pixels, from (x, y); k device pixels make
 // one of its own.
