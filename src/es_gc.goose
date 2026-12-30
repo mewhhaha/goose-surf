@@ -849,6 +849,7 @@ fn gc_reply(o: const Obj&) -> bool {
 fn gc_callback(o: const Obj&) -> bool {
     if o.cls != OC_NATIVE { return false; }
     match o.a {
+        764, 765 => { return true; }, // captureStackTrace accessors
         NATIVE_RESOLVE_FN, NATIVE_REJECT_FN => { return true; },
         922, 923, 924 => { return true; }, // finally
         926, 927, 928, 929 => { return true; }, // all, allSettled, any
@@ -1565,6 +1566,7 @@ fn gc_drain(es: Es&) {
             // Only these untagged fields hold string IDs. Other classes
             // use the same words for unrelated object or template indices.
             if cls == OC_REGEXP { gc_keep_text(es, o.a); }
+            else if cls == OC_ERROR && o.b >= 0 { gc_keep_text(es, o.b); }
             else if cls == OC_ITER {
                 if o.a == ITK_STRING { gc_keep_text(es, o.b); }
                 else if o.a == ITK_REGEXP { gc_keep_text(es, o.c); }
@@ -1597,6 +1599,7 @@ fn gc_drain(es: Es&) {
                 // pv above contains the value/thrower or the paired callback.
                 // Element indexes and already-called flags are not object IDs.
                 match o.a {
+                    764 => { gc_mark(es, o.d); },
                     NATIVE_RESOLVE_FN, NATIVE_REJECT_FN => { gc_mark(es, o.b); gc_mark(es, o.d); },
                     922, 924, 1152 => { gc_mark(es, o.b); },
                     926, 927, 928, 929 => { gc_mark(es, o.c); },

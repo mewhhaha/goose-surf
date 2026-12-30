@@ -2566,6 +2566,23 @@ recursive fn error_title(es: Es&, this: Val, original: i64) -> Val, bool {
     return v_str(concat_parts(es, parts[..])), true;
 }
 
+// Keep the original constructor message separate from the captured frames.
+// Ordinary captureStackTrace targets instead use their current message.
+recursive fn read_trace(es: Es&, receiver: Val, holder: i64) -> Val, bool {
+    if es.objs[holder].c < 0 {
+        let frames = pv_r(es.objs[holder].pv);
+        let original = if es.objs[receiver.r].cls == OC_ERROR { es.objs[receiver.r].b } else { -1 };
+        // Guard recursive reads from name and message getters.
+        es.objs[holder].c = 0;
+        let saved = es.exc;
+        let title, ok = error_title(es, receiver, original);
+        es.exc = saved;
+        let name = if ok { title.r } else { atom(es, "<error>") };
+        es.objs[holder].pv = val_pack(v_str(str_concat(es, name, frames)));
+    }
+    return val_unpack(es.objs[holder].pv), true;
+}
+
 recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     if id == 762 || id == 763 {
         if this.k != VK_OBJ { throw_type(es, "Error stack requires an object"); return v_undef(), false; }
@@ -2573,20 +2590,7 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
             // The original trace is internal. Do not look through proxies or
             // inherit a trace from another Error on the prototype chain.
             if es.objs[this.r].cls != OC_ERROR { return v_undef(), true; }
-            let prefix = es.objs[this.r].b;
-            if prefix >= 0 {
-                // Capture frames at construction, but never call a page getter
-                // until stack is read. Mark it formatted before re-entering JS.
-                let trace = pv_r(es.objs[this.r].pv);
-                es.objs[this.r].b = -1;
-                let original = if prefix > 0 { str_slice(es, trace, 0, prefix - 1) } else { -1 };
-                let frames = str_slice(es, trace, max(0, prefix - 1), es.strs[trace].len);
-                let saved = es.exc;
-                let title, ok = error_title(es, this, original);
-                es.exc = saved;
-                let name = if ok { title.r as i64 } else { atom(es, "<error>") };
-                es.objs[this.r].pv = val_pack(v_str(str_concat(es, name, frames)));
-            }
+            if es.objs[this.r].b >= 0 { return read_trace(es, this, this.r); }
             return val_unpack(es.objs[this.r].pv), true;
         }
         let value = arg(es, ab, argc, 0);
@@ -2661,35 +2665,8 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
             put_prop(es, o, atom(es, "error"), arg(es, ab, argc, 0), PF_HIDDEN);
             put_prop(es, o, atom(es, "suppressed"), arg(es, ab, argc, 1), PF_HIDDEN);
         }
-        // A stock error with string data properties needs no user code.
-        var name: i64 = -1;
-        var message = own_msg;
-        if !es.kept_any && fast_proto >= 0 {
-            let np = own_prop(es, fast_proto, A_NAME);
-            if np >= 0 && (es.props[np].flags & PF_ACCESSOR) == 0 && pv_k(es.props[np].v) == VK_STR {
-                name = pv_r(es.props[np].v);
-            }
-            if message < 0 {
-                let mp = own_prop(es, fast_proto, A_MESSAGE);
-                if mp >= 0 && (es.props[mp].flags & PF_ACCESSOR) == 0 && pv_k(es.props[mp].v) == VK_STR {
-                    message = pv_r(es.props[mp].v);
-                }
-            }
-        }
         es.ubuf.clear();
-        if name >= 0 && message >= 0 {
-            es.ubuf.append(str_units(es, name));
-            if es.ubuf.len > 0 && es.strs[message].len > 0 { push_ascii(es.ubuf, ": "); }
-            es.ubuf.append(str_units(es, message));
-        } else {
-            // Keep the original message in the traced string alongside the
-            // frames. Zero means no own message, otherwise length plus one.
-            es.objs[o].b = 0;
-            if own_msg >= 0 {
-                es.ubuf.append(str_units(es, own_msg));
-                es.objs[o].b = es.ubuf.len + 1;
-            }
-        }
+        es.objs[o].b = if own_msg >= 0 { own_msg } else { A_EMPTY };
         push_stack(es, es.ubuf, es.fp - 1);
         es.objs[o].pv = val_pack(v_str(js_units(es, es.ubuf[..])));
         return v_obj(o), true;
@@ -2699,21 +2676,42 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
         return error_title(es, this, -1);
     }
     if id == 761 {
-        let a0 = arg(es, ab, argc, 0);
-        if a0.k == VK_OBJ {
-            let s, ok = native_error(es, 760, f, a0, ab, 0, false, v_undef());
-            if ok && s.k == VK_STR {
-                es.ubuf.clear();
-                if es.strs[s.r].len > 0 { es.ubuf.append(str_units(es, s.r)); }
-                var from = es.fp - 1;
-                let skip = arg(es, ab, argc, 1);
-                if is_callable(es, skip) {
-                    while from >= 0 && es.frames[from].fobj != skip.r { from -= 1; }
-                    from -= 1;
-                }
-                if from >= 0 { push_stack(es, es.ubuf, from); }
-                put_prop(es, a0.r, A_STACK, v_str(js_units(es, es.ubuf[..])), PF_HIDDEN);
+        let target = arg(es, ab, argc, 0);
+        if target.k != VK_OBJ || es.objs[target.r].cls == OC_PROXY || !es.objs[target.r].extensible {
+            return v_undef(), throw_type(es, "Cannot capture stack on this target");
+        }
+        let getter = make_native_anon(es, 764, 0);
+        let setter = make_native_anon(es, 765, 1);
+        es.ubuf.clear();
+        var from = es.fp - 1;
+        let skip = arg(es, ab, argc, 1);
+        if is_callable(es, skip) {
+            while from >= 0 && es.frames[from].fobj != skip.r { from -= 1; }
+            from -= 1;
+        }
+        if from >= 0 { push_stack(es, es.ubuf, from); }
+        es.objs[getter].pv = val_pack(v_str(js_units(es, es.ubuf[..])));
+        es.objs[getter].d = target.r;
+        let desc: Val[6] = [v_bool(false), v_bool(true), v_hole(), v_hole(), v_obj(getter), v_obj(setter)];
+        let defined, ok = apply_descriptor(es, target.r, A_STACK, desc);
+        if !ok { return v_undef(), false; }
+        if !defined { return v_undef(), throw_type(es, "Cannot redefine stack"); }
+        return v_undef(), true;
+    }
+    if id == 764 || id == 765 {
+        if this.k != VK_OBJ { return v_undef(), true; }
+        let p = own_prop(es, this.r, A_STACK);
+        if p >= 0 && (es.props[p].flags & PF_ACCESSOR) != 0 {
+            let g = es.accessors[prop_access(es.props[p])].getter;
+            if g >= 0 && es.objs[g].cls == OC_NATIVE && es.objs[g].a == 764 && es.objs[g].d == this.r {
+                if id == 764 { return read_trace(es, this, g); }
+                es.objs[g].c = 0;
+                es.objs[g].pv = val_pack(arg(es, ab, argc, 0));
+                return v_undef(), true;
             }
+        }
+        if es.objs[this.r].cls == OC_ERROR && p < 0 {
+            return native_error(es, id - 2, f, this, ab, argc, false, v_undef());
         }
         return v_undef(), true;
     }

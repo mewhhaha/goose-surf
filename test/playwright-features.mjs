@@ -17068,6 +17068,16 @@ T.runtimeFastPaths = async ({ page, context }) => {
       return o.stack.includes('at capture (');
     }
     const out = [calls, e.stack.split('\n')[0], calls, e.message, capture()];
+    const message = Object.getOwnPropertyDescriptor(Error.prototype, 'message');
+    try {
+      Object.defineProperty(Error.prototype, 'message', {get() { throw 7; }});
+      out.push(new Error().stack.split('\n')[0]);
+    } finally {
+      Object.defineProperty(Error.prototype, 'message', message);
+    }
+    for (const target of [null, Object.freeze({}), Object.defineProperty({}, 'stack', {value: 1})]) {
+      try { Error.captureStackTrace(target); } catch (e) { out.push(e.name); }
+    }
     const d = Object.getOwnPropertyDescriptor(Error.prototype, 'name');
     try {
       Error.prototype.name = '';
@@ -17079,7 +17089,8 @@ T.runtimeFastPaths = async ({ page, context }) => {
     }
     return out;
   });
-  assert.deepEqual(headers, [0, 'Problem: original', 1, 'changed', false, 'message', '<error>']);
+  assert.deepEqual(headers, [0, 'Problem: original', 1, 'changed', false, 'Error',
+    'TypeError', 'TypeError', 'TypeError', 'message', '<error>']);
 
   // 1. Hot JIT DOM host_leaf getters/setters/methods, prototype/own shadowing, MutationObserver,
   //    live NodeList/HTMLCollection, XML/multiple documents, SVG className, and scoped registries.
@@ -17301,6 +17312,24 @@ T.runtimeFastPaths = async ({ page, context }) => {
 
   // 2. Isolated world + Reflect.get isolation on DOM wrappers and styleProxy under hot JIT loops.
   const cdp = await context.newCDPSession(page);
+  await page.evaluate(() => {
+    const error = new Error('x'.repeat(2048));
+    error.message = 'changed';
+    let calls = 0;
+    const target = {get name() { calls++; return 'Later'; }};
+    Error.captureStackTrace(target);
+    target.message = 'read';
+    const pending = new Promise((_, reject) => { window.onlyReject = reject; }).catch(e => e);
+    window.afterGC = async () => {
+      onlyReject(42);
+      onlyReject(99);
+      const result = [calls, target.stack.split('\n')[0], calls, error.stack.startsWith('Error: ' + 'x'.repeat(2048)), await pending];
+      target.stack = 17;
+      return [...result, target.stack];
+    };
+  });
+  await cdp.send('HeapProfiler.collectGarbage');
+  assert.deepEqual(await page.evaluate(() => afterGC()), [0, 'Later: read', 1, true, 42, 17]);
   const { frameTree } = await cdp.send('Page.getFrameTree');
   const { executionContextId: isoId } = await cdp.send('Page.createIsolatedWorld', {
     frameId: frameTree.frame.id, worldName: 'fp-iso'
