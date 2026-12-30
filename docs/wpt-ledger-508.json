@@ -1,0 +1,7 @@
+{"pin":"ed5a113c628a2fe255aad1861b2b6e6c230b1817","run":"local-508-23b2a25c","tree":"133a0cf97e8785da76e7c6f7e3107f9c523116fa","version":1,"rows":[
+{"attempt":1,"host":"native","runAttempt":1,"status":"pass","url":"/html/dom/idlharness.any.worker.html"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"pass","url":"/html/dom/idlharness.any.worker.html"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"fail","url":"/html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"fail","url":"/html/dom/idlharness.https.html?include=(Document|Window)"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"fail","url":"/html/dom/idlharness.https.html?include=HTML.+"}
+]}

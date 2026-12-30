@@ -24,6 +24,12 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## HTML/DOM IDL bindings follow-up
+
+For [#508](https://github.com/mewhhaha/goose-surf/issues/508), [build `23b2a25c`](https://github.com/mewhhaha/goose-surf/commit/23b2a25cc9c8bc1772547e010cd002616ac8a02b) eliminated all 333 Surf-only failures across the three pinned HTTPS HTML IDL variants on Node (508 to 167 total failing assertions, with 0 Surf-only failures remaining across `?include=(Document|Window)` 296/298, `?include=HTML.+` 3908/3979, and `?exclude=(Document|Window|HTML.+)` 1784/1878 versus Chromium 1259 at 296/298, 3815/3979, and 1777/1878), and passed `/html/dom/idlharness.any.worker.html` (808/808) on both Node and native hosts on the first attempt. URL-level HTTPS receipts remain `fail` because 167 Chromium-shared assertions still fail; native HTTPS remains unrun pending `#480`.
+
+The [five Surf receipts](wpt-ledger-508.json) belong to a separate local run at the pinned revision below. Run the ledger with `--receipts docs/wpt-ledger-508.json` in a fresh output directory. The [original shard results](wpt-shards.md) and historical counts above remain unchanged.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
