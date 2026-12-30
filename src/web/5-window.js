@@ -1931,13 +1931,13 @@ const inlineImage = url => {
 // The root of an SVG image.
 const drawingOf = (r, depth = 0) => {
   if (r.drawing !== undefined) return r.drawing;
-  let root = null;
+  let root = null, text = '';
   // Only its type makes a picture a drawing.
-  if ((!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) && /[<:]svg\b/.test(r.body || '')) {
-    let text = r.body;
-    try { text = new TextDecoder().decode(unpack(text)); } catch {}
+  if (!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) {
+    text = r.body || '';
+    try { text = textOfBytes(text); } catch {}
     // The page must not get hold of it, so nothing here uses what it can replace in the DOM.
-    try { const top = nextElement($.first(xmlDocument(text, 'image/svg+xml'))); if ($.name(top) === 'svg' && $.ns(top) === 1) root = top; } catch {}
+    if (/[<:]svg\b/.test(text)) try { const top = nextElement($.first(xmlDocument(text, 'image/svg+xml'))); if ($.name(top) === 'svg' && $.ns(top) === 1) root = top; } catch {}
   }
   // An image document has no active page loader. Its subimages can
   // contain inline data, but must not start external requests or scripts.
@@ -1959,7 +1959,7 @@ const drawingOf = (r, depth = 0) => {
       }
     }
   }
-  if (root && /@font-face/i.test(r.body)) for (const n of $.query(root, 'style', true)) drawingFonts($.root(root), $.text(n));
+  if (root && /@font-face/i.test(text)) for (const n of $.query(root, 'style', true)) drawingFonts($.root(root), $.text(n));
   r.drawing = root;
   return root;
 };
@@ -1971,7 +1971,7 @@ const fileOf = r => {
   r.file = null;
   if (!r.error && r.status < 400 && !r.opaque && /^(?:image\/svg\+xml|(?:text|application)\/xml|[^;]*\+xml) *(;|$)/i.test(r.mime || '')) {
     let text = r.body || '';
-    try { text = new TextDecoder().decode(unpack(text)); } catch {}
+    try { text = textOfBytes(text); } catch {}
     try { const d = xmlDocument(text, 'image/svg+xml'); if (!$.query(d, 'parsererror', false)) r.file = d; } catch {}
     // Its pictures load with the styles, once something shows them.
     if (r.file) for (const n of $.query(r.file, 'image', true)) if ($.ns(n) === 1) $.setState(n, $.state(n) & ~16384);
