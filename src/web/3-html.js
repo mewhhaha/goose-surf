@@ -1973,7 +1973,28 @@ class Selection {
     this[SEL].inlinePosition = inlinePosition;
   }
   deleteFromDocument() { const r = selRange0(isSelection(this)); if (r) r.deleteContents(); }
-  containsNode(n, part = false) { isSelection(this); need(1, arguments, "'containsNode' on 'Selection'"); rangeNode(n, 'containsNode'); const r = selRange0(this); if (!r || !ours(n)) return false; const q = $.parent(n); if (!q) return n === r.commonAncestorContainer && part; const i = indexOf(n), p = r[R]; const s = cmpPoint(p.sc, p.so, q, i), e = cmpPoint(p.ec, p.eo, q, i + 1); if (part) return cmpPoint(q, i, p.ec, p.eo) < 0 && cmpPoint(q, i + 1, p.sc, p.so) > 0; return s <= 0 && e >= 0; }
+  containsNode(n, part = false) {
+    isSelection(this);
+    need(1, arguments, "'containsNode' on 'Selection'");
+    rangeNode(n, 'containsNode');
+    const r = selRange0(this);
+    if (!r || !ours(n)) return false;
+    // A DOM range may enclose unassigned light children or displaced
+    // slot fallback. Neither participates in the displayed selection.
+    if (K.shadows) {
+      for (let child = n; child; child = flatUp(child)) {
+        const parent = $.parent(child);
+        if (!parent || $.kind(parent) !== 1) continue;
+        if ($.shadow(parent, false) && !slotOf(child)) return false;
+        if (isSlot(parent) && slotted(parent).length) return false;
+      }
+    }
+    const q = $.parent(n);
+    if (!q) return n === r.commonAncestorContainer && part;
+    const i = indexOf(n), p = r[R];
+    if (part) return cmpPoint(q, i, p.ec, p.eo) < 0 && cmpPoint(q, i + 1, p.sc, p.so) > 0;
+    return cmpPoint(p.sc, p.so, q, i) <= 0 && cmpPoint(p.ec, p.eo, q, i + 1) >= 0;
+  }
   toString() {
     const a = $.focus(), r = selRange0(isSelection(this));
     if (a && a.value !== undefined && a[SELR] && (!r || r.collapsed)) return (K.rawValue ? K.rawValue(a) : a.value).slice(a[SELR].start, a[SELR].end);

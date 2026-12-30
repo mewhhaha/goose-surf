@@ -336,9 +336,16 @@ try {
     slots.innerHTML = '<slot>fallback</slot>';
     slots.firstChild.assign(manual.lastChild, manual.firstChild);
     const assigned = read(manual, document);
+    const contains = [s.containsNode(manual.firstChild)];
+    s.selectAllChildren(slots.firstChild);
+    contains.push(s.containsNode(slots.firstChild.firstChild));
     slots.firstChild.assign();
     const fallback = read(slots, document);
-    return {hidden, visible, main, child, shadow, direct, slotted, whole, assigned, fallback, search:find(document), frameSearch:find(frame)};
+    contains.push(s.containsNode(slots.firstChild.firstChild));
+    s.selectAllChildren(manual);
+    contains.push(s.containsNode(manual.firstChild), s.containsNode(manual.firstChild.firstChild, true),
+      s.getRangeAt(0).comparePoint(manual.firstChild.firstChild, 0));
+    return {hidden, visible, main, child, shadow, direct, slotted, whole, assigned, fallback, contains, search:find(document), frameSearch:find(frame)};
   });
   assert.deepEqual(rendered.hidden, [false, '', '', '']);
   assert.deepEqual(rendered.visible, [true, 'TitleNeedle', 'T', 'TitleNeedle']);
@@ -349,6 +356,7 @@ try {
   assert.equal(rendered.slotted, 'leftright');
   assert.equal(rendered.assigned, 'BA');
   assert.equal(rendered.fallback, 'fallback');
+  assert.deepEqual(rendered.contains, [true, false, true, false, false, 0]);
   assert.equal(rendered.whole, 'cssVisible\njsVisibleT\ndirectleftright');
   for (const key of ['search', 'frameSearch']) assert.deepEqual(rendered[key], [false, false, true, true]);
 
