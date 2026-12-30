@@ -2153,7 +2153,7 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
             var have_fast = false;
             if tcls == OC_FUNC && !fn_mat(es.objs[tf].pv) && es.objs[tf].count == 0 && es.objs[tf].seed_idx < 0 {
                 let t = es.objs[tf].a;
-                len = bound_length(es.tmpls[t].nparams as f64, sub);
+                len = bound_length(es.tmpls[t].nparams, sub);
                 let pending = fn_pending(es.objs[tf].pv);
                 nm = es.tmpls[t].name;
                 if pending > 0 { nm = accessor_name(es, pending - 1, 1); }
@@ -2183,7 +2183,7 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
                 }
                 let nv, ok2 = get(es, this, A_NAME);
                 if !ok2 { return v_undef(), false; }
-                nm = if nv.k == VK_STR { nv.r as i64 } else { A_EMPTY };
+                nm = if nv.k == VK_STR { nv.r } else { A_EMPTY };
             }
             add_prop(es, b, A_LENGTH, v_num(len), PF_CONF);
             var bname: i64 = 0;

@@ -4380,7 +4380,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             }
             return v_undef(), false;
         }
-        if can_cache && end - start == (su.len as i64) && es.scripts.len > 0 {
+        if can_cache && end - start == su.len && es.scripts.len > 0 {
             var sc_idx: i64 = -1;
             if es.scripts.len > sc_before {
                 let last = es.scripts.len - 1;

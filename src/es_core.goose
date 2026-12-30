@@ -3780,7 +3780,7 @@ fn to_integer_f(n: f64) -> f64 {
 // Function.prototype.bind only counts numeric own lengths. Convert
 // before subtracting the bound arguments and normalize negative zero.
 fn bound_length(n: f64, bound: i64) -> f64 {
-    let len = to_integer_f(n) - (bound as f64);
+    let len = to_integer_f(n) - bound;
     if len <= 0.0 { return 0.0; }
     return len;
 }
