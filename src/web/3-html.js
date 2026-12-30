@@ -1601,7 +1601,7 @@ K.wordStep = wordStep;
 const runWord = (run, p, forward) => wordStep(run.text, p, forward);
 // Where a step by a word from (n, o) ends, from as little of textRun(root, true,
 // editing) as it takes. Nothing if that is not enough to tell.
-const wordPoint = (root, n, o, forward, editing) => {
+const wordPoint = (root, n, o, forward, editing, deleting = false) => {
   let top = root;
   if ($.kind(root) === 9) {
     const all = root.documentElement;
@@ -1637,6 +1637,9 @@ const wordPoint = (root, n, o, forward, editing) => {
   // Take in the next text, atom or line break on one side. Returns its length, or -1 at the end.
   const more = ahead => {
     for (let n; (n = ahead ? right : left);) {
+      // A word deletion must not flatten a whole intervening table or
+      // rule into the same word as the text on either side.
+      if (deleting && /^(table|hr)$/.test($.name(n))) return -1;
       const d = runKind(n, true, editing), open = runOpens(n, d);
       const next = open && (ahead ? $.first(n) : $.last(n)) || beside(n, ahead);
       if (ahead) right = next; else left = next;
@@ -1871,7 +1874,7 @@ class Selection {
     isSelection(this);
     this[MOVE_SELECTION](alter, direction, by, false);
   }
-  [MOVE_SELECTION](alter, direction, by, keyboard) {
+  [MOVE_SELECTION](alter, direction, by, keyboard, preview = false) {
     alter = lc(str(alter)); direction = lc(str(direction)); by = lc(str(by));
     if (!['move', 'extend'].includes(alter) || !['forward', 'backward', 'left', 'right'].includes(direction) || !['character', 'word', 'sentence', 'line', 'paragraph', 'lineboundary', 'sentenceboundary', 'paragraphboundary', 'documentboundary'].includes(by)) return;
     const now = selRange0(this);
@@ -1941,6 +1944,7 @@ class Selection {
       }
       point = runPoint(run, p, forward);
     }
+    if (preview) return point;
     if (!point) return;
     if (alter === 'move') selectFrom(this, point[0], point[1], point[0], point[1]);
     else {

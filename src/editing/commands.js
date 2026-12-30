@@ -8064,10 +8064,8 @@ commands.forwarddelete = {
             var endNode_ = node, endOffset_ = offset + 1;
             if (isHtmlElement(node.childNodes[offset], "hr") && isInlineNode(node.childNodes[offset - 1])) {
                 var afterHr = node.childNodes[offset + 1];
-                if (afterHr && afterHr.nodeType == Node.TEXT_NODE && isEditable(afterHr)
-                && /^(normal|nowrap)$/.test(getComputedStyle(node).whiteSpace)) {
-                    var leadHr = 0;
-                    while (leadHr < afterHr.length && /[ \t\n]/.test(afterHr.data[leadHr])) leadHr++;
+                if (afterHr && afterHr.nodeType == Node.TEXT_NODE && isEditable(afterHr)) {
+                    var leadHr = textEdge(afterHr, true);
                     if (leadHr > 0 && leadHr < afterHr.length) {
                         endNode_ = afterHr;
                         endOffset_ = leadHr;

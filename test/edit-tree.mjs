@@ -244,6 +244,7 @@ export async function editingBlockJoins({page,reference}) {
     '<div>abc<b style="color: red;">x</b></div>',
   ].map(html => [true,html]));
   if (!reference) await beforeinputTargetRanges({page});
+  await beforeinputDeletionSafety({page});
 }
 
 // Regression checks for beforeinput getTargetRanges() across Backspace,
@@ -607,9 +608,49 @@ export async function beforeinputTargetRanges({page}) {
     },
   ];
 
-  const cancelIndices = new Set([0, 7, 25, 28, 34, 36]);
-  for (const [idx, c] of cases.entries()) {
-    for (const cancel of cancelIndices.has(idx) ? [true, false] : [false]) {
+  const table = '<table><tbody><tr><td>abc</td><td>def</td></tr></tbody></table>';
+  const left = '0.0.0.0.0', right = '0.0.0.1.0';
+  for (const [key, html, path, offset, range, after] of [
+    ['Control+Delete', table, left, 3, [left, 3, left, 3]],
+    ['Control+Backspace', table, right, 0, [right, 0, right, 0]],
+    ['Control+Delete', table, left, 1, [left, 1, left, 3], table.replace('abc', 'a')],
+    ['Control+Backspace', table, right, 2, [right, 0, right, 2], table.replace('def', 'f')],
+    ['Control+Delete', 'abc' + table + 'def', '0', 1, ['0', 1, '0', 3], 'a' + table + 'def'],
+    ['Control+Backspace', 'abc<table></table>def', '2', 0, ['2', 0, '2', 0]],
+    ['Control+Delete', 'abc<hr>def', '0', 3, ['', 1, '', 2], 'abcdef'],
+    ['Delete', 'abc<br><hr> def', '0', 3, ['', 1, '3', 1], 'abcdef'],
+    ['Backspace', 'abc<div><br></div><br><hr>def', '4', 0, ['', 3, '', 4], 'abc<div><br></div><br>def'],
+    ['Delete', 'abc<ol></ol>def', '0', 3, ['0', 3, '2', 0], 'abcdef'],
+    ['Backspace', 'abc<ul></ul>def', '2', 0, ['0', 3, '2', 0], 'abcdef'],
+    ['Delete', 'abc<ul><li></li></ul>def', '0', 3, ['0', 3, '1.0', 0], 'abcdef'],
+    ['Backspace', 'abc<p></p>def', '2', 0, ['0', 3, '2', 0], 'abcdef'],
+    ['Delete', 'abc<div></div>def', '0', 3, ['0', 3, '2', 0], 'abcdef'],
+    ['Delete', '<div style="white-space: pre-line">abc <hr> def</div>', '0.0', 3,
+      ['0.0', 3, '0.2', 1], '<div style="white-space: pre-line">abcdef</div>'],
+    ['Delete', '<div style="white-space: pre">abc <hr>def</div>', '0.0', 3,
+      ['0.0', 3, '0.0', 4], '<div style="white-space: pre">abc<hr>def</div>'],
+    ['Backspace', '<div style="white-space: pre-wrap">abc<ul><li> def</li></ul></div>', '0.1.0.0', 1,
+      ['0.1.0.0', 0, '0.1.0.0', 1], '<div style="white-space: pre-wrap">abc<ul><li>def</li></ul></div>'],
+    ['Backspace', '<div style="white-space: pre-line">abc <ul><li> def</li></ul></div>', '0.1.0.0', 1,
+      ['0.0', 3, '0.1.0.0', 1], '<div style="white-space: pre-line">abcdef</div>'],
+  ]) {
+    let inputType = 'deleteContent';
+    if (key.startsWith('Control+')) inputType = 'deleteWord';
+    if (key.endsWith('Delete')) inputType += 'Forward';
+    else inputType += 'Backward';
+    cases.push({name: key + ' ' + html, html, key, sel: [path, offset, path, offset],
+      inputType, range, after, input: after !== undefined});
+  }
+  cases.push({
+    name: 'selected list retains first editable marker attributes',
+    html: '<ul><li class="lead" contenteditable="true">abc</li><li>def</li></ul>',
+    key: 'Delete', sel: ['', 0, '', 1], inputType: 'deleteContentForward',
+    range: ['0.0.0', 0, '0.1.0', 3],
+    after: '<ul><li class="lead" contenteditable="true"><br></li></ul>',
+  });
+
+  for (const c of cases) {
+    for (const cancel of [true, false]) {
       await page.evaluate(({html, sel, cancel}) => {
         const host = document.getElementById('editor');
         host.innerHTML = html;
@@ -628,15 +669,34 @@ export async function beforeinputTargetRanges({page}) {
           return steps.join('.');
         };
         getSelection().setBaseAndExtent(at(sel[0]), sel[1], at(sel[2]), sel[3]);
+        const live = getSelection().getRangeAt(0);
+        const valid = (node, offset) => {
+          let length = node.childNodes.length;
+          if (node.nodeType === Node.TEXT_NODE) length = node.length;
+          return host.contains(node) && Number.isInteger(offset) && offset >= 0 && offset <= length;
+        };
         window.before = [];
         window.inputs = [];
+        const observer = new MutationObserver(() => window.inputs.push('mutation'));
+        if (cancel) observer.observe(host, {subtree: true, childList: true, attributes: true, characterData: true});
+        window.finish = () => {
+          observer.disconnect();
+          if (cancel && getSelection().getRangeAt(0) !== live) window.inputs.push('selection replaced');
+        };
         host.onbeforeinput = e => {
+          if (cancel) e.preventDefault();
+          for (const r of e.getTargetRanges()) {
+            const collapsed = r.startContainer === r.endContainer && r.startOffset === r.endOffset;
+            if (!(r instanceof StaticRange) || collapsed !== r.collapsed ||
+                !valid(r.startContainer, r.startOffset) || !valid(r.endContainer, r.endOffset)) {
+              window.before.push('invalid range');
+            }
+          }
           window.before.push([
             e.inputType,
             e.cancelable,
             e.getTargetRanges().map(r => [pathOf(r.startContainer), r.startOffset, pathOf(r.endContainer), r.endOffset]),
           ]);
-          if (cancel) e.preventDefault();
         };
         host.oninput = e => {
           window.inputs.push([e.inputType, e.getTargetRanges().length]);
@@ -646,6 +706,7 @@ export async function beforeinputTargetRanges({page}) {
       const got = await page.evaluate(() => {
         const host = document.getElementById('editor');
         host.onbeforeinput = host.oninput = null;
+        window.finish();
         return { before: window.before, inputs: window.inputs, html: host.innerHTML };
       });
       const label = `${c.name}${cancel ? ' (preventDefault)' : ''}`;
@@ -659,4 +720,80 @@ export async function beforeinputTargetRanges({page}) {
       }
     }
   }
+}
+
+// A StaticRange describes the original DOM, even if a listener replaces
+// its text. The default action must consult the live selection again.
+export async function beforeinputDeletionSafety({page}) {
+  const html = 'abc<ul><li> def</li></ul>ghi';
+  for (const [action, key, expected, inputs] of [
+    ['detach', 'Backspace', html, 0],
+    ['clear', 'Delete', html, 0],
+    ['cancel', 'Delete', html, 0],
+    ['replace', 'Delete', '<p>xz</p>', 1],
+    ['remove', 'Backspace', 'abghi', 1],
+    ['move', 'Delete', 'abc<ul><li> def</li></ul>gi', 1],
+    ['collapse', 'Backspace', 'abc<ul><li> def</li></ul>hi', 1],
+    ['lock', 'Backspace', 'abc<ul contenteditable="false"><li> def</li></ul>ghi', 0],
+    ['empty', 'Delete', '', 0],
+    ['cell', 'Control+Delete', '<table><tbody><tr><td>ab</td><td>keep</td></tr></tbody></table>', 0],
+  ]) {
+    await page.setContent('<!doctype html><div id="wrap"></div>');
+    await page.evaluate(({action, key, html}) => {
+      const root = document.getElementById('wrap').attachShadow({mode: 'open'});
+      root.innerHTML = '<div contenteditable></div>';
+      const host = root.firstChild, sel = getSelection();
+      host.innerHTML = html;
+      host.focus();
+      const list = host.querySelector('ul');
+      if (action === 'collapse') sel.setBaseAndExtent(host.firstChild, 0, list.firstChild.firstChild, 2);
+      else if (key === 'Backspace') sel.collapse(list.firstChild.firstChild, 1);
+      else sel.collapse(host.firstChild, 3);
+      const events = [];
+      const fields = ['startContainer', 'startOffset', 'endContainer', 'endOffset', 'collapsed'];
+      let inputs = 0;
+      host.onbeforeinput = e => {
+        const ranges = e.getTargetRanges(), r = ranges.pop();
+        const original = fields.map(k => r[k]);
+        const same = range => fields.every((k, i) => range[k] === original[i]);
+        const copy = e.getTargetRanges();
+        const valid = (node, offset) => {
+          let length = node.childNodes.length;
+          if (node.nodeType === Node.TEXT_NODE) length = node.length;
+          return offset >= 0 && offset <= length;
+        };
+        const intact = copy.length === 1 && same(copy[0]) &&
+          valid(r.startContainer, r.startOffset) && valid(r.endContainer, r.endOffset);
+        for (const field of fields) {
+          try { r[field] = null; } catch {}
+        }
+        if (action === 'detach') host.remove();
+        if (action === 'clear') sel.removeAllRanges();
+        if (action === 'cancel') e.preventDefault();
+        if (action === 'remove') list.remove();
+        if (action === 'lock') list.contentEditable = 'false';
+        if (action === 'move' || action === 'collapse') sel.collapse(host.lastChild, 1);
+        if (action === 'empty') host.replaceChildren();
+        if (action === 'replace') {
+          host.innerHTML = '<p>xyz</p>';
+          sel.collapse(host.firstChild.firstChild, 1);
+        }
+        if (action === 'cell') {
+          host.innerHTML = '<table><tr><td>ab</td><td>keep</td></tr></table>';
+          sel.collapse(host.querySelector('td').firstChild, 2);
+        }
+        // Each call snapshots the current live range. The earlier
+        // objects must keep their original endpoints after mutation.
+        const current = e.getTargetRanges();
+        events.push(intact && r instanceof StaticRange && same(r) && same(copy[0]) &&
+          current.every(t => valid(t.startContainer, t.startOffset) && valid(t.endContainer, t.endOffset)));
+      };
+      host.oninput = () => inputs++;
+      document.onbeforeinput = e => events.push(e.getTargetRanges().length);
+      window.readDeletion = () => [events, host.innerHTML, inputs];
+    },{action, key, html});
+    await page.keyboard.press(key);
+    assert.deepEqual(await page.evaluate(() => readDeletion()), [[true, 0], expected, inputs], action);
+  }
+  await page.evaluate(() => { document.onbeforeinput = null; });
 }
