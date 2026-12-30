@@ -89,9 +89,9 @@ URL fingerprint against [the reviewed baseline](../tools/wpt-shards-baseline.jso
 python3 tools/wpt-shards.py plan out/MANIFEST.json all out/shards --size 5
 python3 tools/wpt-shards.py verify out/MANIFEST.json all out/shards --size 5
 python3 tools/wpt-shards.py run out/MANIFEST.json all out/shards --size 5 --receipts out/results --shards \
-  node-3305.json native-2942.json node-10555.json native-9851.json \
-  node-13605.json native-12379.json node-3304.json native-2941.json \
-  node-11405.json native-10690.json node-9259.json native-8671.json node-10554.json
+  node-10610.json native-9906.json node-3334.json native-2971.json \
+  node-13664.json native-12438.json node-3333.json native-2970.json \
+  node-11463.json native-10748.json node-9314.json native-8726.json node-10609.json
 python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --receipts out/results
 ```
 
@@ -114,6 +114,8 @@ source directories, with up to four under `html/browsers` to separate
 navigation features. The coverage list retains the source path, manifest
 metadata and references, exact query order, escapes, fragments and wrappers.
 Verification regenerates every file and counts each URL exactly once per host.
+For a subset, `referenceDependencies` preserves the outgoing links and fuzzy
+rules of referenced tests outside the selection without scheduling them.
 
 For a broader manual job use `--all-shards` instead of `--shards ...` on
 the desired plan. The full plan starts thousands of runner processes.
@@ -139,6 +141,11 @@ results and suite summary when produced. Keep any setup errors alongside
 them. `report` rechecks these inputs offline and rewrites only
 `report.json`. It rejects missing, duplicate or unrelated URLs, retries,
 wrong host or setup, inconsistent totals, subtests and exit codes.
+For a scored reftest, replay follows the manifest links in order, checks
+pixel counts against the declaring page’s fuzzy ranges, and requires one
+successful match branch when present and every mismatch branch for a pass.
+A reference can recur on separate branches. Revisiting an ancestor on the
+current branch is a cycle.
 A suite exit of 1 can be a recorded test failure. A setup or evidence
 failure produces a nonzero tool exit and leaves affected URLs unrun.
 
