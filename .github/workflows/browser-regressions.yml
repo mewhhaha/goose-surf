@@ -2668,6 +2668,14 @@ jobs:
                   values = [round(t['cpuMs'] / t[count], 4) for t in data]
                   print(mode, kind, 'CPU ms per ' + count, values, 'median', statistics.median(values))
           PY
+      - &webaudio_samples
+        name: Check offline sound sample for sample on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/webaudio-samples.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/webaudio-samples.mjs
       - &media
         name: Verify timed text, built-in VP8 decoding, codec refusal and Chromium playback
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -3140,6 +3148,7 @@ jobs:
       - *letter_paint
       - *measured_edges
       - *kept_positioned
+      - *webaudio_samples
       - *media
       - *page_replies
       - *private_file_bytes

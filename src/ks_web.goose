@@ -4,6 +4,7 @@ import ks_dom;
 import ks_realm;
 import ks_encoding;
 import es_typed;
+import ks_audio;
 import es_clone;
 import ks_image;
 import ks_html;
@@ -642,6 +643,14 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "typedCopyFrom", 1621);
     web_fn(es, o, "typedInfo", 1467);
     web_fn(es, o, "bytesCopy", 1468);
+    web_fn(es, o, "audioMix", 2401);
+    web_fn(es, o, "audioScale", 2402);
+    web_fn(es, o, "audioWave", 2403);
+    web_fn(es, o, "audioHarmonics", 2404);
+    web_fn(es, o, "audioFilter", 2405);
+    web_fn(es, o, "audioPlay", 2406);
+    web_fn(es, o, "audioTurn", 2407);
+    web_fn(es, o, "audioTimes", 2408);
     web_fn(es, o, "dataView", 1469);
     web_fn(es, o, "dataViewInfo", 1470);
     web_fn(es, o, "dataViewMethods", 1745);
@@ -3003,6 +3012,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     // Byte bindings copy data or keep traced buffer/prototype references.
     // They never retain raw string IDs, even when passed a JS object.
     if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
+    if id >= 2401 && id <= 2408 { return native_audio(es, id, ab, argc); }
     if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
     // Fast early dispatch for hot pure read-only DOM/host primitives that
     // neither retain untracked strings nor depend on es.shown (about_document).
