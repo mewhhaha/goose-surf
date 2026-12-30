@@ -2,6 +2,7 @@
 // pictures. References are offsets, so refresh and copy never move pixels.
 namespace ks_vp8;
 import std;
+import binary;
 
 const ID: i64 = 1;
 const WIDTH: i64 = 2;
@@ -12,19 +13,27 @@ const WANTED: i64 = 9;
 const MODE: i64 = 11;
 
 struct Entropy {
-    coeff: i64[1056] = [0; 1056],
-    mv: i64[38] = [
+    coeff: u8[1056] = [0; 1056],
+    mv: u8[38] = [
         162,128,225,146,172,147,214,39,156,128,129,132,75,145,178,206,239,254,254,
         164,128,204,170,119,235,140,230,228,128,130,130,74,148,180,203,236,254,254
     ],
-    y: i64[4] = [112,86,140,37],
-    uv: i64[3] = [162,101,204]
+    y: u8[4] = [112,86,140,37],
+    uv: u8[3] = [162,101,204]
 }
 struct MV { x: i64 = 0, y: i64 = 0 }
-// Retain the right and bottom edge vectors for subsequent split blocks.
-struct Neighbor {
-    frame: i64 = 0, split: bool = false,
-    bottom: MV[4] = [MV {}; 4], right: MV[4] = [MV {}; 4]
+// Retain only the bottom edge vectors per column (top neighbors never read `right`).
+struct TopNeighbor {
+    frame: i32 = 0, split: bool = false,
+    bx: i32[4] = [0; 4], by: i32[4] = [0; 4]
+}
+struct LeftNeighbor {
+    frame: i32 = 0, split: bool = false,
+    rx: i32[4] = [0; 4], ry: i32[4] = [0; 4]
+}
+struct CornerNeighbor {
+    frame: i32 = 0, split: bool = false,
+    x: i32 = 0, y: i32 = 0
 }
 struct Session {
     id: i64 = 0, used: i64 = 0, w: i64 = 0, h: i64 = 0,
@@ -36,7 +45,7 @@ struct Session {
     segments: u8[16384] = [0; 16384],
     // Reused reconstruction scratch.
     levels: u8[16384] = [0; 16384],
-    coeff: i64[400] = [0; 400],
+    coeff: i32[400] = [0; 400],
     ac: bool[24] = [false; 24],
     temp: u8[336] = [0; 336]
 }
@@ -52,6 +61,108 @@ var store4: u8[>..] = [];
 var store5: u8[>..] = [];
 var store6: u8[>..] = [];
 var store7: u8[>..] = [];
+
+var vp_lut_ready: bool = false;
+var vp_clip_lut: u8[1024] = [0; 1024];
+var vp_clip512: u8[512] = [0; 512];
+var vp_s8_lut: i8[2048] = [0; 2048];
+var vp_y3_lut: u64[256] = [0; 256];
+var vp_uv_u: u64[256] = [0; 256];
+var vp_uv_v: u64[256] = [0; 256];
+var vp_lf_buf: u8[64] = [0; 64];
+var vp_f4: i32[256] = [0; 256];
+var vp_f4_sub: i32[256] = [0; 256];
+var vp_f3_add: i32[256] = [0; 256];
+var vp_dl_in: i64[64] = [0; 64];
+var vp_dl_lim: i64[64] = [0; 64];
+var vp_dl_sh: i64[64] = [0; 64];
+var vp_dl_kin: u64[64] = [0; 64];
+var vp_dl_klim: u64[64] = [0; 64];
+var vp_dl_ksh: u64[64] = [0; 64];
+var vp_cur_kin: u64 = 0;
+var vp_cur_klim: u64 = 0;
+var vp_cur_klim_mb: u64 = 0;
+var vp_cur_ksh: u64 = 0;
+var vp_mc_tmp64: u64[128] = [0; 128];
+
+fn vp_init_luts() {
+    if vp_lut_ready { return; }
+    for i in 1024 {
+        let v = i - 384;
+        vp_clip_lut[i] = (if v < 0 { 0 } else if v > 255 { 255 } else { v }) as! u8;
+    }
+    for i in 512 {
+        let v = i - 128;
+        vp_clip512[i] = (if v < 0 { 0 } else if v > 255 { 255 } else { v }) as! u8;
+    }
+    for i in 2048 {
+        let v = i - 1024;
+        vp_s8_lut[i] = (if v < -128 { -128 } else if v > 127 { 127 } else { v }) as! i8;
+    }
+    for i in 256 {
+        let yv = (298 * i) as! u64;
+        vp_y3_lut[i] = yv | (yv << 20) | (yv << 40);
+        let d = i - 128;
+        vp_uv_u[i] = (((-100 * d + 50000) as! u64) << 20) | (((516 * d + 93664) as! u64) << 40);
+        vp_uv_v[i] = ((409 * d + 93664) as! u64) | (((-208 * d + 43664) as! u64) << 20);
+        let w = if i < 128 { i } else { i - 256 };
+        let f4 = (if w + 4 > 127 { 127 } else { w + 4 }) >> 3;
+        let f3 = (if w + 3 > 127 { 127 } else { w + 3 }) >> 3;
+        vp_f4[i] = f4 as! i32;
+        vp_f4_sub[i] = (384 - f4) as! i32;
+        vp_f3_add[i] = (384 + f3) as! i32;
+    }
+    vp_lut_ready = true;
+}
+
+inline fn lf_put0(v: u64) { vp_lf_buf[0] = v as! u8; vp_lf_buf[1] = (v >> 8) as! u8; vp_lf_buf[2] = (v >> 16) as! u8; vp_lf_buf[3] = (v >> 24) as! u8; vp_lf_buf[4] = (v >> 32) as! u8; vp_lf_buf[5] = (v >> 40) as! u8; vp_lf_buf[6] = (v >> 48) as! u8; vp_lf_buf[7] = (v >> 56) as! u8; }
+inline fn lf_put1(v: u64) { vp_lf_buf[8] = v as! u8; vp_lf_buf[9] = (v >> 8) as! u8; vp_lf_buf[10] = (v >> 16) as! u8; vp_lf_buf[11] = (v >> 24) as! u8; vp_lf_buf[12] = (v >> 32) as! u8; vp_lf_buf[13] = (v >> 40) as! u8; vp_lf_buf[14] = (v >> 48) as! u8; vp_lf_buf[15] = (v >> 56) as! u8; }
+inline fn lf_put2(v: u64) { vp_lf_buf[16] = v as! u8; vp_lf_buf[17] = (v >> 8) as! u8; vp_lf_buf[18] = (v >> 16) as! u8; vp_lf_buf[19] = (v >> 24) as! u8; vp_lf_buf[20] = (v >> 32) as! u8; vp_lf_buf[21] = (v >> 40) as! u8; vp_lf_buf[22] = (v >> 48) as! u8; vp_lf_buf[23] = (v >> 56) as! u8; }
+inline fn lf_put3(v: u64) { vp_lf_buf[24] = v as! u8; vp_lf_buf[25] = (v >> 8) as! u8; vp_lf_buf[26] = (v >> 16) as! u8; vp_lf_buf[27] = (v >> 24) as! u8; vp_lf_buf[28] = (v >> 32) as! u8; vp_lf_buf[29] = (v >> 40) as! u8; vp_lf_buf[30] = (v >> 48) as! u8; vp_lf_buf[31] = (v >> 56) as! u8; }
+inline fn lf_put4(v: u64) { vp_lf_buf[32] = v as! u8; vp_lf_buf[33] = (v >> 8) as! u8; vp_lf_buf[34] = (v >> 16) as! u8; vp_lf_buf[35] = (v >> 24) as! u8; vp_lf_buf[36] = (v >> 32) as! u8; vp_lf_buf[37] = (v >> 40) as! u8; vp_lf_buf[38] = (v >> 48) as! u8; vp_lf_buf[39] = (v >> 56) as! u8; }
+inline fn lf_put5(v: u64) { vp_lf_buf[40] = v as! u8; vp_lf_buf[41] = (v >> 8) as! u8; vp_lf_buf[42] = (v >> 16) as! u8; vp_lf_buf[43] = (v >> 24) as! u8; vp_lf_buf[44] = (v >> 32) as! u8; vp_lf_buf[45] = (v >> 40) as! u8; vp_lf_buf[46] = (v >> 48) as! u8; vp_lf_buf[47] = (v >> 56) as! u8; }
+inline fn lf_put6(v: u64) { vp_lf_buf[48] = v as! u8; vp_lf_buf[49] = (v >> 8) as! u8; vp_lf_buf[50] = (v >> 16) as! u8; vp_lf_buf[51] = (v >> 24) as! u8; vp_lf_buf[52] = (v >> 32) as! u8; vp_lf_buf[53] = (v >> 40) as! u8; vp_lf_buf[54] = (v >> 48) as! u8; vp_lf_buf[55] = (v >> 56) as! u8; }
+inline fn lf_put7(v: u64) { vp_lf_buf[56] = v as! u8; vp_lf_buf[57] = (v >> 8) as! u8; vp_lf_buf[58] = (v >> 16) as! u8; vp_lf_buf[59] = (v >> 24) as! u8; vp_lf_buf[60] = (v >> 32) as! u8; vp_lf_buf[61] = (v >> 40) as! u8; vp_lf_buf[62] = (v >> 48) as! u8; vp_lf_buf[63] = (v >> 56) as! u8; }
+inline fn lf_get1() -> u64 { return vp_lf_buf[8] | ((vp_lf_buf[9] as u64) << 8) | ((vp_lf_buf[10] as u64) << 16) | ((vp_lf_buf[11] as u64) << 24) | ((vp_lf_buf[12] as u64) << 32) | ((vp_lf_buf[13] as u64) << 40) | ((vp_lf_buf[14] as u64) << 48) | ((vp_lf_buf[15] as u64) << 56); }
+inline fn lf_get2() -> u64 { return vp_lf_buf[16] | ((vp_lf_buf[17] as u64) << 8) | ((vp_lf_buf[18] as u64) << 16) | ((vp_lf_buf[19] as u64) << 24) | ((vp_lf_buf[20] as u64) << 32) | ((vp_lf_buf[21] as u64) << 40) | ((vp_lf_buf[22] as u64) << 48) | ((vp_lf_buf[23] as u64) << 56); }
+inline fn lf_get3() -> u64 { return vp_lf_buf[24] | ((vp_lf_buf[25] as u64) << 8) | ((vp_lf_buf[26] as u64) << 16) | ((vp_lf_buf[27] as u64) << 24) | ((vp_lf_buf[28] as u64) << 32) | ((vp_lf_buf[29] as u64) << 40) | ((vp_lf_buf[30] as u64) << 48) | ((vp_lf_buf[31] as u64) << 56); }
+inline fn lf_get4() -> u64 { return vp_lf_buf[32] | ((vp_lf_buf[33] as u64) << 8) | ((vp_lf_buf[34] as u64) << 16) | ((vp_lf_buf[35] as u64) << 24) | ((vp_lf_buf[36] as u64) << 32) | ((vp_lf_buf[37] as u64) << 40) | ((vp_lf_buf[38] as u64) << 48) | ((vp_lf_buf[39] as u64) << 56); }
+inline fn lf_get5() -> u64 { return vp_lf_buf[40] | ((vp_lf_buf[41] as u64) << 8) | ((vp_lf_buf[42] as u64) << 16) | ((vp_lf_buf[43] as u64) << 24) | ((vp_lf_buf[44] as u64) << 32) | ((vp_lf_buf[45] as u64) << 40) | ((vp_lf_buf[46] as u64) << 48) | ((vp_lf_buf[47] as u64) << 56); }
+inline fn lf_get6() -> u64 { return vp_lf_buf[48] | ((vp_lf_buf[49] as u64) << 8) | ((vp_lf_buf[50] as u64) << 16) | ((vp_lf_buf[51] as u64) << 24) | ((vp_lf_buf[52] as u64) << 32) | ((vp_lf_buf[53] as u64) << 40) | ((vp_lf_buf[54] as u64) << 48) | ((vp_lf_buf[55] as u64) << 56); }
+
+inline fn store64(d: u8[:], at: i64, v: u64) {
+    let b = d[at..];
+    assert(b.len >= 8);
+    b[0] = v as! u8;
+    b[1] = (v >> 8) as! u8;
+    b[2] = (v >> 16) as! u8;
+    b[3] = (v >> 24) as! u8;
+    b[4] = (v >> 32) as! u8;
+    b[5] = (v >> 40) as! u8;
+    b[6] = (v >> 48) as! u8;
+    b[7] = (v >> 56) as! u8;
+}
+inline fn store32(d: u8[:], at: i64, v: u32) {
+    let b = d[at..];
+    assert(b.len >= 4);
+    b[0] = v as! u8;
+    b[1] = (v >> 8) as! u8;
+    b[2] = (v >> 16) as! u8;
+    b[3] = (v >> 24) as! u8;
+}
+inline fn unpack4(w: u32) -> u64 {
+    var x: u64 = w;
+    x = (x | (x << 16)) & 0x0000FFFF0000FFFF;
+    x = (x | (x << 8)) & 0x00FF00FF00FF00FF;
+    return x;
+}
+inline fn vp_abs(x: i64) -> i64 {
+    let m = x >> 63;
+    return (x ^ m) - m;
+}
+inline fn vp_s8_fast(v: i64) -> i64 {
+    return vp_s8_lut[(v + 1024) & 2047];
+}
 
 fn available() -> i64 { return 1; }
 
@@ -107,17 +218,128 @@ fn pack(a: i64[:], out: u8[:], pic: const u8[:], w: i64, h: i64,
             return 1;
         }
         if out.len != w * h * 4 { return 0; }
-        for y in h {
-            for x in w {
-                let p = (y * w + x) * 4;
-                let uv = (y >> 1) * us + (x >> 1);
-                let c = 298 * (pic[y0 + y * ys + x] as i64 - 16) + 128;
-                let d = pic[u0 + uv] as i64 - 128;
-                let e = pic[v0 + uv] as i64 - 128;
-                out[p] = vp_clip((c + 409 * e) >> 8) as! u8;
-                out[p + 1] = vp_clip((c - 100 * d - 208 * e) >> 8) as! u8;
-                out[p + 2] = vp_clip((c + 516 * d) >> 8) as! u8;
-                out[p + 3] = 255;
+        let stride4 = w * 4;
+        let hp = h >> 1;
+        let wp = w >> 1;
+        let cw = (w + 1) >> 1;
+        let odd_w = (w & 1) != 0;
+        for yr in hp {
+            let y = yr * 2;
+            let yr0 = pic[y0 + y * ys..y0 + y * ys + w];
+            let yr1 = pic[y0 + (y + 1) * ys..y0 + (y + 1) * ys + w];
+            let ur = pic[u0 + yr * us..u0 + yr * us + cw];
+            let vr = pic[v0 + yr * us..v0 + yr * us + cw];
+            let orow = out[y * stride4..(y + 2) * stride4];
+            var xc = 0;
+            while xc + 4 <= wp {
+                let x = xc * 2;
+                let p = x * 4;
+                let u4 = ur[xc..]; assert(u4.len >= 4);
+                let v4 = vr[xc..]; assert(v4.len >= 4);
+                let uv0 = vp_uv_u[u4[0]] + vp_uv_v[v4[0]];
+                let uv1 = vp_uv_u[u4[1]] + vp_uv_v[v4[1]];
+                let uv2 = vp_uv_u[u4[2]] + vp_uv_v[v4[2]];
+                let uv3 = vp_uv_u[u4[3]] + vp_uv_v[v4[3]];
+                let ys0 = yr0[x..]; assert(ys0.len >= 8);
+                let o0 = orow[p..]; assert(o0.len >= 32);
+                let q0 = vp_y3_lut[ys0[0]] + uv0; o0[0] = vp_clip_lut[((q0 >> 8) & 1023) as! i64]; o0[1] = vp_clip_lut[((q0 >> 28) & 1023) as! i64]; o0[2] = vp_clip_lut[((q0 >> 48) & 1023) as! i64]; o0[3] = 255;
+                let q1 = vp_y3_lut[ys0[1]] + uv0; o0[4] = vp_clip_lut[((q1 >> 8) & 1023) as! i64]; o0[5] = vp_clip_lut[((q1 >> 28) & 1023) as! i64]; o0[6] = vp_clip_lut[((q1 >> 48) & 1023) as! i64]; o0[7] = 255;
+                let q2 = vp_y3_lut[ys0[2]] + uv1; o0[8] = vp_clip_lut[((q2 >> 8) & 1023) as! i64]; o0[9] = vp_clip_lut[((q2 >> 28) & 1023) as! i64]; o0[10] = vp_clip_lut[((q2 >> 48) & 1023) as! i64]; o0[11] = 255;
+                let q3 = vp_y3_lut[ys0[3]] + uv1; o0[12] = vp_clip_lut[((q3 >> 8) & 1023) as! i64]; o0[13] = vp_clip_lut[((q3 >> 28) & 1023) as! i64]; o0[14] = vp_clip_lut[((q3 >> 48) & 1023) as! i64]; o0[15] = 255;
+                let q4 = vp_y3_lut[ys0[4]] + uv2; o0[16] = vp_clip_lut[((q4 >> 8) & 1023) as! i64]; o0[17] = vp_clip_lut[((q4 >> 28) & 1023) as! i64]; o0[18] = vp_clip_lut[((q4 >> 48) & 1023) as! i64]; o0[19] = 255;
+                let q5 = vp_y3_lut[ys0[5]] + uv2; o0[20] = vp_clip_lut[((q5 >> 8) & 1023) as! i64]; o0[21] = vp_clip_lut[((q5 >> 28) & 1023) as! i64]; o0[22] = vp_clip_lut[((q5 >> 48) & 1023) as! i64]; o0[23] = 255;
+                let q6 = vp_y3_lut[ys0[6]] + uv3; o0[24] = vp_clip_lut[((q6 >> 8) & 1023) as! i64]; o0[25] = vp_clip_lut[((q6 >> 28) & 1023) as! i64]; o0[26] = vp_clip_lut[((q6 >> 48) & 1023) as! i64]; o0[27] = 255;
+                let q7 = vp_y3_lut[ys0[7]] + uv3; o0[28] = vp_clip_lut[((q7 >> 8) & 1023) as! i64]; o0[29] = vp_clip_lut[((q7 >> 28) & 1023) as! i64]; o0[30] = vp_clip_lut[((q7 >> 48) & 1023) as! i64]; o0[31] = 255;
+                let ys1 = yr1[x..]; assert(ys1.len >= 8);
+                let o1 = orow[stride4 + p..]; assert(o1.len >= 32);
+                let p0 = vp_y3_lut[ys1[0]] + uv0; o1[0] = vp_clip_lut[((p0 >> 8) & 1023) as! i64]; o1[1] = vp_clip_lut[((p0 >> 28) & 1023) as! i64]; o1[2] = vp_clip_lut[((p0 >> 48) & 1023) as! i64]; o1[3] = 255;
+                let p1 = vp_y3_lut[ys1[1]] + uv0; o1[4] = vp_clip_lut[((p1 >> 8) & 1023) as! i64]; o1[5] = vp_clip_lut[((p1 >> 28) & 1023) as! i64]; o1[6] = vp_clip_lut[((p1 >> 48) & 1023) as! i64]; o1[7] = 255;
+                let p2 = vp_y3_lut[ys1[2]] + uv1; o1[8] = vp_clip_lut[((p2 >> 8) & 1023) as! i64]; o1[9] = vp_clip_lut[((p2 >> 28) & 1023) as! i64]; o1[10] = vp_clip_lut[((p2 >> 48) & 1023) as! i64]; o1[11] = 255;
+                let p3 = vp_y3_lut[ys1[3]] + uv1; o1[12] = vp_clip_lut[((p3 >> 8) & 1023) as! i64]; o1[13] = vp_clip_lut[((p3 >> 28) & 1023) as! i64]; o1[14] = vp_clip_lut[((p3 >> 48) & 1023) as! i64]; o1[15] = 255;
+                let p4 = vp_y3_lut[ys1[4]] + uv2; o1[16] = vp_clip_lut[((p4 >> 8) & 1023) as! i64]; o1[17] = vp_clip_lut[((p4 >> 28) & 1023) as! i64]; o1[18] = vp_clip_lut[((p4 >> 48) & 1023) as! i64]; o1[19] = 255;
+                let p5 = vp_y3_lut[ys1[5]] + uv2; o1[20] = vp_clip_lut[((p5 >> 8) & 1023) as! i64]; o1[21] = vp_clip_lut[((p5 >> 28) & 1023) as! i64]; o1[22] = vp_clip_lut[((p5 >> 48) & 1023) as! i64]; o1[23] = 255;
+                let p6 = vp_y3_lut[ys1[6]] + uv3; o1[24] = vp_clip_lut[((p6 >> 8) & 1023) as! i64]; o1[25] = vp_clip_lut[((p6 >> 28) & 1023) as! i64]; o1[26] = vp_clip_lut[((p6 >> 48) & 1023) as! i64]; o1[27] = 255;
+                let p7 = vp_y3_lut[ys1[7]] + uv3; o1[28] = vp_clip_lut[((p7 >> 8) & 1023) as! i64]; o1[29] = vp_clip_lut[((p7 >> 28) & 1023) as! i64]; o1[30] = vp_clip_lut[((p7 >> 48) & 1023) as! i64]; o1[31] = 255;
+                xc += 4;
+            }
+            while xc < wp {
+                let uv = vp_uv_u[ur[xc]] + vp_uv_v[vr[xc]];
+                let x = xc * 2;
+                let p = x * 4;
+                let ys0 = yr0[x..]; assert(ys0.len >= 2);
+                let o0 = orow[p..]; assert(o0.len >= 8);
+                let q0 = vp_y3_lut[ys0[0]] + uv; o0[0] = vp_clip_lut[((q0 >> 8) & 1023) as! i64]; o0[1] = vp_clip_lut[((q0 >> 28) & 1023) as! i64]; o0[2] = vp_clip_lut[((q0 >> 48) & 1023) as! i64]; o0[3] = 255;
+                let q1 = vp_y3_lut[ys0[1]] + uv; o0[4] = vp_clip_lut[((q1 >> 8) & 1023) as! i64]; o0[5] = vp_clip_lut[((q1 >> 28) & 1023) as! i64]; o0[6] = vp_clip_lut[((q1 >> 48) & 1023) as! i64]; o0[7] = 255;
+                let ys1 = yr1[x..]; assert(ys1.len >= 2);
+                let o1 = orow[stride4 + p..]; assert(o1.len >= 8);
+                let p0 = vp_y3_lut[ys1[0]] + uv; o1[0] = vp_clip_lut[((p0 >> 8) & 1023) as! i64]; o1[1] = vp_clip_lut[((p0 >> 28) & 1023) as! i64]; o1[2] = vp_clip_lut[((p0 >> 48) & 1023) as! i64]; o1[3] = 255;
+                let p1 = vp_y3_lut[ys1[1]] + uv; o1[4] = vp_clip_lut[((p1 >> 8) & 1023) as! i64]; o1[5] = vp_clip_lut[((p1 >> 28) & 1023) as! i64]; o1[6] = vp_clip_lut[((p1 >> 48) & 1023) as! i64]; o1[7] = 255;
+                xc += 1;
+            }
+            if odd_w {
+                let uv = vp_uv_u[ur[wp]] + vp_uv_v[vr[wp]];
+                let x = wp * 2;
+                let p = x * 4;
+                let q0 = vp_y3_lut[yr0[x]] + uv;
+                let o0 = orow[p..]; assert(o0.len >= 4);
+                o0[0] = vp_clip_lut[((q0 >> 8) & 1023) as! i64];
+                o0[1] = vp_clip_lut[((q0 >> 28) & 1023) as! i64];
+                o0[2] = vp_clip_lut[((q0 >> 48) & 1023) as! i64];
+                o0[3] = 255;
+                let p0 = vp_y3_lut[yr1[x]] + uv;
+                let o1 = orow[stride4 + p..]; assert(o1.len >= 4);
+                o1[0] = vp_clip_lut[((p0 >> 8) & 1023) as! i64];
+                o1[1] = vp_clip_lut[((p0 >> 28) & 1023) as! i64];
+                o1[2] = vp_clip_lut[((p0 >> 48) & 1023) as! i64];
+                o1[3] = 255;
+            }
+        }
+        if (h & 1) != 0 {
+            let y = hp * 2;
+            let yr0 = pic[y0 + y * ys..y0 + y * ys + w];
+            let ur = pic[u0 + hp * us..u0 + hp * us + cw];
+            let vr = pic[v0 + hp * us..v0 + hp * us + cw];
+            let orow = out[y * stride4..(y + 1) * stride4];
+            for xc in wp {
+                let u: i64 = ur[xc];
+                let v: i64 = vr[xc];
+                let d = u - 128;
+                let e = v - 128;
+                let ro = 409 * e;
+                let go = -100 * d - 208 * e;
+                let bo = 516 * d;
+                let x = xc * 2;
+                let ys0 = yr0[x..];
+                assert(ys0.len >= 2);
+                let y00: i64 = ys0[0];
+                let y01: i64 = ys0[1];
+                let c00 = 298 * y00 + 93664;
+                let c01 = 298 * y01 + 93664;
+                let o0 = orow[x * 4..];
+                assert(o0.len >= 8);
+                o0[0] = vp_clip_lut[((c00 + ro) >> 8) & 1023];
+                o0[1] = vp_clip_lut[((c00 + go) >> 8) & 1023];
+                o0[2] = vp_clip_lut[((c00 + bo) >> 8) & 1023];
+                o0[3] = 255;
+                o0[4] = vp_clip_lut[((c01 + ro) >> 8) & 1023];
+                o0[5] = vp_clip_lut[((c01 + go) >> 8) & 1023];
+                o0[6] = vp_clip_lut[((c01 + bo) >> 8) & 1023];
+                o0[7] = 255;
+            }
+            if odd_w {
+                let u: i64 = ur[wp];
+                let v: i64 = vr[wp];
+                let d = u - 128;
+                let e = v - 128;
+                let x = wp * 2;
+                let y00: i64 = yr0[x];
+                let c00 = 298 * y00 + 93664;
+                let o0 = orow[x * 4..];
+                assert(o0.len >= 4);
+                o0[0] = vp_clip_lut[((c00 + 409 * e) >> 8) & 1023];
+                o0[1] = vp_clip_lut[((c00 - 100 * d - 208 * e) >> 8) & 1023];
+                o0[2] = vp_clip_lut[((c00 + 516 * d) >> 8) & 1023];
+                o0[3] = 255;
             }
         }
         return out.len;
@@ -140,30 +362,47 @@ fn pack(a: i64[:], out: u8[:], pic: const u8[:], w: i64, h: i64,
     return size;
 }
 
-struct VpBits { at: i64, end: i64, value: i64 = 0, range: i64 = 255, n: i64 = 0 }
+struct VpBits { at: i64, end: i64, value: u64 = 0, range: i64 = 255, n: i64 = 0 }
 // The arithmetic coder must retain its eight-bit lookahead even after
 // the final symbol. Normalization can consume it without another refill.
 fn exhausted(b: const VpBits&) -> bool {
     return b.at > b.end || (b.at == b.end && b.n < 8);
 }
 
-fn vb(data: const u8[:], b: VpBits&, p: i64) -> i64 {
-    if b.n < 8 {
-        var x: i64 = 0;
-        if b.at < b.end { x = data[b.at]; }
-        b.at += 1;
-        b.value = (b.value << 8) | x;
-        b.n += 8;
+fn vb_refill(data: const u8[:], at: i64, end: i64, value: u64, bn: i64) -> i64, u64, i64 {
+    if at + 8 <= end {
+        let w = binary::u64be(data, at) >> 8;
+        return at + 7, (value << 56) | w, bn + 56;
+    } else if at + 4 <= end {
+        let w: u64 = binary::u32be(data, at);
+        return at + 4, (value << 32) | w, bn + 32;
+    } else {
+        var x: u64 = 0;
+        if at < end { x = data[at]; }
+        return at + 1, (value << 8) | x, bn + 8;
     }
-    let split = 1 + (((b.range - 1) * p) >> 8);
-    let big = split << (b.n - 8);
-    var r: i64 = 0;
-    if b.value >= big { r = 1; b.value -= big; b.range -= split; } else { b.range = split; }
-    if b.range < 128 {
-        let shift = clz(b.range as! u64) - 56;
-        b.range = b.range << shift;
-        b.n -= shift;
-    }
+}
+
+inline fn vb_bit_v(data: const u8[:], at_in: i64, end: i64, val_in: u64, rng_in: i64, bn_in: i64, p: i64) -> i64, i64, u64, i64, i64 {
+    var at = at_in;
+    var value = val_in;
+    var bn = bn_in;
+    if bn < 8 { at, value, bn = vb_refill(data, at, end, value, bn); }
+    let split = 1 + (((rng_in - 1) * p) >> 8);
+    let big = (split as! u64) << ((bn - 8) as! u64);
+    let bit = (value >= big) as i64;
+    let mask = -bit;
+    value -= big & (mask as! u64);
+    var range = split + ((rng_in - 2 * split) & mask);
+    let shift = clz(range as! u64) - 56;
+    range = range << shift;
+    bn -= shift;
+    return bit, at, value, range, bn;
+}
+
+inline fn vb(data: const u8[:], b: VpBits&, p: i64) -> i64 {
+    let r, at, value, range, bn = vb_bit_v(data, b.at, b.end, b.value, b.range, b.n, p);
+    b.at = at; b.value = value; b.range = range; b.n = bn;
     return r;
 }
 fn vb_num(data: const u8[:], b: VpBits&, k: i64) -> i64 {
@@ -182,11 +421,7 @@ fn vb_maybe(data: const u8[:], b: VpBits&, k: i64) -> i64 {
 }
 
 const VP_ZIGZAG: i64[16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
-const VP_BANDS: i64[17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0];
-const VP_CAT3: i64[3] = [173, 148, 140];
-const VP_CAT4: i64[4] = [176, 155, 140, 135];
-const VP_CAT5: i64[5] = [180, 157, 141, 134, 130];
-const VP_CAT6: i64[11] = [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129];
+const VP_BAND_OFF: i64[17] = [0, 33, 66, 99, 198, 132, 165, 198, 198, 198, 198, 198, 198, 198, 198, 231, 0];
 // RFC 6386 keyframe prediction contexts, coefficient probabilities and quantizers.
 const VP_MODES: u8[900] = [
     231, 120, 48, 89, 115, 113, 120, 152, 112, 152, 179, 64, 126, 170, 118, 46, 70, 95,
@@ -361,78 +596,231 @@ const VP_AC: i64[128] = [
     213, 217, 221, 225, 229, 234, 239, 245, 249, 254, 259, 264, 269, 274, 279, 284
 ];
 
-fn vp_block(data: const u8[:], coeff: i64[:], probs: const i64[:], b: VpBits&, kind: i64, ctx: i64, first: i64, dc: i64, ac: i64, to: i64) -> i64 {
+// Entered only after the first EOB bit for this block was decoded as 1.
+fn vp_block_nz(data: const u8[:], coeff: i32[:], probs: const u8[:],
+               at_in: i64, end: i64, val_in: u64, rng_in: i64, bn_in: i64,
+               kind_base: i64, p0: i64, first: i64, dc: i64, ac: i64, to: i64) -> i64, i64, u64, i64, i64 {
+    var at = at_in;
+    var value = val_in;
+    var range = rng_in;
+    var bn = bn_in;
     var n = first;
-    var p = ((kind * 8 + VP_BANDS[n]) * 3 + ctx) * 11;
-    while n < 16 {
-        if vb(data, b, probs[p]) == 0 { return n; }
-        while vb(data, b, probs[p + 1]) == 0 {
+    var p = p0;
+    var bit: i64 = 0;
+    while true {
+        while true {
+            bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, probs[p + 1]);
+            if bit != 0 { break; }
             n += 1;
-            if n == 16 { return 16; }
-            p = ((kind * 8 + VP_BANDS[n]) * 3) * 11;
+            if n == 16 { return 16, at, value, range, bn; }
+            p = kind_base + VP_BAND_OFF[n];
         }
+        let pr = probs[p..];
+        assert(pr.len >= 11);
         var v: i64 = 1;
-        var next: i64 = 1;
-        if vb(data, b, probs[p + 2]) != 0 {
-            next = 2;
-            if vb(data, b, probs[p + 3]) == 0 {
-                if vb(data, b, probs[p + 4]) == 0 { v = 2; } else { v = 3 + vb(data, b, probs[p + 5]); }
-            }
-            else if vb(data, b, probs[p + 6]) == 0 {
-                if vb(data, b, probs[p + 7]) == 0 { v = 5 + vb(data, b, 159); }
-                else { v = 7 + 2 * vb(data, b, 165); v += vb(data, b, 145); }
-            }
-            else {
-                let hi = vb(data, b, probs[p + 8]);
-                let lo = vb(data, b, probs[p + 9 + hi]);
-                let cat = hi * 2 + lo;
-                v = 0;
-                if cat == 0 { for x in VP_CAT3 { v = v * 2 + vb(data, b, x); } }
-                else if cat == 1 { for x in VP_CAT4 { v = v * 2 + vb(data, b, x); } }
-                else if cat == 2 { for x in VP_CAT5 { v = v * 2 + vb(data, b, x); } }
-                else { for x in VP_CAT6 { v = v * 2 + vb(data, b, x); } }
-                v += 3 + (8 << cat);
+        var next_off: i64 = 11;
+        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, pr[2]);
+        if bit != 0 {
+            next_off = 22;
+            bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, pr[3]);
+            if bit == 0 {
+                bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, pr[4]);
+                if bit == 0 { v = 2; }
+                else {
+                    bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, pr[5]);
+                    v = 3 + bit;
+                }
+            } else {
+                bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, pr[6]);
+                if bit == 0 {
+                    bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, pr[7]);
+                    if bit == 0 {
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 159);
+                        v = 5 + bit;
+                    } else {
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 165);
+                        v = 7 + 2 * bit;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 145);
+                        v += bit;
+                    }
+                } else {
+                    var hi: i64 = 0;
+                    hi, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, pr[8]);
+                    var lo: i64 = 0;
+                    lo, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, pr[9 + hi]);
+                    let cat = hi * 2 + lo;
+                    if cat == 0 {
+                        var b2: i64 = 0; var b1: i64 = 0; var b0: i64 = 0;
+                        b2, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 173);
+                        b1, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 148);
+                        b0, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 140);
+                        v = ((b2 << 2) | (b1 << 1) | b0) + 11;
+                    } else if cat == 1 {
+                        var b3: i64 = 0; var b2: i64 = 0; var b1: i64 = 0; var b0: i64 = 0;
+                        b3, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 176);
+                        b2, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 155);
+                        b1, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 140);
+                        b0, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 135);
+                        v = ((b3 << 3) | (b2 << 2) | (b1 << 1) | b0) + 19;
+                    } else if cat == 2 {
+                        var acc: i64 = 0;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 180); acc = bit << 4;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 157); acc |= bit << 3;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 141); acc |= bit << 2;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 134); acc |= bit << 1;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 130); acc |= bit;
+                        v = acc + 35;
+                    } else {
+                        var acc: i64 = 0;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 254); acc = bit << 10;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 254); acc |= bit << 9;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 243); acc |= bit << 8;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 230); acc |= bit << 7;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 196); acc |= bit << 6;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 177); acc |= bit << 5;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 153); acc |= bit << 4;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 140); acc |= bit << 3;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 133); acc |= bit << 2;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 130); acc |= bit << 1;
+                        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 129); acc |= bit;
+                        v = acc + 67;
+                    }
+                }
             }
         }
-        if vb(data, b, 128) != 0 { v = -v; }
-        coeff[to + VP_ZIGZAG[n]] = v * (if n > 0 { ac } else { dc });
+        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, 128);
+        if bit != 0 { v = -v; }
+        coeff[to + VP_ZIGZAG[n]] = (v * (if n > 0 { ac } else { dc })) as! i32;
         n += 1;
-        p = ((kind * 8 + VP_BANDS[n]) * 3 + next) * 11;
+        if n == 16 { return 16, at, value, range, bn; }
+        p = kind_base + VP_BAND_OFF[n] + next_off;
+        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, probs[p]);
+        if bit == 0 { return n, at, value, range, bn; }
     }
-    return 16;
+    return 16, at, value, range, bn;
 }
 
-fn vp_clip(v: i64) -> i64 { if v < 0 { return 0; } if v > 255 { return 255; } return v; }
+inline fn vp_clip_fast(v: i64) -> u8 {
+    if (v as! u64) <= 255 { return v as! u8; }
+    if v < 0 { return 0; }
+    return 255;
+}
+fn vp_add_ac(coeff: i32[:], pic: u8[:], c: i64, at: i64, stride: i64) {
+    let cb = coeff[c..];
+    assert(cb.len >= 16);
+    let z00: i64 = cb[0]; let z04: i64 = cb[4]; let z08: i64 = cb[8]; let z0c: i64 = cb[12];
+    cb[0] = 0; cb[4] = 0; cb[8] = 0; cb[12] = 0;
+    let a0 = z00 + z08; let b0 = z00 - z08;
+    let c0 = ((z04 * 35468) >> 16) - (z0c + ((z0c * 20091) >> 16));
+    let d0 = z04 + ((z04 * 20091) >> 16) + ((z0c * 35468) >> 16);
+    let t00 = a0 + d0; let t30 = a0 - d0; let t10 = b0 + c0; let t20 = b0 - c0;
+
+    let z10: i64 = cb[1]; let z14: i64 = cb[5]; let z18: i64 = cb[9]; let z1c: i64 = cb[13];
+    cb[1] = 0; cb[5] = 0; cb[9] = 0; cb[13] = 0;
+    let a1 = z10 + z18; let b1 = z10 - z18;
+    let c1 = ((z14 * 35468) >> 16) - (z1c + ((z1c * 20091) >> 16));
+    let d1 = z14 + ((z14 * 20091) >> 16) + ((z1c * 35468) >> 16);
+    let t01 = a1 + d1; let t31 = a1 - d1; let t11 = b1 + c1; let t21 = b1 - c1;
+
+    let z20: i64 = cb[2]; let z24: i64 = cb[6]; let z28: i64 = cb[10]; let z2c: i64 = cb[14];
+    cb[2] = 0; cb[6] = 0; cb[10] = 0; cb[14] = 0;
+    let a2 = z20 + z28; let b2 = z20 - z28;
+    let c2 = ((z24 * 35468) >> 16) - (z2c + ((z2c * 20091) >> 16));
+    let d2 = z24 + ((z24 * 20091) >> 16) + ((z2c * 35468) >> 16);
+    let t02 = a2 + d2; let t32 = a2 - d2; let t12 = b2 + c2; let t22 = b2 - c2;
+
+    let z30: i64 = cb[3]; let z34: i64 = cb[7]; let z38: i64 = cb[11]; let z3c: i64 = cb[15];
+    cb[3] = 0; cb[7] = 0; cb[11] = 0; cb[15] = 0;
+    let a3 = z30 + z38; let b3 = z30 - z38;
+    let c3 = ((z34 * 35468) >> 16) - (z3c + ((z3c * 20091) >> 16));
+    let d3 = z34 + ((z34 * 20091) >> 16) + ((z3c * 35468) >> 16);
+    let t03 = a3 + d3; let t33 = a3 - d3; let t13 = b3 + c3; let t23 = b3 - c3;
+
+    var p = at;
+    {
+        let a = t00 + t02; let b = t00 - t02;
+        let cc = ((t01 * 35468) >> 16) - (t03 + ((t03 * 20091) >> 16));
+        let d = t01 + ((t01 * 20091) >> 16) + ((t03 * 35468) >> 16);
+        let row = pic[p..]; assert(row.len >= 4);
+        let r0: i64 = row[0]; let r1: i64 = row[1]; let r2: i64 = row[2]; let r3: i64 = row[3];
+        row[0] = vp_clip_fast(r0 + ((a + d + 4) >> 3));
+        row[1] = vp_clip_fast(r1 + ((b + cc + 4) >> 3));
+        row[2] = vp_clip_fast(r2 + ((b - cc + 4) >> 3));
+        row[3] = vp_clip_fast(r3 + ((a - d + 4) >> 3));
+        p += stride;
+    }
+    {
+        let a = t10 + t12; let b = t10 - t12;
+        let cc = ((t11 * 35468) >> 16) - (t13 + ((t13 * 20091) >> 16));
+        let d = t11 + ((t11 * 20091) >> 16) + ((t13 * 35468) >> 16);
+        let row = pic[p..]; assert(row.len >= 4);
+        let r0: i64 = row[0]; let r1: i64 = row[1]; let r2: i64 = row[2]; let r3: i64 = row[3];
+        row[0] = vp_clip_fast(r0 + ((a + d + 4) >> 3));
+        row[1] = vp_clip_fast(r1 + ((b + cc + 4) >> 3));
+        row[2] = vp_clip_fast(r2 + ((b - cc + 4) >> 3));
+        row[3] = vp_clip_fast(r3 + ((a - d + 4) >> 3));
+        p += stride;
+    }
+    {
+        let a = t20 + t22; let b = t20 - t22;
+        let cc = ((t21 * 35468) >> 16) - (t23 + ((t23 * 20091) >> 16));
+        let d = t21 + ((t21 * 20091) >> 16) + ((t23 * 35468) >> 16);
+        let row = pic[p..]; assert(row.len >= 4);
+        let r0: i64 = row[0]; let r1: i64 = row[1]; let r2: i64 = row[2]; let r3: i64 = row[3];
+        row[0] = vp_clip_fast(r0 + ((a + d + 4) >> 3));
+        row[1] = vp_clip_fast(r1 + ((b + cc + 4) >> 3));
+        row[2] = vp_clip_fast(r2 + ((b - cc + 4) >> 3));
+        row[3] = vp_clip_fast(r3 + ((a - d + 4) >> 3));
+        p += stride;
+    }
+    {
+        let a = t30 + t32; let b = t30 - t32;
+        let cc = ((t31 * 35468) >> 16) - (t33 + ((t33 * 20091) >> 16));
+        let d = t31 + ((t31 * 20091) >> 16) + ((t33 * 35468) >> 16);
+        let row = pic[p..]; assert(row.len >= 4);
+        let r0: i64 = row[0]; let r1: i64 = row[1]; let r2: i64 = row[2]; let r3: i64 = row[3];
+        row[0] = vp_clip_fast(r0 + ((a + d + 4) >> 3));
+        row[1] = vp_clip_fast(r1 + ((b + cc + 4) >> 3));
+        row[2] = vp_clip_fast(r2 + ((b - cc + 4) >> 3));
+        row[3] = vp_clip_fast(r3 + ((a - d + 4) >> 3));
+    }
+}
 // Inverse DCT. A DC-only block adds a single constant to all samples.
-fn vp_add(s: const Session&, pic: u8[:], k: i64, at: i64, stride: i64) {
+// Clears consumed entries in s.coeff so the caller never has to memset 400 i32s per MB.
+fn vp_add(s: Session&, pic: u8[:], k: i64, at: i64, stride: i64) {
     let c = k * 16;
-    let coeff = s.coeff[..];
-    if !s.ac[k] {
-        let d = (coeff[c] + 4) >> 3;
-        if d == 0 { return; }
-        for y in 4 { for x in 4 {
-            let p = at + y * stride + x;
-            pic[p] = vp_clip(pic[p] + d) as! u8;
-        } }
+    if s.ac[k] {
+        vp_add_ac(s.coeff, pic, c, at, stride);
         return;
     }
-    var t: i64[16] = [0; 16];
-    for i in 4 {
-        let z0 = coeff[c + i]; let z4 = coeff[c + 4 + i]; let z8 = coeff[c + 8 + i]; let z12 = coeff[c + 12 + i];
-        let a = z0 + z8; let b = z0 - z8;
-        let cc = ((z4 * 35468) >> 16) - (z12 + ((z12 * 20091) >> 16));
-        let d = z4 + ((z4 * 20091) >> 16) + ((z12 * 35468) >> 16);
-        t[i] = a + d; t[12 + i] = a - d; t[4 + i] = b + cc; t[8 + i] = b - cc;
-    }
-    for i in 4 {
-        let z0 = t[i * 4]; let z1 = t[i * 4 + 1]; let z2 = t[i * 4 + 2]; let z3 = t[i * 4 + 3];
-        let a = z0 + z2; let b = z0 - z2;
-        let cc = ((z1 * 35468) >> 16) - (z3 + ((z3 * 20091) >> 16));
-        let d = z1 + ((z1 * 20091) >> 16) + ((z3 * 35468) >> 16);
-        let p = at + i * stride;
-        let p0 = vp_clip(pic[p] + ((a + d + 4) >> 3)); let p1 = vp_clip(pic[p + 1] + ((b + cc + 4) >> 3));
-        let p2 = vp_clip(pic[p + 2] + ((b - cc + 4) >> 3)); let p3 = vp_clip(pic[p + 3] + ((a - d + 4) >> 3));
-        pic[p] = p0 as! u8; pic[p + 1] = p1 as! u8; pic[p + 2] = p2 as! u8; pic[p + 3] = p3 as! u8;
+    let dc_val: i64 = s.coeff[c];
+    s.coeff[c] = 0;
+    let d = (dc_val + 4) >> 3;
+    if d == 0 { return; }
+    var p = at;
+    if ((d + 384) as! u64) <= 768 {
+        let off = d + 384;
+        for _ in 4 {
+            let row = pic[p..];
+            assert(row.len >= 4);
+            let r0: i64 = row[0]; let r1: i64 = row[1]; let r2: i64 = row[2]; let r3: i64 = row[3];
+            row[0] = vp_clip_lut[(r0 + off) & 1023];
+            row[1] = vp_clip_lut[(r1 + off) & 1023];
+            row[2] = vp_clip_lut[(r2 + off) & 1023];
+            row[3] = vp_clip_lut[(r3 + off) & 1023];
+            p += stride;
+        }
+    } else {
+        for _ in 4 {
+            let row = pic[p..];
+            assert(row.len >= 4);
+            let r0: i64 = row[0]; let r1: i64 = row[1]; let r2: i64 = row[2]; let r3: i64 = row[3];
+            row[0] = vp_clip_fast(r0 + d);
+            row[1] = vp_clip_fast(r1 + d);
+            row[2] = vp_clip_fast(r2 + d);
+            row[3] = vp_clip_fast(r3 + d);
+            p += stride;
+        }
     }
 }
 // 16x16 luma and 8x8 chroma use DC, vertical, horizontal or true motion.
@@ -440,143 +828,641 @@ fn vp_square(pic: u8[:], mode: i64, at: i64, stride: i64, size: i64, top: bool, 
     if mode == 0 {
         var sum: i64 = 0;
         var n: i64 = 0;
-        if top { for i in size { sum += pic[at - stride + i]; } n += size; }
-        if left { for i in size { sum += pic[at + i * stride - 1]; } n += size; }
+        if top {
+            let trow = pic[at - stride..at - stride + size];
+            for i in size { sum += trow[i]; }
+            n += size;
+        }
+        if left {
+            var q = at - 1;
+            for _ in size { sum += pic[q]; q += stride; }
+            n += size;
+        }
         var v: i64 = 128;
-        if n > 0 { v = (sum + n / 2) / n; }
-        for y in size { for x in size { pic[at + y * stride + x] = v as! u8; } }
+        if n > 0 { v = (sum + (n >> 1)) / n; }
+        let vb = v as! u8;
+        var p = at;
+        for _ in size { pic[p..p + size].fill(vb); p += stride; }
         return;
     }
-    let corner = pic[at - stride - 1] as i64;
-    for y in size {
-        let l = pic[at + y * stride - 1];
-        for x in size {
-            let t = pic[at - stride + x];
-            var v = t;
-            if mode == 2 { v = l; }
-            else if mode == 3 { v = vp_clip(l as i64 + t - corner) as! u8; }
-            pic[at + y * stride + x] = v;
+    if mode == 1 {
+        let top_at = at - stride;
+        var p = at;
+        for _ in size { pic[p..p + size].copy_from(pic[top_at..top_at + size]); p += stride; }
+        return;
+    }
+    if mode == 2 {
+        var p = at;
+        for _ in size {
+            let l = pic[p - 1];
+            pic[p..p + size].fill(l);
+            p += stride;
         }
+        return;
+    }
+    let corner: i64 = pic[at - stride - 1];
+    let top_at = at - stride;
+    var p = at;
+    for _ in size {
+        let l: i64 = pic[p - 1];
+        let base = l - corner + 384;
+        for x in size {
+            let t: i64 = pic[top_at + x];
+            pic[p + x] = vp_clip_lut[(base + t) & 1023];
+        }
+        p += stride;
     }
 }
 // B_PRED orders the boundary left edge bottom-up, corner, then eight above.
 fn vp_small(pic: u8[:], mode: i64, at: i64, stride: i64, above: i64) {
-    var e: i64[14] = [0; 14];
-    for i in 4 { e[i] = pic[at + (3 - i) * stride - 1]; }
-    for i in 5 { e[4 + i] = pic[at - stride - 1 + i]; }
-    for i in 4 { e[9 + i] = pic[above + i]; }
-    e[13] = e[12];
-    var v: i64 = 0;
     if mode == 0 {
-        v = 4;
-        for i in 4 { v += e[i] + e[5 + i]; }
-        v = v >> 3;
+        let top_at = at - stride;
+        let t4 = pic[top_at..];
+        assert(t4.len >= 4);
+        let a0: i64 = t4[0]; let a1: i64 = t4[1]; let a2: i64 = t4[2]; let a3: i64 = t4[3];
+        let l0: i64 = pic[at - 1]; let l1: i64 = pic[at + stride - 1];
+        let l2: i64 = pic[at + 2 * stride - 1]; let l3: i64 = pic[at + 3 * stride - 1];
+        let sum = 4 + a0 + a1 + a2 + a3 + l0 + l1 + l2 + l3;
+        let v = (sum >> 3) as! u8;
+        var p = at;
+        for _ in 4 {
+            let row = pic[p..];
+            assert(row.len >= 4);
+            row[0] = v; row[1] = v; row[2] = v; row[3] = v;
+            p += stride;
+        }
+        return;
     }
-    for y in 4 { for x in 4 {
-        if mode == 1 { v = vp_clip(e[3 - y] + e[5 + x] - e[4]); }
-        else if mode == 2 { v = vp_three(e, 5 + x); }
-        else if mode == 3 { if y == 3 { v = (e[1] + e[0] + e[0] + e[0] + 2) >> 2; } else { v = vp_three(e, 3 - y); } }
-        else if mode == 4 { v = vp_three(e, 6 + x + y); }
-        else if mode == 5 { v = vp_three(e, 4 + x - y); }
-        else if mode == 6 {
-            let k = x * 2 - y;
-            if k < -1 { v = vp_three(e, 5 - y); }
-            else if k == -1 { v = vp_three(e, 4); }
-            else if k % 2 == 0 { v = vp_two(e, 4 + k / 2); }
-            else { v = vp_three(e, 4 + (k + 1) / 2); }
+    if mode == 1 {
+        let top_at = at - stride;
+        let t5 = pic[top_at - 1..];
+        assert(t5.len >= 5);
+        let corner: i64 = t5[0];
+        let t0: i64 = t5[1]; let t1: i64 = t5[2]; let t2: i64 = t5[3]; let t3: i64 = t5[4];
+        var p = at;
+        for _ in 4 {
+            let row = pic[p - 1..];
+            assert(row.len >= 5);
+            let lv: i64 = row[0];
+            let base = lv - corner + 384;
+            row[1] = vp_clip_lut[(base + t0) & 1023];
+            row[2] = vp_clip_lut[(base + t1) & 1023];
+            row[3] = vp_clip_lut[(base + t2) & 1023];
+            row[4] = vp_clip_lut[(base + t3) & 1023];
+            p += stride;
         }
-        else if mode == 7 {
-            if x == 3 && y == 2 { v = vp_three(e, 10); }
-            else if x == 3 && y == 3 { v = vp_three(e, 11); }
-            else if y % 2 == 0 { v = vp_two(e, 5 + x + y / 2); }
-            else { v = vp_three(e, 6 + x + y / 2); }
+        return;
+    }
+    var e: i64[14] = [0; 14];
+    e[3] = pic[at - 1];
+    e[2] = pic[at + stride - 1];
+    e[1] = pic[at + 2 * stride - 1];
+    e[0] = pic[at + 3 * stride - 1];
+    let top5 = pic[at - stride - 1..];
+    assert(top5.len >= 5);
+    e[4] = top5[0]; e[5] = top5[1]; e[6] = top5[2]; e[7] = top5[3]; e[8] = top5[4];
+    let ab4 = pic[above..];
+    assert(ab4.len >= 4);
+    e[9] = ab4[0]; e[10] = ab4[1]; e[11] = ab4[2]; e[12] = ab4[3];
+    e[13] = e[12];
+    if mode == 2 {
+        let v0 = vp_three(e, 5) as! u8;
+        let v1 = vp_three(e, 6) as! u8;
+        let v2 = vp_three(e, 7) as! u8;
+        let v3 = vp_three(e, 8) as! u8;
+        var p = at;
+        for _ in 4 {
+            let row = pic[p..]; assert(row.len >= 4);
+            row[0] = v0; row[1] = v1; row[2] = v2; row[3] = v3;
+            p += stride;
         }
-        else if mode == 8 {
-            let k = y * 2 - x;
-            if k < -1 { v = vp_three(e, 3 + x); }
-            else if k == -1 { v = vp_three(e, 4); }
-            else if k % 2 == 0 { v = vp_two(e, 3 - k / 2); }
-            else { v = vp_three(e, 3 - (k - 1) / 2); }
+        return;
+    }
+    if mode == 3 {
+        let h0 = vp_three(e, 3) as! u8;
+        let h1 = vp_three(e, 2) as! u8;
+        let h2 = vp_three(e, 1) as! u8;
+        let h3 = ((e[1] + e[0] + e[0] + e[0] + 2) >> 2) as! u8;
+        let r0 = pic[at..]; assert(r0.len >= 4); r0[0] = h0; r0[1] = h0; r0[2] = h0; r0[3] = h0;
+        let r1 = pic[at + stride..]; assert(r1.len >= 4); r1[0] = h1; r1[1] = h1; r1[2] = h1; r1[3] = h1;
+        let r2 = pic[at + 2 * stride..]; assert(r2.len >= 4); r2[0] = h2; r2[1] = h2; r2[2] = h2; r2[3] = h2;
+        let r3 = pic[at + 3 * stride..]; assert(r3.len >= 4); r3[0] = h3; r3[1] = h3; r3[2] = h3; r3[3] = h3;
+        return;
+    }
+    if mode == 4 {
+        var p = at;
+        for y in 4 {
+            let row = pic[p..]; assert(row.len >= 4);
+            row[0] = vp_three(e, 6 + y) as! u8;
+            row[1] = vp_three(e, 7 + y) as! u8;
+            row[2] = vp_three(e, 8 + y) as! u8;
+            row[3] = vp_three(e, 9 + y) as! u8;
+            p += stride;
         }
-        else if mode == 9 {
-            let k = x + y * 2;
-            if k > 5 { v = e[0]; }
-            else if k == 5 { v = (e[1] + 3 * e[0] + 2) >> 2; }
-            else if k % 2 == 0 { v = vp_two(e, 2 - k / 2); }
-            else { v = vp_three(e, 2 - k / 2); }
+        return;
+    }
+    if mode == 5 {
+        var p = at;
+        for y in 4 {
+            let row = pic[p..]; assert(row.len >= 4);
+            row[0] = vp_three(e, 4 - y) as! u8;
+            row[1] = vp_three(e, 5 - y) as! u8;
+            row[2] = vp_three(e, 6 - y) as! u8;
+            row[3] = vp_three(e, 7 - y) as! u8;
+            p += stride;
         }
-        pic[at + y * stride + x] = v as! u8;
-    } }
+        return;
+    }
+    if mode == 6 {
+        let r0 = pic[at..]; assert(r0.len >= 4);
+        r0[0] = vp_two(e, 4) as! u8; r0[1] = vp_two(e, 5) as! u8; r0[2] = vp_two(e, 6) as! u8; r0[3] = vp_two(e, 7) as! u8;
+        let r1 = pic[at + stride..]; assert(r1.len >= 4);
+        r1[0] = vp_three(e, 4) as! u8; r1[1] = vp_three(e, 5) as! u8; r1[2] = vp_three(e, 6) as! u8; r1[3] = vp_three(e, 7) as! u8;
+        let r2 = pic[at + 2 * stride..]; assert(r2.len >= 4);
+        r2[0] = vp_three(e, 3) as! u8; r2[1] = vp_two(e, 4) as! u8; r2[2] = vp_two(e, 5) as! u8; r2[3] = vp_two(e, 6) as! u8;
+        let r3 = pic[at + 3 * stride..]; assert(r3.len >= 4);
+        r3[0] = vp_three(e, 2) as! u8; r3[1] = vp_three(e, 4) as! u8; r3[2] = vp_three(e, 5) as! u8; r3[3] = vp_three(e, 6) as! u8;
+        return;
+    }
+    if mode == 7 {
+        let r0 = pic[at..]; assert(r0.len >= 4);
+        r0[0] = vp_two(e, 5) as! u8; r0[1] = vp_two(e, 6) as! u8; r0[2] = vp_two(e, 7) as! u8; r0[3] = vp_two(e, 8) as! u8;
+        let r1 = pic[at + stride..]; assert(r1.len >= 4);
+        r1[0] = vp_three(e, 6) as! u8; r1[1] = vp_three(e, 7) as! u8; r1[2] = vp_three(e, 8) as! u8; r1[3] = vp_three(e, 9) as! u8;
+        let r2 = pic[at + 2 * stride..]; assert(r2.len >= 4);
+        r2[0] = vp_two(e, 6) as! u8; r2[1] = vp_two(e, 7) as! u8; r2[2] = vp_two(e, 8) as! u8; r2[3] = vp_three(e, 10) as! u8;
+        let r3 = pic[at + 3 * stride..]; assert(r3.len >= 4);
+        r3[0] = vp_three(e, 7) as! u8; r3[1] = vp_three(e, 8) as! u8; r3[2] = vp_three(e, 9) as! u8; r3[3] = vp_three(e, 11) as! u8;
+        return;
+    }
+    if mode == 8 {
+        let r0 = pic[at..]; assert(r0.len >= 4);
+        r0[0] = vp_two(e, 3) as! u8; r0[1] = vp_three(e, 4) as! u8; r0[2] = vp_three(e, 5) as! u8; r0[3] = vp_three(e, 6) as! u8;
+        let r1 = pic[at + stride..]; assert(r1.len >= 4);
+        r1[0] = vp_two(e, 2) as! u8; r1[1] = vp_three(e, 3) as! u8; r1[2] = vp_two(e, 3) as! u8; r1[3] = vp_three(e, 4) as! u8;
+        let r2 = pic[at + 2 * stride..]; assert(r2.len >= 4);
+        r2[0] = vp_two(e, 1) as! u8; r2[1] = vp_three(e, 2) as! u8; r2[2] = vp_two(e, 2) as! u8; r2[3] = vp_three(e, 3) as! u8;
+        let r3 = pic[at + 3 * stride..]; assert(r3.len >= 4);
+        r3[0] = vp_two(e, 0) as! u8; r3[1] = vp_three(e, 1) as! u8; r3[2] = vp_two(e, 1) as! u8; r3[3] = vp_three(e, 2) as! u8;
+        return;
+    }
+    // mode == 9
+    let e0 = e[0] as! u8;
+    let b5 = ((e[1] + 3 * e[0] + 2) >> 2) as! u8;
+    let r0 = pic[at..]; assert(r0.len >= 4);
+    r0[0] = vp_two(e, 2) as! u8; r0[1] = vp_three(e, 2) as! u8; r0[2] = vp_two(e, 1) as! u8; r0[3] = vp_three(e, 1) as! u8;
+    let r1 = pic[at + stride..]; assert(r1.len >= 4);
+    r1[0] = vp_two(e, 1) as! u8; r1[1] = vp_three(e, 1) as! u8; r1[2] = vp_two(e, 0) as! u8; r1[3] = b5;
+    let r2 = pic[at + 2 * stride..]; assert(r2.len >= 4);
+    r2[0] = vp_two(e, 0) as! u8; r2[1] = b5; r2[2] = e0; r2[3] = e0;
+    let r3 = pic[at + 3 * stride..]; assert(r3.len >= 4);
+    r3[0] = e0; r3[1] = e0; r3[2] = e0; r3[3] = e0;
 }
-fn vp_three(e: const i64[:], i: i64) -> i64 { return (e[i - 1] + 2 * e[i] + e[i + 1] + 2) >> 2; }
-fn vp_two(e: const i64[:], i: i64) -> i64 { return (e[i] + e[i + 1] + 1) >> 1; }
-fn vp_s8(v: i64) -> i64 { if v < -128 { return -128; } if v > 127 { return 127; } return v; }
-// Filter across an edge, moving along it one sample at a time.
-// Kind 0 is simple, 1 is internal and 2 is a macroblock boundary.
-fn vp_smooth(pic: u8[:], at: i64, step: i64, along: i64, n: i64, limit: i64, inner: i64, sharp: i64, kind: i64) {
-    for i in n {
-        let q = at + i * along;
-        let p0 = pic[q - step] as i64; let q0 = pic[q] as i64;
-        let p1 = pic[q - 2 * step] as i64; let q1 = pic[q + step] as i64;
-        // Both candidate filter adjustments vanish on a flat boundary.
+inline fn vp_three(e: const i64[:], i: i64) -> i64 { return (e[i - 1] + 2 * e[i] + e[i + 1] + 2) >> 2; }
+inline fn vp_two(e: const i64[:], i: i64) -> i64 { return (e[i] + e[i + 1] + 1) >> 1; }
+fn vp_smooth_v_mb(pic: u8[:], at: i64, stride: i64, n: i64, lim_sh: i64, k_in: u64) {
+    let limit = lim_sh & 255;
+    let sharp = lim_sh >> 16;
+    let sharp2: u64 = (sharp * 2) as! u64;
+    var q = at - 4;
+    let q_end = q + n * stride;
+    while q < q_end {
+        let row = pic[q..];
+        assert(row.len >= 8);
+        let w8 = binary::u64le(row, 0);
+        let m4 = (w8 >> 16) as! u32;
+        if ((m4 ^ (m4 >> 8)) & 0x00FFFFFF) != 0 {
+            let p1 = (m4 & 255) as! i64;
+            let p0 = ((m4 >> 8) & 255) as! i64;
+            let q0 = ((m4 >> 16) & 255) as! i64;
+            let q1 = (m4 >> 24) as! i64;
+            let diff = q0 - p0;
+            let outer = p1 - q1;
+            if (diff | outer) != 0 && vp_abs(diff) * 2 + (vp_abs(outer) >> 1) <= limit {
+                let e0 = w8 & 0x00FF00FF00FF00FF;
+                let e1 = (w8 >> 8) & 0x00FF00FF00FF00FF;
+                let e2 = e0 >> 16;
+                let ok4 = ((e0 + k_in) - e1) & ((e1 + k_in) - e0);
+                let ok2 = ((e1 + k_in) - e2) & ((e2 + k_in) - e1);
+                let ok = (ok4 & 0x0200020002000200) | ((ok2 & 0x0000020000000200) << 1);
+                if ok == 0x0200060002000600 {
+                    let w = vp_s8_fast(vp_s8_fast(outer) + 3 * diff);
+                    if ((p1 - p0 + sharp) as! u64) > sharp2 || ((q1 - q0 + sharp) as! u64) > sharp2 {
+                        let wi = w & 255;
+                        let f4s: i64 = vp_f4_sub[wi];
+                        let f3a: i64 = vp_f3_add[wi];
+                        row[4] = vp_clip_lut[(q0 + f4s) & 1023];
+                        row[3] = vp_clip_lut[(p0 + f3a) & 1023];
+                    } else {
+                        let p2 = ((w8 >> 8) & 255) as! i64;
+                        let q2 = ((w8 >> 48) & 255) as! i64;
+                        let a = (27 * w + 63) >> 7;
+                        row[4] = vp_clip_lut[(q0 - a + 384) & 1023];
+                        row[3] = vp_clip_lut[(p0 + a + 384) & 1023];
+                        let b = (18 * w + 63) >> 7;
+                        row[5] = vp_clip_lut[(q1 - b + 384) & 1023];
+                        row[2] = vp_clip_lut[(p1 + b + 384) & 1023];
+                        let c = (9 * w + 63) >> 7;
+                        row[6] = vp_clip_lut[(q2 - c + 384) & 1023];
+                        row[1] = vp_clip_lut[(p2 + c + 384) & 1023];
+                    }
+                }
+            }
+        }
+        q += stride;
+    }
+}
+
+fn vp_smooth_v_sub(pic: u8[:], at: i64, stride: i64, n: i64, lim_sh: i64, k_in: u64) {
+    let limit = lim_sh & 255;
+    let sharp = lim_sh >> 16;
+    let sharp2: u64 = (sharp * 2) as! u64;
+    var q = at - 4;
+    let q_end = q + n * stride;
+    while q < q_end {
+        let row = pic[q..];
+        assert(row.len >= 8);
+        let w8 = binary::u64le(row, 0);
+        let m4 = (w8 >> 16) as! u32;
+        if ((m4 ^ (m4 >> 8)) & 0x00FFFFFF) != 0 {
+            let p1 = (m4 & 255) as! i64;
+            let p0 = ((m4 >> 8) & 255) as! i64;
+            let q0 = ((m4 >> 16) & 255) as! i64;
+            let q1 = (m4 >> 24) as! i64;
+            let diff = q0 - p0;
+            let outer = p1 - q1;
+            if (diff | outer) != 0 && vp_abs(diff) * 2 + (vp_abs(outer) >> 1) <= limit {
+                let e0 = w8 & 0x00FF00FF00FF00FF;
+                let e1 = (w8 >> 8) & 0x00FF00FF00FF00FF;
+                let e2 = e0 >> 16;
+                let ok4 = ((e0 + k_in) - e1) & ((e1 + k_in) - e0);
+                let ok2 = ((e1 + k_in) - e2) & ((e2 + k_in) - e1);
+                let ok = (ok4 & 0x0200020002000200) | ((ok2 & 0x0000020000000200) << 1);
+                if ok == 0x0200060002000600 {
+                    if ((p1 - p0 + sharp) as! u64) > sharp2 || ((q1 - q0 + sharp) as! u64) > sharp2 {
+                        let ai = vp_s8_fast(vp_s8_fast(outer) + 3 * diff) & 255;
+                        let f4s: i64 = vp_f4_sub[ai];
+                        let f3a: i64 = vp_f3_add[ai];
+                        row[4] = vp_clip_lut[(q0 + f4s) & 1023];
+                        row[3] = vp_clip_lut[(p0 + f3a) & 1023];
+                    } else {
+                        let ai = vp_s8_fast(3 * diff) & 255;
+                        let f: i64 = vp_f4[ai];
+                        let f3a: i64 = vp_f3_add[ai];
+                        row[4] = vp_clip_lut[(q0 - f + 384) & 1023];
+                        row[3] = vp_clip_lut[(p0 + f3a) & 1023];
+                        let h = (f + 1) >> 1;
+                        row[5] = vp_clip_lut[(q1 - h + 384) & 1023];
+                        row[2] = vp_clip_lut[(p1 + h + 384) & 1023];
+                    }
+                }
+            }
+        }
+        q += stride;
+    }
+}
+
+inline fn swar_abs4(a: u64, b: u64) -> u64 {
+    let gt = ((a | 0x0100010001000100) - b) & 0x0100010001000100;
+    let m = gt - (gt >> 8);
+    let x = (a ^ b) & m;
+    return (b ^ x) - (a ^ x);
+}
+inline fn swar_s8(x: u64) -> u64 {
+    let ge_lo = (x + 0x7880788078807880) & 0x8000800080008000;
+    let gt_hi = (x + 0x7780778077807780) & 0x8000800080008000;
+    let in_rng = ge_lo ^ gt_hi;
+    let m_in = (in_rng >> 7) - (in_rng >> 15);
+    let m_hi = (gt_hi >> 7) - (gt_hi >> 15);
+    return ((x + 0x0880088008800880) & m_in) | m_hi;
+}
+inline fn swar_clip256(v: u64) -> u64 {
+    let hi = v & 0x0200020002000200;
+    let ok = v & 0x0100010001000100;
+    let m_hi = (hi >> 1) - (hi >> 9);
+    let m_ok = ok - (ok >> 8);
+    return (v & m_ok) | m_hi;
+}
+
+// 4-pixel-parallel branchless SWAR MB boundary filter (16-bit lanes).
+// Inputs pack pairs of adjacent samples: p3p2 = p3|(p2<<8), p1p0 = p1|(p0<<8), q0q1 = q0|(q1<<8), q2q3 = q2|(q3<<8).
+// Returns (mod: 0=none, 1=p0/q0, 3=p2..q2, p0q0 = np0|(nq0<<8), p1q1 = np1|(nq1<<8), p2q2 = np2|(nq2<<8)).
+fn vp_swar4_mb(p3p2: u64, p1p0: u64, q0q1: u64, q2q3: u64) -> i64, u64, u64, u64 {
+    let m8: u64 = 0x00FF00FF00FF00FF;
+    let p1 = p1p0 & m8;
+    let p0 = (p1p0 >> 8) & m8;
+    let q0 = q0q1 & m8;
+    let q1 = (q0q1 >> 8) & m8;
+    let abs_d = swar_abs4(q0, p0);
+    let abs_o = swar_abs4(p1, q1);
+    let nz = ((abs_d | abs_o) + m8) & 0x0100010001000100;
+    let lhs = (abs_d << 1) + ((abs_o >> 1) & 0x007F007F007F007F);
+    let ok_lim = (vp_cur_klim_mb - lhs) & 0x0400040004000400;
+    let p3 = p3p2 & m8;
+    let p2 = (p3p2 >> 8) & m8;
+    let q2 = q2q3 & m8;
+    let q3 = (q2q3 >> 8) & m8;
+    let k_in = vp_cur_kin;
+    let ok_in = ((p3 + k_in) - p2) & ((p2 + k_in) - p3)
+              & ((p2 + k_in) - p1) & ((p1 + k_in) - p2)
+              & ((p1 + k_in) - p0) & ((p0 + k_in) - p1)
+              & ((q1 + k_in) - q0) & ((q0 + k_in) - q1)
+              & ((q2 + k_in) - q1) & ((q1 + k_in) - q2)
+              & ((q3 + k_in) - q2) & ((q2 + k_in) - q3);
+    let act = nz & (ok_lim >> 2) & ((ok_in & 0x0200020002000200) >> 1);
+    if act == 0 { return 0, p0 | (q0 << 8), p1 | (q1 << 8), p2 | (q2 << 8); }
+    let m_act = act - (act >> 8);
+    let k_sh = vp_cur_ksh;
+    let ok_sh = ((p1 + k_sh) - p0) & ((p0 + k_sh) - p1)
+              & ((q1 + k_sh) - q0) & ((q0 + k_sh) - q1)
+              & 0x0200020002000200;
+    let m_sm = ((ok_sh >> 1) - (ok_sh >> 9)) & m_act;
+    let m_rg = m_act ^ m_sm;
+    let outer_u8 = swar_s8(p1 + 0x0800080008000800 - q1);
+    let w_u8 = swar_s8(outer_u8 + q0 * 3 + 0x0780078007800780 - p0 * 3);
+    var nq0 = q0;
+    var np0 = p0;
+    if m_rg != 0 {
+        let w4 = w_u8 + 0x0004000400040004;
+        let ov4 = w4 & 0x0100010001000100;
+        let f4 = (((w4 | (ov4 - (ov4 >> 8))) & m8) >> 3) & 0x001F001F001F001F;
+        let w3 = w_u8 + 0x0003000300030003;
+        let ov3 = w3 & 0x0100010001000100;
+        let f3 = (((w3 | (ov3 - (ov3 >> 8))) & m8) >> 3) & 0x001F001F001F001F;
+        let q0_r = swar_clip256(q0 + 0x0110011001100110 - f4);
+        let p0_r = swar_clip256(p0 + 0x00F000F000F000F0 + f3);
+        nq0 = (nq0 & ~m_rg) | (q0_r & m_rg);
+        np0 = (np0 & ~m_rg) | (p0_r & m_rg);
+    }
+    if m_sm == 0 { return 1, np0 | (nq0 << 8), p1 | (q1 << 8), p2 | (q2 << 8); }
+    let a = ((w_u8 * 27 + 0x003F003F003F003F) >> 7) & 0x003F003F003F003F;
+    let b = ((w_u8 * 18 + 0x003F003F003F003F) >> 7) & 0x003F003F003F003F;
+    let c = ((w_u8 * 9  + 0x003F003F003F003F) >> 7) & 0x003F003F003F003F;
+    let q0_s = swar_clip256(q0 + 0x011B011B011B011B - a);
+    let p0_s = swar_clip256(p0 + 0x00E500E500E500E5 + a);
+    let q1_s = swar_clip256(q1 + 0x0112011201120112 - b);
+    let p1_s = swar_clip256(p1 + 0x00EE00EE00EE00EE + b);
+    let q2_s = swar_clip256(q2 + 0x0109010901090109 - c);
+    let p2_s = swar_clip256(p2 + 0x00F700F700F700F7 + c);
+    let keep = ~m_sm;
+    let fp0 = (np0 & keep) | (p0_s & m_sm);
+    let fq0 = (nq0 & keep) | (q0_s & m_sm);
+    let fp1 = (p1 & keep) | (p1_s & m_sm);
+    let fq1 = (q1 & keep) | (q1_s & m_sm);
+    let fp2 = (p2 & keep) | (p2_s & m_sm);
+    let fq2 = (q2 & keep) | (q2_s & m_sm);
+    return 3, fp0 | (fq0 << 8), fp1 | (fq1 << 8), fp2 | (fq2 << 8);
+}
+
+// 4-pixel-parallel branchless SWAR subblock filter (16-bit lanes).
+// Returns (mod: 0=none, 1=p0/q0, 3=p1..q1, p0q0 = np0|(nq0<<8), p1q1 = np1|(nq1<<8)).
+fn vp_swar4_sub(p3p2: u64, p1p0: u64, q0q1: u64, q2q3: u64) -> i64, u64, u64 {
+    let m8: u64 = 0x00FF00FF00FF00FF;
+    let p1 = p1p0 & m8;
+    let p0 = (p1p0 >> 8) & m8;
+    let q0 = q0q1 & m8;
+    let q1 = (q0q1 >> 8) & m8;
+    let abs_d = swar_abs4(q0, p0);
+    let abs_o = swar_abs4(p1, q1);
+    let nz = ((abs_d | abs_o) + m8) & 0x0100010001000100;
+    let lhs = (abs_d << 1) + ((abs_o >> 1) & 0x007F007F007F007F);
+    let ok_lim = (vp_cur_klim - lhs) & 0x0400040004000400;
+    let p3 = p3p2 & m8;
+    let p2 = (p3p2 >> 8) & m8;
+    let q2 = q2q3 & m8;
+    let q3 = (q2q3 >> 8) & m8;
+    let k_in = vp_cur_kin;
+    let ok_in = ((p3 + k_in) - p2) & ((p2 + k_in) - p3)
+              & ((p2 + k_in) - p1) & ((p1 + k_in) - p2)
+              & ((p1 + k_in) - p0) & ((p0 + k_in) - p1)
+              & ((q1 + k_in) - q0) & ((q0 + k_in) - q1)
+              & ((q2 + k_in) - q1) & ((q1 + k_in) - q2)
+              & ((q3 + k_in) - q2) & ((q2 + k_in) - q3);
+    let act = nz & (ok_lim >> 2) & ((ok_in & 0x0200020002000200) >> 1);
+    if act == 0 { return 0, p0 | (q0 << 8), p1 | (q1 << 8); }
+    let m_act = act - (act >> 8);
+    let k_sh = vp_cur_ksh;
+    let ok_sh = ((p1 + k_sh) - p0) & ((p0 + k_sh) - p1)
+              & ((q1 + k_sh) - q0) & ((q0 + k_sh) - q1)
+              & 0x0200020002000200;
+    let m_sm = ((ok_sh >> 1) - (ok_sh >> 9)) & m_act;
+    let m_rg = m_act ^ m_sm;
+    let d3 = q0 * 3 + 0x0800080008000800 - p0 * 3;
+    var a_u8: u64 = 0;
+    if m_sm != 0 { a_u8 = swar_s8(d3) & m_sm; }
+    if m_rg != 0 {
+        let outer_u8 = swar_s8(p1 + 0x0800080008000800 - q1);
+        a_u8 |= swar_s8(outer_u8 + d3 - 0x0080008000800080) & m_rg;
+    }
+    let a4 = a_u8 + 0x0004000400040004;
+    let ov4 = a4 & 0x0100010001000100;
+    let f4 = (((a4 | (ov4 - (ov4 >> 8))) & m8) >> 3) & 0x001F001F001F001F;
+    let a3 = a_u8 + 0x0003000300030003;
+    let ov3 = a3 & 0x0100010001000100;
+    let f3 = (((a3 | (ov3 - (ov3 >> 8))) & m8) >> 3) & 0x001F001F001F001F;
+    let nq0 = swar_clip256(q0 + 0x0110011001100110 - f4);
+    let np0 = swar_clip256(p0 + 0x00F000F000F000F0 + f3);
+    let keep_a = ~m_act;
+    let out_p0 = (p0 & keep_a) | (np0 & m_act);
+    let out_q0 = (q0 & keep_a) | (nq0 & m_act);
+    if m_sm == 0 { return 1, out_p0 | (out_q0 << 8), p1 | (q1 << 8); }
+    let h = ((f4 + 0x0001000100010001) >> 1) & 0x001F001F001F001F;
+    let nq1 = swar_clip256(q1 + 0x0108010801080108 - h);
+    let np1 = swar_clip256(p1 + 0x00F800F800F800F8 + h);
+    let keep_s = ~m_sm;
+    let fp1 = (p1 & keep_s) | (np1 & m_sm);
+    let fq1 = (q1 & keep_s) | (nq1 & m_sm);
+    return 3, out_p0 | (out_q0 << 8), fp1 | (fq1 << 8);
+}
+
+fn vp_smooth_h_mb(pic: u8[:], at: i64, stride: i64, n: i64) {
+    let s2 = stride * 2;
+    let s3 = stride * 3;
+    let s4 = stride * 4;
+    let m8: u64 = 0x00FF00FF00FF00FF;
+    let mh: u64 = 0xFF00FF00FF00FF00;
+    var x = 0;
+    while x < n {
+        let q = at + x;
+        let p1_w = binary::u64le(pic, q - s2);
+        let p0_w = binary::u64le(pic, q - stride);
+        let q0_w = binary::u64le(pic, q);
+        let q1_w = binary::u64le(pic, q + stride);
+        if p0_w != q0_w || p1_w != q1_w {
+            let p3_w = binary::u64le(pic, q - s4);
+            let p2_w = binary::u64le(pic, q - s3);
+            let q2_w = binary::u64le(pic, q + s2);
+            let q3_w = binary::u64le(pic, q + s3);
+            let me, e0, e1, e2 = vp_swar4_mb(
+                (p3_w & m8) | ((p2_w & m8) << 8),
+                (p1_w & m8) | ((p0_w & m8) << 8),
+                (q0_w & m8) | ((q1_w & m8) << 8),
+                (q2_w & m8) | ((q3_w & m8) << 8));
+            let mo, o0, o1, o2 = vp_swar4_mb(
+                ((p3_w >> 8) & m8) | (p2_w & mh),
+                ((p1_w >> 8) & m8) | (p0_w & mh),
+                ((q0_w >> 8) & m8) | (q1_w & mh),
+                ((q2_w >> 8) & m8) | (q3_w & mh));
+            let mod = me | mo;
+            if mod != 0 {
+                store64(pic, q,          ((e0 >> 8) & m8) | (o0 & mh));
+                store64(pic, q - stride, (e0 & m8) | ((o0 & m8) << 8));
+                if (mod & 2) != 0 {
+                    store64(pic, q + stride, ((e1 >> 8) & m8) | (o1 & mh));
+                    store64(pic, q - s2,     (e1 & m8) | ((o1 & m8) << 8));
+                    store64(pic, q + s2,     ((e2 >> 8) & m8) | (o2 & mh));
+                    store64(pic, q - s3,     (e2 & m8) | ((o2 & m8) << 8));
+                }
+            }
+        }
+        x += 8;
+    }
+}
+
+fn vp_smooth_h_sub(pic: u8[:], at: i64, stride: i64, n: i64) {
+    let s2 = stride * 2;
+    let s3 = stride * 3;
+    let s4 = stride * 4;
+    let m8: u64 = 0x00FF00FF00FF00FF;
+    let mh: u64 = 0xFF00FF00FF00FF00;
+    var x = 0;
+    while x < n {
+        let q = at + x;
+        let p1_w = binary::u64le(pic, q - s2);
+        let p0_w = binary::u64le(pic, q - stride);
+        let q0_w = binary::u64le(pic, q);
+        let q1_w = binary::u64le(pic, q + stride);
+        if p0_w != q0_w || p1_w != q1_w {
+            let p3_w = binary::u64le(pic, q - s4);
+            let p2_w = binary::u64le(pic, q - s3);
+            let q2_w = binary::u64le(pic, q + s2);
+            let q3_w = binary::u64le(pic, q + s3);
+            let me, e0, e1 = vp_swar4_sub(
+                (p3_w & m8) | ((p2_w & m8) << 8),
+                (p1_w & m8) | ((p0_w & m8) << 8),
+                (q0_w & m8) | ((q1_w & m8) << 8),
+                (q2_w & m8) | ((q3_w & m8) << 8));
+            let mo, o0, o1 = vp_swar4_sub(
+                ((p3_w >> 8) & m8) | (p2_w & mh),
+                ((p1_w >> 8) & m8) | (p0_w & mh),
+                ((q0_w >> 8) & m8) | (q1_w & mh),
+                ((q2_w >> 8) & m8) | (q3_w & mh));
+            let mod = me | mo;
+            if mod != 0 {
+                store64(pic, q,          ((e0 >> 8) & m8) | (o0 & mh));
+                store64(pic, q - stride, (e0 & m8) | ((o0 & m8) << 8));
+                if (mod & 2) != 0 {
+                    store64(pic, q + stride, ((e1 >> 8) & m8) | (o1 & mh));
+                    store64(pic, q - s2,     (e1 & m8) | ((o1 & m8) << 8));
+                }
+            }
+        }
+        x += 8;
+    }
+}
+
+fn vp_smooth_simple_v(pic: u8[:], at: i64, stride: i64, n: i64, limit: i64) {
+    var q = at - 2;
+    for _ in n {
+        let row = pic[q..];
+        assert(row.len >= 4);
+        let w4 = binary::u32le(row, 0);
+        let p1 = (w4 & 255) as! i64;
+        let p0 = ((w4 >> 8) & 255) as! i64;
+        let q0 = ((w4 >> 16) & 255) as! i64;
+        let q1 = (w4 >> 24) as! i64;
         let diff = q0 - p0;
         let outer = p1 - q1;
-        if diff == 0 && outer == 0 { continue; }
-        if abs(diff) * 2 + (abs(outer) >> 1) > limit { continue; }
-        if kind == 0 {
-            let a = vp_s8(vp_s8(outer) + 3 * diff);
-            let f = vp_s8(a + 4) >> 3;
-            let g = vp_s8(a + 3) >> 3;
-            vp_set(pic, q, q0 - f);
-            vp_set(pic, q - step, p0 + g);
-            continue;
+        if (diff | outer) != 0 && vp_abs(diff) * 2 + (vp_abs(outer) >> 1) <= limit {
+            let a = vp_s8_fast(vp_s8_fast(outer) + 3 * diff);
+            row[2] = vp_clip_lut[(q0 - (vp_s8_fast(a + 4) >> 3) + 384) & 1023];
+            row[1] = vp_clip_lut[(p0 + (vp_s8_fast(a + 3) >> 3) + 384) & 1023];
         }
-        let p3 = pic[q - 4 * step] as i64; let p2 = pic[q - 3 * step] as i64;
-        let q2 = pic[q + 2 * step] as i64; let q3 = pic[q + 3 * step] as i64;
-        if abs(p3 - p2) > inner || abs(p2 - p1) > inner || abs(p1 - p0) > inner || abs(q1 - q0) > inner || abs(q2 - q1) > inner || abs(q3 - q2) > inner { continue; }
-        let rough = abs(p1 - p0) > sharp || abs(q1 - q0) > sharp;
-        if rough {
-            let a = vp_s8(vp_s8(outer) + 3 * diff);
-            vp_set(pic, q, q0 - (vp_s8(a + 4) >> 3));
-            vp_set(pic, q - step, p0 + (vp_s8(a + 3) >> 3));
-        }
-        else if kind == 1 {
-            let a = vp_s8(3 * diff);
-            let f = vp_s8(a + 4) >> 3;
-            vp_set(pic, q, q0 - f);
-            vp_set(pic, q - step, p0 + (vp_s8(a + 3) >> 3));
-            let h = (f + 1) >> 1;
-            vp_set(pic, q + step, q1 - h);
-            vp_set(pic, q - 2 * step, p1 + h);
-        }
-        else {
-            let w = vp_s8(vp_s8(outer) + 3 * diff);
-            let a = vp_s8((27 * w + 63) >> 7);
-            vp_set(pic, q, q0 - a); vp_set(pic, q - step, p0 + a);
-            let b = vp_s8((18 * w + 63) >> 7);
-            vp_set(pic, q + step, q1 - b); vp_set(pic, q - 2 * step, p1 + b);
-            let c = vp_s8((9 * w + 63) >> 7);
-            vp_set(pic, q + 2 * step, q2 - c); vp_set(pic, q - 3 * step, p2 + c);
-        }
+        q += stride;
     }
 }
-fn vp_set(pic: u8[:], at: i64, v: i64) { pic[at] = vp_clip(v) as! u8; }
+
+fn vp_smooth_simple_h(pic: u8[:], at: i64, stride: i64, n: i64, limit: i64) {
+    let s2 = stride * 2;
+    var x = 0;
+    while x < n {
+        let q = at + x;
+        var p1_w = binary::u64le(pic, q - s2);
+        var p0_w = binary::u64le(pic, q - stride);
+        var q0_w = binary::u64le(pic, q);
+        var q1_w = binary::u64le(pic, q + stride);
+        if p0_w != q0_w || p1_w != q1_w {
+            for k in 8 {
+                let p1 = (p1_w & 255) as! i64;
+                let p0 = (p0_w & 255) as! i64;
+                let q0 = (q0_w & 255) as! i64;
+                let q1 = (q1_w & 255) as! i64;
+                let diff = q0 - p0;
+                let outer = p1 - q1;
+                if (diff | outer) != 0 && vp_abs(diff) * 2 + (vp_abs(outer) >> 1) <= limit {
+                    let a = vp_s8_fast(vp_s8_fast(outer) + 3 * diff);
+                    let qk = q + k;
+                    pic[qk] = vp_clip_lut[(q0 - (vp_s8_fast(a + 4) >> 3) + 384) & 1023];
+                    pic[qk - stride] = vp_clip_lut[(p0 + (vp_s8_fast(a + 3) >> 3) + 384) & 1023];
+                }
+                p1_w >>= 8; p0_w >>= 8; q0_w >>= 8; q1_w >>= 8;
+            }
+        }
+        x += 8;
+    }
+}
 fn vp_index(q: i64) -> i64 { return max(0, min(127, q)); }
 // Inverse Walsh-Hadamard transform of the Y2 block into the sixteen Y DCs.
-fn vp_means(coeff: i64[:]) {
-    var t: i64[16] = [0; 16];
-    for i in 4 {
-        let z0 = coeff[384 + i]; let z4 = coeff[388 + i]; let z8 = coeff[392 + i]; let z12 = coeff[396 + i];
-        let a = z0 + z12; let b = z4 + z8; let c = z4 - z8; let d = z0 - z12;
-        t[i] = a + b; t[4 + i] = c + d; t[8 + i] = a - b; t[12 + i] = d - c;
+// Also zeroes coeff[384..400].
+fn vp_means(coeff: i32[:], dc_only: bool) {
+    if dc_only {
+        let z0: i64 = coeff[384];
+        let v = ((z0 + 3) >> 3) as! i32;
+        coeff[384] = 0;
+        for i in 16 { coeff[i * 16] = v; }
+        return;
     }
-    for i in 4 {
-        let a = t[i * 4] + t[i * 4 + 3]; let b = t[i * 4 + 1] + t[i * 4 + 2];
-        let c = t[i * 4 + 1] - t[i * 4 + 2]; let d = t[i * 4] - t[i * 4 + 3];
-        coeff[i * 64] = (a + b + 3) >> 3;
-        coeff[i * 64 + 16] = (c + d + 3) >> 3;
-        coeff[i * 64 + 32] = (a - b + 3) >> 3;
-        coeff[i * 64 + 48] = (d - c + 3) >> 3;
+    let cb = coeff[384..];
+    assert(cb.len >= 16);
+    let z00: i64 = cb[0]; let z04: i64 = cb[4]; let z08: i64 = cb[8]; let z0c: i64 = cb[12];
+    cb[0] = 0; cb[4] = 0; cb[8] = 0; cb[12] = 0;
+    let a0 = z00 + z0c; let b0 = z04 + z08; let c0 = z04 - z08; let d0 = z00 - z0c;
+    let t00 = a0 + b0; let t10 = c0 + d0; let t20 = a0 - b0; let t30 = d0 - c0;
+
+    let z10: i64 = cb[1]; let z14: i64 = cb[5]; let z18: i64 = cb[9]; let z1c: i64 = cb[13];
+    cb[1] = 0; cb[5] = 0; cb[9] = 0; cb[13] = 0;
+    let a1 = z10 + z1c; let b1 = z14 + z18; let c1 = z14 - z18; let d1 = z10 - z1c;
+    let t01 = a1 + b1; let t11 = c1 + d1; let t21 = a1 - b1; let t31 = d1 - c1;
+
+    let z20: i64 = cb[2]; let z24: i64 = cb[6]; let z28: i64 = cb[10]; let z2c: i64 = cb[14];
+    cb[2] = 0; cb[6] = 0; cb[10] = 0; cb[14] = 0;
+    let a2 = z20 + z2c; let b2 = z24 + z28; let c2 = z24 - z28; let d2 = z20 - z2c;
+    let t02 = a2 + b2; let t12 = c2 + d2; let t22 = a2 - b2; let t32 = d2 - c2;
+
+    let z30: i64 = cb[3]; let z34: i64 = cb[7]; let z38: i64 = cb[11]; let z3c: i64 = cb[15];
+    cb[3] = 0; cb[7] = 0; cb[11] = 0; cb[15] = 0;
+    let a3 = z30 + z3c; let b3 = z34 + z38; let c3 = z34 - z38; let d3 = z30 - z3c;
+    let t03 = a3 + b3; let t13 = c3 + d3; let t23 = a3 - b3; let t33 = d3 - c3;
+
+    {
+        let a = t00 + t03; let b = t01 + t02; let c = t01 - t02; let d = t00 - t03;
+        coeff[0] = ((a + b + 3) >> 3) as! i32; coeff[16] = ((c + d + 3) >> 3) as! i32;
+        coeff[32] = ((a - b + 3) >> 3) as! i32; coeff[48] = ((d - c + 3) >> 3) as! i32;
+    }
+    {
+        let a = t10 + t13; let b = t11 + t12; let c = t11 - t12; let d = t10 - t13;
+        coeff[64] = ((a + b + 3) >> 3) as! i32; coeff[80] = ((c + d + 3) >> 3) as! i32;
+        coeff[96] = ((a - b + 3) >> 3) as! i32; coeff[112] = ((d - c + 3) >> 3) as! i32;
+    }
+    {
+        let a = t20 + t23; let b = t21 + t22; let c = t21 - t22; let d = t20 - t23;
+        coeff[128] = ((a + b + 3) >> 3) as! i32; coeff[144] = ((c + d + 3) >> 3) as! i32;
+        coeff[160] = ((a - b + 3) >> 3) as! i32; coeff[176] = ((d - c + 3) >> 3) as! i32;
+    }
+    {
+        let a = t30 + t33; let b = t31 + t32; let c = t31 - t32; let d = t30 - t33;
+        coeff[192] = ((a + b + 3) >> 3) as! i32; coeff[208] = ((c + d + 3) >> 3) as! i32;
+        coeff[224] = ((a - b + 3) >> 3) as! i32; coeff[240] = ((d - c + 3) >> 3) as! i32;
     }
 }
 
@@ -591,7 +1477,7 @@ const MV_CONTEXT: i64[24] = [
 const SUB_CONTEXT: i64[15] = [147,136,18, 106,145,1, 179,121,1, 223,1,34, 208,1,1];
 const B_MODE: u8[9] = [120,90,79,133,87,85,80,111,151];
 
-fn component(data: const u8[:], b: VpBits&, p: const i64[:]) -> i64 {
+fn component(data: const u8[:], b: VpBits&, p: const u8[:]) -> i64 {
     var n = 0;
     if vb(data, b, p[0]) == 0 {
         let hi = vb(data, b, p[2]);
@@ -606,16 +1492,16 @@ fn component(data: const u8[:], b: VpBits&, p: const i64[:]) -> i64 {
     return 2 * n;
 }
 
-fn new_mv(data: const u8[:], b: VpBits&, p: const i64[:], base: MV) -> MV {
+fn new_mv(data: const u8[:], b: VpBits&, p: const u8[:], base: MV) -> MV {
     let y = base.y + component(data, b, p[..19]);
     let x = base.x + component(data, b, p[19..]);
     return MV { x: x, y: y };
 }
-fn zero(v: MV) -> bool { return v.x == 0 && v.y == 0; }
-fn same(v: MV, w: MV) -> bool { return v.x == w.x && v.y == w.y; }
+inline fn zero(v: MV) -> bool { return v.x == 0 && v.y == 0; }
+inline fn same(v: MV, w: MV) -> bool { return v.x == w.x && v.y == w.y; }
 
-fn split_mv(data: const u8[:], b: VpBits&, p: const i64[:], best: MV,
-            top: const Neighbor&, left: const Neighbor&, mv: MV[:]) {
+fn split_mv(data: const u8[:], b: VpBits&, p: const u8[:], best: MV,
+            top: const TopNeighbor&, left: const LeftNeighbor&, mv: MV[:]) {
     // Rectangular partitions in units of four luma samples.
     var w = 1;
     var h = 1;
@@ -629,8 +1515,8 @@ fn split_mv(data: const u8[:], b: VpBits&, p: const i64[:], best: MV,
         let x = col * w;
         let y = row * h;
         let k = y * 4 + x;
-        var l = left.right[y];
-        var t = top.bottom[x];
+        var l = MV { x: left.rx[y], y: left.ry[y] };
+        var t = MV { x: top.bx[x], y: top.by[x] };
         if x > 0 { l = mv[k - 1]; }
         if y > 0 { t = mv[k - 4]; }
         var c = 0;
@@ -649,55 +1535,93 @@ fn split_mv(data: const u8[:], b: VpBits&, p: const i64[:], best: MV,
     } }
 }
 
-struct Census {
-    count: i64[4] = [0; 4], candidates: MV[4] = [MV {}; 4],
-    last: i64 = 0, splits: i64 = 0
-}
-fn vote(c: Census&, n: const Neighbor&, weight: i64, bias: const i64[:], frame: i64) {
-    if n.frame == 0 { return; }
-    if n.split { c.splits += weight; }
-    var v = n.bottom[3];
-    if zero(v) { c.count[0] += weight; return; }
-    if bias[n.frame] != bias[frame] { v.x = -v.x; v.y = -v.y; }
-    if !same(v, c.candidates[c.last]) {
-        c.last += 1;
-        c.candidates[c.last] = v;
-    }
-    c.count[c.last] += weight;
-}
-
-fn clamp_mv(v: MV, x: i64, y: i64, mw: i64, mh: i64) -> MV {
+inline fn clamp_mv(v: MV, x: i64, y: i64, mw: i64, mh: i64) -> MV {
     return MV { x: clamp(v.x, -(x + 1) * 128, (mw - x) * 128),
                 y: clamp(v.y, -(y + 1) * 128, (mh - y) * 128) };
 }
 
-// Return the loop-filter mode class (zero, predicted/new, split).
-fn motion(data: const u8[:], b: VpBits&, p: const i64[:], bias: const i64[:], frame: i64,
-          top: const Neighbor&, left: const Neighbor&, corner: const Neighbor&,
-          x: i64, y: i64, mw: i64, mh: i64, mv: MV[:]) -> i64 {
-    var c = Census {};
-    vote(c, top, 2, bias, frame);
-    vote(c, left, 2, bias, frame);
-    vote(c, corner, 1, bias, frame);
-    if vb(data, b, MV_CONTEXT[c.count[0] * 4]) == 0 { mv[0] = MV {}; return 1; }
-    if c.last == 3 && same(c.candidates[3], c.candidates[1]) { c.count[1] += 1; }
-    var first = 1;
-    var second = 2;
-    if c.count[2] > c.count[1] { first = 2; second = 1; }
-    let nearest = clamp_mv(c.candidates[first], x, y, mw, mh);
-    if vb(data, b, MV_CONTEXT[c.count[first] * 4 + 1]) == 0 { mv[0] = nearest; return 2; }
-    if vb(data, b, MV_CONTEXT[c.count[second] * 4 + 2]) == 0 {
-        mv[0] = clamp_mv(c.candidates[second], x, y, mw, mh);
-        return 2;
+// Return the loop-filter mode class (zero, predicted/new, split) and updated decoder state.
+fn motion(data: const u8[:], at_in: i64, end: i64, val_in: u64, rng_in: i64, bn_in: i64,
+          p: const u8[:], bias: const i64[:], frame: i64,
+          top: const TopNeighbor&, left: const LeftNeighbor&, corner: const CornerNeighbor&,
+          x: i64, y: i64, mw: i64, mh: i64, mv: MV[:]) -> i64, i64, u64, i64, i64 {
+    var cnt0: i64 = 0; var cnt1: i64 = 0; var cnt2: i64 = 0;
+    var c1x: i64 = 0; var c1y: i64 = 0;
+    var c2x: i64 = 0; var c2y: i64 = 0;
+    var last: i64 = 0;
+    var splits: i64 = 0;
+    let fbias = bias[frame];
+    if top.frame != 0 {
+        if top.split { splits += 2; }
+        var vx: i64 = top.bx[3]; var vy: i64 = top.by[3];
+        if (vx | vy) == 0 { cnt0 += 2; }
+        else {
+            if bias[top.frame] != fbias { vx = -vx; vy = -vy; }
+            last = 1; c1x = vx; c1y = vy; cnt1 = 2;
+        }
+    }
+    if left.frame != 0 {
+        if left.split { splits += 2; }
+        var vx: i64 = left.rx[3]; var vy: i64 = left.ry[3];
+        if (vx | vy) == 0 { cnt0 += 2; }
+        else {
+            if bias[left.frame] != fbias { vx = -vx; vy = -vy; }
+            if last == 0 { last = 1; c1x = vx; c1y = vy; cnt1 = 2; }
+            else if vx == c1x && vy == c1y { cnt1 += 2; }
+            else { last = 2; c2x = vx; c2y = vy; cnt2 = 2; }
+        }
+    }
+    if corner.frame != 0 {
+        if corner.split { splits += 1; }
+        var vx: i64 = corner.x; var vy: i64 = corner.y;
+        if (vx | vy) == 0 { cnt0 += 1; }
+        else {
+            if bias[corner.frame] != fbias { vx = -vx; vy = -vy; }
+            if last == 0 { last = 1; c1x = vx; c1y = vy; cnt1 = 1; }
+            else if last == 1 {
+                if vx == c1x && vy == c1y { cnt1 += 1; }
+                else { last = 2; c2x = vx; c2y = vy; cnt2 = 1; }
+            } else {
+                if vx == c2x && vy == c2y { cnt2 += 1; }
+                else if vx == c1x && vy == c1y { cnt1 += 1; }
+                // else last==3 candidate has weight 1 and cannot beat cnt1>=2 or cnt2>=2, and only cnt1/cnt2 are ever queried!
+            }
+        }
+    }
+    var at = at_in;
+    var value = val_in;
+    var range = rng_in;
+    var bn = bn_in;
+    var bit: i64 = 0;
+    bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, MV_CONTEXT[cnt0 * 4]);
+    if bit == 0 {
+        mv[0] = MV {};
+        return 1, at, value, range, bn;
+    }
+    var fcnt = cnt1; var scnt = cnt2;
+    var fx = c1x; var fy = c1y; var sx = c2x; var sy = c2y;
+    if cnt2 > cnt1 { fcnt = cnt2; scnt = cnt1; fx = c2x; fy = c2y; sx = c1x; sy = c1y; }
+    let nearest = clamp_mv(MV { x: fx, y: fy }, x, y, mw, mh);
+    bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, MV_CONTEXT[fcnt * 4 + 1]);
+    if bit == 0 {
+        mv[0] = nearest;
+        return 2, at, value, range, bn;
+    }
+    bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, MV_CONTEXT[scnt * 4 + 2]);
+    if bit == 0 {
+        mv[0] = clamp_mv(MV { x: sx, y: sy }, x, y, mw, mh);
+        return 2, at, value, range, bn;
     }
     var best = nearest;
-    if c.count[0] > c.count[first] { best = MV {}; }
-    if vb(data, b, MV_CONTEXT[c.splits * 4 + 3]) == 0 {
-        mv[0] = new_mv(data, b, p, best);
-        return 2;
+    if cnt0 > fcnt { best = MV {}; }
+    bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, MV_CONTEXT[splits * 4 + 3]);
+    var tb = VpBits { at: at, end: end, value: value, range: range, n: bn };
+    if bit == 0 {
+        mv[0] = new_mv(data, tb, p, best);
+        return 2, tb.at, tb.value, tb.range, tb.n;
     }
-    split_mv(data, b, p, best, top, left, mv);
-    return 3;
+    split_mv(data, tb, p, best, top, left, mv);
+    return 3, tb.at, tb.value, tb.range, tb.n;
 }
 
 // RFC 6386 §18.3, coefficients scaled by 128. Clip between the two passes.
@@ -705,41 +1629,685 @@ const TAPS: i64[48] = [
     0,0,128,0,0,0, 0,-6,123,12,-1,0, 2,-11,108,36,-8,1, 0,-9,93,50,-6,0,
     3,-16,77,77,-16,3, 0,-6,50,93,-9,0, 1,-8,36,108,-11,2, 0,-1,12,123,-6,0
 ];
-fn sample(pic: const u8[:], at: i64, step: i64, phase: i64, version: i64) -> u8 {
-    if version != 0 {
-        return ((pic[at] * (8 - phase) + pic[at + step] * phase + 4) >> 3) as! u8;
+
+inline fn load64_s(s: const u8[:], o: i64) -> u64 {
+    return s[o] | ((s[o + 1] as u64) << 8) | ((s[o + 2] as u64) << 16) | ((s[o + 3] as u64) << 24)
+         | ((s[o + 4] as u64) << 32) | ((s[o + 5] as u64) << 40) | ((s[o + 6] as u64) << 48) | ((s[o + 7] as u64) << 56);
+}
+inline fn load32_s(s: const u8[:], o: i64) -> u32 {
+    return s[o] | ((s[o + 1] as u32) << 8) | ((s[o + 2] as u32) << 16) | ((s[o + 3] as u32) << 24);
+}
+inline fn vp_put4(dr: u8[:], o: i64, sv: u64) {
+    dr[o]     = vp_clip512[(sv & 511) as! i64];
+    dr[o + 1] = vp_clip512[((sv >> 16) & 511) as! i64];
+    dr[o + 2] = vp_clip512[((sv >> 32) & 511) as! i64];
+    dr[o + 3] = vp_clip512[((sv >> 48) & 511) as! i64];
+}
+inline fn vp_pack4(sv: u64) -> u64 {
+    let c0: u64 = vp_clip512[(sv & 511) as! i64];
+    let c1: u64 = vp_clip512[((sv >> 16) & 511) as! i64];
+    let c2: u64 = vp_clip512[((sv >> 32) & 511) as! i64];
+    let c3: u64 = vp_clip512[((sv >> 48) & 511) as! i64];
+    return c0 | (c1 << 16) | (c2 << 32) | (c3 << 48);
+}
+inline fn vp_write4_sv(dst: u8[:], at: i64, sv: u64) {
+    let dr = dst[at..];
+    assert(dr.len >= 4);
+    vp_put4(dr, 0, sv);
+}
+inline fn vp_h6_4(u0: u64, u1: u64, b8: u64) -> u64 {
+    let x1 = (u0 >> 16) | (u1 << 48);
+    let x2 = (u0 >> 32) | (u1 << 32);
+    let x3 = (u0 >> 48) | (u1 << 16);
+    let x5 = (u1 >> 16) | (b8 << 48);
+    return (0x4040404040404040 + (u0 + x5) * 3 + (x2 + x3) * 77 - ((x1 + u1) << 4)) >> 7;
+}
+inline fn vp_h6_2(u0: u64, u1: u64, b8: u64) -> u64 {
+    let x1 = (u0 >> 16) | (u1 << 48);
+    let x2 = (u0 >> 32) | (u1 << 32);
+    let x3 = (u0 >> 48) | (u1 << 16);
+    let x5 = (u1 >> 16) | (b8 << 48);
+    return (0x4040404040404040 + (u0 << 1) + x2 * 108 + x3 * 36 + x5 - x1 * 11 - (u1 << 3)) >> 7;
+}
+inline fn vp_h6_6(u0: u64, u1: u64, b8: u64) -> u64 {
+    let x1 = (u0 >> 16) | (u1 << 48);
+    let x2 = (u0 >> 32) | (u1 << 32);
+    let x3 = (u0 >> 48) | (u1 << 16);
+    let x5 = (u1 >> 16) | (b8 << 48);
+    return (0x4040404040404040 + u0 + x2 * 36 + x3 * 108 + (x5 << 1) - (x1 << 3) - u1 * 11) >> 7;
+}
+inline fn vp_h4_odd(u0: u64, u1: u64, nf1: u64, f2: u64, f3: u64, nf4: u64) -> u64 {
+    let x2 = (u0 >> 16) | (u1 << 48);
+    let x3 = (u0 >> 32) | (u1 << 32);
+    let x4 = (u0 >> 48) | (u1 << 16);
+    return (0x4040404040404040 + x2 * f2 + x3 * f3 - u0 * nf1 - x4 * nf4) >> 7;
+}
+inline fn vp_v6_4(r0: u64, r1: u64, r2: u64, r3: u64, r4: u64, r5: u64) -> u64 {
+    return (0x4040404040404040 + (r0 + r5) * 3 + (r2 + r3) * 77 - ((r1 + r4) << 4)) >> 7;
+}
+inline fn vp_v6_2(r0: u64, r1: u64, r2: u64, r3: u64, r4: u64, r5: u64) -> u64 {
+    return (0x4040404040404040 + (r0 << 1) + r2 * 108 + r3 * 36 + r5 - r1 * 11 - (r4 << 3)) >> 7;
+}
+inline fn vp_v6_6(r0: u64, r1: u64, r2: u64, r3: u64, r4: u64, r5: u64) -> u64 {
+    return (0x4040404040404040 + r0 + r2 * 36 + r3 * 108 + (r5 << 1) - (r1 << 3) - r4 * 11) >> 7;
+}
+inline fn vp_v4_odd(r1: u64, r2: u64, r3: u64, r4: u64, nf1: u64, f2: u64, f3: u64, nf4: u64) -> u64 {
+    return (0x4040404040404040 + r2 * f2 + r3 * f3 - r1 * nf1 - r4 * nf4) >> 7;
+}
+
+fn vp_mc_h_pic(pic: u8[:], src: i64, dst: i64, stride: i64, n: i64, dx: i64) {
+    if dx == 4 {
+        var s = src - 2; var d = dst;
+        if n == 16 {
+            for _ in 16 {
+                let sr = pic[s..]; assert(sr.len >= 21);
+                let w0 = load64_s(sr, 0); let w1 = load64_s(sr, 8); let w2 = load32_s(sr, 16); let b20: u64 = sr[20];
+                let dr = pic[d..]; assert(dr.len >= 16);
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+                vp_put4(dr, 0, vp_h6_4(u0, u1, w1 & 255));
+                let u2 = unpack4(w1 as! u32);
+                vp_put4(dr, 4, vp_h6_4(u1, u2, (w1 >> 32) & 255));
+                let u3 = unpack4((w1 >> 32) as! u32);
+                vp_put4(dr, 8, vp_h6_4(u2, u3, (w2 & 255) as u64));
+                let u4 = unpack4(w2);
+                vp_put4(dr, 12, vp_h6_4(u3, u4, b20));
+                s += stride; d += stride;
+            }
+        } else if n == 8 {
+            for _ in 8 {
+                let sr = pic[s..]; assert(sr.len >= 13);
+                let w0 = load64_s(sr, 0); let w1 = load32_s(sr, 8); let b12: u64 = sr[12];
+                let dr = pic[d..]; assert(dr.len >= 8);
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32); let u2 = unpack4(w1);
+                vp_put4(dr, 0, vp_h6_4(u0, u1, (w1 & 255) as u64));
+                vp_put4(dr, 4, vp_h6_4(u1, u2, b12));
+                s += stride; d += stride;
+            }
+        } else {
+            for _ in 4 {
+                let sr = pic[s..]; assert(sr.len >= 9);
+                let w0 = load64_s(sr, 0); let b8: u64 = sr[8];
+                let dr = pic[d..]; assert(dr.len >= 4);
+                vp_put4(dr, 0, vp_h6_4(unpack4(w0 as! u32), unpack4((w0 >> 32) as! u32), b8));
+                s += stride; d += stride;
+            }
+        }
+        return;
     }
-    let i = phase * 6;
-    let sum = TAPS[i] * pic[at - 2 * step] + TAPS[i + 1] * pic[at - step]
-            + TAPS[i + 2] * pic[at] + TAPS[i + 3] * pic[at + step]
-            + TAPS[i + 4] * pic[at + 2 * step] + TAPS[i + 5] * pic[at + 3 * step];
-    return vp_clip((sum + 64) >> 7) as! u8;
+    if dx == 2 {
+        var s = src - 2; var d = dst;
+        if n == 16 {
+            for _ in 16 {
+                let sr = pic[s..]; assert(sr.len >= 21);
+                let w0 = load64_s(sr, 0); let w1 = load64_s(sr, 8); let w2 = load32_s(sr, 16); let b20: u64 = sr[20];
+                let dr = pic[d..]; assert(dr.len >= 16);
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+                vp_put4(dr, 0, vp_h6_2(u0, u1, w1 & 255));
+                let u2 = unpack4(w1 as! u32);
+                vp_put4(dr, 4, vp_h6_2(u1, u2, (w1 >> 32) & 255));
+                let u3 = unpack4((w1 >> 32) as! u32);
+                vp_put4(dr, 8, vp_h6_2(u2, u3, (w2 & 255) as u64));
+                let u4 = unpack4(w2);
+                vp_put4(dr, 12, vp_h6_2(u3, u4, b20));
+                s += stride; d += stride;
+            }
+        } else if n == 8 {
+            for _ in 8 {
+                let sr = pic[s..]; assert(sr.len >= 13);
+                let w0 = load64_s(sr, 0); let w1 = load32_s(sr, 8); let b12: u64 = sr[12];
+                let dr = pic[d..]; assert(dr.len >= 8);
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32); let u2 = unpack4(w1);
+                vp_put4(dr, 0, vp_h6_2(u0, u1, (w1 & 255) as u64));
+                vp_put4(dr, 4, vp_h6_2(u1, u2, b12));
+                s += stride; d += stride;
+            }
+        } else {
+            for _ in 4 {
+                let sr = pic[s..]; assert(sr.len >= 9);
+                let w0 = load64_s(sr, 0); let b8: u64 = sr[8];
+                let dr = pic[d..]; assert(dr.len >= 4);
+                vp_put4(dr, 0, vp_h6_2(unpack4(w0 as! u32), unpack4((w0 >> 32) as! u32), b8));
+                s += stride; d += stride;
+            }
+        }
+        return;
+    }
+    if dx == 6 {
+        var s = src - 2; var d = dst;
+        if n == 16 {
+            for _ in 16 {
+                let sr = pic[s..]; assert(sr.len >= 21);
+                let w0 = load64_s(sr, 0); let w1 = load64_s(sr, 8); let w2 = load32_s(sr, 16); let b20: u64 = sr[20];
+                let dr = pic[d..]; assert(dr.len >= 16);
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+                vp_put4(dr, 0, vp_h6_6(u0, u1, w1 & 255));
+                let u2 = unpack4(w1 as! u32);
+                vp_put4(dr, 4, vp_h6_6(u1, u2, (w1 >> 32) & 255));
+                let u3 = unpack4((w1 >> 32) as! u32);
+                vp_put4(dr, 8, vp_h6_6(u2, u3, (w2 & 255) as u64));
+                let u4 = unpack4(w2);
+                vp_put4(dr, 12, vp_h6_6(u3, u4, b20));
+                s += stride; d += stride;
+            }
+        } else if n == 8 {
+            for _ in 8 {
+                let sr = pic[s..]; assert(sr.len >= 13);
+                let w0 = load64_s(sr, 0); let w1 = load32_s(sr, 8); let b12: u64 = sr[12];
+                let dr = pic[d..]; assert(dr.len >= 8);
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32); let u2 = unpack4(w1);
+                vp_put4(dr, 0, vp_h6_6(u0, u1, (w1 & 255) as u64));
+                vp_put4(dr, 4, vp_h6_6(u1, u2, b12));
+                s += stride; d += stride;
+            }
+        } else {
+            for _ in 4 {
+                let sr = pic[s..]; assert(sr.len >= 9);
+                let w0 = load64_s(sr, 0); let b8: u64 = sr[8];
+                let dr = pic[d..]; assert(dr.len >= 4);
+                vp_put4(dr, 0, vp_h6_6(unpack4(w0 as! u32), unpack4((w0 >> 32) as! u32), b8));
+                s += stride; d += stride;
+            }
+        }
+        return;
+    }
+    // Odd phases 1, 3, 5, 7: 4-tap filter (chroma n == 8 or n == 4).
+    let ti = dx * 6;
+    let nf1 = (-TAPS[ti + 1]) as! u64;
+    let f2 = TAPS[ti + 2] as! u64;
+    let f3 = TAPS[ti + 3] as! u64;
+    let nf4 = (-TAPS[ti + 4]) as! u64;
+    var s = src - 1; var d = dst;
+    if n == 8 {
+        for _ in 8 {
+            let sr = pic[s..]; assert(sr.len >= 11);
+            let w0 = load64_s(sr, 0);
+            let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+            let u2: u64 = sr[8] | ((sr[9] as u64) << 16) | ((sr[10] as u64) << 32);
+            let dr = pic[d..]; assert(dr.len >= 8);
+            vp_put4(dr, 0, vp_h4_odd(u0, u1, nf1, f2, f3, nf4));
+            vp_put4(dr, 4, vp_h4_odd(u1, u2, nf1, f2, f3, nf4));
+            s += stride; d += stride;
+        }
+    } else if n == 4 {
+        for _ in 4 {
+            let sr = pic[s..]; assert(sr.len >= 7);
+            let u0 = unpack4(load32_s(sr, 0));
+            let u1: u64 = sr[4] | ((sr[5] as u64) << 16) | ((sr[6] as u64) << 32);
+            let dr = pic[d..]; assert(dr.len >= 4);
+            vp_put4(dr, 0, vp_h4_odd(u0, u1, nf1, f2, f3, nf4));
+            s += stride; d += stride;
+        }
+    } else {
+        for _ in 16 {
+            let sr = pic[s..]; assert(sr.len >= 19);
+            let w0 = load64_s(sr, 0); let w1 = load64_s(sr, 8);
+            let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+            let u2 = unpack4(w1 as! u32); let u3 = unpack4((w1 >> 32) as! u32);
+            let u4: u64 = sr[16] | ((sr[17] as u64) << 16) | ((sr[18] as u64) << 32);
+            let dr = pic[d..]; assert(dr.len >= 16);
+            vp_put4(dr, 0, vp_h4_odd(u0, u1, nf1, f2, f3, nf4));
+            vp_put4(dr, 4, vp_h4_odd(u1, u2, nf1, f2, f3, nf4));
+            vp_put4(dr, 8, vp_h4_odd(u2, u3, nf1, f2, f3, nf4));
+            vp_put4(dr, 12, vp_h4_odd(u3, u4, nf1, f2, f3, nf4));
+            s += stride; d += stride;
+        }
+    }
+}
+
+fn vp_mc_h_tmp(pic: const u8[:], src: i64, stride: i64, rows: i64, n: i64, dx: i64) {
+    if dx == 4 {
+        var s = src - 2; var ti = 0;
+        if n == 16 {
+            for _ in rows {
+                let sr = pic[s..]; assert(sr.len >= 21);
+                let w0 = load64_s(sr, 0); let w1 = load64_s(sr, 8); let w2 = load32_s(sr, 16); let b20: u64 = sr[20];
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+                vp_mc_tmp64[ti & 127] = vp_pack4(vp_h6_4(u0, u1, w1 & 255));
+                let u2 = unpack4(w1 as! u32);
+                vp_mc_tmp64[(ti + 1) & 127] = vp_pack4(vp_h6_4(u1, u2, (w1 >> 32) & 255));
+                let u3 = unpack4((w1 >> 32) as! u32);
+                vp_mc_tmp64[(ti + 2) & 127] = vp_pack4(vp_h6_4(u2, u3, (w2 & 255) as u64));
+                let u4 = unpack4(w2);
+                vp_mc_tmp64[(ti + 3) & 127] = vp_pack4(vp_h6_4(u3, u4, b20));
+                s += stride; ti += 4;
+            }
+        } else if n == 8 {
+            for _ in rows {
+                let sr = pic[s..]; assert(sr.len >= 13);
+                let w0 = load64_s(sr, 0); let w1 = load32_s(sr, 8); let b12: u64 = sr[12];
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32); let u2 = unpack4(w1);
+                vp_mc_tmp64[ti & 127] = vp_pack4(vp_h6_4(u0, u1, (w1 & 255) as u64));
+                vp_mc_tmp64[(ti + 1) & 127] = vp_pack4(vp_h6_4(u1, u2, b12));
+                s += stride; ti += 2;
+            }
+        } else {
+            for _ in rows {
+                let sr = pic[s..]; assert(sr.len >= 9);
+                let w0 = load64_s(sr, 0); let b8: u64 = sr[8];
+                vp_mc_tmp64[ti & 127] = vp_pack4(vp_h6_4(unpack4(w0 as! u32), unpack4((w0 >> 32) as! u32), b8));
+                s += stride; ti += 1;
+            }
+        }
+        return;
+    }
+    if dx == 2 {
+        var s = src - 2; var ti = 0;
+        if n == 16 {
+            for _ in rows {
+                let sr = pic[s..]; assert(sr.len >= 21);
+                let w0 = load64_s(sr, 0); let w1 = load64_s(sr, 8); let w2 = load32_s(sr, 16); let b20: u64 = sr[20];
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+                vp_mc_tmp64[ti & 127] = vp_pack4(vp_h6_2(u0, u1, w1 & 255));
+                let u2 = unpack4(w1 as! u32);
+                vp_mc_tmp64[(ti + 1) & 127] = vp_pack4(vp_h6_2(u1, u2, (w1 >> 32) & 255));
+                let u3 = unpack4((w1 >> 32) as! u32);
+                vp_mc_tmp64[(ti + 2) & 127] = vp_pack4(vp_h6_2(u2, u3, (w2 & 255) as u64));
+                let u4 = unpack4(w2);
+                vp_mc_tmp64[(ti + 3) & 127] = vp_pack4(vp_h6_2(u3, u4, b20));
+                s += stride; ti += 4;
+            }
+        } else if n == 8 {
+            for _ in rows {
+                let sr = pic[s..]; assert(sr.len >= 13);
+                let w0 = load64_s(sr, 0); let w1 = load32_s(sr, 8); let b12: u64 = sr[12];
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32); let u2 = unpack4(w1);
+                vp_mc_tmp64[ti & 127] = vp_pack4(vp_h6_2(u0, u1, (w1 & 255) as u64));
+                vp_mc_tmp64[(ti + 1) & 127] = vp_pack4(vp_h6_2(u1, u2, b12));
+                s += stride; ti += 2;
+            }
+        } else {
+            for _ in rows {
+                let sr = pic[s..]; assert(sr.len >= 9);
+                let w0 = load64_s(sr, 0); let b8: u64 = sr[8];
+                vp_mc_tmp64[ti & 127] = vp_pack4(vp_h6_2(unpack4(w0 as! u32), unpack4((w0 >> 32) as! u32), b8));
+                s += stride; ti += 1;
+            }
+        }
+        return;
+    }
+    if dx == 6 {
+        var s = src - 2; var ti = 0;
+        if n == 16 {
+            for _ in rows {
+                let sr = pic[s..]; assert(sr.len >= 21);
+                let w0 = load64_s(sr, 0); let w1 = load64_s(sr, 8); let w2 = load32_s(sr, 16); let b20: u64 = sr[20];
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+                vp_mc_tmp64[ti & 127] = vp_pack4(vp_h6_6(u0, u1, w1 & 255));
+                let u2 = unpack4(w1 as! u32);
+                vp_mc_tmp64[(ti + 1) & 127] = vp_pack4(vp_h6_6(u1, u2, (w1 >> 32) & 255));
+                let u3 = unpack4((w1 >> 32) as! u32);
+                vp_mc_tmp64[(ti + 2) & 127] = vp_pack4(vp_h6_6(u2, u3, (w2 & 255) as u64));
+                let u4 = unpack4(w2);
+                vp_mc_tmp64[(ti + 3) & 127] = vp_pack4(vp_h6_6(u3, u4, b20));
+                s += stride; ti += 4;
+            }
+        } else if n == 8 {
+            for _ in rows {
+                let sr = pic[s..]; assert(sr.len >= 13);
+                let w0 = load64_s(sr, 0); let w1 = load32_s(sr, 8); let b12: u64 = sr[12];
+                let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32); let u2 = unpack4(w1);
+                vp_mc_tmp64[ti & 127] = vp_pack4(vp_h6_6(u0, u1, (w1 & 255) as u64));
+                vp_mc_tmp64[(ti + 1) & 127] = vp_pack4(vp_h6_6(u1, u2, b12));
+                s += stride; ti += 2;
+            }
+        } else {
+            for _ in rows {
+                let sr = pic[s..]; assert(sr.len >= 9);
+                let w0 = load64_s(sr, 0); let b8: u64 = sr[8];
+                vp_mc_tmp64[ti & 127] = vp_pack4(vp_h6_6(unpack4(w0 as! u32), unpack4((w0 >> 32) as! u32), b8));
+                s += stride; ti += 1;
+            }
+        }
+        return;
+    }
+    // Odd phases 1, 3, 5, 7: 4-tap filter.
+    let tp = dx * 6;
+    let nf1 = (-TAPS[tp + 1]) as! u64;
+    let f2 = TAPS[tp + 2] as! u64;
+    let f3 = TAPS[tp + 3] as! u64;
+    let nf4 = (-TAPS[tp + 4]) as! u64;
+    var s = src - 1; var ti = 0;
+    if n == 8 {
+        for _ in rows {
+            let sr = pic[s..]; assert(sr.len >= 11);
+            let w0 = load64_s(sr, 0);
+            let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+            let u2: u64 = sr[8] | ((sr[9] as u64) << 16) | ((sr[10] as u64) << 32);
+            vp_mc_tmp64[ti & 127] = vp_pack4(vp_h4_odd(u0, u1, nf1, f2, f3, nf4));
+            vp_mc_tmp64[(ti + 1) & 127] = vp_pack4(vp_h4_odd(u1, u2, nf1, f2, f3, nf4));
+            s += stride; ti += 2;
+        }
+    } else if n == 4 {
+        for _ in rows {
+            let sr = pic[s..]; assert(sr.len >= 7);
+            let u0 = unpack4(load32_s(sr, 0));
+            let u1: u64 = sr[4] | ((sr[5] as u64) << 16) | ((sr[6] as u64) << 32);
+            vp_mc_tmp64[ti & 127] = vp_pack4(vp_h4_odd(u0, u1, nf1, f2, f3, nf4));
+            s += stride; ti += 1;
+        }
+    } else {
+        for _ in rows {
+            let sr = pic[s..]; assert(sr.len >= 19);
+            let w0 = load64_s(sr, 0); let w1 = load64_s(sr, 8);
+            let u0 = unpack4(w0 as! u32); let u1 = unpack4((w0 >> 32) as! u32);
+            let u2 = unpack4(w1 as! u32); let u3 = unpack4((w1 >> 32) as! u32);
+            let u4: u64 = sr[16] | ((sr[17] as u64) << 16) | ((sr[18] as u64) << 32);
+            vp_mc_tmp64[ti & 127] = vp_pack4(vp_h4_odd(u0, u1, nf1, f2, f3, nf4));
+            vp_mc_tmp64[(ti + 1) & 127] = vp_pack4(vp_h4_odd(u1, u2, nf1, f2, f3, nf4));
+            vp_mc_tmp64[(ti + 2) & 127] = vp_pack4(vp_h4_odd(u2, u3, nf1, f2, f3, nf4));
+            vp_mc_tmp64[(ti + 3) & 127] = vp_pack4(vp_h4_odd(u3, u4, nf1, f2, f3, nf4));
+            s += stride; ti += 4;
+        }
+    }
+}
+
+fn vp_mc_v_tmp(pic: u8[:], dst: i64, stride: i64, n: i64, dy: i64) {
+    if dy == 4 {
+        var dp = dst;
+        if n == 16 {
+            for y in 16 {
+                let tr = vp_mc_tmp64[y * 4..]; assert(tr.len >= 24);
+                let dr = pic[dp..]; assert(dr.len >= 16);
+                vp_put4(dr, 0,  vp_v6_4(tr[0], tr[4], tr[8],  tr[12], tr[16], tr[20]));
+                vp_put4(dr, 4,  vp_v6_4(tr[1], tr[5], tr[9],  tr[13], tr[17], tr[21]));
+                vp_put4(dr, 8,  vp_v6_4(tr[2], tr[6], tr[10], tr[14], tr[18], tr[22]));
+                vp_put4(dr, 12, vp_v6_4(tr[3], tr[7], tr[11], tr[15], tr[19], tr[23]));
+                dp += stride;
+            }
+        } else if n == 8 {
+            for y in 8 {
+                let tr = vp_mc_tmp64[y * 2..]; assert(tr.len >= 12);
+                let dr = pic[dp..]; assert(dr.len >= 8);
+                vp_put4(dr, 0, vp_v6_4(tr[0], tr[2], tr[4], tr[6], tr[8],  tr[10]));
+                vp_put4(dr, 4, vp_v6_4(tr[1], tr[3], tr[5], tr[7], tr[9],  tr[11]));
+                dp += stride;
+            }
+        } else {
+            for y in 4 {
+                let tr = vp_mc_tmp64[y..]; assert(tr.len >= 6);
+                let dr = pic[dp..]; assert(dr.len >= 4);
+                vp_put4(dr, 0, vp_v6_4(tr[0], tr[1], tr[2], tr[3], tr[4], tr[5]));
+                dp += stride;
+            }
+        }
+        return;
+    }
+    if dy == 2 {
+        var dp = dst;
+        if n == 16 {
+            for y in 16 {
+                let tr = vp_mc_tmp64[y * 4..]; assert(tr.len >= 24);
+                let dr = pic[dp..]; assert(dr.len >= 16);
+                vp_put4(dr, 0,  vp_v6_2(tr[0], tr[4], tr[8],  tr[12], tr[16], tr[20]));
+                vp_put4(dr, 4,  vp_v6_2(tr[1], tr[5], tr[9],  tr[13], tr[17], tr[21]));
+                vp_put4(dr, 8,  vp_v6_2(tr[2], tr[6], tr[10], tr[14], tr[18], tr[22]));
+                vp_put4(dr, 12, vp_v6_2(tr[3], tr[7], tr[11], tr[15], tr[19], tr[23]));
+                dp += stride;
+            }
+        } else if n == 8 {
+            for y in 8 {
+                let tr = vp_mc_tmp64[y * 2..]; assert(tr.len >= 12);
+                let dr = pic[dp..]; assert(dr.len >= 8);
+                vp_put4(dr, 0, vp_v6_2(tr[0], tr[2], tr[4], tr[6], tr[8],  tr[10]));
+                vp_put4(dr, 4, vp_v6_2(tr[1], tr[3], tr[5], tr[7], tr[9],  tr[11]));
+                dp += stride;
+            }
+        } else {
+            for y in 4 {
+                let tr = vp_mc_tmp64[y..]; assert(tr.len >= 6);
+                let dr = pic[dp..]; assert(dr.len >= 4);
+                vp_put4(dr, 0, vp_v6_2(tr[0], tr[1], tr[2], tr[3], tr[4], tr[5]));
+                dp += stride;
+            }
+        }
+        return;
+    }
+    if dy == 6 {
+        var dp = dst;
+        if n == 16 {
+            for y in 16 {
+                let tr = vp_mc_tmp64[y * 4..]; assert(tr.len >= 24);
+                let dr = pic[dp..]; assert(dr.len >= 16);
+                vp_put4(dr, 0,  vp_v6_6(tr[0], tr[4], tr[8],  tr[12], tr[16], tr[20]));
+                vp_put4(dr, 4,  vp_v6_6(tr[1], tr[5], tr[9],  tr[13], tr[17], tr[21]));
+                vp_put4(dr, 8,  vp_v6_6(tr[2], tr[6], tr[10], tr[14], tr[18], tr[22]));
+                vp_put4(dr, 12, vp_v6_6(tr[3], tr[7], tr[11], tr[15], tr[19], tr[23]));
+                dp += stride;
+            }
+        } else if n == 8 {
+            for y in 8 {
+                let tr = vp_mc_tmp64[y * 2..]; assert(tr.len >= 12);
+                let dr = pic[dp..]; assert(dr.len >= 8);
+                vp_put4(dr, 0, vp_v6_6(tr[0], tr[2], tr[4], tr[6], tr[8],  tr[10]));
+                vp_put4(dr, 4, vp_v6_6(tr[1], tr[3], tr[5], tr[7], tr[9],  tr[11]));
+                dp += stride;
+            }
+        } else {
+            for y in 4 {
+                let tr = vp_mc_tmp64[y..]; assert(tr.len >= 6);
+                let dr = pic[dp..]; assert(dr.len >= 4);
+                vp_put4(dr, 0, vp_v6_6(tr[0], tr[1], tr[2], tr[3], tr[4], tr[5]));
+                dp += stride;
+            }
+        }
+        return;
+    }
+    // Odd phases 1, 3, 5, 7: 4-tap filter.
+    let tp = dy * 6;
+    let nf1 = (-TAPS[tp + 1]) as! u64;
+    let f2 = TAPS[tp + 2] as! u64;
+    let f3 = TAPS[tp + 3] as! u64;
+    let nf4 = (-TAPS[tp + 4]) as! u64;
+    var dp = dst;
+    if n == 8 {
+        for y in 8 {
+            let tr = vp_mc_tmp64[y * 2..]; assert(tr.len >= 8);
+            let dr = pic[dp..]; assert(dr.len >= 8);
+            vp_put4(dr, 0, vp_v4_odd(tr[0], tr[2], tr[4], tr[6], nf1, f2, f3, nf4));
+            vp_put4(dr, 4, vp_v4_odd(tr[1], tr[3], tr[5], tr[7], nf1, f2, f3, nf4));
+            dp += stride;
+        }
+    } else if n == 4 {
+        for y in 4 {
+            let tr = vp_mc_tmp64[y..]; assert(tr.len >= 4);
+            let dr = pic[dp..]; assert(dr.len >= 4);
+            vp_put4(dr, 0, vp_v4_odd(tr[0], tr[1], tr[2], tr[3], nf1, f2, f3, nf4));
+            dp += stride;
+        }
+    } else {
+        for y in 16 {
+            let tr = vp_mc_tmp64[y * 4..]; assert(tr.len >= 16);
+            let dr = pic[dp..]; assert(dr.len >= 16);
+            vp_put4(dr, 0,  vp_v4_odd(tr[0], tr[4], tr[8],  tr[12], nf1, f2, f3, nf4));
+            vp_put4(dr, 4,  vp_v4_odd(tr[1], tr[5], tr[9],  tr[13], nf1, f2, f3, nf4));
+            vp_put4(dr, 8,  vp_v4_odd(tr[2], tr[6], tr[10], tr[14], nf1, f2, f3, nf4));
+            vp_put4(dr, 12, vp_v4_odd(tr[3], tr[7], tr[11], tr[15], nf1, f2, f3, nf4));
+            dp += stride;
+        }
+    }
+}
+
+fn vp_mc_v_pic(pic: u8[:], src: i64, dst: i64, stride: i64, n: i64, dy: i64) {
+    if dy == 4 {
+        let s2 = stride * 2;
+        var x = 0;
+        while x < n {
+            var sp = src + x; var dp = dst + x;
+            var r0 = unpack4(binary::u32le(pic, sp - s2));
+            var r1 = unpack4(binary::u32le(pic, sp - stride));
+            var r2 = unpack4(binary::u32le(pic, sp));
+            var r3 = unpack4(binary::u32le(pic, sp + stride));
+            var r4 = unpack4(binary::u32le(pic, sp + s2));
+            sp += stride * 3;
+            for _ in n {
+                let r5 = unpack4(binary::u32le(pic, sp));
+                vp_write4_sv(pic, dp, vp_v6_4(r0, r1, r2, r3, r4, r5));
+                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5;
+                sp += stride; dp += stride;
+            }
+            x += 4;
+        }
+        return;
+    }
+    if dy == 2 {
+        let s2 = stride * 2;
+        var x = 0;
+        while x < n {
+            var sp = src + x; var dp = dst + x;
+            var r0 = unpack4(binary::u32le(pic, sp - s2));
+            var r1 = unpack4(binary::u32le(pic, sp - stride));
+            var r2 = unpack4(binary::u32le(pic, sp));
+            var r3 = unpack4(binary::u32le(pic, sp + stride));
+            var r4 = unpack4(binary::u32le(pic, sp + s2));
+            sp += stride * 3;
+            for _ in n {
+                let r5 = unpack4(binary::u32le(pic, sp));
+                vp_write4_sv(pic, dp, vp_v6_2(r0, r1, r2, r3, r4, r5));
+                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5;
+                sp += stride; dp += stride;
+            }
+            x += 4;
+        }
+        return;
+    }
+    if dy == 6 {
+        let s2 = stride * 2;
+        var x = 0;
+        while x < n {
+            var sp = src + x; var dp = dst + x;
+            var r0 = unpack4(binary::u32le(pic, sp - s2));
+            var r1 = unpack4(binary::u32le(pic, sp - stride));
+            var r2 = unpack4(binary::u32le(pic, sp));
+            var r3 = unpack4(binary::u32le(pic, sp + stride));
+            var r4 = unpack4(binary::u32le(pic, sp + s2));
+            sp += stride * 3;
+            for _ in n {
+                let r5 = unpack4(binary::u32le(pic, sp));
+                vp_write4_sv(pic, dp, vp_v6_6(r0, r1, r2, r3, r4, r5));
+                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5;
+                sp += stride; dp += stride;
+            }
+            x += 4;
+        }
+        return;
+    }
+    // Odd phases 1, 3, 5, 7: 4-tap filter.
+    let ti = dy * 6;
+    let nf1 = (-TAPS[ti + 1]) as! u64;
+    let f2 = TAPS[ti + 2] as! u64;
+    let f3 = TAPS[ti + 3] as! u64;
+    let nf4 = (-TAPS[ti + 4]) as! u64;
+    var x = 0;
+    while x < n {
+        var sp = src + x; var dp = dst + x;
+        var r1 = unpack4(binary::u32le(pic, sp - stride));
+        var r2 = unpack4(binary::u32le(pic, sp));
+        var r3 = unpack4(binary::u32le(pic, sp + stride));
+        sp += stride * 2;
+        for _ in n {
+            let r4 = unpack4(binary::u32le(pic, sp));
+            vp_write4_sv(pic, dp, vp_v4_odd(r1, r2, r3, r4, nf1, f2, f3, nf4));
+            r1 = r2; r2 = r3; r3 = r4;
+            sp += stride; dp += stride;
+        }
+        x += 4;
+    }
+}
+
+fn vp_copy_block(pic: u8[:], dst: i64, src: i64, stride: i64, n: i64) {
+    var d = dst;
+    var p = src;
+    if n == 16 {
+        for _ in 16 {
+            let sr = pic[p..]; assert(sr.len >= 16);
+            let w0: u64 = sr[0] | ((sr[1] as u64) << 8) | ((sr[2] as u64) << 16) | ((sr[3] as u64) << 24)
+                        | ((sr[4] as u64) << 32) | ((sr[5] as u64) << 40) | ((sr[6] as u64) << 48) | ((sr[7] as u64) << 56);
+            let w1: u64 = sr[8] | ((sr[9] as u64) << 8) | ((sr[10] as u64) << 16) | ((sr[11] as u64) << 24)
+                        | ((sr[12] as u64) << 32) | ((sr[13] as u64) << 40) | ((sr[14] as u64) << 48) | ((sr[15] as u64) << 56);
+            let dr = pic[d..]; assert(dr.len >= 16);
+            dr[0] = w0 as! u8; dr[1] = (w0 >> 8) as! u8; dr[2] = (w0 >> 16) as! u8; dr[3] = (w0 >> 24) as! u8;
+            dr[4] = (w0 >> 32) as! u8; dr[5] = (w0 >> 40) as! u8; dr[6] = (w0 >> 48) as! u8; dr[7] = (w0 >> 56) as! u8;
+            dr[8] = w1 as! u8; dr[9] = (w1 >> 8) as! u8; dr[10] = (w1 >> 16) as! u8; dr[11] = (w1 >> 24) as! u8;
+            dr[12] = (w1 >> 32) as! u8; dr[13] = (w1 >> 40) as! u8; dr[14] = (w1 >> 48) as! u8; dr[15] = (w1 >> 56) as! u8;
+            d += stride; p += stride;
+        }
+    } else if n == 8 {
+        for _ in 8 {
+            let w0 = binary::u64le(pic, p);
+            store64(pic, d, w0);
+            d += stride; p += stride;
+        }
+    } else {
+        for _ in 4 {
+            let w0 = binary::u32le(pic, p);
+            store32(pic, d, w0);
+            d += stride; p += stride;
+        }
+    }
 }
 
 fn predict(pic: u8[:], temp: u8[:], dst: i64, offset: i64, stride: i64, n: i64, v: MV, version: i64) {
     let src = dst + offset + (v.y >> 3) * stride + (v.x >> 3);
     let dx = v.x & 7;
     let dy = v.y & 7;
-    if dx == 0 && dy == 0 {
-        for y in n {
-            let d = dst + y * stride;
-            let p = src + y * stride;
-            pic[d..d + n].copy_from(pic[p..p + n]);
+    if (dx | dy) == 0 {
+        vp_copy_block(pic, dst, src, stride, n);
+        return;
+    }
+    if version == 0 {
+        if dy == 0 { vp_mc_h_pic(pic, src, dst, stride, n, dx); }
+        else if dx == 0 { vp_mc_v_pic(pic, src, dst, stride, n, dy); }
+        else {
+            if (dy & 1) != 0 {
+                vp_mc_h_tmp(pic, src - stride, stride, n + 3, n, dx);
+                vp_mc_v_tmp(pic, dst, stride, n, dy);
+            } else {
+                vp_mc_h_tmp(pic, src - 2 * stride, stride, n + 5, n, dx);
+                vp_mc_v_tmp(pic, dst, stride, n, dy);
+            }
         }
-    } else if dx == 0 || dy == 0 {
-        var step = 1;
-        if dx == 0 { step = stride; }
-        for y in n { for x in n {
-            let i = y * stride + x;
-            pic[dst + i] = sample(pic, src + i, step, dx + dy, version);
-        } }
+        return;
+    }
+    // Bilinear subpixel interpolation (versions 1..3).
+    if dy == 0 {
+        let w0 = 8 - dx; let w1 = dx;
+        var s = src; var d = dst;
+        for _ in n {
+            for x in n {
+                let a: i64 = pic[s + x]; let b: i64 = pic[s + x + 1];
+                pic[d + x] = ((a * w0 + b * w1 + 4) >> 3) as! u8;
+            }
+            s += stride; d += stride;
+        }
+    } else if dx == 0 {
+        let w0 = 8 - dy; let w1 = dy;
+        var s = src; var d = dst;
+        for _ in n {
+            for x in n {
+                let a: i64 = pic[s + x]; let b: i64 = pic[s + stride + x];
+                pic[d + x] = ((a * w0 + b * w1 + 4) >> 3) as! u8;
+            }
+            s += stride; d += stride;
+        }
     } else {
-        for y in (n + 5) { for x in n {
-            temp[y * n + x] = sample(pic, src + (y - 2) * stride + x, 1, dx, version);
-        } }
-        for y in n { for x in n {
-            pic[dst + y * stride + x] = sample(temp, (y + 2) * n + x, n, dy, version);
-        } }
+        let h0 = 8 - dx; let h1 = dx;
+        let v0 = 8 - dy; let v1 = dy;
+        var s = src; var td = 0;
+        for _ in (n + 1) {
+            for x in n {
+                let a: i64 = pic[s + x]; let b: i64 = pic[s + x + 1];
+                temp[td + x] = ((a * h0 + b * h1 + 4) >> 3) as! u8;
+            }
+            s += stride; td += n;
+        }
+        var d = dst; var ts = 0;
+        for _ in n {
+            for x in n {
+                let a: i64 = temp[ts + x]; let b: i64 = temp[ts + n + x];
+                pic[d + x] = ((a * v0 + b * v1 + 4) >> 3) as! u8;
+            }
+            ts += n; d += stride;
+        }
     }
 }
 
@@ -759,30 +2327,41 @@ fn chroma(sum: i64) -> i64 {
 fn compensate(pic: u8[:], temp: u8[:], mv: const MV[:], split: bool, version: i64,
               mx: i64, my: i64, mw: i64, mh: i64, offset: i64,
               yp: i64, up: i64, vp: i64, ys: i64, us: i64) {
-    var count = 1;
-    var n = 16;
-    if split { count = 16; n = 4; }
+    if !split {
+        let m0 = mv[0];
+        if (m0.x | m0.y) == 0 {
+            vp_copy_block(pic, yp, yp + offset, ys, 16);
+            vp_copy_block(pic, up, up + offset, us, 8);
+            vp_copy_block(pic, vp, vp + offset, us, 8);
+            return;
+        }
+        let v = MV { x: border(m0.x, mx, mw, 1), y: border(m0.y, my, mh, 1) };
+        predict(pic, temp, yp, offset, ys, 16, v, version);
+        var uv = MV { x: v.x / 2, y: v.y / 2 };
+        if version == 3 { uv.x = uv.x & -8; uv.y = uv.y & -8; }
+        uv.x = border(uv.x, mx, mw, 2);
+        uv.y = border(uv.y, my, mh, 2);
+        predict(pic, temp, up, offset, us, 8, uv, version);
+        predict(pic, temp, vp, offset, us, 8, uv, version);
+        return;
+    }
     var v = MV {};
-    for i in count {
+    for i in 16 {
         v.x = border(mv[i].x, mx, mw, 1);
         v.y = border(mv[i].y, my, mh, 1);
-        predict(pic, temp, yp + (i >> 2) * 4 * ys + (i & 3) * 4, offset, ys, n, v, version);
+        predict(pic, temp, yp + (i >> 2) * 4 * ys + (i & 3) * 4, offset, ys, 4, v, version);
     }
-    var uv = MV { x: v.x / 2, y: v.y / 2 };
-    n = 8;
-    if split { count = 4; n = 4; }
-    for i in count {
-        if split {
-            let k = (i >> 1) * 8 + (i & 1) * 2;
-            uv.x = chroma(mv[k].x + mv[k + 1].x + mv[k + 4].x + mv[k + 5].x);
-            uv.y = chroma(mv[k].y + mv[k + 1].y + mv[k + 4].y + mv[k + 5].y);
-        }
+    var uv = MV {};
+    for i in 4 {
+        let k = (i >> 1) * 8 + (i & 1) * 2;
+        uv.x = chroma(mv[k].x + mv[k + 1].x + mv[k + 4].x + mv[k + 5].x);
+        uv.y = chroma(mv[k].y + mv[k + 1].y + mv[k + 4].y + mv[k + 5].y);
         if version == 3 { uv.x = uv.x & -8; uv.y = uv.y & -8; }
         uv.x = border(uv.x, mx, mw, 2);
         uv.y = border(uv.y, my, mh, 2);
         let pos = (i >> 1) * 4 * us + (i & 1) * 4;
-        predict(pic, temp, up + pos, offset, us, n, uv, version);
-        predict(pic, temp, vp + pos, offset, us, n, uv, version);
+        predict(pic, temp, up + pos, offset, us, 4, uv, version);
+        predict(pic, temp, vp + pos, offset, us, 4, uv, version);
     }
 }
 
@@ -861,43 +2440,105 @@ fn intra(data: const u8[:], b: VpBits&, key: bool, probs: const Entropy&,
     return mode, hue;
 }
 
-// Contexts 0..3 are Y, 4..7 are U/V and 8 is Y2. A block without
-// a second-order transform leaves the preceding Y2 contexts intact.
-fn tokens(data: const u8[:], t: VpBits&, coeff: i64[:], probs: const i64[:],
-          ac: bool[:], left: i64[:], top: i64[:], mul: const i64[:], y2: bool, skip: bool) -> bool {
-    if skip {
-        for i in 8 { left[i] = 0; top[i] = 0; }
-        if y2 { left[8] = 0; top[8] = 0; }
-        return false;
-    }
-    coeff.fill(0);
+// Contexts 0..3 are Y, 4..7 are U/V and 8 is Y2 packed into 9-bit masks.
+// Returns (some_nonzero_tokens, bitmask of blocks 0..23 needing vp_add, updated left_bits, updated top_bits).
+fn tokens(data: const u8[:], t: VpBits&, coeff: i32[:], probs: const u8[:],
+          ac: bool[:], left_in: i64, top_in: i64, mul: const i64[:], y2: bool) -> bool, u32, i64, i64 {
+    var at = t.at;
+    let end = t.end;
+    var value = t.value;
+    var range = t.range;
+    var bn = t.n;
+    var lb = left_in;
+    var tb = top_in;
     var some = false;
-    var kind = 3;
-    let first = y2 as i64;
+    var y2_nz = false;
+    var nz_mask: u32 = 0;
+    var kind_base: i64 = 792; // 3 * 264
+    var first: i64 = 0;
+    var first_off: i64 = 0;
+    var bit: i64 = 0;
     if y2 {
-        let n = vp_block(data, coeff, probs, t, 1, left[8] + top[8], 0, mul[2], mul[3], 384);
-        left[8] = (n > 0) as i64;
-        top[8] = left[8];
-        if n > 0 { some = true; vp_means(coeff); }
-        kind = 0;
+        let p0 = 264 + (((lb >> 8) & 1) + ((tb >> 8) & 1)) * 11;
+        var n: i64 = 0;
+        bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, probs[p0]);
+        if bit != 0 {
+            n, at, value, range, bn = vp_block_nz(data, coeff, probs, at, end, value, range, bn, 264, p0, 0, mul[2], mul[3], 384);
+        }
+        if n > 0 {
+            lb |= 256; tb |= 256;
+            some = true;
+            y2_nz = true;
+            vp_means(coeff, n == 1);
+        } else {
+            lb &= 255; tb &= 255;
+        }
+        kind_base = 0;
+        first = 1;
+        first_off = 33;
     }
-    for y in 4 { for x in 4 {
-        let n = vp_block(data, coeff, probs, t, kind, left[y] + top[x], first, mul[0], mul[1], (y * 4 + x) * 16);
-        ac[y * 4 + x] = n > 1;
-        left[y] = (n > first) as i64;
-        top[x] = left[y];
-        if n > first { some = true; }
-    } }
-    for c in 2 { for y in 2 { for x in 2 {
-        let l = 4 + c * 2 + y;
-        let h = 4 + c * 2 + x;
-        let n = vp_block(data, coeff, probs, t, 2, left[l] + top[h], 0, mul[4], mul[5], (16 + c * 4 + y * 2 + x) * 16);
-        ac[16 + c * 4 + y * 2 + x] = n > 1;
-        left[l] = (n > 0) as i64;
-        top[h] = left[l];
-        if n > 0 { some = true; }
-    } } }
-    return some;
+    let y_dc = mul[0];
+    let y_ac = mul[1];
+    for y in 4 {
+        var lv = (lb >> y) & 1;
+        let row_k = y * 4;
+        for x in 4 {
+            let k = row_k + x;
+            let p0 = kind_base + first_off + (lv + ((tb >> x) & 1)) * 11;
+            var n = first;
+            bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, probs[p0]);
+            if bit != 0 {
+                n, at, value, range, bn = vp_block_nz(data, coeff, probs, at, end, value, range, bn, kind_base, p0, first, y_dc, y_ac, k * 16);
+            }
+            ac[k] = n > 1;
+            if n > first {
+                lv = 1;
+                tb |= 1 << x;
+                some = true;
+                nz_mask |= (1 as! u32) << (k as! u32);
+            } else {
+                lv = 0;
+                tb &= ~(1 << x);
+                if y2_nz && coeff[k * 16] != 0 {
+                    nz_mask |= (1 as! u32) << (k as! u32);
+                }
+            }
+        }
+        if lv != 0 { lb |= 1 << y; } else { lb &= ~(1 << y); }
+    }
+    let uv_dc = mul[4];
+    let uv_ac = mul[5];
+    for c in 2 {
+        let base_lh = 4 + c * 2;
+        let base_k = 16 + c * 4;
+        for y in 2 {
+            let l = base_lh + y;
+            var lv = (lb >> l) & 1;
+            for x in 2 {
+                let h = base_lh + x;
+                let k = base_k + y * 2 + x;
+                let p0 = 528 + (lv + ((tb >> h) & 1)) * 11;
+                var n: i64 = 0;
+                bit, at, value, range, bn = vb_bit_v(data, at, end, value, range, bn, probs[p0]);
+                if bit != 0 {
+                    n, at, value, range, bn = vp_block_nz(data, coeff, probs, at, end, value, range, bn, 528, p0, 0, uv_dc, uv_ac, k * 16);
+                }
+                ac[k] = n > 1;
+                if n > 0 {
+                    lv = 1;
+                    tb |= 1 << h;
+                    some = true;
+                    nz_mask |= (1 as! u32) << (k as! u32);
+                } else {
+                    lv = 0;
+                    tb &= ~(1 << h);
+                }
+            }
+            if lv != 0 { lb |= 1 << l; } else { lb &= ~(1 << l); }
+        }
+    }
+    t.at = at; t.value = value; t.range = range; t.n = bn;
+    return some, nz_mask, lb, tb;
 }
 
 fn le24(data: const u8[:], at: i64) -> i64 {
@@ -929,7 +2570,7 @@ fn dequantizers(data: const u8[:], b: VpBits&, s: const Session&, segmented: boo
 
 fn read_probabilities(data: const u8[:], b: VpBits&, probs: Entropy&, key: bool) -> bool, i64, i64, i64, i64 {
     for i in 1056 {
-        if vb(data, b, VP_UPDATES[i]) != 0 { probs.coeff[i] = vb_num(data, b, 8); }
+        if vb(data, b, VP_UPDATES[i]) != 0 { probs.coeff[i] = vb_num(data, b, 8) as! u8; }
     }
     let skips = vb(data, b, 128) != 0;
     var skip_p = 0;
@@ -941,16 +2582,17 @@ fn read_probabilities(data: const u8[:], b: VpBits&, probs: Entropy&, key: bool)
         intra_p = vb_num(data, b, 8);
         last_p = vb_num(data, b, 8);
         golden_p = vb_num(data, b, 8);
-        if vb(data, b, 128) != 0 { for i in 4 { probs.y[i] = vb_num(data, b, 8); } }
-        if vb(data, b, 128) != 0 { for i in 3 { probs.uv[i] = vb_num(data, b, 8); } }
+        if vb(data, b, 128) != 0 { for i in 4 { probs.y[i] = vb_num(data, b, 8) as! u8; } }
+        if vb(data, b, 128) != 0 { for i in 3 { probs.uv[i] = vb_num(data, b, 8) as! u8; } }
         for i in 38 {
-            if vb(data, b, MV_UPDATES[i]) != 0 { probs.mv[i] = max(1, vb_num(data, b, 7) * 2); }
+            if vb(data, b, MV_UPDATES[i]) != 0 { probs.mv[i] = max(1, vb_num(data, b, 7) * 2) as! u8; }
         }
     }
     return skips, skip_p, intra_p, last_p, golden_p;
 }
 
 fn decode(s: Session&, pic: u8[>..]&, a: i64[:], data: const u8[:], out: u8[:]) -> i64 {
+    vp_init_luts();
     let tag = le24(data, 0);
     let key = (tag & 1) == 0;
     let version = (tag >> 1) & 7;
@@ -972,7 +2614,7 @@ fn decode(s: Session&, pic: u8[>..]&, a: i64[:], data: const u8[:], out: u8[:]) 
     if key {
         let _color = vb_num(data, b, 2);
         s.probs = Entropy {};
-        for i in 1056 { s.probs.coeff[i] = VP_PROBS[i]; }
+        s.probs.coeff = VP_PROBS;
         s.segments[..mw * mh].fill(0);
         s.absolute = false;
         s.quant = [0; 4];
@@ -1061,61 +2703,123 @@ fn decode(s: Session&, pic: u8[>..]&, a: i64[:], data: const u8[:], out: u8[:]) 
     prepare(pic, y0, ys, mh * 16, 32);
     prepare(pic, u0, us, mh * 8, 16);
     prepare(pic, v0, us, mh * 8, 16);
+    s.coeff[..].fill(0);
 
     // One row of mode and coefficient contexts, bounded by 2048 / 16 columns.
     var above: i64[512] = [0; 512];
-    var had: i64[1152] = [0; 1152];
-    var row: Neighbor[128] = [Neighbor {}; 128];
+    var had: i64[128] = [0; 128];
+    var row: TopNeighbor[128] = [TopNeighbor {}; 128];
     var modes: i64[16] = [0; 16];
     var mv: MV[16] = [MV {}; 16];
+    var bat = b.at;
+    let bend = b.end;
+    var bval = b.value;
+    var brng = b.range;
+    var bn = b.n;
     for my in mh {
         var beside: i64[4] = [0; 4];
-        var left: i64[9] = [0; 9];
-        var corner = Neighbor {};
-        var prev = Neighbor {};
+        var left_bits: i64 = 0;
+        var corner = CornerNeighbor {};
+        var prev = LeftNeighbor {};
         let tp = my % parts;
         var t = tok[tp];
+        let y_row = y0 + my * 16 * ys;
+        let u_row = u0 + my * 8 * us;
+        let v_row = v0 + my * 8 * us;
+        let mb_row = my * mw;
         for mx in mw {
-            let index = my * mw + mx;
+            let index = mb_row + mx;
             var seg = 0;
+            var bit: i64 = 0;
             if update_map {
-                let hi = vb(data, b, seg_p[0]);
-                seg = hi * 2 + vb(data, b, seg_p[1 + hi]);
+                var hi: i64 = 0;
+                hi, bat, bval, brng, bn = vb_bit_v(data, bat, bend, bval, brng, bn, seg_p[0]);
+                bit, bat, bval, brng, bn = vb_bit_v(data, bat, bend, bval, brng, bn, seg_p[1 + hi]);
+                seg = hi * 2 + bit;
                 s.segments[index] = seg as! u8;
             } else if segmented { seg = s.segments[index]; }
-            let skip = skips && vb(data, b, skip_p) != 0;
+            var skip = false;
+            if skips {
+                bit, bat, bval, brng, bn = vb_bit_v(data, bat, bend, bval, brng, bn, skip_p);
+                skip = bit != 0;
+            }
             var frame = 0;
             var mode = 0;
             var hue = 0;
             var group = 0;
-            if !key && vb(data, b, intra_p) != 0 {
+            var is_inter = false;
+            if !key {
+                bit, bat, bval, brng, bn = vb_bit_v(data, bat, bend, bval, brng, bn, intra_p);
+                is_inter = bit != 0;
+            }
+            if is_inter {
                 frame = 1;
-                if vb(data, b, last_p) != 0 { frame = 2 + vb(data, b, golden_p); }
-                group = motion(data, b, probs.mv, bias, frame, row[mx], prev, corner, mx, my, mw, mh, mv);
+                bit, bat, bval, brng, bn = vb_bit_v(data, bat, bend, bval, brng, bn, last_p);
+                if bit != 0 {
+                    bit, bat, bval, brng, bn = vb_bit_v(data, bat, bend, bval, brng, bn, golden_p);
+                    frame = 2 + bit;
+                }
+                group, bat, bval, brng, bn = motion(data, bat, bend, bval, brng, bn, probs.mv, bias, frame, row[mx], prev, corner, mx, my, mw, mh, mv);
             } else {
+                b.at = bat; b.value = bval; b.range = brng; b.n = bn;
                 let ymode, uvmode = intra(data, b, key, probs, above[mx * 4..], beside, modes);
+                bat = b.at; bval = b.value; brng = b.range; bn = b.n;
                 mode = ymode;
                 hue = uvmode;
                 mv[0] = MV {};
             }
             let split = group == 3;
             if !key {
-                corner = row[mx];
-                prev.frame = frame;
+                let top_r .= row[mx];
+                corner.frame = top_r.frame;
+                corner.split = top_r.split;
+                corner.x = top_r.bx[3];
+                corner.y = top_r.by[3];
+                let fr32 = frame as! i32;
+                prev.frame = fr32;
                 prev.split = split;
-                for i in 4 {
-                    if split { prev.bottom[i] = mv[12 + i]; prev.right[i] = mv[4 * i + 3]; }
-                    else { prev.bottom[i] = mv[0]; prev.right[i] = mv[0]; }
+                top_r.frame = fr32;
+                top_r.split = split;
+                if split {
+                    top_r.bx[0] = mv[12].x as! i32; top_r.by[0] = mv[12].y as! i32;
+                    top_r.bx[1] = mv[13].x as! i32; top_r.by[1] = mv[13].y as! i32;
+                    top_r.bx[2] = mv[14].x as! i32; top_r.by[2] = mv[14].y as! i32;
+                    top_r.bx[3] = mv[15].x as! i32; top_r.by[3] = mv[15].y as! i32;
+                    prev.rx[0] = mv[3].x as! i32; prev.ry[0] = mv[3].y as! i32;
+                    prev.rx[1] = mv[7].x as! i32; prev.ry[1] = mv[7].y as! i32;
+                    prev.rx[2] = mv[11].x as! i32; prev.ry[2] = mv[11].y as! i32;
+                    prev.rx[3] = mv[15].x as! i32; prev.ry[3] = mv[15].y as! i32;
+                } else {
+                    let m0x = mv[0].x as! i32;
+                    let m0y = mv[0].y as! i32;
+                    top_r.bx[0] = m0x; top_r.by[0] = m0y;
+                    top_r.bx[1] = m0x; top_r.by[1] = m0y;
+                    top_r.bx[2] = m0x; top_r.by[2] = m0y;
+                    top_r.bx[3] = m0x; top_r.by[3] = m0y;
+                    prev.rx[0] = m0x; prev.ry[0] = m0y;
+                    prev.rx[1] = m0x; prev.ry[1] = m0y;
+                    prev.rx[2] = m0x; prev.ry[2] = m0y;
+                    prev.rx[3] = m0x; prev.ry[3] = m0y;
                 }
-                row[mx] = prev;
             }
             let y2 = mode != 4 && !split;
-            let some = tokens(data, t, s.coeff, probs.coeff, s.ac, left, had[mx * 9..], mul[seg * 6..], y2, skip);
-            if exhausted(b) || exhausted(t) { return 0; }
+            var some = false;
+            var nz_mask: u32 = 0;
+            if skip {
+                if y2 { left_bits = 0; had[mx] = 0; }
+                else { left_bits &= 256; had[mx] &= 256; }
+            } else {
+                let s_flag, s_mask, nlb, ntb = tokens(data, t, s.coeff, probs.coeff, s.ac, left_bits, had[mx], mul[seg * 6..], y2);
+                some = s_flag;
+                nz_mask = s_mask;
+                left_bits = nlb;
+                had[mx] = ntb;
+            }
+            if bat > bend || (bat == bend && bn < 8) || exhausted(t) { return 0; }
 
-            let yp = y0 + my * 16 * ys + mx * 16;
-            let up = u0 + my * 8 * us + mx * 8;
-            let vp = v0 + my * 8 * us + mx * 8;
+            let yp = y_row + mx * 16;
+            let up = u_row + mx * 8;
+            let vp = v_row + mx * 8;
             if frame != 0 {
                 compensate(pic, s.temp, mv, split, version, mx, my, mw, mh, s.refs[frame] - base, yp, up, vp, ys, us);
             } else {
@@ -1123,22 +2827,32 @@ fn decode(s: Session&, pic: u8[>..]&, a: i64[:], data: const u8[:], out: u8[:]) 
                 vp_square(pic, hue, up, us, 8, my > 0, mx > 0);
                 vp_square(pic, hue, vp, us, 8, my > 0, mx > 0);
             }
-            if some || mode == 4 {
+            if mode == 4 {
                 for y in 4 { for x in 4 {
+                    let k = y * 4 + x;
                     let p = yp + y * 4 * ys + x * 4;
-                    if mode == 4 {
-                        var next = p - ys + 4;
-                        if x == 3 { next = yp - ys + 16; }
-                        vp_small(pic, modes[y * 4 + x], p, ys, next);
-                    }
-                    if some { vp_add(s, pic, y * 4 + x, p, ys); }
+                    var next = p - ys + 4;
+                    if x == 3 { next = yp - ys + 16; }
+                    vp_small(pic, modes[k], p, ys, next);
+                    if (nz_mask & ((1 as! u32) << (k as! u32))) != 0 { vp_add(s, pic, k, p, ys); }
                 } }
+            } else if (nz_mask & 0xFFFF) != 0 {
+                var ym = nz_mask & 0xFFFF;
+                while ym != 0 {
+                    let k = ctz(ym) as! i64;
+                    ym &= ym - 1;
+                    vp_add(s, pic, k, yp + (k >> 2) * 4 * ys + (k & 3) * 4, ys);
+                }
             }
-            if some {
-                for i in 4 {
+            if (nz_mask & 0xFF0000) != 0 {
+                var uvm = nz_mask >> 16;
+                while uvm != 0 {
+                    let idx = ctz(uvm) as! i64;
+                    uvm &= uvm - 1;
+                    let i = idx & 3;
                     let p = (i >> 1) * 4 * us + (i & 1) * 4;
-                    vp_add(s, pic, 16 + i, up + p, us);
-                    vp_add(s, pic, 20 + i, vp + p, us);
+                    if idx < 4 { vp_add(s, pic, 16 + i, up + p, us); }
+                    else { vp_add(s, pic, 20 + i, vp + p, us); }
                 }
             }
 
@@ -1180,38 +2894,105 @@ fn decode(s: Session&, pic: u8[>..]&, a: i64[:], data: const u8[:], out: u8[:]) 
 
 fn deblock(pic: u8[:], lev: const u8[:], key: bool, simple: bool, sharpness: i64,
            mw: i64, mh: i64, y0: i64, u0: i64, v0: i64, ys: i64, us: i64) {
-    for my in mh { for mx in mw {
-        let l: i64 = lev[my * mw + mx];
-        let f = l >> 1;
-        if f == 0 { continue; }
-        let inside = (l & 1) != 0;
+    let s_shift: i64 = if sharpness > 4 { 2 } else { 1 };
+    let s_cap: i64 = 9 - sharpness;
+    if simple {
+        for my in mh {
+            let mrow = my * mw;
+            let yrow = y0 + my * 16 * ys;
+            for mx in mw {
+                let l: i64 = lev[mrow + mx];
+                let f = l >> 1;
+                if f == 0 { continue; }
+                let inside = (l & 1) != 0;
+                var inner = f;
+                if sharpness > 0 { inner = min(inner >> s_shift, s_cap); }
+                if inner < 1 { inner = 1; }
+                let lim = f * 2 + inner;
+                let yp = yrow + mx * 16;
+                if mx > 0 { vp_smooth_simple_v(pic, yp, ys, 16, lim + 4); }
+                if inside {
+                    vp_smooth_simple_v(pic, yp + 4, ys, 16, lim);
+                    vp_smooth_simple_v(pic, yp + 8, ys, 16, lim);
+                    vp_smooth_simple_v(pic, yp + 12, ys, 16, lim);
+                }
+                if my > 0 { vp_smooth_simple_h(pic, yp, ys, 16, lim + 4); }
+                if inside {
+                    vp_smooth_simple_h(pic, yp + 4 * ys, ys, 16, lim);
+                    vp_smooth_simple_h(pic, yp + 8 * ys, ys, 16, lim);
+                    vp_smooth_simple_h(pic, yp + 12 * ys, ys, 16, lim);
+                }
+            }
+        }
+        return;
+    }
+    let ys4 = 4 * ys;
+    let ys8 = 8 * ys;
+    let ys12 = 12 * ys;
+    let us4 = 4 * us;
+    for f in 1..64 {
         var inner = f;
-        if sharpness > 0 { inner = inner >> (if sharpness > 4 { 2 } else { 1 }); inner = min(inner, 9 - sharpness); }
-        inner = max(inner, 1);
-        let lim = f * 2 + inner;
+        if sharpness > 0 { inner = min(inner >> s_shift, s_cap); }
+        if inner < 1 { inner = 1; }
         var sharp: i64 = 0;
         if f >= 40 { sharp = 2; } else if f >= 15 { sharp = 1; }
         if !key && f >= 20 { sharp += 1; }
-        let yp = y0 + my * 16 * ys + mx * 16;
-        let k: i64 = if simple { 0 } else { 2 };
-        let k1: i64 = if simple { 0 } else { 1 };
-        let up = u0 + my * 8 * us + mx * 8;
-        let vp = v0 + my * 8 * us + mx * 8;
-        if mx > 0 {
-            vp_smooth(pic, yp, 1, ys, 16, lim + 4, inner, sharp, k);
-            if !simple { vp_smooth(pic, up, 1, us, 8, lim + 4, inner, sharp, 2); vp_smooth(pic, vp, 1, us, 8, lim + 4, inner, sharp, 2); }
+        vp_dl_in[f] = inner;
+        let lim = f * 2 + inner;
+        vp_dl_lim[f] = lim;
+        vp_dl_sh[f] = sharp;
+        vp_dl_kin[f] = ((0x0200 + inner) as! u64) * 0x0001000100010001;
+        vp_dl_klim[f] = ((0x0400 + lim) as! u64) * 0x0001000100010001;
+        vp_dl_ksh[f] = ((0x0200 + sharp) as! u64) * 0x0001000100010001;
+    }
+    for my in mh {
+        let mrow = my * mw;
+        let yrow = y0 + my * 16 * ys;
+        let urow = u0 + my * 8 * us;
+        let vrow = v0 + my * 8 * us;
+        for mx in mw {
+            let l: i64 = lev[mrow + mx];
+            let f = l >> 1;
+            if f == 0 { continue; }
+            let inside = (l & 1) != 0;
+            let fi = f & 63;
+            let lim = vp_dl_lim[fi];
+            let sharp = vp_dl_sh[fi];
+            let k_in = vp_dl_kin[fi];
+            let k_lim = vp_dl_klim[fi];
+            vp_cur_kin = k_in;
+            vp_cur_klim = k_lim;
+            vp_cur_klim_mb = k_lim + 0x0004000400040004;
+            vp_cur_ksh = vp_dl_ksh[fi];
+            let lim_sh = lim | (sharp << 16);
+            let yp = yrow + mx * 16;
+            let up = urow + mx * 8;
+            let vp = vrow + mx * 8;
+            if mx > 0 {
+                let lim_mb = lim_sh + 4;
+                vp_smooth_v_mb(pic, yp, ys, 16, lim_mb, k_in);
+                vp_smooth_v_mb(pic, up, us, 8, lim_mb, k_in);
+                vp_smooth_v_mb(pic, vp, us, 8, lim_mb, k_in);
+            }
+            if inside {
+                vp_smooth_v_sub(pic, yp + 4, ys, 16, lim_sh, k_in);
+                vp_smooth_v_sub(pic, yp + 8, ys, 16, lim_sh, k_in);
+                vp_smooth_v_sub(pic, yp + 12, ys, 16, lim_sh, k_in);
+                vp_smooth_v_sub(pic, up + 4, us, 8, lim_sh, k_in);
+                vp_smooth_v_sub(pic, vp + 4, us, 8, lim_sh, k_in);
+            }
+            if my > 0 {
+                vp_smooth_h_mb(pic, yp, ys, 16);
+                vp_smooth_h_mb(pic, up, us, 8);
+                vp_smooth_h_mb(pic, vp, us, 8);
+            }
+            if inside {
+                vp_smooth_h_sub(pic, yp + ys4, ys, 16);
+                vp_smooth_h_sub(pic, yp + ys8, ys, 16);
+                vp_smooth_h_sub(pic, yp + ys12, ys, 16);
+                vp_smooth_h_sub(pic, up + us4, us, 8);
+                vp_smooth_h_sub(pic, vp + us4, us, 8);
+            }
         }
-        if inside {
-            for i in 1..4 { vp_smooth(pic, yp + i * 4, 1, ys, 16, lim, inner, sharp, k1); }
-            if !simple { vp_smooth(pic, up + 4, 1, us, 8, lim, inner, sharp, 1); vp_smooth(pic, vp + 4, 1, us, 8, lim, inner, sharp, 1); }
-        }
-        if my > 0 {
-            vp_smooth(pic, yp, ys, 1, 16, lim + 4, inner, sharp, k);
-            if !simple { vp_smooth(pic, up, us, 1, 8, lim + 4, inner, sharp, 2); vp_smooth(pic, vp, us, 1, 8, lim + 4, inner, sharp, 2); }
-        }
-        if inside {
-            for i in 1..4 { vp_smooth(pic, yp + i * 4 * ys, ys, 1, 16, lim, inner, sharp, k1); }
-            if !simple { vp_smooth(pic, up + 4 * us, us, 1, 8, lim, inner, sharp, 1); vp_smooth(pic, vp + 4 * us, us, 1, 8, lim, inner, sharp, 1); }
-        }
-    } }
+    }
 }
