@@ -301,6 +301,16 @@ try {
     assert.deepEqual(await transform('opacity:0;transform:translateY(225px)'), [0]);
     assert.deepEqual(await transform('transform:translateY(225px)', { ...PAPER, printBackground: false }), [0]);
     assert.deepEqual(await transform('transform:rotate(-45deg)', PAPER, 'transform:translateY(145px) rotate(45deg)'), [2000]);
+    const rotated = await transform('transform:rotate(-45deg)', PAPER,
+      'overflow:hidden;transform:translateY(145px) rotate(45deg)');
+    assert.equal(rotated.length, 1);
+    assert(rotated[0] > 1500 && rotated[0] < 2000);
+    assert.deepEqual(await transform('transform-origin:top left;transform:scaleX(10000000)'), [384 * 40]);
+    await pTransform.setContent(`<!doctype html><style>body{margin:0}</style>
+      <div style="width:50px;height:40px;border-top:4px solid green;transform:translateY(175px)"></div>
+      <div style="color:transparent;transform:translateY(200px)">Invisible</div>`);
+    const edges = await capturePdfSheets(pTransform);
+    assert.deepEqual(edges.map(s => countNonWhite(s)), [200]);
     await pTransform.setContent(`<!doctype html><style>body{margin:0}</style>
       <div style="overflow:hidden;width:60px;height:60px;transform:translateY(170px);border:4px solid black">
         <div style="transform:translateX(20px);overflow:hidden;width:35px;height:48px">
@@ -392,6 +402,22 @@ try {
       await nextFrames(page);
       const before = await state();
       for (const el of before.slice(2)) assert.equal(el[0], 'matrix(1, 0, 0, 1, 60, 0)');
+      if (timeline === 'view()') {
+        // Throw inside the print hook, then retry in the very same document.
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'scrollingElement', {
+            configurable: true,
+            get() {
+              if (matchMedia('print').matches) throw new Error('forced print hook failure');
+              return document.documentElement;
+            },
+          });
+        });
+        await assert.rejects(page.pdf(PAPER), /could not sample print animations/);
+        await page.evaluate(() => delete document.scrollingElement);
+        await nextFrames(page);
+        assert.deepEqual(await state(), before);
+      }
       await assert.rejects(page.pdf({ ...PAPER, margin: { left: '6in' } }), /content area is empty/);
       await nextFrames(page);
       assert.deepEqual(await state(), before);

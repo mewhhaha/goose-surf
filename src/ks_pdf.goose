@@ -1031,10 +1031,27 @@ fn pdf_transformed(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, 
         let a = xx - e; let c = yx - e;
         let v = xy - f; let w = yy - f;
         let y = g.y + g.k * g.top;
+        // A very large scale can put even the PDF matrix translation
+        // outside the reader's numeric range. Cut solid fills to the sheet
+        // in page coordinates before serializing them.
+        let dx = (1.0 - a) * g.x + c * y + g.k * e;
+        let dy = (1.0 - w) * y + v * g.x - g.k * f;
+        if d.k != 2 && c == 0.0 && v == 0.0 && max(max(abs(a), abs(w)), max(abs(dx), abs(dy))) > 32767.0 &&
+            pdf_tf_chain_unfragmented(es, unfrag, i) && (b >= es.page_boxes.len || es.page_boxes[b].band < 0) {
+            let q = es.boxes[b];
+            if q.kind == BX_BLOCK && !q.anon && q.ctl != CT_GENERATED && lb_marker(es, q) < 0 && lb_mkind(es, q) != MARK_IMAGE &&
+                lb_sl_n(es, q) == 0 && lb_bt(es, q) + lb_bb(es, q) + lb_bl(es, q) + lb_br(es, q) == 0.0 &&
+                sv(es, q.st, X_BACKGROUND_IMAGE).k != CV_STR && sv(es, q.st, X_MASK_IMAGE).k != CV_STR {
+                if bg && b != es.root_box && b != g.canvas && !is_hidden(es, q.st) {
+                    let r = pdf_tf_rect(es, d, i, Rect { x: q.ax, y: q.ay, w: q.w, h: q.h });
+                    pdf_rect(es, o, g, max(0.0, r.x), r.y, min(g.width, r.x + r.w), r.y + r.h, s_color(es, q.st, X_BACKGROUND_COLOR), lb_alpha(es, q));
+                }
+                return;
+            }
+        }
         o.append("q ");
         pdf_num(es, o, a); pdf_num(es, o, -v); pdf_num(es, o, -c); pdf_num(es, o, w);
-        pdf_num(es, o, (1.0 - a) * g.x + c * y + g.k * e);
-        pdf_num(es, o, (1.0 - w) * y + v * g.x - g.k * f);
+        pdf_num(es, o, dx); pdf_num(es, o, dy);
         o.append("cm\n");
         let start = o.len;
         pdf_fragment(es, o, images, tg, d, bg);
@@ -1604,13 +1621,38 @@ fn pdf_band_view(es: const Es&, v: PdfView&, band: const PageBand&, first: i64, 
     }
     pdf_view_close(v);
 }
+// A single painted edge does not give the rest of the box ink.
+fn pdf_decor_rect(es: Es&, b: i64, r: Rect, canvas: i64, bg: bool) -> Rect, bool {
+    let q = es.boxes[b];
+    if q.anon { return r, false; }
+    if bg && b != es.root_box && b != canvas && ((s_color(es, q.st, X_BACKGROUND_COLOR) & 255) != 0 ||
+        sv(es, q.st, X_BACKGROUND_IMAGE).k == CV_STR || sv(es, q.st, X_MASK_IMAGE).k == CV_STR) { return r, true; }
+    let top = lb_bt(es, q) > 0.0 && (edge_color(es, q.st, 0) & 255) != 0;
+    let bottom = lb_bb(es, q) > 0.0 && (s_color(es, q.st, X_BORDER_BOTTOM_COLOR) & 255) != 0;
+    let left = lb_bl(es, q) > 0.0 && (s_color(es, q.st, X_BORDER_LEFT_COLOR) & 255) != 0;
+    let right = lb_br(es, q) > 0.0 && (s_color(es, q.st, X_BORDER_RIGHT_COLOR) & 255) != 0;
+    if !top && !bottom && !left && !right { return r, false; }
+    if lb_sl_n(es, q) == 0 {
+        if !left && !right && top != bottom {
+            if top { return Rect { x: r.x, y: r.y, w: r.w, h: lb_bt(es, q) }, true; }
+            return Rect { x: r.x, y: r.y + r.h - lb_bb(es, q), w: r.w, h: lb_bb(es, q) }, true;
+        }
+        if !top && !bottom && left != right {
+            if left { return Rect { x: r.x, y: r.y, w: lb_bl(es, q), h: r.h }, true; }
+            return Rect { x: r.x + r.w - lb_br(es, q), y: r.y, w: lb_br(es, q), h: r.h }, true;
+        }
+    }
+    return r, true;
+}
 fn pdf_item_rect(es: Es&, d: DItem, canvas: i64 = -1, bg: bool = true) -> Rect, bool {
     if d.k == 2 {
         let f = visible_fragment(es, d.f);
         let q = es.boxes[f.box];
         if (f.k == 1 && f.n == 0) || lb_alpha(es, q) <= 0.0 || is_hidden(es, q.st) { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false; }
         let y = pdf_span(es, d);
-        return Rect { x: q.ax + f.x, y: y[0], w: max(0.0, f.w), h: max(0.0, y[1] - y[0]) }, true;
+        let r = Rect { x: q.ax + f.x, y: y[0], w: max(0.0, f.w), h: max(0.0, y[1] - y[0]) };
+        if f.k == 2 { return pdf_decor_rect(es, f.box, r, canvas, bg); }
+        return r, (text_ink(es, q.st) & 255) != 0;
     }
     let q = es.boxes[d.box];
     if lb_alpha(es, q) <= 0.0 || is_hidden(es, q.st) { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false; }
@@ -1624,17 +1666,9 @@ fn pdf_item_rect(es: Es&, d: DItem, canvas: i64 = -1, bg: bool = true) -> Rect, 
         let r, _pic, _tok = marker_image_rect(es, d.box);
         x0 = min(x0, r.x); x1 = max(x1, r.x + r.w);
     }
-    var visible = q.kind == BX_REPL || q.ctl == CT_GENERATED || lb_marker(es, q) >= 0 || lb_mkind(es, q) == MARK_IMAGE;
-    if !visible && !q.anon {
-        if bg && d.box != es.root_box && d.box != canvas &&
-            ((s_color(es, q.st, X_BACKGROUND_COLOR) & 255) != 0 ||
-            sv(es, q.st, X_BACKGROUND_IMAGE).k == CV_STR || sv(es, q.st, X_MASK_IMAGE).k == CV_STR) ||
-            (lb_bt(es, q) > 0.0 && (edge_color(es, q.st, 0) & 255) != 0) ||
-            (lb_bb(es, q) > 0.0 && (s_color(es, q.st, X_BORDER_BOTTOM_COLOR) & 255) != 0) ||
-            (lb_bl(es, q) > 0.0 && (s_color(es, q.st, X_BORDER_LEFT_COLOR) & 255) != 0) ||
-            (lb_br(es, q) > 0.0 && (s_color(es, q.st, X_BORDER_RIGHT_COLOR) & 255) != 0) { visible = true; }
-    }
-    return Rect { x: x0, y: y[0], w: max(0.0, x1 - x0), h: max(0.0, y[1] - y[0]) }, visible;
+    let r = Rect { x: x0, y: y[0], w: max(0.0, x1 - x0), h: max(0.0, y[1] - y[0]) };
+    if q.kind == BX_REPL || q.ctl == CT_GENERATED || lb_marker(es, q) >= 0 || lb_mkind(es, q) == MARK_IMAGE { return r, true; }
+    return pdf_decor_rect(es, d.box, r, canvas, bg);
 }
 fn pdf_intersect_clip(es: const Es&, clip_id: i64, r: Rect) -> Rect {
     let bounded, cx0, cy0, cx1, cy1 = pdf_clip_bounds(es, clip_id);
@@ -1644,11 +1678,28 @@ fn pdf_intersect_clip(es: const Es&, clip_id: i64, r: Rect) -> Rect {
     if x1 <= x0 || y1 <= y0 { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; }
     return Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
+// Clip a convex transformed outline against one edge. Boxing it before
+// the last rotation can make a pair of opposing rotations grow a page.
+fn pdf_cut_edge(points: ClipVertex[>..]&, scratch: ClipVertex[>..]&, x: bool, low: bool, edge: f64) {
+    if points.len == 0 { return; }
+    scratch.clear();
+    var prev = points[points.len - 1];
+    var a = if x { prev.x } else { prev.y };
+    for p in points {
+        let b = if x { p.x } else { p.y };
+        if (a < edge) != (b < edge) {
+            let t = (edge - a) / (b - a);
+            scratch.push(ClipVertex { x: prev.x + t * (p.x - prev.x), y: prev.y + t * (p.y - prev.y) });
+        }
+        if (b >= edge) == low { scratch.push(p); }
+        prev = p; a = b;
+    }
+    points.clear();
+    points.append(scratch[..]);
+}
 fn pdf_tf_rect(es: Es&, d: DItem, tf: i64, r: Rect) -> Rect {
-    var cur = pdf_intersect_clip(es, pdf_item_clip_id(es, d), r);
-    if cur.w <= 0.0 || cur.h <= 0.0 { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; }
-    // With no intervening clip, transform the four corners only once.
-    // Reboxing at each step inflates even a pair of opposite rotations.
+    let cur = pdf_intersect_clip(es, pdf_item_clip_id(es, d), r);
+    if cur.w <= 0.0 || cur.h <= 0.0 { return cur; }
     var k = tf;
     while k >= 0 {
         let bounded, _, _, _, _ = pdf_clip_bounds(es, es.tforms[k].clip);
@@ -1656,14 +1707,36 @@ fn pdf_tf_rect(es: Es&, d: DItem, tf: i64, r: Rect) -> Rect {
         k = es.tforms[k].parent;
     }
     if k < 0 { return tf_bounds(es, tf, cur.x, cur.y, cur.w, cur.h); }
+    var points: ClipVertex[>..] = [];
+    var scratch: ClipVertex[>..] = [];
+    points.push(ClipVertex { x: cur.x, y: cur.y });
+    points.push(ClipVertex { x: cur.x + cur.w, y: cur.y });
+    points.push(ClipVertex { x: cur.x + cur.w, y: cur.y + cur.h });
+    points.push(ClipVertex { x: cur.x, y: cur.y + cur.h });
     k = tf;
     while k >= 0 {
-        cur = form_bounds(es, k, cur);
-        cur = pdf_intersect_clip(es, es.tforms[k].clip, cur);
-        if cur.w <= 0.0 || cur.h <= 0.0 { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; }
-        k = es.tforms[k].parent;
+        let t = es.tforms[k];
+        for i in points.len {
+            let x, y = tf_map(t, points[i].x, points[i].y);
+            points[i] = ClipVertex { x: x, y: y };
+        }
+        let bounded, x0, y0, x1, y1 = pdf_clip_bounds(es, t.clip);
+        if bounded {
+            pdf_cut_edge(points, scratch, true, true, x0);
+            pdf_cut_edge(points, scratch, true, false, x1);
+            pdf_cut_edge(points, scratch, false, true, y0);
+            pdf_cut_edge(points, scratch, false, false, y1);
+            if points.len < 3 { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; }
+        }
+        k = t.parent;
     }
-    return cur;
+    var left = points[0].x; var right = left;
+    var top = points[0].y; var bottom = top;
+    for p in points {
+        left = min(left, p.x); right = max(right, p.x);
+        top = min(top, p.y); bottom = max(bottom, p.y);
+    }
+    return Rect { x: left, y: top, w: right - left, h: bottom - top };
 }
 fn pdf_in_flow_chain(es: const Es&, box: i64) -> bool {
     var cur = box;
