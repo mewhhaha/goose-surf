@@ -410,7 +410,9 @@ expose('postMessage', function postMessage(message, options) {
   // A saved window can outlive its document. Transfer the payload at
   // send time, but only a fully active target can receive the event.
   if (K.left) return;
-  queueTask(() => {
+  queueTask(function arrive() {
+    // One that was told that it goes away gets it only if it stays after all.
+    if (K.toldLeave) { K.toldLeave.late.push(arrive); return; }
     if (!K.left && (target === '*' || target === K.originHere())) deliver(G, record, { origin, source }, false, K.comparisonOrigin());
   }, 'postMessage');
 });

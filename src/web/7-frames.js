@@ -227,9 +227,13 @@ K.askFrames = () => { for (const f of [...frames.values()]) if (f[INNER] && !f[I
 // all with `dropped`, when yet another navigation came in between.
 K.tellLeave = (dropped = false) => {
   for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) f[INNER].tellLeave(dropped);
-  if (dropped) { if (K.toldLeave) { K.hidden = K.toldLeave.hidden; K.toldLeave = null; } return; }
+  if (dropped) {
+    const told = K.toldLeave;
+    if (told) { K.toldLeave = null; K.hidden = told.hidden; for (const arrive of told.late) queueTask(arrive, 'postMessage'); }
+    return;
+  }
   if (K.left || K.toldLeave) return;
-  K.toldLeave = { hidden: K.hidden };
+  K.toldLeave = { hidden: K.hidden, late: [] };
   const was = K.leaving;
   K.leaving = true;
   if (hasWinListener('pagehide')) fireDocument(new PageTransitionEvent('pagehide', { bubbles:true, cancelable:true }));

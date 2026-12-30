@@ -81,6 +81,11 @@ try {
   }, go, ['/beacon pagehide visible,hidden one']);
   // A dialog can't keep the next page waiting, and neither can a slow answer.
   await sent('one', () => addEventListener('pagehide', () => { alert('no'); navigator.sendBeacon('/beacon', 'after'); }), go, ['/beacon after one']);
+  // Nothing comes to it after that.
+  await sent('one', () => {
+    addEventListener('message', e => navigator.sendBeacon('/beacon', e.data));
+    addEventListener('pagehide', () => { postMessage('late', '*'); navigator.sendBeacon('/beacon', 'last'); });
+  }, go, ['/beacon last one']);
   // What stays doesn't hear anything.
   await sent('one', hide, stay, ['/beacon x pushed']);
   console.log('ok requests of a document that goes away');
