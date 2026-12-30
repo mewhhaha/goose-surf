@@ -2499,45 +2499,38 @@ recursive fn sort_strings(es: Es&, cmp: Val, vb: i64, tb: i64, n: i64) -> bool, 
 // Returns false without mutating es.stack[vb..] on any guard miss (NaN, Infinity,
 // non-plain object, missing own property, accessor, etc.) so tim_sort asks the function.
 fn sort_leaf_field_num(es: const Es&, v: Val, key: i64, off: i64&) -> f64, bool {
-    if key < 0 {
-        if v.k != VK_NUM { return 0.0, false; }
-        let x = v.n;
-        if (x - x) != 0.0 { return 0.0, false; }
-        return x, true;
-    }
-    if v.k != VK_OBJ { return 0.0, false; }
-    let o = v.r;
-    if es.objs[o].cls != OC_PLAIN || es.objs[o].seed_idx >= 0 { return 0.0, false; }
-    let first: i64 = es.objs[o].first;
-    if first < 0 { return 0.0, false; }
-    let last: i64 = es.objs[o].last;
-    var p: i64 = -1;
-    if off >= 0 && last - first + 1 == (es.objs[o].count as i64) {
-        let cand = first + off;
-        if cand <= last && es.props[cand].key == key && (es.props[cand].flags & (PF_DELETED | PF_ACCESSOR)) == 0 {
-            p = cand;
-        }
-    }
-    if p < 0 {
-        var cur = first;
-        var steps: i64 = 0;
-        while cur >= 0 && steps < 48 {
-            if es.props[cur].key == key && (es.props[cur].flags & PF_DELETED) == 0 {
-                if (es.props[cur].flags & PF_ACCESSOR) != 0 { return 0.0, false; }
-                p = cur;
-                if last - first + 1 == (es.objs[o].count as i64) { off = p - first; }
-                break;
-            }
-            cur = es.props[cur].next;
-            steps += 1;
-        }
-    }
-    if p < 0 { return 0.0, false; }
-    let u = es.props[p].v;
-    if u >= PV_TAG { return 0.0, false; }
+    let u, ok = sort_key(es, v, key, off);
+    if !ok || u >= PV_TAG { return 0.0, false; }
     let x = binary::f64_of_bits(u);
     if (x - x) != 0.0 { return 0.0, false; }
     return x, true;
+}
+// The own plain field of v that key names, or v itself for -1. off is where the
+// last object had it.
+fn sort_key(es: const Es&, v: Val, key: i64, off: i64&) -> u64, bool {
+    if key < 0 { return val_pack(v), true; }
+    if v.k != VK_OBJ { return 0, false; }
+    let o = v.r;
+    if es.objs[o].cls != OC_PLAIN || es.objs[o].seed_idx >= 0 { return 0, false; }
+    let first: i64 = es.objs[o].first;
+    if first < 0 { return 0, false; }
+    let last: i64 = es.objs[o].last;
+    if off >= 0 && last - first + 1 == (es.objs[o].count as i64) {
+        let p = first + off;
+        if p <= last && es.props[p].key == key && (es.props[p].flags & (PF_DELETED | PF_ACCESSOR)) == 0 { return es.props[p].v, true; }
+    }
+    var p = first;
+    var steps: i64 = 0;
+    while p >= 0 && steps < 48 {
+        if es.props[p].key == key && (es.props[p].flags & PF_DELETED) == 0 {
+            if (es.props[p].flags & PF_ACCESSOR) != 0 { return 0, false; }
+            if last - first + 1 == (es.objs[o].count as i64) { off = p - first; }
+            return es.props[p].v, true;
+        }
+        p = es.props[p].next;
+        steps += 1;
+    }
+    return 0, false;
 }
 
 fn sort_leaf_fast(es: Es&, cmp: Val, vb: i64, tb: i64, n: i64) -> bool {
@@ -2773,15 +2766,174 @@ struct Sorting {
     work: i64, temp: i64, cmp: Val, pace: CallPace,
     gallop: i64 = 7, // wins in a row before a merge starts to gallop
     failed: bool = false, // The function threw. Every further answer is 0.
-    // Runs grow like Fibonacci numbers from the last to the first, so few are open.
-    runs: i64 = 0, run_at: i64[96] = [0; 96], run_len: i64[96] = [0; 96],
+    // Runs have at least 32 items, and grow like Fibonacci numbers from the last to the
+    // first: 48 open ones would be more than 10^11 items.
+    runs: i64 = 0, run_at: i64[48] = [0; 48], run_len: i64[48] = [0; 48],
+    // Sorts keys, see sort_by_key, without asking the function: these are its
+    // answers for a smaller, an equal and a larger key.
+    keyed: bool = false, answers: i64[3] = [0; 3],
 }
 recursive fn sort_order(es: Es&, st: Sorting&, a: Val, b: Val) -> i64 {
+    if st.keyed {
+        if a.k == VK_STR { return st.answers[str_cmp(es, a.r, b.r) + 1]; }
+        return st.answers[if a.n < b.n { 0 } else if a.n > b.n { 2 } else { 1 }];
+    }
     if st.failed { return 0; }
     let c, ok = sort_compare(es, st.cmp, a, b);
     if !ok { st.failed = true; return 0; }
     between_calls(es, st.pace);
     return c;
+}
+// Many functions only ask which of two fields is smaller, such as
+// (a, b) => a.name < b.name ? -1 : 1. Sorts by those fields without a call.
+// So does a list of texts without a function. Gives false, with everything as it was, if the function or an item is different.
+recursive fn sort_by_key(es: Es&, st: Sorting&, n: i64) -> bool {
+    if n < 3 { return false; }
+    var key: i64 = -2; // not known yet
+    let whole = st.cmp.k == VK_UNDEF; // Texts then are in order as they are.
+    if whole {
+        key = -1;
+        st.answers = [-1, 0, 1];
+    } else {
+        if es.debug_bps.count > 0 || es.debug_step != 0 || es.fp >= MAX_JS_FRAMES { return false; }
+        if st.cmp.k != VK_OBJ || es.objs[st.cmp.r].cls != OC_FUNC { return false; }
+        let t: i64 = es.objs[st.cmp.r].a;
+        for i in 3 {
+            let answer, known = sort_answer(es, t, i - 1, key);
+            if !known { return false; }
+            st.answers[i] = answer;
+        }
+        if key == -2 { return false; }
+    }
+    // A key also says which item it is from, in the half of a value that its kind
+    // doesn't use. Nothing else sees these values.
+    let items = es.sp;
+    for i in n { push(es, es.stack[st.work + i]); }
+    var off: i64 = -1;
+    var kind: i64 = -1;
+    for i in n {
+        let v = es.stack[items + i];
+        if v.k == VK_UNDEF { continue; }
+        let u, plain = sort_key(es, v, key, off);
+        var x = if plain { val_unpack(u) } else { v_undef() };
+        if kind < 0 { kind = x.k; }
+        if x.k == VK_STR { x.n = i as f64; } else { x.r = i as! i32; }
+        if x.k != kind || (kind != VK_STR && (whole || kind != VK_NUM)) || (kind == VK_NUM && x.n != x.n) {
+            sort_move(es, st.work, items, n);
+            es.sp = items;
+            return false;
+        }
+        es.stack[st.work + i] = x;
+    }
+    st.keyed = true;
+    tim_sort(es, st, n);
+    for i in n {
+        let x = es.stack[st.work + i];
+        if x.k != VK_UNDEF { es.stack[st.work + i] = es.stack[items + (if kind == VK_STR { x.n as! i64 } else { x.r as i64 })]; }
+    }
+    es.sp = items;
+    return true;
+}
+// What a step of the function works on: an item or its key, first or second, or a number.
+const SA_ITEM: i64 = 0;
+const SA_KEY: i64 = 1;
+const SA_NUM: i64 = 2;
+struct SortStep { kind: i64 = SA_NUM, n: f64 = 0.0 }
+// Follows the code of a comparison function for a first key that is smaller than
+// the second (order -1), equal or larger. Gives the sign of its answer, or false for
+// code that needs more than that. key becomes the field that it reads, -1 for none.
+fn sort_answer(es: const Es&, t: i64, order: i64, key: i64&) -> i64, bool {
+    let f = es.tmpls[t];
+    if (f.flags & (TF_GEN | TF_ASYNC | TF_CTOR)) != 0 || f.param_start < 0 || f.args_slot >= 0 || f.nparams < 2 { return 0, false; }
+    let start: i64 = f.code_start;
+    let end = start + f.code_len;
+    var s: SortStep[8] = [SortStep {}; 8];
+    var n: i64 = 0;
+    var pc = start;
+    // Every jump goes forward, or the steps run out.
+    for step in 48 {
+        if pc >= end || n > 6 { return 0, false; }
+        let op: i64 = es.code[pc];
+        pc += 1;
+        match op {
+            OP_GET_LOCAL, OP_GET_LOCAL_PROP => {
+                let arg = code_operand(es, pc) - f.param_start;
+                if arg < 0 || arg > 1 { return 0, false; }
+                pc += 1;
+                s[n] = SortStep { kind: SA_ITEM, n: arg as f64 };
+                n += 1;
+                if op == OP_GET_LOCAL_PROP {
+                    if !sort_field(key, code_operand(es, pc)) { return 0, false; }
+                    s[n - 1].kind = SA_KEY;
+                    pc += 1;
+                }
+            },
+            OP_GET_PROP => {
+                if s[n - 1].kind != SA_ITEM || !sort_field(key, code_operand(es, pc)) { return 0, false; }
+                s[n - 1].kind = SA_KEY;
+                pc += 1;
+            },
+            OP_CONST => {
+                let u = es.consts[code_operand(es, pc)];
+                if u >= PV_TAG { return 0, false; }
+                s[n] = SortStep { n: binary::f64_of_bits(u) };
+                if s[n].n != s[n].n { return 0, false; }
+                n += 1;
+                pc += 1;
+            },
+            OP_TRUE, OP_FALSE => { s[n] = SortStep { n: if op == OP_TRUE { 1.0 } else { 0.0 } }; n += 1; },
+            OP_LT_LOCAL_JF, OP_LE_LOCAL_JF => {
+                let a = code_operand(es, pc) - f.param_start;
+                let b = code_operand(es, pc + 1) - f.param_start;
+                if a < 0 || b < 0 || a + b != 1 || !sort_field(key, -1) { return 0, false; }
+                let c = if a == 0 { order } else { -order };
+                let yes = c < 0 || (c == 0 && op == OP_LE_LOCAL_JF);
+                pc = if yes { pc + 3 } else { start + code_operand(es, pc + 2) };
+            },
+            OP_LT, OP_GT, OP_LE, OP_GE, OP_SEQ, OP_SNE, OP_EQ, OP_NE => {
+                let a = s[n - 2];
+                let b = s[n - 1];
+                if a.kind != b.kind || a.kind == SA_NUM || a.n == b.n { return 0, false; }
+                if a.kind == SA_ITEM && !sort_field(key, -1) { return 0, false; }
+                let c = if a.n == 0.0 { order } else { -order };
+                let yes = match op {
+                    OP_LT => c < 0, OP_GT => c > 0, OP_LE => c <= 0, OP_GE => c >= 0,
+                    OP_SEQ, OP_EQ => c == 0, _ => c != 0,
+                };
+                n -= 1;
+                s[n - 1] = SortStep { n: if yes { 1.0 } else { 0.0 } };
+            },
+            OP_SUB => {
+                if s[n - 2].kind != SA_NUM || s[n - 1].kind != SA_NUM { return 0, false; }
+                n -= 1;
+                s[n - 1].n -= s[n].n;
+                if s[n - 1].n != s[n - 1].n { return 0, false; }
+            },
+            OP_NEG, OP_NOT => {
+                if s[n - 1].kind != SA_NUM { return 0, false; }
+                s[n - 1].n = if op == OP_NEG { -s[n - 1].n } else if s[n - 1].n == 0.0 { 1.0 } else { 0.0 };
+            },
+            OP_JMP => { pc = start + code_operand(es, pc); },
+            OP_JF, OP_JT, OP_JF_KEEP, OP_JT_KEEP => {
+                if s[n - 1].kind != SA_NUM { return 0, false; }
+                let jumps = (s[n - 1].n != 0.0) == (op == OP_JT || op == OP_JT_KEEP);
+                if !jumps || op == OP_JF || op == OP_JT { n -= 1; }
+                pc = if jumps { start + code_operand(es, pc) } else { pc + 1 };
+            },
+            OP_RET_UNDEF => { return 0, true; },
+            OP_RETURN => {
+                if s[n - 1].kind != SA_NUM { return 0, false; }
+                let x = s[n - 1].n;
+                return if x < 0.0 { -1 } else if x > 0.0 { 1 } else { 0 }, true;
+            },
+            _ => { return 0, false; },
+        }
+    }
+    return 0, false;
+}
+fn sort_field(key: i64&, name: i64) -> bool {
+    if key == -2 { key = name; }
+    return key == name;
 }
 fn sort_move(es: Es&, to: i64, from: i64, n: i64) {
     if n > 0 { es.stack[to..to + n].move_from(es.stack[from..from + n]); }
@@ -5107,7 +5259,8 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             if !sorted { fast_sorted = sort_leaf_fast(es, a0, vb, tb, n); }
             if !sorted && !fast_sorted {
                 var st = Sorting { work: vb, temp: tb, cmp: a0, pace: call_pace(es) };
-                tim_sort(es, st, n);
+                fast_sorted = sort_by_key(es, st, n);
+                if !fast_sorted { tim_sort(es, st, n); }
                 if st.failed { es.sp = vb; return v_undef(), false; }
             }
             if id == 344 {
