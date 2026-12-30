@@ -4582,6 +4582,37 @@ T.arrayResults = async ({page}) => {
     return [handlers, original, inherited, own, result.length, Object.keys(result), result[0], custom, a.length];
   });
   assert.deepEqual(values, [['ready'], 1, 4, 3, 3, ['0'], 5, 6, 1]);
+  const mapped = await page.evaluate(() => {
+    const list = document.createElement('div');
+    list.innerHTML = '<i></i><b></b>';
+    function close(source) {
+      const proto = Object.getPrototypeOf(source[Symbol.iterator]());
+      let next;
+      try {
+        Array.from(source, () => {
+          proto.return = function () {
+            next = this.next().value;
+            throw 99;
+          };
+          throw 42;
+        });
+      } catch (e) {
+        if (typeof next === 'object') next = next.localName;
+        return [e, next];
+      } finally {
+        delete proto.return;
+      }
+    }
+    let reads = 0;
+    const proxy = new Proxy([1, 2], {get(t, k, r) {
+      if (k === 'length') reads++;
+      return Reflect.get(t, k, r);
+    }});
+    const result = Array.from(proxy, x => x * 2);
+    const plain = Array.from(proxy);
+    return [result, plain, reads, close([1, 2]), close(new Set([1, 2])), close(list.childNodes)];
+  });
+  assert.deepEqual(mapped, [[2, 4], [1, 2], 6, [42, 2], [42, 2], [42, 'b']]);
 };
 T.textBuffers = async ({page}) => {
   const values = await page.evaluate(() => {
