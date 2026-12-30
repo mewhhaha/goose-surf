@@ -401,24 +401,173 @@ def build(manifest):
                          '204': pdf, '205': pilots, '206': fixes})
 
 
+def current_partition(cases, baseline):
+    groups = {kind: set() for kind in ledger['ALL_TYPES']}
+    for url, case in cases.items():
+        kind = case['type']
+        require(url == case['url'] and kind in groups, 'unexpected manifest entry')
+        groups[kind].add(url)
+    primary_types = {k: len(groups[k]) for k in ledger['PRIMARY_TYPES']}
+    other_types = {k: len(groups[k]) for k in ledger['OTHER_TYPES']}
+    primary_urls = set().union(*(groups[k] for k in ledger['PRIMARY_TYPES']))
+    other_urls = set().union(*(groups[k] for k in ledger['OTHER_TYPES']))
+    require(primary_urls.isdisjoint(other_urls)
+            and primary_urls | other_urls == cases.keys()
+            and sum(primary_types.values()) + sum(other_types.values()) == len(cases) == baseline['allUrls'],
+            'partition gaps or overlap')
+    if baseline['manifestSha256'] == MANIFEST:
+        require(primary_types == other['PRIMARY'] and other_types == other['OTHER']
+                and len(cases) == 133634, 'pinned manifest partition differs')
+    return dict(total=len(cases), primary=len(primary_urls), nonAutomatic=len(other_urls),
+                primaryTypes=primary_types, otherTypes=other_types, overlap=0, gaps=0)
+
+
+def current_hosts(ledger_summary, part):
+    total_urls = part['total']
+    require(ledger_summary['totals']['denominator'] == total_urls, 'ledger denominator mismatch')
+    require(sum(f['denominator'] for f in ledger_summary['features'].values()) == total_urls,
+            'feature denominator mismatch')
+    hosts = {}
+    for host in HOSTS:
+        types = {}
+        primary_exercised = 0
+        for kind in ledger['ALL_TYPES']:
+            kind_urls = part['primaryTypes'].get(kind, part['otherTypes'].get(kind, 0))
+            group = ledger_summary['types'].get(kind)
+            if group is None:
+                require(kind_urls == 0, f'missing manifest type in ledger: {kind}')
+                first, retries, unattributed = {}, {}, {}
+            else:
+                require(group['denominator'] == kind_urls, f'type denominator mismatch: {kind}')
+                record = group['hosts'][host]
+                first = dict(record['first'])
+                retries = dict(record['retries'])
+                unattributed = dict(record['unattributed'])
+            require(set(first) <= ledger['ALL_STATUSES'], f'unknown first status in {kind}')
+            require(sum(first.values()) == kind_urls, f'first status totals mismatch in {kind}')
+            exercised = sum(first.get(s, 0) for s in ledger['EXERCISED'])
+            unrun = first.get('unrun', 0)
+            with_receipt = kind_urls - unrun
+            if kind in ledger['PRIMARY_TYPES']:
+                primary_exercised += exercised
+            types[kind] = dict(urls=kind_urls, exercised=exercised, notExercised=kind_urls - exercised,
+                               withReceipt=with_receipt, unrun=unrun,
+                               first=first, retries=retries, unattributed=unattributed)
+        ht = ledger_summary['totals']['hosts'][host]
+        host_first = dict(ht['first'])
+        host_retries = dict(ht['retries'])
+        host_unattributed = dict(ht['unattributed'])
+        require(set(host_first) <= ledger['ALL_STATUSES'], f'unknown host status: {host}')
+        require(sum(host_first.values()) == total_urls, f'host first totals mismatch: {host}')
+        exercised = sum(host_first.get(s, 0) for s in ledger['EXERCISED'])
+        unrun = host_first.get('unrun', 0)
+        with_receipt = total_urls - unrun
+        require(sum(t['urls'] for t in types.values()) == total_urls
+                and sum(t['exercised'] for t in types.values()) == exercised
+                and sum(t['unrun'] for t in types.values()) == unrun
+                and sum(t['withReceipt'] for t in types.values()) == with_receipt,
+                f'type and host totals disagree: {host}')
+        for feature in ledger_summary['features'].values():
+            require(sum(feature['hosts'][host]['first'].values()) == feature['denominator'],
+                    f'feature totals disagree: {host}')
+        hosts[host] = dict(
+            urls=total_urls,
+            exercised=exercised,
+            notExercised=total_urls - exercised,
+            withReceipt=with_receipt,
+            unrun=unrun,
+            primaryExercised=primary_exercised,
+            coverage=f'{exercised}/{total_urls}',
+            first=host_first,
+            retries=host_retries,
+            unattributed=host_unattributed,
+            types=types,
+        )
+    return hosts
+
+
+def build_current(manifest, args=None, ledger_dir=None, out_dir=None):
+    baseline, cases, details = ledger['inventory_full'](manifest)
+    part = current_partition(cases, baseline)
+    if ledger_dir is not None:
+        evidence, ledger_summary, ledger_digests = ledger['verify_directory'](ledger_dir, baseline, cases)
+    else:
+        evidence = ledger['Evidence'](baseline['wpt'], baseline['manifestSha256'], cases, details)
+        if args is not None:
+            ledger['ingest'](evidence, args)
+        require(not evidence.legacy, 'legacy receipts cannot establish current-tree provenance')
+        ledger_summary, ledger_digests, _, _ = ledger['render'](baseline, cases, evidence, directory=out_dir)
+    historical_path = DOCS / 'wpt-conformance/summary.json'
+    historical_ref = dict(separate=True, summary='docs/wpt-conformance/summary.json')
+    if historical_path.is_file():
+        historical_ref['summarySha256'] = digest(historical_path.read_bytes())
+    return dict(
+        version=2,
+        scope='single-tree unified WPT ledger across all nine manifest types',
+        wpt=baseline['wpt'],
+        manifestSha256=baseline['manifestSha256'],
+        sourceFiles=baseline['sourceFiles'],
+        runnerUrlsSha256=baseline['runnerSha256'],
+        partition=part,
+        snapshot=ledger_summary['snapshot'],
+        evidenceSha256=evidence.sources,
+        ledgerSha256=ledger_digests,
+        hosts=current_hosts(ledger_summary, part),
+        unmatched=ledger_summary['unmatched'],
+        historical=historical_ref,
+    )
+
+
 def verify(raw, expected):
     parse(raw)
     require(raw == encode(expected), 'summary differs from audited evidence')
 
 
+DEFAULT_HISTORICAL_SUMMARY = object()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest', required=True, type=Path)
-    parser.add_argument('--verify', type=Path, nargs='?', const=DOCS / 'wpt-conformance/summary.json',
+    parser.add_argument('--verify', nargs='?', const=DEFAULT_HISTORICAL_SUMMARY,
                         help='check exact bytes of a published summary')
+    parser.add_argument('--current-tree', action='store_true',
+                        help='build or verify a single-tree unified WPT ledger across all nine manifest types')
+    parser.add_argument('--ledger', type=Path,
+                        help='audit an existing wpt-ledger.py export directory in --current-tree mode')
+    parser.add_argument('--out', type=Path,
+                        help='write unified coverage.jsonl, summary.json and receipts.json to a new directory')
+    ledger['add_receipt_arguments'](parser)
     args = parser.parse_args()
+    has_current_opts = bool(args.ledger or args.out or args.receipts or args.snapshot
+                            or ledger['has_raw_inputs'](args))
+    if args.test262_plan and not args.test262:
+        parser.error('--test262-plan requires --test262')
+    if args.shards_plan and not args.shards:
+        parser.error('--shards-plan requires --shards')
+    if not args.current_tree and has_current_opts:
+        parser.error('use --current-tree with current-tree ledger options')
+    if args.current_tree:
+        if args.ledger and (args.out or args.receipts or args.snapshot or ledger['has_raw_inputs'](args)):
+            parser.error('--ledger cannot be combined with raw receipt flags or --out')
+        if not args.ledger:
+            if ledger['has_raw_inputs'](args) != bool(args.snapshot):
+                parser.error('provide --snapshot exactly when importing Surf pairs, archives or suite receipts')
+        if args.verify is DEFAULT_HISTORICAL_SUMMARY:
+            parser.error('--current-tree --verify requires an explicit summary path')
+        if args.out and args.verify is not None:
+            parser.error('--out cannot be combined with --verify')
     try:
-        summary = build(args.manifest)
-        if args.verify:
-            verify(args.verify.read_bytes(), summary)
+        if args.current_tree:
+            summary = build_current(args.manifest, args=args, ledger_dir=args.ledger, out_dir=args.out)
+        else:
+            summary = build(args.manifest)
+        if args.verify is not None:
+            target = DOCS / 'wpt-conformance/summary.json' if args.verify is DEFAULT_HISTORICAL_SUMMARY else Path(args.verify)
+            verify(target.read_bytes(), summary)
         else:
             sys.stdout.buffer.write(encode(summary))
-    except (ValueError, KeyError, TypeError, OSError, AttributeError) as error:
+    except (ValueError, KeyError, TypeError, OSError, AttributeError, ledger['BadZipFile']) as error:
         parser.error(str(error))
 
 

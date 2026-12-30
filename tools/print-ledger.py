@@ -223,7 +223,7 @@ def compare_pages(a, b, limits):
     return pair
 
 
-def comparison(row, test, ref, link):
+def comparison(row, test, ref, link, compare=compare_pages):
     # Select physical sheets independently. A missing requested sheet is
     # never proof of a successful mismatch, even against a blank page.
     href, relation = link
@@ -236,7 +236,7 @@ def comparison(row, test, ref, link):
     limits = None
     if 'fuzzy' in row['meta']:
         limits = row['meta']['fuzzy'][0][1]
-    pairs = [compare_pages(a, b, limits) for a, b in zip_longest(*selected)]
+    pairs = [compare(a, b, limits) for a, b in zip_longest(*selected)]
     equal = all(p['difference'] is None for p in pairs)
     return dict(status='PASS' if equal == (relation == '==') else 'FAIL', pairs=pairs)
 

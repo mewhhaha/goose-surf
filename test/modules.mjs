@@ -88,6 +88,22 @@ try {
     '/bindings.js': 'export let x = 1; export function inc() { x++; } export { x as "2", x as "10" };',
   }), [exportOrder, true, false, true, false, 1, true, true, false, 2, false, true, false, 'TypeError', true, 'TypeError', 2]);
 
+  // Reserved words can name exports. Only the local binding must be an identifier.
+  const keywords = {'/words.js': 'const x = 7; export { x as \\u006cet, x as default };'};
+  check('reserved import and export names', await load(tag('read.js'), {
+    ...keywords,
+    '/pass.js': 'export { let } from "./words.js";',
+    '/read.js': 'import { let as x } from "./pass.js"; export { x as let }; log.push(x)',
+  }), [7, 'load']);
+  for (const source of [
+    'var let', 'import { let } from "./words.js"', 'import let from "./words.js"',
+    'import * as let from "./words.js"', 'import { let as eval } from "./words.js"',
+    'export { let }', 'export { \\u006cet as x }', 'const x = 1; export { "x" as let }',
+  ]) {
+    const result = await load(tag('invalid.js'), {...keywords, '/invalid.js': 'log.push("ran"); ' + source});
+    check(source, [result[0]?.[0]?.split(':')[0], ...result.slice(1)], ['Uncaught SyntaxError', 'load']);
+  }
+
   // Variables of a loop at the top of a module are new each time round.
   check('closures in loops', await load(`<script type=module>
     const all = []; for (const [k, v] of Object.entries({a: 1, b: 2})) all.push(() => k + v); for (let i = 0; i < 3; i++) all.push(() => i);

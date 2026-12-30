@@ -644,8 +644,9 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             let t, ok2 = to_string(es, a0);
             if !ok2 { return v_undef(), false; }
             let plain = locale_plain(es, s) && locale_plain(es, t);
-            // 1-z-lang.js asks this way, and leaves other text to a collator.
-            if !plain && a1.k == VK_BOOL && a1.r != 0 { return v_undef(), true; }
+            // Only the browser prelude uses true to request a collator fallback.
+            // In standalone JS, true is an ordinary locales argument.
+            if !plain && a1.k == VK_BOOL && a1.r != 0 && prelude_runs(es) { return v_undef(), true; }
             if plain { return v_int(locale_compare(es, s, t)), true; }
             let left = normalized_string(es, s, false, true);
             let right = normalized_string(es, t, false, true);
