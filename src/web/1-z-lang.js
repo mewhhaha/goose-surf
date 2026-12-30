@@ -1295,11 +1295,14 @@ adds(G.Math, {
     toLocaleLowerCase(l = undefined) { return mapCase(this,l,false); },
     toLocaleUpperCase(l = undefined) { return mapCase(this,l,true); },
   });
-  const simple = String.prototype.localeCompare, PLAIN = /^[A-Za-z0-9 ]*$/;
+  const simple = String.prototype.localeCompare;
   replace(String.prototype, { localeCompare(that, l = undefined, o = undefined) {
     if (this === null || this === undefined) throw new TypeError('String.prototype.localeCompare called on null or undefined');
     const a = str(this), b = str(that);
-    if (l === undefined && o === undefined && PLAIN.test(a) && PLAIN.test(b)) return simple.call(a, b);
+    if (l === undefined && o === undefined) {
+      const order = simple.call(a, b, true);
+      if (order !== undefined) return order;
+    }
     return (o === undefined ? same(Collator, l, o) : new Collator(l, o)).compare(a, b);
   } });
 })();

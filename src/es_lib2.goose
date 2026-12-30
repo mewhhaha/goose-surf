@@ -642,6 +642,10 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         437 => {
             let t, ok2 = to_string(es, a0);
             if !ok2 { return v_undef(), false; }
+            let plain = locale_plain(es, s) && locale_plain(es, t);
+            // 1-z-lang.js asks this way, and leaves other text to a collator.
+            if !plain && a1.k == VK_BOOL && a1.r != 0 { return v_undef(), true; }
+            if plain { return v_int(locale_compare(es, s, t)), true; }
             let left = normalized_string(es, s, false, true);
             let right = normalized_string(es, t, false, true);
             return v_int(locale_compare(es, left, right)), true;
@@ -702,6 +706,14 @@ fn rel_index_pos(n: f64, len: i64) -> i64 {
     if x < 0.0 { return 0; }
     if x > (len as f64) { return len; }
     return x as! i64;
+}
+// Letters and digits of ASCII and spaces only, so that no collation rule applies.
+fn locale_plain(es: const Es&, s: i64) -> bool {
+    let st = es.strs[s];
+    for u in es.units[st.start..st.start + st.len] {
+        if !(u == 32 || (u >= 48 && u <= 57) || (u >= 65 && u <= 90) || (u >= 97 && u <= 122)) { return false; }
+    }
+    return true;
 }
 // Simplified localeCompare: case-insensitive first, then lowercase-before-uppercase.
 fn locale_compare(es: const Es&, a: i64, b: i64) -> i64 {
