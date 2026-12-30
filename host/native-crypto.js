@@ -20,7 +20,7 @@ class SlowCryptoJobs extends Map {
 
 // Work on bytes ends soon, and comes with a way to do it here and now: when
 // longer jobs can hold every place, it would wait for them.
-const runSlowly = (context, client, request, atOnce = null) => new Promise(done => {
+const runSlowly = (context, client, start, atOnce = null) => new Promise(done => {
   if (atOnce && endlessJobs >= CRYPTO_PLACES) { done(atOnce()); return; }
   const id = slowCryptoId = slowCryptoId % 0x7fffffff + 1;
   const jobs = context.slowCrypto ??= new SlowCryptoJobs();
@@ -28,11 +28,21 @@ const runSlowly = (context, client, request, atOnce = null) => new Promise(done 
   if (!atOnce) endlessJobs++;
   const end = text => { if (!atOnce) endlessJobs--; jobs.done(client, id); done(text); };
   slowCrypto.set(id, end);
-  if (bridge(41, id, request) < 0) { slowCrypto.delete(id); end(atOnce ? atOnce() : ''); }
+  if (start(id) < 0) { slowCrypto.delete(id); end(atOnce ? atOnce() : ''); }
 });
 // A job of its own costs a few milliseconds, and so does hashing or
-// encrypting about this much base64.
-const MANY_BYTES = 1 << 18;
+// encrypting about this much.
+const MANY_BYTES = 3 << 16;
+// Bytes that the page sent with this event are still in the host's memory.
+const cryptoBridge = (op, id, request, bytes) => bytes instanceof EventBytes && bytes.untouched ?
+  bridge(op, id, request) : bridge(op, id, request, bytes.bytes);
+const cryptoAtOnce = (request, bytes) => {
+  const made = cryptoBridge(62, 0, request, bytes);
+  return made.startsWith('+\n') ? {bytes:new Buffer(made.slice(2))} : made;
+};
+// The answer is text, or {bytes} for what gets encrypted or decrypted.
+const workOnBytes = async (context, client, request, bytes) => bytes.length <= MANY_BYTES ? cryptoAtOnce(request, bytes) :
+  runSlowly(context, client, id => cryptoBridge(63, id, request, bytes), () => cryptoAtOnce(request, bytes));
 
 // The page receives a handle and public metadata. The host checks usages
 // against the original key on every operation, including after cloning.
@@ -43,15 +53,27 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
   const operation = fail('OperationError', 'Operation failed');
   const nameOf = a => String(typeof a === 'string' ? a : a?.name).toUpperCase();
   const run = params => bridge(26, 0, JSON.stringify({method, ...params}));
-  const runBeside = params => runSlowly(context, client, JSON.stringify({method, ...params}));
+  const runBeside = params => {
+    const request = JSON.stringify({method, ...params});
+    return runSlowly(context, client, id => bridge(41, id, request));
+  };
   if (!bridge(26)) return unsupported;
   const jwkAlgorithm = alg => alg.name === 'HMAC' ? 'HS' + alg.hash.name.slice(4) :
     'A' + alg.length + alg.name.slice(4);
   const keys = context.keys ??= new Map();
-  const runWith = (key, params) => key.type === 'private' && key.algorithm.modulusLength > 4096 ? runBeside(params) :
-    params.input.length > MANY_BYTES ? runSlowly(context, client, JSON.stringify({method, ...params}), () => run(params)) : run(params);
-  // Data to work on comes as base64 from the page and as text from this file.
-  const base64Of = data => data.z ?? btoa(data.b);
+  // Data to work on comes as base64 or bytes from the page and as text from this file.
+  const runWith = (key, params, data) => {
+    const bytes = data.bytes ?? (data.b?.length >= 256 ? new Buffer(data.b) : null);
+    if (!bytes) params.input = data.z ?? btoa(data.b);
+    if (key.type === 'private' && key.algorithm.modulusLength > 4096) {
+      if (!bytes) return runBeside(params);
+      const request = JSON.stringify({method, ...params});
+      return runSlowly(context, client, id => cryptoBridge(63, id, request, bytes));
+    }
+    return bytes ? workOnBytes(context, client, JSON.stringify({method, ...params}), bytes) : run(params);
+  };
+  const sizeOf = data => data.bytes ? data.bytes.length : data.b !== undefined ? data.b.length :
+    data.z.length / 4 * 3 - /=*$/.exec(data.z.slice(-2))[0].length;
   const hashOf = alg => {
     if (alg?.hash === undefined) return {error:fail('TypeError','Missing hash')};
     const hash = nameOf(alg.hash);
@@ -254,9 +276,8 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
         params.salt = salt;
       }
     }
-    params.input = base64Of(method === 'verify' ? message : data);
     if (method === 'verify') params.sig = btoa(data.b);
-    const result = await runWith(key, {method:'asymmetric', ...params});
+    const result = await runWith(key, {method:'asymmetric', ...params}, method === 'verify' ? message : data);
     if (method === 'verify') return result === 'yes' || result === 'no' ? {value:result === 'yes'} : operation;
     return result && result[0] === '+' ? {value:{z:result.slice(1)}} : operation;
   }
@@ -268,7 +289,7 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
     if (key.type !== (method === 'encrypt' ? 'public' : 'private'))
       return fail('InvalidAccessError','Wrong key type for this operation');
     const result = await runWith(key, {method:'asymmetric', op:method, type:'RSA', private:key.type === 'private', key:key.bytes,
-      bits:Number(key.algorithm.hash.name.slice(4)), label:btoa(alg.label?.b ?? ''), input:base64Of(data)});
+      bits:Number(key.algorithm.hash.name.slice(4)), label:btoa(alg.label?.b ?? '')}, data);
     return result && result[0] === '+' ? {value:{z:result.slice(1)}} : operation;
   }
 
@@ -355,7 +376,7 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
     const [format, wrapped, wrapper, alg, type, extractable, usages] = args;
     const {value, ...failed} = await nativeKeyOperation(context, client, {method:'decrypt', args:[alg, wrapper, wrapped]}, 'unwrapKey');
     if (!value) return failed;
-    let data = {b:atob(value.z)};
+    let data = {b:value.bytes ? value.bytes.bytes : atob(value.z)};
     if (format === 'jwk') try { data = {j:JSON.parse($.unutf8(data.b))}; } catch { return fail('DataError','The wrapped key is not a JSON web key'); }
     return nativeKeyOperation(context, client, {method:'importKey', args:[format, data, type, extractable, usages]});
   }
@@ -467,7 +488,7 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
   }
   if (key.algorithm.name === 'RSA-OAEP' && (method === 'encrypt' || method === 'decrypt')) return oaep(alg, key, data);
   if (key.type === 'public' || key.type === 'private') return signOrVerify(alg, key, data, message);
-  const params = {key:key.bytes, input:base64Of(method === 'verify' ? message : data)};
+  const params = {key:key.bytes};
   if (key.algorithm.name === 'HMAC') {
     params.bits = Number(key.algorithm.hash.name.slice(4));
     if (method === 'verify') params.sig = btoa(data.b);
@@ -481,8 +502,7 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
     const bits = Math.trunc(Number(alg.length));
     if (!(bits >= 0 && bits <= 255)) return fail('TypeError','Invalid counter length');
     if (!bits || bits > 128 || alg.counter.b.length !== 16) return operation;
-    const size = params.input.length / 4 * 3 - /=*$/.exec(params.input.slice(-2))[0].length;
-    if (Math.ceil(size / 16) > 2 ** bits) return fail('DataError','Counter would repeat');
+    if (Math.ceil(sizeOf(data) / 16) > 2 ** bits) return fail('DataError','Counter would repeat');
     params.mode = 'CTR';
     params.bits = bits;
     params.iv = btoa(alg.counter.b);
@@ -495,7 +515,8 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
     params.iv = btoa(alg.iv.b);
     params.aad = btoa(alg.additionalData?.b ?? '');
   }
-  const result = await runWith(key, params);
+  const result = await runWith(key, params, method === 'verify' ? message : data);
   if (method === 'verify' && (result === 'yes' || result === 'no')) return {value:result === 'yes'};
+  if (result.bytes) return {value:result};
   return result && result[0] === '+' ? {value:{z:result.slice(1)}} : operation;
 }

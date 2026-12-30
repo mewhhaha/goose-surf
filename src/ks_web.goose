@@ -12,6 +12,7 @@ import ks_snap;
 import es_wasm_run;
 import ks_sandbox;
 import ks_discard;
+import ks_sha;
 import os;
 
 // runPicture([id], file, base64, time, state): shows the frame of an animated picture for a time since its start, in milliseconds.
@@ -590,6 +591,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "unlatin1", 1472);
     web_fn(es, o, "bytesToText", 1820);
     web_fn(es, o, "bytesFromText", 1821);
+    web_fn(es, o, "digest", 2200);
     web_fn(es, o, "bufferInfo", 1500);
     web_fn(es, o, "bufferMark", 1501);
     web_fn(es, o, "bufferResize", 1502);
@@ -2942,6 +2944,23 @@ fn pending_images(es: Es&, doc: i64) -> Val {
 recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     // Byte bindings copy data or keep traced buffer/prototype references.
     // They never retain raw string IDs, even when passed a JS object.
+    if id == 2200 { // digest(bits of SHA-1, 256, 384 or 512, buffer, at, n, proto): a buffer
+        let b = arg(es, ab, argc, 1);
+        let at = arg(es, ab, argc, 2).n as! i64;
+        let n = arg(es, ab, argc, 3).n as! i64;
+        let bits = arg(es, ab, argc, 0).n as! i64;
+        let size = ks_sha::width(bits);
+        if size == 0 || b.k != VK_OBJ || es.objs[b.r].cls != OC_BUFFER || at < 0 || n < 0 || n > es.objs[b.r].b - at {
+            return v_undef(), throw_range(es, "Invalid source byte range");
+        }
+        let from = es.objs[b.r].a + at;
+        var sum: u8[64] = [0; 64];
+        ks_sha::digest(bits, es.bytes[from..from + n], sum);
+        let made = buffer_new(es, size, arg(es, ab, argc, 4).r);
+        let to = es.objs[made].a;
+        es.bytes[to..to + size].copy_from(sum[..size]);
+        return v_obj(made), true;
+    }
     if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
     if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
     // Fast early dispatch for hot pure read-only DOM/host primitives that
@@ -5306,7 +5325,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_node(es, if d < 0 { es.doc } else { d }), true;
     }
     if id == 1438 { return v_bool(node_of(es, a0) >= 0), true; }
-    if id == 1440 { host_post(es, web_str(es, a0), web_str(es, a1), a2); return v_undef(), true; }
+    if id == 1440 { host_post(es, web_str(es, a0), web_str(es, a1), a2, arg(es, ab, argc, 3), arg(es, ab, argc, 4)); return v_undef(), true; }
     if id == 1441 {
         // run(source, url, line, notify, host): evaluate as a global script
         let sid = web_str(es, a0);

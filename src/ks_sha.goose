@@ -166,13 +166,16 @@ fn sha256(data: const u8[:], out: u8[32]&) { finish(initial(256), 0, data, out[.
 fn sha384(data: const u8[:], out: u8[48]&) { finish(initial(384), 0, data, out[..]); }
 fn sha512(data: const u8[:], out: u8[64]&) { finish(initial(512), 0, data, out[..]); }
 
+// The digest is as long as width(bits), which must not be 0.
+fn digest(bits: i64, data: const u8[:], out: u8[64]&) { finish(initial(bits), 0, data, out[..]); }
+
 fn digest_b64(bits: i64, b64_in: const u8[:], out: u8[>..]&) -> bool {
     let n = width(bits);
     var raw: u8[>..] = [];
     if n == 0 || !b64_decode(b64_in, raw) { return false; }
-    var digest: u8[64] = [0; 64];
-    finish(initial(bits), 0, raw[..], digest[..]);
-    b64_encode(digest[..n], out);
+    var sum: u8[64] = [0; 64];
+    digest(bits, raw[..], sum);
+    b64_encode(sum[..n], out);
     return true;
 }
 
@@ -254,6 +257,13 @@ fn field(obj: json::Node?, name: const u8[:], dst: u8[>..]&) -> bool {
     if !node { return true; }
     let text, ok = json::as_string(node);
     return ok && b64_decode(text, dst);
+}
+
+// The data to work on: base64 in the request, or the bytes that came behind it.
+fn input_of(obj: json::Node?, raw: const u8[:], dst: u8[>..]&) -> bool {
+    if raw.len == 0 { return field(obj, "input", dst); }
+    dst.append(raw);
+    return true;
 }
 
 fn derive(obj: json::Node?, bits: i64, key: const u8[:], dst: u8[>..]&) -> bool {
@@ -704,10 +714,10 @@ fn gcm(aes: const Aes&, iv: const u8[:], aad: const u8[:], tag: i64, decrypt: bo
 
 // RFC 3394. The first 64 bits hold A, followed by the n key words.
 // Unwrapping visits the same 6n steps in reverse and checks A at the end.
-fn key_wrap(aes: const Aes&, decrypt: bool, obj: json::Node?, dst: u8[>..]&) -> bool {
+fn key_wrap(aes: const Aes&, decrypt: bool, obj: json::Node?, raw: const u8[:], dst: u8[>..]&) -> bool {
     let iv: u8[8] = [0xa6; 8];
     if !decrypt { dst.append(iv[..]); }
-    if !field(obj, "input", dst) || dst.len < 24 || dst.len % 8 != 0 { return false; }
+    if !input_of(obj, raw, dst) || dst.len < 24 || dst.len % 8 != 0 { return false; }
     let n = dst.len / 8 - 1;
     var pair: u8[16] = [0; 16];
     pair[..8].copy_from(dst[..8]);
@@ -729,14 +739,14 @@ fn key_wrap(aes: const Aes&, decrypt: bool, obj: json::Node?, dst: u8[>..]&) -> 
     return true;
 }
 
-fn aes_op(obj: json::Node?, key: const u8[:], decrypt: bool, bits: i64, dst: u8[>..]&) -> bool {
+fn aes_op(obj: json::Node?, raw: const u8[:], key: const u8[:], decrypt: bool, bits: i64, dst: u8[>..]&) -> bool {
     if key.len != 16 && key.len != 24 && key.len != 32 { return false; }
     let aes = schedule(key);
     let mode_node = json::member(obj, "mode");
     let mode, _ = json::as_string(mode_node);
-    if mode == "KW" { return key_wrap(aes, decrypt, obj, dst); }
+    if mode == "KW" { return key_wrap(aes, decrypt, obj, raw, dst); }
     var iv: u8[>..] = [];
-    if !field(obj, "iv", iv) || !field(obj, "input", dst) { return false; }
+    if !field(obj, "iv", iv) || !input_of(obj, raw, dst) { return false; }
     if mode == "CBC" { return cbc(aes, iv[..], decrypt, dst); }
     if mode == "CTR" {
         if iv.len != 16 || bits < 1 || bits > 128 { return false; }
@@ -753,19 +763,27 @@ fn aes_op(obj: json::Node?, key: const u8[:], decrypt: bool, bits: i64, dst: u8[
     return false;
 }
 
-fn dispatch(obj: json::Node?, method: const u8[:], key: const u8[:], dst: u8[>..]&) -> bool {
+fn dispatch(obj: json::Node?, raw: const u8[:], method: const u8[:], key: const u8[:], dst: u8[>..]&) -> bool {
     let bits, _ = json::as_i64(json::member(obj, "bits"));
     if method == "generateKey" { return generate(obj, dst); }
     if method == "deriveBits" || method == "deriveKey" { return derive(obj, bits, key, dst); }
     if method == "encrypt" || method == "decrypt" {
-        return aes_op(obj, key, method == "decrypt", bits, dst);
+        return aes_op(obj, raw, key, method == "decrypt", bits, dst);
+    }
+    if method == "digest" {
+        if width(bits) == 0 { return false; }
+        var sum: u8[64] = [0; 64];
+        digest(bits, raw, sum);
+        dst.append(sum[..width(bits)]);
+        return true;
     }
     if method == "sign" || method == "verify" {
         var input: u8[>..] = [];
-        if key.len == 0 || width(bits) == 0 || !field(obj, "input", input) { return false; }
+        if key.len == 0 || width(bits) == 0 { return false; }
+        if raw.len == 0 && !field(obj, "input", input) { return false; }
         var k = keyed(bits, key);
         dst.resize(k.size, 0);
-        hmac(k, input[..], dst[..]);
+        hmac(k, if raw.len > 0 { raw } else { input[..] }, dst[..]);
         return true;
     }
     return false;
@@ -773,7 +791,9 @@ fn dispatch(obj: json::Node?, method: const u8[:], key: const u8[:], dst: u8[>..
 
 // Transport 26. Only commit a response after the whole operation succeeds.
 // A leading '+' distinguishes a successful empty binary result from failure.
-fn crypto_op(req_json: const u8[:], out: u8[>..]&) -> bool {
+// With bytes behind the request, encrypted and decrypted data comes back as
+// bytes too, behind the line "+".
+fn crypto_op(req_json: const u8[:], raw: const u8[:], out: u8[>..]&) -> bool {
     if req_json.len >= 2147483647 { return false; }
     var doc: json::Node[>..] = [];
     var decoded: u8[>..] = [];
@@ -781,10 +801,10 @@ fn crypto_op(req_json: const u8[:], out: u8[>..]&) -> bool {
     if !parsed { return false; }
     let method, ok = json::as_string(json::member(obj, "method"));
     if !ok { return false; }
-    if method == "asymmetric" { return ks_asym_crypto::run(obj, out); }
+    if method == "asymmetric" { return ks_asym_crypto::run(obj, raw, out); }
     var key: u8[>..] = [];
     var dst: u8[>..] = [];
-    var success = field(obj, "key", key) && dispatch(obj, method, key[..], dst);
+    var success = field(obj, "key", key) && dispatch(obj, raw, method, key[..], dst);
     if success && method == "verify" {
         var sig: u8[>..] = [];
         success = field(obj, "sig", sig);
@@ -794,7 +814,10 @@ fn crypto_op(req_json: const u8[:], out: u8[>..]&) -> bool {
         }
     } else if success {
         out.push('+');
-        b64_encode(dst[..], out);
+        if raw.len > 0 && (method == "encrypt" || method == "decrypt") {
+            out.push('\n');
+            out.append(dst[..]);
+        } else { b64_encode(dst[..], out); }
     }
     key[..].fill(0);
     dst[..].fill(0);
@@ -810,7 +833,7 @@ struct Job {
 }
 var jobs: Job[>..] = [];
 
-fn start_job(id: i64, data: const u8[:]) -> i64 {
+fn start_job(id: i64, request: const u8[:], raw: const u8[:]) -> i64 {
     if jobs.len >= 16 { return -1; }
     var pipe: i32[2] = [0; 2];
     if ks_linux::pipe2(pipe) < 0 { return -1; }
@@ -822,13 +845,7 @@ fn start_job(id: i64, data: const u8[:]) -> i64 {
         let _ = ks_linux::close_range(0, pipe[1]-1);
         let _ = ks_linux::close_range(pipe[1]+1, 0xffffffff);
         var out: u8[>..] = [];
-        if data.len > 0 && data[0] == '{' { let _ = crypto_op(data, out); }
-        else {
-            // A digest: its number of bits, a space and base64.
-            let name, text, _ = split_once(data, ' ');
-            let bits, _ = parse_int(name);
-            let _ = digest_b64(bits, text, out);
-        }
+        let _ = crypto_op(request, raw, out);
         var size: u8[8] = [0; 8];
         put64(size[..], 0, out.len as u64);
         if ks_linux::write_all(pipe[1], size[..]) { let _ = ks_linux::write_all(pipe[1], out[..]); }

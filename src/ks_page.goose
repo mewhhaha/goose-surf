@@ -88,17 +88,29 @@ fn event_close(es: Es&) { out(es, "}\n"); }
 
 // The prelude asks the host for something (fetch, navigate, cookie...).
 // Bytes go behind the line as they are: "#B <length> <line>", then the bytes,
-// those of a buffer or one from each unit of a string.
-fn host_post(es: Es&, kind: i64, json: i64, raw: Val) {
+// those of a buffer or one from each unit of a string. `at` and `size` choose
+// a part of a buffer.
+fn host_post(es: Es&, kind: i64, json: i64, raw: Val, at: Val, size: Val) {
+    var from: i64 = 0;
+    var count: i64 = 0;
+    if raw.k == VK_OBJ {
+        let b = es.objs[raw.r];
+        count = b.b;
+        if size.k == VK_NUM {
+            from = min(max(at.n as! i64, 0), b.b);
+            count = min(max(size.n as! i64, 0), b.b - from);
+        }
+        from += b.a;
+    }
     line_open(es);
     let has_raw = raw.k == VK_STR || raw.k == VK_OBJ;
-    if has_raw { out(es, "#B "); out_int(es, if raw.k == VK_STR { es.strs[raw.r].len } else { es.objs[raw.r].b }); out(es, " "); }
+    if has_raw { out(es, "#B "); out_int(es, if raw.k == VK_STR { es.strs[raw.r].len } else { count }); out(es, " "); }
     out(es, "{\"post\":");
     out_q(es, kind);
     out(es, ",\"data\":");
     out_raw(es, json);
     out(es, "}\n");
-    if raw.k == VK_OBJ { let b = es.objs[raw.r]; es.out.append(es.bytes[b.a..b.a + b.b]); }
+    if raw.k == VK_OBJ { es.out.append(es.bytes[from..from + count]); }
     if raw.k == VK_STR {
         let st = es.strs[raw.r];
         let base = es.out.len;

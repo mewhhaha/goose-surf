@@ -110,15 +110,16 @@ function answer(network, frame, o, client = frame.engine) {
     case 'hash': return {hash:bridge(24, Number(o.bits), btoa($.utf8(o.text)))};
     case 'cryptoCapabilities': return o.query ? { supported: false } : { native: true, keys: !!bridge(26) };
     case 'crypto': {
+      if (o.bytes instanceof Buffer) o.args = o.args.map(v => v?.raw ? {bytes:o.bytes} : v);
       if (o.method !== 'digest') return nativeKeyOperation(frame.page.context, client, o);
       const [alg, bytes] = o.args;
       const match = /^sha-(1|256|384|512)$/i.exec(typeof alg === 'string' ? alg : alg.name);
       if (!match) return {error:'NotSupportedError', message:'Unrecognized digest algorithm'};
       const bits = Number(match[1]);
-      const digest = () => bridge(24, bits, bytes.z);
-      if (bytes.z.length <= MANY_BYTES) return {value:{z:digest()}};
-      return runSlowly(frame.page.context, client, bits + ' ' + bytes.z, digest).then(z =>
-        z ? {value:{z}} : {error:'OperationError', message:'Operation failed'});
+      if (!bytes.bytes) return {value:{z:bridge(24, bits, bytes.z)}};
+      const request = JSON.stringify({method:'digest', bits});
+      return workOnBytes(frame.page.context, client, request, bytes.bytes).then(made =>
+        made ? {value:{z:made.slice(1)}} : {error:'OperationError', message:'Operation failed'});
     }
     case 'encoding': return encodingOf(o.label);
     case 'declared': return inMeta(o.text);

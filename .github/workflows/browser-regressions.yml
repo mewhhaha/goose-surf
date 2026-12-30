@@ -1630,6 +1630,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/crypto-many-bytes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/crypto-many-bytes.mjs
+      - &crypto_raw_bytes
+        name: Check that data for encryption and digests stays raw bytes on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/crypto-raw-bytes.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/crypto-raw-bytes.mjs
       - &curve_keys
         name: Check keys and signatures on curves on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3237,6 +3245,7 @@ jobs:
       - *shell_setup
       - *smooth_steps
       - *crypto_many_bytes
+      - *crypto_raw_bytes
       - *curve_keys
       - *style_writes
       - *playwright_source

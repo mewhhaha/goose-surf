@@ -60,9 +60,36 @@ const part = (v, k) => {
 const keyFor = v => { if (!v || !v[KEY]) throw new TypeError("parameter is not of type 'CryptoKey'."); return { k: v[KEY].id }; };
 // Bytes are copied once everything else has been read.
 const bytesFor = v => { if (v === null || typeof v !== 'object' || !(isBuffer(v) || G.ArrayBuffer.isView(v))) throw new TypeError("The provided value is not of type '(ArrayBuffer or ArrayBufferView)'."); return () => ({ b: bytesOf(v) }); };
-// Data to work on can be large. As base64 it needs no escapes on its way.
+// Data to work on can be large. It's a part of a buffer until the end, and then
+// goes to the host as it is, or as base64 when that is little.
 const plainBase64 = G.btoa, fromBase64 = G.atob;
-const messageFor = v => { const bytes = bytesFor(v); return () => ({ z: plainBase64(bytes().b) }); };
+const PART = $.symbol('part of a buffer');
+const messageFor = v => {
+  bytesFor(v);
+  return () => {
+    const view = G.ArrayBuffer.isView(v), buffer = view ? v.buffer : v;
+    if ($.bufferInfo(buffer, 1) || $.bufferInfo(buffer, 2) >= 0) throw new TypeError('The provided BufferSource value must not be shared or resizable.');
+    return { [PART]: view ? [buffer, v.byteOffset, v.byteLength] : [buffer, 0, $.bufferLength(buffer)] };
+  };
+};
+// Up to this many bytes take less time to digest here than in a job of the host.
+const DIGEST_HERE = 1 << 20;
+const digestHere = (algorithm, [buffer, at, n]) => {
+  const sha = n <= DIGEST_HERE && /^sha-(1|256|384|512)$/i.exec(typeof algorithm === 'string' ? algorithm : algorithm.name);
+  if (!sha) return null;
+  const made = $.digest(Number(sha[1]), buffer, at, n, G.ArrayBuffer.prototype);
+  return new Promise(done => queueTask(() => done(made)));
+};
+const askCrypto = (method, args) => {
+  const message = args.find(v => v?.[PART]), part = message?.[PART];
+  if (method === 'digest') { const made = digestHere(args[0], part); if (made) return made; }
+  const raw = part?.[2] >= 256;
+  if (raw) message.raw = true; else if (part) message.z = plainBase64($.latin1(...part));
+  return K.hostAsk('crypto', { method, args }, raw ? part : undefined).then(r => {
+    if (r.error) throw r.error === 'TypeError' ? new TypeError(r.message) : makeError(r.error, r.message);
+    return cryptoResult(r.value);
+  });
+};
 const lengthFor = v => { if (v === undefined || v === null) return null; v = Math.trunc(Number(v)); if (!(v >= 0 && v <= 4294967295)) throw new TypeError("Value is outside the 'unsigned long' value range."); return v; };
 const usagesFor = v => { if (v === null || typeof v !== 'object' || typeof v[Symbol.iterator] !== 'function') throw new TypeError('The provided value cannot be converted to a sequence.'); return [...v].map(u => { u = str(u); if (!/^(encrypt|decrypt|sign|verify|deriveKey|deriveBits|wrapKey|unwrapKey|encapsulateKey|encapsulateBits|decapsulateKey|decapsulateBits)$/.test(u)) throw new TypeError(`The provided value '${u}' is not a valid enum value of type KeyUsage.`); return u; }); };
 const formatFor = v => { v = str(v); if (!/^(raw|pkcs8|spki|jwk|raw-public|raw-private|raw-seed|raw-secret)$/.test(v)) throw new TypeError(`The provided value '${v}' is not a valid enum value of type KeyFormat.`); return v; };
@@ -81,6 +108,7 @@ const SUBTLE = {
 };
 const cryptoResult = v => {
   if (v === null || typeof v !== 'object') return v;
+  if (isBuffer(v)) return v;
   if (typeof v.b === 'string') return bufferFrom(v.b);
   if (typeof v.z === 'string') return bufferFrom(fromBase64(v.z));
   if (v.k !== undefined) return newKey(v);
@@ -379,10 +407,7 @@ for (const [name, kinds] of Object.entries(SUBTLE)) {
       if (l.length < least) throw new TypeError(`Failed to execute '${name}' on 'SubtleCrypto': ${least} arguments required, but only ${l.length} present.`);
       const args = kinds.map((k, i) => k(l[i], l)).map(v => (typeof v === 'function' ? v() : v));
       if (K.left) return new Promise(() => {});
-      return K.hostAsk('crypto', { method: name, args }).then(r => {
-        if (r.error) throw r.error === 'TypeError' ? new TypeError(r.message) : makeError(r.error, r.message);
-        return cryptoResult(r.value);
-      });
+      return askCrypto(name, args);
     } catch (e) { return Promise.reject(e); }
   } }[name];
   Object.defineProperty(f, 'length', { value: least, configurable: true });
