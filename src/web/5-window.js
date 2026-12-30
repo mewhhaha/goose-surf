@@ -634,7 +634,7 @@ K.windowEvent = m => {
   } else if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
   else if (m.type === 'fragment' && m.url.split('#')[0] === K.url.split('#')[0]) hashTo(m.url,m.replace,null,false,true);
   else if (m.type === 'message' && (m.targetOrigin === '*' || m.targetOrigin === K.originHere())) {
-    const ev = { origin: m.origin, source: m.from ? windowNamed(m.from) : null };
+    const ev = { origin: usv(m.origin), source: m.from ? windowNamed(m.from) : null };
     queueTask(() => {
       const record = unwire(m.data), sender = originRecord(m.origin, m.opaqueId);
       // A module is tied to its agent cluster, even inside another object.

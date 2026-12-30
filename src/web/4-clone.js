@@ -381,14 +381,13 @@ const landed = ([root, list, ports, activation]) => ({ root, ports, activation, 
 }) });
 // A message's event, at `target`; `messageerror` when its data cannot be read.
 const deliver = (target, record, init = {}, copyBuffers = false, sender = null) => {
-  if (record.activation) init = { ...init, userActivation: navMade(UserActivation, record.activation) };
+  const activation = record.activation ? navMade(UserActivation, record.activation) : null;
   let m;
   try { m = deserialize(record, copyBuffers); } catch {}
   let ev;
   if (m) {
-    ev = new MessageEvent('message', { ...init, ports: m.ports });
-    ev[DATA].data = m.value;
-  } else ev = new MessageEvent('messageerror', init);
+    ev = messageEvent('message', m.value, init.origin, '', init.source, Object.freeze(m.ports), activation);
+  } else ev = messageEvent('messageerror', null, init.origin, '', init.source, undefined, activation);
   // Only the delivering agent can supply a real origin. The public
   // MessageEventInit.origin string is not proof of one.
   if (sender) hide(ev, MESSAGE_ORIGIN, sender);
