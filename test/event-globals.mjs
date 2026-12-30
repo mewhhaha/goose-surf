@@ -352,14 +352,130 @@ export async function shadowBoundaryRetargetAndActivation({page}, chromium) {
   assert.deepEqual(result.label, [true, true]);
   assert.equal(result.detailsOpened, true);
 
-  // Trusted mouse click inside a shadow tree beneath a submit button must activate it too.
-  await page.setContent('<!doctype html><body style="margin:0"><form id="f"><button type="submit" style="padding:0;border:0"><span id="h" style="display:block;width:60px;height:40px"></span></button></form>');
-  await page.evaluate(() => {
-    window.trustedSubmits = 0;
-    document.getElementById('f').onsubmit = e => { e.preventDefault(); window.trustedSubmits++; };
-    const sr = document.getElementById('h').attachShadow({mode:'closed'});
-    sr.innerHTML = '<div style="width:60px;height:40px"></div>';
-  });
-  await page.mouse.click(20, 20);
-  assert.equal(await page.evaluate(() => window.trustedSubmits), 1);
+  for (const mode of ['open', 'closed']) await shadowControls(page, mode);
+}
+
+async function shadowControls(page, mode) {
+  await page.setContent('<!doctype html><body style="margin:0">');
+  const boundary = await page.evaluate(mode => {
+    const add = (parent, tag) => parent.appendChild(document.createElement(tag));
+    const host = add(document.body, 'div');
+    const root = host.attachShadow({mode});
+    const label = add(root, 'label'), outside = add(document.body, 'label');
+    const box = add(root, 'input'), other = add(document.body, 'input');
+    box.type = other.type = 'checkbox';
+    box.id = outside.htmlFor = 'inside';
+    other.id = label.htmlFor = 'outside';
+    outside.click();
+    label.click();
+    const scope = [outside.control === null, label.control === null, box.checked, other.checked];
+    box.id = other.id;
+    label.click();
+    scope.push(label.control === box, box.checked, other.checked);
+
+    // Reparenting during dispatch must not hide an interactive ancestor from the label.
+    const tree = add(label, 'span').attachShadow({mode});
+    const blocker = add(tree, 'button');
+    blocker.type = 'button';
+    const moved = add(blocker, 'span');
+    moved.onclick = () => tree.append(moved);
+    moved.click();
+    scope.push(box.checked);
+    host.remove();
+    moved.click();
+    scope.push(box.checked);
+    other.remove();
+
+    // Input children are not rendered, but synthetic clicks can start there.
+    const toggles = [];
+    for (const type of ['checkbox', 'radio']) {
+      const control = add(root, 'input');
+      control.type = type;
+      const sr = add(control, 'span').attachShadow({mode});
+      const leaf = add(sr, 'i'), peer = add(sr, 'b');
+      const log = [];
+      control.oninput = () => log.push('input');
+      control.onclick = e => { log.push(control.checked); e.preventDefault(); };
+      leaf.dispatchEvent(new MouseEvent('click', {bubbles:true, composed:true, relatedTarget:peer}));
+      leaf.click();
+      log.push(control.checked);
+      control.onclick = null;
+      leaf.click();
+      log.push(control.checked);
+      toggles.push(log);
+    }
+    return {scope, toggles};
+  }, mode);
+  assert.deepEqual(boundary.scope, [true,true,false,false, true,true,false, true,false], mode);
+  assert.deepEqual(boundary.toggles, [[true,false,true], [true,false,true]], mode);
+
+  // The same click targets, first via pointer input, then via dispatchEvent.
+  const kinds = ['submit','disabled','fieldset','input','label','summary','link','slots','radio','checkbox'];
+  await page.evaluate(({mode, kinds}) => {
+    const add = (p, tag) => p.appendChild(document.createElement(tag));
+    window.controls = kinds.map((kind, i) => {
+      const row = add(document.body, 'div');
+      row.style = 'position:absolute;left:0;top:' + i * 40 + 'px;width:160px';
+      const root = row.attachShadow({mode});
+      const form = add(root, 'form'), field = add(form, 'fieldset');
+      field.style = 'padding:0;border:0;margin:0';
+      field.disabled = kind === 'fieldset';
+      const log = [];
+      form.onsubmit = e => { e.preventDefault(); log.push('submit'); };
+      const tags = {input:'input', radio:'input', checkbox:'input', label:'label', summary:'details', link:'a', slots:'div'};
+      let control = add(field, tags[kind] || 'button');
+      const state = control;
+      if (kind === 'summary') control = add(control, 'summary');
+      if (kind === 'link') control.href = '#' + mode;
+      if (kind === 'label') {
+        const cb = add(form, 'input');
+        cb.type = 'checkbox';
+        cb.id = control.htmlFor = 'check';
+        cb.onclick = () => log.push('forward');
+      }
+      if (kind === 'slots') {
+        const inner = add(control.attachShadow({mode}), 'div');
+        add(inner, 'slot');
+        const nested = add(inner.attachShadow({mode}), 'form');
+        nested.onsubmit = form.onsubmit;
+        const button = add(nested, 'button');
+        button.style = 'border:0;padding:0';
+        add(button, 'slot');
+      }
+      control.style = 'display:block;width:100px;height:30px;padding:0;border:0;margin:0;list-style:none';
+      control.disabled = kind === 'disabled' || kind === 'input';
+      control.onclick = e => log.push(e.isTrusted);
+      let leaf = control;
+      if (control.localName === 'input') {
+        control.type = 'checkbox';
+        if (kind === 'radio') control.type = 'radio';
+        control.oninput = () => log.push('input');
+      } else {
+        leaf = add(add(control, 'span').attachShadow({mode}), 'div');
+        leaf.style = 'width:100px;height:30px';
+        leaf.onclick = () => log.push('leaf');
+      }
+      return {leaf, log, state, kind};
+    });
+  }, {mode, kinds});
+  for (let i = 0; i < kinds.length; i++) await page.mouse.click(10, i * 40 + 15);
+  const read = synthetic => page.evaluate(synthetic => {
+    if (synthetic) {
+      for (const {leaf} of controls) leaf.dispatchEvent(new MouseEvent('click', {bubbles:true, composed:true}));
+    }
+    const result = controls.map(({log, state, kind}) => {
+      if (kind === 'summary') log.push(state.open);
+      if (kind === 'link') { log.push(location.hash); state.href = '#again'; }
+      return log.splice(0);
+    });
+    return result;
+  }, synthetic);
+  assert.deepEqual(await read(false), [
+    ['leaf',true,'submit'], ['leaf'], ['leaf'], [], ['leaf',true,'forward'],
+    ['leaf',true,true], ['leaf',true,'#' + mode], ['leaf',true,'submit'], [true,'input'], [true,'input'],
+  ], mode + ' trusted');
+  assert.deepEqual(await read(true), [
+    ['leaf',false,'submit'], ['leaf',false], ['leaf',false], [false,'input'], ['leaf',false,'forward'],
+    ['leaf',false,false], ['leaf',false,'#again'], ['leaf',false,'submit'], [false], [false,'input'],
+  ], mode + ' synthetic');
 }

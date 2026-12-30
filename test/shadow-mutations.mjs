@@ -337,37 +337,48 @@ export async function shadowWheelBoundaryAndRemoval({page,reference}) {
   await page.waitForFunction(() => window.shEnds.length > 0, null, {timeout: 3000});
   assert.deepEqual(await page.evaluate(() => [shScroller.scrollTop, shEnds]), [45, [45]]);
 
-  // Removing and relocating a shadow host clears any latched wheel transaction on its shadow child.
-  await page.setContent(`<!doctype html><style>
-    body { margin: 0; }
-    #stage { position: relative; height: 300px; }
-    #replacement { position: absolute; left: 0; top: 0; width: 100px; height: 80px; }
-    #host { position: absolute; left: 0; top: 0; width: 100px; height: 80px; }
-    #below { position: absolute; left: 0; top: 180px; width: 100px; height: 80px; }
-  </style><div id="stage"><div id="replacement"></div><div id="host"></div><div id="below"></div></div>`);
-  await page.evaluate(() => {
-    const host = document.getElementById('host'), below = document.getElementById('below');
-    const sr = host.attachShadow({mode:'open'});
-    sr.innerHTML = '<div id="inner" style="width:100px;height:80px"></div>';
-    window.targets = [];
-    window.addEventListener('wheel', e => {
-      e.preventDefault();
-      targets.push(e.target.id);
-      if (targets.length === 1) {
-        host.remove();
-        host.style.position = 'static';
-        below.appendChild(host);
+  // Keep the original target visible elsewhere so the next hit only wins
+  // if removal actually ended the transaction. An unrelated removal must not.
+  for (const change of ['host', 'ancestor', 'slot', 'light', 'disconnect', 'unrelated']) {
+    await page.setContent(`<!doctype html><style>
+      body { margin:0 }
+      #replacement, #stage { position:absolute; inset:0 auto auto 0; width:100px; height:80px }
+    </style><div id="replacement"></div><div id="stage"><div id="host"></div></div><i></i>`);
+    const first = await page.evaluate(change => {
+      const stage = document.getElementById('stage'), host = document.getElementById('host');
+      const sr = host.attachShadow({mode:'closed'});
+      let name = 'host';
+      if (change === 'slot' || change === 'light') {
+        sr.innerHTML = '<slot></slot>';
+        host.innerHTML = '<div id="light" style="height:80px"></div>';
+        name = 'light';
+      } else {
+        sr.innerHTML = '<div id="inner" style="height:80px"></div>';
       }
-    }, {passive:false});
-  });
-  await page.mouse.move(15, 15);
-  await page.mouse.wheel(0, 20);
-  await page.waitForFunction(() => window.targets.length === 1);
-  await page.mouse.wheel(0, 20);
-  await page.waitForFunction(() => window.targets.length === 2);
-  const removedTargets = await page.evaluate(() => window.targets);
-  console.log('#496 wheel shadow removal', JSON.stringify(removedTargets));
-  assert.deepEqual(removedTargets, ['host', 'replacement']);
+      window.targets = [];
+      window.addEventListener('wheel', e => {
+        e.preventDefault();
+        targets.push(e.target.id);
+        if (targets.length !== 1) return;
+        stage.style.top = '180px';
+        if (change === 'disconnect') { sr.firstChild.remove(); host.remove(); return; }
+        if (change === 'unrelated') { document.querySelector('i').remove(); return; }
+        const node = {host, ancestor:stage, slot:sr.firstChild, light:host.firstChild}[change];
+        const parent = node.parentNode;
+        node.remove();
+        parent.appendChild(node);
+      }, {passive:false});
+      return name;
+    }, change);
+    await page.mouse.move(15, 15);
+    for (const count of [1, 2]) {
+      await page.mouse.wheel(0, 20);
+      await page.waitForFunction(count => window.targets.length === count, count);
+    }
+    let second = 'replacement';
+    if (change === 'unrelated' && !reference) second = first;
+    assert.deepEqual(await page.evaluate(() => window.targets), [first, second], change);
+  }
 }
 
 // All source/target pairs from the two property-reflection files. Group

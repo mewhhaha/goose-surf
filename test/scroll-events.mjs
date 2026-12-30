@@ -314,8 +314,19 @@ export async function iframeChildScrollAndGutter({page, context}) {
   });
   await frames(page);
 
-  // Clicking the 1px right border (offsetWidth - clientWidth == 2) does not scroll on overlay hosts.
-  await page.mouse.click(201, 182);
+  // WPT computes child coordinates but sends them in the top viewport.
+  // With the iframe border, its click actually lands inside the content.
+  const gutter = await page.evaluate(() => {
+    const frame = document.getElementById('frame'), doc = frame.contentDocument;
+    const div = doc.getElementById('scroller'), bounds = div.getBoundingClientRect();
+    const width = div.offsetWidth - div.clientWidth;
+    const x = Math.round(bounds.right - width / 2), y = Math.round(bounds.bottom - 20);
+    const childX = x - frame.getBoundingClientRect().left - frame.clientLeft;
+    const childY = y - frame.getBoundingClientRect().top - frame.clientTop;
+    return [width, x, y, childX, childY, doc.elementFromPoint(childX, childY).id];
+  });
+  assert.deepEqual(gutter, [2, 201, 182, 199, 180, 'inner-spacer']);
+  await page.mouse.click(gutter[1], gutter[2]);
   await frames(page);
   assert.deepEqual(await page.evaluate(() => [
     document.getElementById('frame').contentDocument.getElementById('scroller').scrollTop,
