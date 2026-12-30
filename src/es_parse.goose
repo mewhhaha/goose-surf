@@ -54,18 +54,25 @@ const KW_RES_MAX: u8 = 36;
 const KW_AS: u8 = 37;
 const KW_OF: u8 = 38;
 const KW_GET: u8 = 39;
-const KW_LET: u8 = 40;
-const KW_SET: u8 = 41;
-const KW_FROM: u8 = 42;
-const KW_META: u8 = 43;
-const KW_ASYNC: u8 = 44;
-const KW_AWAIT: u8 = 45;
-const KW_USING: u8 = 46;
-const KW_YIELD: u8 = 47;
-const KW_ASSERT: u8 = 48;
-const KW_SOURCE: u8 = 49;
-const KW_STATIC: u8 = 50;
-const KW_TARGET: u8 = 51;
+const KW_SET: u8 = 40;
+const KW_FROM: u8 = 41;
+const KW_META: u8 = 42;
+const KW_ASYNC: u8 = 43;
+const KW_AWAIT: u8 = 44;
+const KW_USING: u8 = 45;
+const KW_ASSERT: u8 = 46;
+const KW_SOURCE: u8 = 47;
+const KW_TARGET: u8 = 48;
+const KW_STRICT_MIN: u8 = 49;
+const KW_LET: u8 = 49;
+const KW_YIELD: u8 = 50;
+const KW_STATIC: u8 = 51;
+const KW_IMPLEMENTS: u8 = 52;
+const KW_INTERFACE: u8 = 53;
+const KW_PACKAGE: u8 = 54;
+const KW_PRIVATE: u8 = 55;
+const KW_PROTECTED: u8 = 56;
+const KW_PUBLIC: u8 = 57;
 
 struct Tok {
     n: f64 = 0.0,
@@ -746,6 +753,7 @@ fn ident_kw(b: const u8[:]) -> u8 {
                 'e' => { if b[1] == 'x' && b[2] == 'p' && b[3] == 'o' && b[4] == 'r' && b[5] == 't' { return KW_EXPORT; } },
                 'd' => { if b[1] == 'e' && b[2] == 'l' && b[3] == 'e' && b[4] == 't' && b[5] == 'e' { return KW_DELETE; } },
                 'a' => { if b[1] == 's' && b[2] == 's' && b[3] == 'e' && b[4] == 'r' && b[5] == 't' { return KW_ASSERT; } },
+                'p' => { if b[1] == 'u' && b[2] == 'b' && b[3] == 'l' && b[4] == 'i' && b[5] == 'c' { return KW_PUBLIC; } },
                 _ => {},
             }
             return 0;
@@ -754,6 +762,10 @@ fn ident_kw(b: const u8[:]) -> u8 {
             if c0 == 'd' && b[1] == 'e' && b[2] == 'f' && b[3] == 'a' && b[4] == 'u' && b[5] == 'l' && b[6] == 't' { return KW_DEFAULT; }
             if c0 == 'e' && b[1] == 'x' && b[2] == 't' && b[3] == 'e' && b[4] == 'n' && b[5] == 'd' && b[6] == 's' { return KW_EXTENDS; }
             if c0 == 'f' && b[1] == 'i' && b[2] == 'n' && b[3] == 'a' && b[4] == 'l' && b[5] == 'l' && b[6] == 'y' { return KW_FINALLY; }
+            if c0 == 'p' {
+                if b[1] == 'a' && b[2] == 'c' && b[3] == 'k' && b[4] == 'a' && b[5] == 'g' && b[6] == 'e' { return KW_PACKAGE; }
+                if b[1] == 'r' && b[2] == 'i' && b[3] == 'v' && b[4] == 'a' && b[5] == 't' && b[6] == 'e' { return KW_PRIVATE; }
+            }
             return 0;
         },
         8 => {
@@ -762,8 +774,16 @@ fn ident_kw(b: const u8[:]) -> u8 {
             if c0 == 'd' && b[1] == 'e' && b[2] == 'b' && b[3] == 'u' && b[4] == 'g' && b[5] == 'g' && b[6] == 'e' && b[7] == 'r' { return KW_DEBUGGER; }
             return 0;
         },
+        9 => {
+            if c0 == 'i' && b[1] == 'n' && b[2] == 't' && b[3] == 'e' && b[4] == 'r' && b[5] == 'f' && b[6] == 'a' && b[7] == 'c' && b[8] == 'e' { return KW_INTERFACE; }
+            if c0 == 'p' && b[1] == 'r' && b[2] == 'o' && b[3] == 't' && b[4] == 'e' && b[5] == 'c' && b[6] == 't' && b[7] == 'e' && b[8] == 'd' { return KW_PROTECTED; }
+            return 0;
+        },
         10 => {
-            if c0 == 'i' && b[1] == 'n' && b[2] == 's' && b[3] == 't' && b[4] == 'a' && b[5] == 'n' && b[6] == 'c' && b[7] == 'e' && b[8] == 'o' && b[9] == 'f' { return KW_INSTANCEOF; }
+            if c0 == 'i' {
+                if b[1] == 'n' && b[2] == 's' && b[3] == 't' && b[4] == 'a' && b[5] == 'n' && b[6] == 'c' && b[7] == 'e' && b[8] == 'o' && b[9] == 'f' { return KW_INSTANCEOF; }
+                if b[1] == 'm' && b[2] == 'p' && b[3] == 'l' && b[4] == 'e' && b[5] == 'm' && b[6] == 'e' && b[7] == 'n' && b[8] == 't' && b[9] == 's' { return KW_IMPLEMENTS; }
+            }
             return 0;
         },
         _ => { return 0; },
@@ -823,6 +843,12 @@ fn init_lex_atoms(es: Es&) {
     es.kw_atom[KW_SOURCE as i64] = atom(es, "source") as i32;
     es.kw_atom[KW_STATIC as i64] = atom(es, "static") as i32;
     es.kw_atom[KW_TARGET as i64] = atom(es, "target") as i32;
+    es.kw_atom[KW_IMPLEMENTS as i64] = atom(es, "implements") as i32;
+    es.kw_atom[KW_INTERFACE as i64] = atom(es, "interface") as i32;
+    es.kw_atom[KW_PACKAGE as i64] = atom(es, "package") as i32;
+    es.kw_atom[KW_PRIVATE as i64] = atom(es, "private") as i32;
+    es.kw_atom[KW_PROTECTED as i64] = atom(es, "protected") as i32;
+    es.kw_atom[KW_PUBLIC as i64] = atom(es, "public") as i32;
 }
 inline fn pack_u64_8(src: const u8[:], start: i64, n: i64) -> u64 {
     if start + 8 <= src.len {
@@ -1631,6 +1657,19 @@ fn lex_template_cont(p: Ps&, es: Es&) {
 inline fn is_p(p: const Ps&, code: i64) -> bool { return p.tok.t == T_PUNCT && p.tok.p == code; }
 inline fn is_kw_code(p: const Ps&, k: u8) -> bool { return p.tok.t == T_IDENT && p.tok.kw == k; }
 inline fn is_res_kw(k: u8) -> bool { return k >= 1 && k <= KW_RES_MAX; }
+inline fn is_strict_res_kw(k: u8) -> bool { return k >= KW_STRICT_MIN; }
+fn strict_reserved_atom(es: const Es&, a: i64) -> bool {
+    if a < 0 { return false; }
+    for k in (KW_STRICT_MIN as i64)..58 {
+        if a == es.kw_atom[k] { return true; }
+    }
+    return false;
+}
+inline fn is_strict_reserved_tok(p: const Ps&, es: const Es&) -> bool {
+    if !p.strict { return false; }
+    if is_strict_res_kw(p.tok.kw) { return true; }
+    return p.tok.escaped && strict_reserved_atom(es, p.tok.sv);
+}
 fn is_kw(p: const Ps&, es: const Es&, w: const u8[:]) -> bool {
     return p.tok.t == T_IDENT && !p.tok.escaped && p.tok.kw != 0 && str_eq_ascii(es, p.tok.sv, w);
 }
@@ -1710,12 +1749,20 @@ fn reserved_word(es: const Es&, a: i64) -> bool {
 }
 
 fn binding_ident(p: Ps&, es: Es&) -> i64 {
-    if p.tok.t != T_IDENT || is_res_kw(p.tok.kw) {
+    if p.tok.t != T_IDENT || is_res_kw(p.tok.kw) || (p.tok.escaped && reserved_word(es, p.tok.sv)) {
         ps_error(p, "Unexpected token");
+        return node(p, N_IDENT, p.tok.start);
+    }
+    if is_strict_reserved_tok(p, es) {
+        ps_error(p, "Unexpected strict mode reserved word");
         return node(p, N_IDENT, p.tok.start);
     }
     let pos = p.tok.start;
     let a = p.tok.sv;
+    if p.strict && (a == A_EVAL || a == A_ARGUMENTS) {
+        ps_error(p, "Unexpected eval or arguments in strict mode");
+        return node(p, N_IDENT, pos);
+    }
     next(p, es);
     let id = node(p, N_IDENT, pos);
     p.nodes[id].a = a as i32;
@@ -2181,6 +2228,10 @@ recursive fn parse_unary(p: Ps&, es: Es&) -> i64 {
         let kw = p.tok.kw;
         if kw == 0 {
             let a = p.tok.sv;
+            if p.tok.escaped {
+                if reserved_word(es, a) { ps_error(p, "Unexpected token"); return node(p, N_UNDEF_LIT, pos); }
+                if p.strict && strict_reserved_atom(es, a) { ps_error(p, "Unexpected strict mode reserved word"); return node(p, N_UNDEF_LIT, pos); }
+            }
             next(p, es);
             e = node(p, N_IDENT, pos);
             p.nodes[e].a = a;
@@ -2564,6 +2615,8 @@ recursive fn parse_object(p: Ps&, es: Es&) -> i64 {
             }
         }
         let key_tok_t = p.tok.t;
+        let key_kw = p.tok.kw;
+        let key_escaped = p.tok.escaped;
         let key_atom = p.tok.sv;
         let key_pos = p.tok.start;
         if p.tok.t == T_PRIVATE { ps_error(p, "Unexpected private field"); break; }
@@ -2586,6 +2639,14 @@ recursive fn parse_object(p: Ps&, es: Es&) -> i64 {
             p.nodes[pr].b = tmp_13 as i32;
         } else if key_tok_t == T_IDENT && !computed {
             // shorthand
+            if is_res_kw(key_kw) || (key_escaped && reserved_word(es, key_atom)) {
+                ps_error(p, "Unexpected token");
+                break;
+            }
+            if p.strict && (is_strict_res_kw(key_kw) || (key_escaped && strict_reserved_atom(es, key_atom))) {
+                ps_error(p, "Unexpected strict mode reserved word");
+                break;
+            }
             let ident = node(p, N_IDENT, key_pos);
             p.nodes[ident].a = key_atom as i32;
             if key_atom == A_ARGUMENTS { p.fn_scan = p.fn_scan | 2; }
@@ -2616,6 +2677,13 @@ recursive fn parse_function_expr(p: Ps&, es: Es&, pos: i64, flags: i64, decl: bo
     if eat(p, es, P_STAR) { fl = fl | FN_GEN; }
     var name: i64 = -1;
     if p.tok.t == T_IDENT && !is_p(p, P_LPAREN) {
+        if is_res_kw(p.tok.kw) || (p.tok.escaped && reserved_word(es, p.tok.sv)) {
+            ps_error(p, "Unexpected token");
+        } else if is_strict_reserved_tok(p, es) {
+            ps_error(p, "Unexpected strict mode reserved word");
+        } else if p.strict && (p.tok.sv == A_EVAL || p.tok.sv == A_ARGUMENTS) {
+            ps_error(p, "Unexpected eval or arguments in strict mode");
+        }
         name = p.tok.sv;
         next(p, es);
     }
@@ -2664,6 +2732,30 @@ fn record_directive(p: Ps&, es: const Es&, fi: i64, stmt: i64) -> bool {
     return true;
 }
 
+recursive fn check_strict_pattern(p: Ps&, es: const Es&, id: i64) {
+    if id < 0 || p.err { return; }
+    let n = p.nodes[id];
+    match n.k {
+        N_IDENT => {
+            if strict_reserved_atom(es, n.a) { ps_error(p, "Unexpected strict mode reserved word"); }
+            else if n.a == A_EVAL || n.a == A_ARGUMENTS { ps_error(p, "Unexpected eval or arguments in strict mode"); }
+        },
+        N_ASSIGN_PAT, N_REST => { check_strict_pattern(p, es, n.a); },
+        N_ARRAY_PAT => { for i in n.b { check_strict_pattern(p, es, p.lists[n.a + i]); } },
+        N_OBJ_PAT => { for i in n.b { check_strict_pattern(p, es, p.nodes[p.lists[n.a + i]].b); } },
+        _ => {},
+    }
+}
+
+fn check_strict_fn_header(p: Ps&, es: const Es&, fi: i64) {
+    let fr = p.funcs[fi];
+    if (fr.flags & (FN_METHOD | FN_ARROW | FN_SCRIPT)) == 0 && fr.name >= 0 {
+        if strict_reserved_atom(es, fr.name) { ps_error(p, "Unexpected strict mode reserved word"); return; }
+        if fr.name == A_EVAL || fr.name == A_ARGUMENTS { ps_error(p, "Unexpected eval or arguments in strict mode"); return; }
+    }
+    for i in fr.nparams { check_strict_pattern(p, es, p.lists[fr.params + i]); }
+}
+
 recursive fn parse_function_body(p: Ps&, es: Es&, fi: i64) {
     expect(p, es, P_LBRACE);
     let mark = p.stk.len;
@@ -2671,11 +2763,18 @@ recursive fn parse_function_body(p: Ps&, es: Es&, fi: i64) {
     p.no_in = false;
     var directive = true;
     let prev_strict = p.strict;
+    var checked_header = prev_strict;
     let prev_using = p.allow_using;
     while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
         p.allow_using = true;
         let stmt = parse_statement(p, es);
-        if directive { directive = record_directive(p, es, fi, stmt); }
+        if directive {
+            directive = record_directive(p, es, fi, stmt);
+            if !checked_header && p.strict {
+                checked_header = true;
+                check_strict_fn_header(p, es, fi);
+            }
+        }
         p.stk.push(stmt);
     }
     p.strict = prev_strict;
@@ -2694,6 +2793,13 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
     next(p, es); // class
     var name: i64 = -1;
     if p.tok.t == T_IDENT && !is_kw_code(p, KW_EXTENDS) {
+        if is_res_kw(p.tok.kw) || (p.tok.escaped && reserved_word(es, p.tok.sv)) {
+            ps_error(p, "Unexpected token");
+        } else if is_strict_reserved_tok(p, es) {
+            ps_error(p, "Unexpected strict mode reserved word");
+        } else if p.tok.sv == A_EVAL || p.tok.sv == A_ARGUMENTS {
+            ps_error(p, "Unexpected eval or arguments in strict mode");
+        }
         name = p.tok.sv;
         next(p, es);
     }
@@ -2872,7 +2978,20 @@ recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
                         ps_error(p, "Unexpected token");
                         return node(p, N_UNDEF_LIT, pos);
                     }
+                    if p.strict && is_strict_res_kw(kw) {
+                        ps_error(p, "Unexpected strict mode reserved word");
+                        return node(p, N_UNDEF_LIT, pos);
+                    }
                 },
+            }
+        } else if p.tok.escaped {
+            if reserved_word(es, a) {
+                ps_error(p, "Unexpected token");
+                return node(p, N_UNDEF_LIT, pos);
+            }
+            if p.strict && strict_reserved_atom(es, a) {
+                ps_error(p, "Unexpected strict mode reserved word");
+                return node(p, N_UNDEF_LIT, pos);
             }
         }
         next(p, es);
@@ -3126,7 +3245,11 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
                     let is_break = kw == KW_BREAK;
                     next(p, es);
                     var label: i64 = -1;
-                    if p.tok.t == T_IDENT && !p.tok.nl && (if p.tok.escaped { !reserved_word(es, p.tok.sv) } else { !is_res_kw(p.tok.kw) }) { label = p.tok.sv; next(p, es); }
+                    if p.tok.t == T_IDENT && !p.tok.nl && (if p.tok.escaped { !reserved_word(es, p.tok.sv) } else { !is_res_kw(p.tok.kw) }) {
+                        if is_strict_reserved_tok(p, es) { ps_error(p, "Unexpected strict mode reserved word"); }
+                        label = p.tok.sv;
+                        next(p, es);
+                    }
                     semicolon(p, es);
                     if is_break { return node2(p, N_BREAK, pos, label, -1); }
                     return node2(p, N_CONTINUE, pos, label, -1);
@@ -3269,6 +3392,10 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
                 let st = save(p);
                 next(p, es);
                 if is_p(p, P_COLON) {
+                    if p.strict && is_strict_res_kw(kw) {
+                        ps_error(p, "Unexpected strict mode reserved word");
+                        return node(p, N_EMPTY, pos);
+                    }
                     next(p, es);
                     if is_kw_code(p, KW_FUNCTION) && !p.strict {
                         let f = parse_statement(p, es);
@@ -3514,7 +3641,12 @@ recursive fn parse_export(p: Ps&, es: Es&, pos: i64) -> i64 {
             for i in mark..p.exps.len { p.exps[i].dep = dep; }
         } else {
             let end = p.exps.len;
-            for i in mark..end { let e = p.exps[i]; export_local(p, e.name, e.imported, pos); }
+            for i in mark..end {
+                let e = p.exps[i];
+                if reserved_word(es, e.imported) { ps_error(p, "Unexpected token"); }
+                else if strict_reserved_atom(es, e.imported) { ps_error(p, "Unexpected strict mode reserved word"); }
+                export_local(p, e.name, e.imported, pos);
+            }
             // the records just added replace the provisional ones
             let n = end - mark;
             for i in n { p.exps[mark + i] = p.exps[end + i]; }
