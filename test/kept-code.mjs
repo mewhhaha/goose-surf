@@ -197,6 +197,23 @@ try {
     assert(await size() - none < one * .5, 'but not for ever');
     console.log('ok   scripts are shared and kept');
     for (const kind of ['big', 'mod']) {
+      // The second frame keeps later code alive. The first frame's code can
+      // expire before the next compaction removes it from the lookup chain.
+      const src = `/${kind}2.js`;
+      await frame(src);
+      await frame('/big3.js');
+      await page.evaluate(() => document.querySelector('iframe').remove());
+      await collect();
+      const expired = await size();
+      assert(expired - none > one * 1.8, `${kind}: expected both scripts before compaction`);
+      await frame(src);
+      const fresh = await size();
+      assert(fresh - expired > one * .8, `${kind}: reused expired code`);
+      await frame(src);
+      assert(await size() - fresh < one * .5, `${kind}: failed to share the replacement`);
+      await clear();
+      await collect();
+
       for (let i = 0; i < 12; i++) { await frame(`/${kind}${i + 10}.js`); await clear(); }
       await collect();
       assert(await size() - none < one * .5, `${kind}: code of frames that are gone is freed`);

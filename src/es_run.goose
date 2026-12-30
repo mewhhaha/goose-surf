@@ -131,6 +131,8 @@ fn use_script(es: Es&, i: i64, start: i64) {
     es.src_line = 1;
 }
 fn same_script(es: const Es&, i: i64, start: i64, end: i64, url: i64, line: i64) -> bool {
+    // Expired code can still be in the hash chain until the collector moves later live code.
+    if es.scripts[i].idle > KEEP_COLLECTIONS { return false; }
     let file = es.srcs[es.scripts[i].files];
     return file.end - file.start == end - start && file.line == line &&
         (file.url == url || (file.url >= 0 && url >= 0 && str_eq(es, file.url, url))) &&
