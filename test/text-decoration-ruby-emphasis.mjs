@@ -197,6 +197,108 @@ try {
     assert(r3.maxY < r1.minY && r1.maxY < base.minY, `3-level lh=${lh}: outer r3 strictly above r1 above base`);
   }
 
+  // Marks belong outside the whole stack. Measure actual ink, including
+  // sideways-lr where "over" is left but "right" still means right.
+  const modes = ['horizontal-tb', 'vertical-rl', 'vertical-lr', 'sideways-rl', 'sideways-lr'];
+  const positions = ['over right', 'under left', 'over left', 'under right'];
+  const magenta = (r, g, b) => r > g + 16 && b > g + 16;
+  const black = (r, g, b) => r === g && g === b && r < 160;
+  for (const wm of modes) {
+    const horizontal = wm === 'horizontal-tb';
+    const reversed = wm === 'sideways-lr';
+    let axis = 'X';
+    if (horizontal) axis = 'Y';
+    const bounds = (rgb, pick) => {
+      const ink = channelBounds(rgb, W, H, pick);
+      assert(ink.count, `${wm}: missing ${pick.name} ink`);
+      return [ink['min' + axis], ink['max' + axis]];
+    };
+    for (const lh of [0.5, 1, 5]) {
+      for (const pos of positions) {
+        const label = `${wm}, ${pos}, line-height ${lh}`;
+        let low = pos.endsWith('left');
+        if (horizontal) low = pos.startsWith('over');
+        let rp = 'under', opposite = 'over';
+        if (low === (horizontal || reversed)) [rp, opposite] = [opposite, rp];
+        const css = `
+          div { font: 20px/${lh} TestSerif; writing-mode: ${wm}; color: blue;
+                position: relative; left: 36px; top: 36px;
+                text-emphasis: circle red; text-emphasis-position: ${pos}; ruby-position: ${rp}; }
+          rt { font-size: 8px; color: green }
+          .outer { font-size: 24px; color: black; padding: 1px 3px 2px 4px; border: 1px solid silver }
+          ruby { padding-inline: 1px; border-inline: 1px solid silver }
+          span { text-decoration: underline overline silver }
+        `;
+        const base = `<ruby style="ruby-position:${rp}"><span>H</span><rt>M</rt></ruby>`;
+        for (const inner of [base, `<ruby style="ruby-position:${opposite}">${base}<rt style="color:magenta">M</rt></ruby>`]) {
+          const rgb = await render(`<div><ruby>${inner}<rt class="outer">B</rt></ruby></div>`, css);
+          const mark = bounds(rgb, isRed);
+          const outer = bounds(rgb, black);
+          const text = bounds(rgb, isBlue);
+          const rows = bounds(rgb, isGreen);
+          if (inner !== base) {
+            const middle = bounds(rgb, magenta);
+            if (low) assert(middle[0] > text[1], label);
+            else assert(middle[1] < text[0], label);
+          }
+          if (low) {
+            assert(mark[1] < outer[0] && outer[1] < rows[0] && rows[1] < text[0], label);
+          } else {
+            assert(mark[0] > outer[1] && outer[0] > rows[1] && rows[0] > text[1], label);
+          }
+        }
+      }
+    }
+
+    const alternating = await render(
+      '<div><ruby>H<rtc><rt>M</rt></rtc><rtc><rt>B</rt></rtc></ruby></div>',
+      `div { font: 20px/5 TestSerif; writing-mode: ${wm}; color: blue; ruby-position: alternate under;
+              text-emphasis: circle red; text-emphasis-position: over right }
+       rt { color: green } rtc:last-child rt { color: black }`);
+    const firstRow = bounds(alternating, isGreen);
+    const secondRow = bounds(alternating, black);
+    const baseRow = bounds(alternating, isBlue);
+    const markRow = bounds(alternating, isRed);
+    if (horizontal || reversed) {
+      assert(secondRow[1] < baseRow[0] && baseRow[1] < firstRow[0], wm);
+    } else {
+      assert(firstRow[1] < baseRow[0] && baseRow[1] < secondRow[0], wm);
+    }
+    if (horizontal) assert(markRow[1] < secondRow[0], wm);
+    else assert(markRow[0] > Math.max(firstRow[1], secondRow[1]), wm);
+
+    if (reversed) {
+      const pair = await render('<div><ruby>H.<rt>M</rt></ruby></div>',
+        'div { font: 20px/5 TestMono; writing-mode: sideways-lr; text-emphasis: circle red }');
+      const mark = channelBounds(pair, W, H, isRed);
+      const text = channelBounds(pair, W, H, black);
+      assert(mark.count && text.count && mark.minY > (text.minY + text.maxY) / 2,
+        'sideways-lr: mark belongs to the lower H, not the upper punctuation');
+    }
+
+    // Empty annotations have no reach. A round trip through a larger
+    // annotation on the same DOM nodes must restore every pixel.
+    const css = `div { font: 20px/5 TestSerif; writing-mode: ${wm}; text-emphasis: circle red }
+                 rt { color: green } ruby { ruby-position: alternate under }`;
+    const empty = await render('<div><ruby>H<rt></rt></ruby></div>', css);
+    const bare = await render('<div><ruby>H</ruby></div>', css);
+    assert.deepEqual(bounds(empty, isRed), bounds(bare, isRed), `${wm}: empty rt`);
+    const first = await render('<div><ruby><ruby>H<rt>M</rt></ruby><rt>B</rt></ruby></div>', css);
+    await page.evaluate(() => {
+      const ruby = document.querySelector('ruby');
+      ruby.style.setProperty('ruby-position', 'over');
+      ruby.lastElementChild.style.fontSize = '32px';
+    });
+    const moved = colors(await page.screenshot(), W, H);
+    assert.notDeepEqual(bounds(first, isGreen), bounds(moved, isGreen), `${wm}: resize rt`);
+    await page.evaluate(() => {
+      const ruby = document.querySelector('ruby');
+      ruby.removeAttribute('style');
+      ruby.lastElementChild.removeAttribute('style');
+    });
+    assert(first.equals(colors(await page.screenshot(), W, H)), `${wm}: stale reach after relayout`);
+  }
+
   // 2. text-decoration-thickness fractional rounding (ID 13 independent ink check):
   //    0.3px floors at minimum 1 device px, 2.3px rounds to 2px, 2.7px rounds to 3px.
   for (const line of ['underline', 'line-through', 'overline']) {

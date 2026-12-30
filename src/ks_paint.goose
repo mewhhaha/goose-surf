@@ -1112,18 +1112,21 @@ fn emphasis_color(es: Es&, st: i64, fallback: i64) -> i64 {
     es.vt.resize(mark);
     return color;
 }
-// Each annotation on the marked side adds one more row between the
-// base text and its emphasis. The mark stays centered on the base.
-fn mark_offset(es: Es&, box: i64, under: bool, central: bool, vertical: bool) -> f64 {
+// Nested columns already include the reach of their inner rows.
+// Stop at an annotation so its own marks never inherit the base stack.
+fn mark_reach(es: const Es&, box: i64, after: bool) -> f64 {
     var b = box;
-    var offset = 0.0;
+    var reach = 0.0;
     while b >= 0 {
         let q = es.boxes[b];
         if q.ruby == 3 { break; }
-        if q.ruby == 2 { offset += ruby_mark_offset(es, b, under, central, vertical); }
+        if q.ruby == 1 && q.ext >= 0 {
+            let extent = if after { es.b_ext[q.ext].ruby_below } else { es.b_ext[q.ext].ruby_over };
+            reach = max(reach, extent as f64);
+        }
         b = q.parent;
     }
-    return offset;
+    return reach;
 }
 fn emphasis_sesame(es: Es&, x: f64, y: f64, size: f64, color: i64, alpha: f64, open: bool) {
     if size <= 0.0 || size * es.p_s > 1024.0 { return; }
@@ -1171,7 +1174,7 @@ fn draw_square_mark(es: Es&, text: i64, color: i64, alpha: f64) {
     }
     es.ltext.resize(mark);
 }
-fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, color: i64, alpha: f64, vertical: bool, source_end: i64 = -1) {
+fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, color: i64, alpha: f64, vertical: bool, source_end: i64 = -1, extent: f64 = 0.0) {
     let value = emphasis_value(es, st, "text-emphasis-style", "-webkit-text-emphasis-style");
     if value < 0 || str_eq_ascii(es, value, "none") { return; }
     let mark = es.ltext.len;
@@ -1187,15 +1190,17 @@ fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, co
     let face = style_face(es, st);
     let width = text_width(es, face, size, 0.0, mark, len);
     let shown_mark, _glyph, _used, _code = next_glyph(es, face, mark, mark + len, false);
-    let orient = if vertical { text_orientation(es, st) } else { -1 };
     let wm = s_kw(es, st, X_WRITING_MODE);
-    let central = vertical && orient >= 0 && (wm == W_VERTICAL_RL || wm == W_VERTICAL_LR);
+    let up = vertical && wm == W_SIDEWAYS_LR;
+    let orient = if vertical && !up && wm != W_SIDEWAYS_RL { text_orientation(es, st) } else { -1 };
+    let after = side != (vertical && (up || wm == W_VERTICAL_LR));
+    let reach = if lay_has_ruby { mark_reach(es, box, after) } else { 0.0 };
     let above = fs * es.faces[face].em;
-    let offset = if lay_has_ruby { mark_offset(es, box, side, central, vertical) } else { 0.0 };
-    let base = if under { floor(y + fs - above + above * 0.5 + 0.45) + offset }
-        else { y - ceil(above) - face_desc(es, face, size) - offset };
+    let below = max(fs - above, reach) + above * 0.5 + 0.45;
+    let top = ceil(max(above, reach)) + face_desc(es, face, size);
+    let base = if under { floor(y + below) } else { y - top };
     let mid = x + (face_asc(es, face, fs) - face_desc(es, face, fs)) * 0.5;
-    let mx = mid + (if left { -1.0 } else { 1.0 }) * (0.75 * fs + offset) - width * 0.5;
+    let mx = mid + (if left { -1.0 } else { 1.0 }) * (max(0.5 * fs, reach) + 0.25 * fs) - width * 0.5;
     let spacing = s_len(es, st, X_LETTER_SPACING, 0.0);
     var pen = if vertical { y } else { x };
     var prev: i64 = -1;
@@ -1236,8 +1241,10 @@ fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, co
         } else if !emphasis_eligible(first) { continue; }
         let center = (start + pen - spacing) * 0.5;
         if vertical && orient < 0 {
-            let at = if left { x - floor(fs - above * 0.5 + 0.45) - offset } else { x + ceil(above) + face_desc(es, face, size) + offset };
-            draw_glyph_run(es, st, mark, len, center - width * 0.5, at, ink, alpha, 0.0, true, size);
+            let distance = if left != up { floor(below) } else { top };
+            let at = if left { x - distance } else { x + distance };
+            let start_at = if up { y + extent - (center - y) + width * 0.5 } else { center - width * 0.5 };
+            draw_glyph_run(es, st, mark, len, start_at, at, ink, alpha, 0.0, true, size);
         } else {
             let dx = if vertical { mx } else { center - width * 0.5 };
             let dy = if vertical { center + (face_asc(es, shown_mark, size) - face_desc(es, shown_mark, size)) * 0.5 } else { base };
@@ -2980,7 +2987,7 @@ fn highlight_text(es: Es&, f: Frag, x: f64, y: f64, base_x: f64, base_y: f64, st
         }
         if (!split || covered == over) && es.cx1 > es.cx0 && es.cy1 > es.cy0 {
             draw_oriented_run(es, st, f, base_x, base_y, color);
-            if es.has_emphasis { draw_emphasis(es, st, f.box, f.s, f.n, if down { base_x } else { text_ink_x(es, f, st, x) }, base_y, if changed { color } else { marks }, 1.0, down, f.d0 + f.dn); }
+            if es.has_emphasis { draw_emphasis(es, st, f.box, f.s, f.n, if down { base_x } else { text_ink_x(es, f, st, x) }, base_y, if changed { color } else { marks }, 1.0, down, f.d0 + f.dn, f.h); }
         }
         es.cx0 = c0; es.cx1 = c1; es.cy0 = d0; es.cy1 = d1;
         start = end;
@@ -4672,7 +4679,7 @@ fn draw_shadow_run(es: Es&, st: i64, f: Frag, x: f64, y: f64, color: i64) {
     draw_oriented_run(es, st, f, x, y, color);
     if !es.has_emphasis { return; }
     let down = vertical_run(es, es.boxes[f.box]);
-    draw_emphasis(es, st, f.box, f.s, f.n, if down { x } else { text_ink_x(es, f, st, x) }, y, color, 1.0, down, f.d0 + f.dn);
+    draw_emphasis(es, st, f.box, f.s, f.n, if down { x } else { text_ink_x(es, f, st, x) }, y, color, 1.0, down, f.d0 + f.dn, f.h);
 }
 fn draw_text_shadows(es: Es&, f: Frag, x: f64, y: f64, fi: i64) {
     draw_shadows_at(es, es.boxes[f.box].st, f, x, y, fi);
@@ -4966,7 +4973,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
             draw_lines(es, d.f, pen, false, turn);
             draw_oriented_run(es, text_st, f, q.ax + f.base, y, text_col);
             draw_lines(es, d.f, pen, true, turn);
-            if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, q.ax + f.base, y, mark_col, alpha, true, f.d0 + f.dn); }
+            if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, q.ax + f.base, y, mark_col, alpha, true, f.d0 + f.dn, f.h); }
             return;
         }
         // justified spaces and letters carry their own widths
