@@ -147,6 +147,7 @@ fn norm_compose(out: u32[>..]&) {
     out.resize(size);
 }
 
+// Answers -1 when the text would be too long.
 fn normalized_string(es: Es&, s: i64, compatible: bool, compose: bool) -> i64 {
     let v = es.strs[s];
     let end = v.start + v.len;
@@ -160,7 +161,10 @@ fn normalized_string(es: Es&, s: i64, compatible: bool, compose: bool) -> i64 {
     let prefix = max(v.start, i - 1);
     i = prefix;
     var out: u32[>..] = [];
+    var look: i64 = 1048576;
     while i < end {
+        // Each takes as much as two units.
+        if out.len >= look { look = out.len + 65536; if !text_fits(es, look * 2) { return -1; } }
         let cp, width = utf16_scalar(es.units[..end], i);
         // Lone surrogates in JS strings survive normalization.
         norm_expand(out, if width == 1 { es.units[i] as i64 } else { cp }, compatible);
@@ -170,6 +174,7 @@ fn normalized_string(es: Es&, s: i64, compatible: bool, compose: bool) -> i64 {
     if compose { norm_compose(out); }
     let mark = es.units.len;
     i = prefix;
+    look = 0;
     for word in out {
         let cp = (word as i64) >> 8;
         if es.units.len == mark {
@@ -178,10 +183,11 @@ fn normalized_string(es: Es&, s: i64, compatible: bool, compose: bool) -> i64 {
                 let orig, width = utf16_scalar(es.units[..end], i);
                 if orig == cp { i += width; continue; }
             }
-            for j in v.start..i { es.units.push(es.units[j]); }
+            if !units_copy(es, v.start, i) { return -1; }
         }
+        if !text_goes_on(es, look) { return text_done(es, mark, false); }
         push_cp(es.units, cp);
     }
     if es.units.len == mark { return s; }
-    return js_tail(es, mark);
+    return text_done(es, mark, true);
 }
