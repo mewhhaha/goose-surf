@@ -39,6 +39,45 @@ for (const name of getters) {
   Date.prototype[name] = () => 'replaced'; lines.push(attempt(call, new Date(5))); Date.prototype[name] = old; lines.push(attempt(call, new Date(5)));
 }
 both('time changes', d => { const r = []; for (let i = 0; i < 30; i++) { r.push(d.getTime()); d.setTime(d.getTime() * 2 + 1); } return r; }, () => [new Date(3)]);
+
+const keys = [1, '1', 'a', 'a' + String(1), 0, -0, NaN, null, undefined, true, 2.5, none, Symbol.iterator, 7n, 'new'];
+const filled = () => [new Set(keys.slice(0, -1)), 1];
+both('Set add', (s, k) => { const same = s.add(k) === s; return [same, s.size, ...s]; }, filled, ...keys.map(k => () => [new Set(keys.slice(0, -1)), k]),
+  () => [new Set(), 1], () => [new Set([-0]), 0], () => [new (class extends Set { add(v) { return super.add(v).size; } })([3]), 3], () => [Object.assign(new Set([1]), {add: () => 'own'}), 1],
+  () => [new Map(), 1], () => [new WeakSet(), 1], () => [Object.create(new Set()), 1], () => [null, 1]);
+{
+  const add = new Function('s', 'k', 's.add(k); s.add(k); return s.size'), old = Set.prototype.add;
+  both('Set add twice', add, filled);
+  Set.prototype.add = function() { lines.push('replaced'); return this; }; lines.push(attempt(add, new Set([1]), 2)); Set.prototype.add = old; lines.push(attempt(add, new Set([1]), 2));
+}
+
+// The last digits of these differ from Node's, before this too.
+const near = v => typeof v === 'number' && Number.isFinite(v) && v !== 0 ? v.toPrecision(12) : v;
+for (const name of ['log', 'exp']) {
+  const f = new Function('near', 'return x => near(Math.' + name + '(x))')(near);
+  both('Math ' + name, f, ...[1, 0, -0, -1, NaN, Infinity, -Infinity, 2.5, 1e-320, 1e308, 709.7, 710, -745, -746, '2', null, undefined, true, {}, Symbol.iterator, 3n].map(x => () => [x]));
+  const old = Math[name]; Math[name] = () => 'replaced'; lines.push(attempt(f, 1)); Math[name] = old;
+}
+
+// Iterators of Maps and Sets, which may change while they are read.
+const map = () => new Map([[1, 'one'], ['two', 2], [NaN, undefined], [-0, null], [5, none]]);
+const changes = ['', 'if (n === 2) break;', 'if (n === 1) c.delete(k);', 'if (n === 1) c.delete("two");', 'if (n === 1) c.delete(5);', 'if (n < 9) c.set ? c.set("k" + n, n) : c.add("k" + n);',
+  'if (n === 2) c.clear();', 'if (n === 2) { c.clear(); c.set ? c.set(8, 9) : c.add(8); }', 'c.delete(k); if (n < 9) c.set ? c.set(k, n) : c.add(k);'];
+const sources = ['keys', 'values', 'entries', Symbol.iterator];
+for (const call of ['', 'none();']) for (const change of changes) {
+  const loop = new Function('none', 'show', 'return (c, i) => { let n = 0; const seen = []; for (const k of c[i]()) { n++; ' + call + ' seen.push(show(k)); ' + change + ' } return seen; }')(none, show);
+  for (const i of sources) both('for of ' + String(i) + call + change, loop, () => [map(), i], () => [new Set(map().keys()), i], () => [new Map(), i], () => [new Set(), i], () => [new Set([1]), i]);
+}
+const rest = c => { const seen = []; for (const i of [c.keys(), c.values()]) { for (const k of i) { seen.push(k); break; } for (const k of i) seen.push(k); for (const k of i) seen.push('again'); c.set ? c.set('later', 1) : c.add('later'); for (const k of i) seen.push('again'); } return seen; };
+both('rest', rest, () => [map()], () => [new Set([1, 2, 3])]);
+both('destructuring', c => { const [a, , b = 'none', ...r] = c.values(), [x, y] = c.keys(); return [a, b, r, x, y]; }, () => [map()], () => [new Set([1])], () => [new Map()]);
+for (const make of [map, () => new Set([1, 2])]) {
+  const proto = Object.getPrototypeOf(make().values()), old = proto.next, loop = c => { const seen = []; for (const k of c.values()) { none(); seen.push(k); } return seen; };
+  both('replaced next', loop, () => [make()]);
+  proto.next = function() { const r = old.call(this); return {done: r.done, value: 'replaced'}; }; lines.push(attempt(loop, make())); proto.next = old; lines.push(attempt(loop, make()));
+  const mixed = n => { const seen = []; for (const k of {[Symbol.iterator]: () => ({next: n})}) { seen.push(k); if (seen.length > 3) break; } return seen; };
+  both('next of another', mixed, () => [make().values().next], () => [() => ({done: true})], () => [[1].values().next]);
+}
 return JSON.stringify(lines);
 })()`;
 

@@ -7,6 +7,7 @@ import es_vm;
 import es_typed;
 import es_lib3;
 import es_regex;
+import es_math;
 import binary;
 
 const HAS_JIT = true;
@@ -5192,14 +5193,14 @@ fn jit_run_call_native(
         }
         return PV_UNDEF, false;
     }
-    if (nid == 801 || nid == 802 || nid == 803 || nid == 822 || nid == 841 || nid == 843 || nid == 852) &&
+    if (nid == 801 || nid == 802 || nid == 803 || nid == 821 || nid == 822 || nid == 841 || nid == 843 || nid == 852) &&
        this_u >= PV_TAG && ((this_u >> 32) & 0xFFFF) == VK_OBJ {
         let mo = ((this_u as! u32) as! i32) as i64;
         let cls = objs[mo].cls;
-        if (nid <= 803 && cls == OC_MAP) || (nid == 822 && cls == OC_SET) || ((nid == 841 || nid == 843) && cls == OC_WEAKMAP) || (nid == 852 && cls == OC_WEAKSET) {
+        if (nid <= 803 && cls == OC_MAP) || ((nid == 821 || nid == 822) && cls == OC_SET) || ((nid == 841 || nid == 843) && cls == OC_WEAKMAP) || (nid == 852 && cls == OC_WEAKSET) {
             let nb = map_buckets.len;
             if nb == 0 {
-                if nid == 802 { return PV_UNDEF, false; }
+                if nid == 802 || nid == 821 { return PV_UNDEF, false; }
                 return (if nid == 801 || nid == 841 { PV_UNDEF } else { PV_FALSE }), true;
             }
             var pk = if argc >= 1 { a0_u } else { PV_UNDEF };
@@ -5239,12 +5240,13 @@ fn jit_run_call_native(
                     if matched {
                         if nid == 801 || nid == 841 { return ent.v, true; }
                         if nid == 802 { mapents[e].v = if argc >= 2 { a1_u } else { PV_UNDEF }; return this_u, true; }
+                        if nid == 821 { return this_u, true; }
                         return PV_TRUE, true;
                     }
                 }
                 e = ent.chain as i64;
             }
-            if nid == 802 { return PV_UNDEF, false; }
+            if nid == 802 || nid == 821 { return PV_UNDEF, false; }
             return (if nid == 801 || nid == 841 { PV_UNDEF } else { PV_FALSE }), true;
         }
         return PV_UNDEF, false;
@@ -5629,6 +5631,8 @@ fn jit_run_call_native(
         if nid == 602 { let r = ceil(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
         if nid == 603 { let r = js_round(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
         if nid == 604 { let r = if x != x { x } else { trunc_f(x) }; return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
+        if nid == 609 { let r = m_exp(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
+        if nid == 611 { let r = m_log(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
         if nid == 606 { let r = sqrt(x); return (if r == r { binary::bits_of_f64(r) } else { PV_NAN }), true; }
         if nid == 702 { return (if x != x { PV_TRUE } else { PV_FALSE }), true; }
         if nid == 703 { return (if (x - x) == 0.0 { PV_TRUE } else { PV_FALSE }), true; }
