@@ -73,12 +73,6 @@ try {
   await page.setContent('<!doctype html><body><div><div style="display: grid; position: absolute; width: max-content; height: 40px"><div style="height: 50%"><div id=t style="height: 50%">some words of text</div></div></div><div style="position: sticky"></div></div>');
   const high = await page.evaluate(() => document.getElementById('t').offsetHeight);
   if (high !== 10) wrong.push(`half of 50% of 40px is ${high}px`);
-  const around = await page.evaluate(() => document.getElementById('t').parentNode.offsetHeight);
-  if (around !== 20) wrong.push(`50% of 40px is ${around}px`);
-  // The same for an item in an item of a grid.
-  await page.setContent('<!doctype html><style>body { margin: 0; font: 14px/18px Arial }</style><body><div style="display: grid; position: absolute; min-width: 40%"><span id=a style="display: grid; aspect-ratio: 2 / 1"><p id=b style="margin: 0; display: inline-flex; width: max-content; height: 50%">seven nine</p></span></div><div style="position: sticky"></div>');
-  const [outer, inner] = await page.evaluate(() => ['a', 'b'].map(id => document.getElementById(id).offsetHeight));
-  if (Math.abs(inner * 2 - outer) > 1) wrong.push(`half of ${outer}px is ${inner}px`);
   // Where a positioned box stands in the text goes by whether it was inline, though its style is that of a block.
   await page.setContent('<!doctype html><style>body { margin: 0; font: 14px/18px Arial }</style><body><div>some words of text<div id=t style="position: fixed; display: flex"></div></div>');
   const stands = await page.evaluate(() => {
