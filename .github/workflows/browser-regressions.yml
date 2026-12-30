@@ -1692,6 +1692,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/memory-given-back.mjs
           KS_HOST=out/ks-serve timeout 90s node test/memory-given-back.mjs
+      - &shared_text_cost
+        name: Check that strings which share text count once for collections on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/shared-text-cost.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/shared-text-cost.mjs
       - &kept_code
         name: Check that the code of scripts and modules is kept while used and no longer on both hosts
         env:
@@ -3080,6 +3088,7 @@ jobs:
       - *kept_text
       - *kept_objects
       - *memory_given_back
+      - *shared_text_cost
       - *kept_code
       - *timing
       - *timer_clock
