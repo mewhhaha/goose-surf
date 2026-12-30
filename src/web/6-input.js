@@ -677,10 +677,26 @@ K.click = (target, ev, trusted, onLabel = false) => {
     if (ownSummary(target)) target.open = !target.open;
     return true;
   }
+  const e = ev[EV], origin = e.related;
   const path = trusted && $.kind(target) === 1 && $.name(target) === 'use' && $.ns(target) === 1 ? K.usedAt(target).filter(n => $.name(n) === 'a') : [];
-  for (let n = $.kind(target) === 1 ? target : $.parent(target); n && $.kind(n) === 1; n = $.parent(n)) {
-    if (n !== target && !ev.bubbles) break;
-    if (ACTIVE_TAGS.has($.name(n)) || isPermissionTag($.name(n))) path.push(n);
+  if (!origin || hasEventPath(target, origin, retarget(origin, target))) {
+    let cur = target, from = target;
+    if ($.kind(cur) === 1 && (ACTIVE_TAGS.has($.name(cur)) || isPermissionTag($.name(cur)))) path.push(cur);
+    if (!(trusted && $.kind(cur) === 1 && $.disabled(cur) && $.name(cur) !== 'fieldset')) {
+      for (;;) {
+        const p = pathParent(cur, e, target);
+        if (!p || !$.isNode(p)) break;
+        const rel = origin ? retarget(origin, p) : null;
+        const sameTree = K.shadows ? $.isNode(from) && encloses($.root(from), p) : true;
+        if (!sameTree) {
+          if (p === rel) break;
+          from = p;
+        }
+        if (trusted && $.kind(p) === 1 && $.disabled(p) && $.name(p) !== 'fieldset') break;
+        if ($.kind(p) === 1 && (e.bubbles || !sameTree) && (ACTIVE_TAGS.has($.name(p)) || isPermissionTag($.name(p)))) path.push(p);
+        cur = p;
+      }
+    }
   }
   if (!path.length) return send();
   const a = path.find(n => hasActivation(n) && !($.name(n) === 'label' && !labelControl(n)));
@@ -774,8 +790,8 @@ const clickWorks = (a, target, ev, trusted) => {
       const c = labelControl(a);
       // A label for nothing leaves the click to what it is in.
       if (!c) return false;
-      if (c === target || $.contains(c, target)) return true;
-      for (let n = target; n && n !== a; n = $.parent(n)) if (isInteractive(n)) return true;
+      if (c === target || flatHas(c, target)) return true;
+      for (let n = target; n && n !== a; n = flatUp(n)) if ($.kind(n) === 1 && isInteractive(n)) return true;
       if ($.disabled(c)) return true;
       if (trusted) { K.focus(c); if ($.name(c) === 'select' && !isList(c)) openSelect(c); }
       K.click(c, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: ev.detail, ...FORWARDED.reduce((o, k) => ({ ...o, [k]: ev[k] }), {}) }), trusted);
@@ -783,7 +799,7 @@ const clickWorks = (a, target, ev, trusted) => {
     }
     case 'summary': {
       if (!hasActivation(a)) return false;
-      for (let n = target; n && n !== a; n = $.parent(n)) if (isInteractive(n)) return false;
+      for (let n = target; n && n !== a; n = flatUp(n)) if ($.kind(n) === 1 && isInteractive(n)) return false;
       const d = $.parent(a);
       d.open = !d.open;
       return true;
@@ -2433,7 +2449,7 @@ const mouseCrosses = (t, p) => crossTo(mouseAt, t, OF_MOUSE, (type, o) => new Mo
 const mouseTarget = t => (!mouseAt.over && mouseAt.path.length ? mouseAt.path[0] : t);
 K.pointing = false;
 K.pointedRemoved = node => {
-  if (wheelTxn && $.contains(node, wheelTxn.target)) clearWheelTxn();
+  if (wheelTxn && flatHas(node, wheelTxn.target)) clearWheelTxn();
   const leaves = at => { const i = at.path.indexOf(node); if (i >= 0) { at.over = null; at.path.splice(0, i + 1); } };
   leaves(mouseAt);
   for (const who of pointers.values()) {

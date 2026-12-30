@@ -148,3 +148,218 @@ export async function shadowEventActivation({page}, chromium) {
   ]);
   assert.deepEqual(result.focus,focus);
 }
+
+// Boundary-crossing relatedTarget retargeting, clearing before activation, and
+// composed/slotted click activation across open and closed shadow trees.
+export async function shadowBoundaryRetargetAndActivation({page}, chromium) {
+  await page.setContent('<!doctype html><div id="outer"></div><div id="sib"></div>');
+  const result = await page.evaluate(() => {
+    const outer = document.getElementById('outer'), sib = document.getElementById('sib');
+    const osr = outer.attachShadow({mode:'closed'});
+    const inner = osr.appendChild(document.createElement('div'));
+    inner.id = 'inner';
+    const outerPeer = osr.appendChild(document.createElement('span'));
+    outerPeer.id = 'outerPeer';
+    const isr = inner.attachShadow({mode:'closed'});
+    const leaf1 = isr.appendChild(document.createElement('i'));
+    leaf1.id = 'leaf1';
+    const label = n => n === null ? null : n === window ? 'win' : n === document ? 'doc'
+      : n === osr ? 'osr' : n === isr ? 'isr' : n.id || n.nodeName;
+
+    const trace = [];
+    for (const [el, name] of [[document,'doc'],[outer,'outer'],[osr,'osr'],[inner,'inner'],[isr,'isr'],[leaf1,'leaf1']]) {
+      el.addEventListener('demo', e => trace.push(['cap',name,label(e.target),label(e.relatedTarget)]), true);
+      el.addEventListener('demo', e => trace.push(['bub',name,label(e.target),label(e.relatedTarget)]), false);
+    }
+    const fire = (target, relatedTarget) => {
+      const ev = new FocusEvent('demo', {bubbles:true, composed:true, relatedTarget});
+      target.dispatchEvent(ev);
+      return {trace:trace.splice(0), after:[ev.target === target ? label(target) : label(ev.target), label(ev.relatedTarget)]};
+    };
+    const sameOuter = fire(leaf1, outerPeer);
+    const crossBoth = fire(leaf1, sib);
+    const earlyNested = fire(outer, leaf1);
+    const outsideNested = fire(sib, leaf1);
+    const et = new EventTarget();
+    const etEv = new FocusEvent('demo', {bubbles:true, composed:true, relatedTarget:leaf1});
+    et.dispatchEvent(etEv);
+    const nonNodeNested = [etEv.target === et, label(etEv.relatedTarget)];
+
+    // Slotted light-DOM target with shadow-tree relatedTarget across capture/bubble/stopPropagation.
+    const sh = document.body.appendChild(document.createElement('div'));
+    sh.id = 'sh';
+    const ssr = sh.attachShadow({mode:'closed'});
+    const slot = ssr.appendChild(document.createElement('slot'));
+    slot.id = 'slot';
+    const shPeer = ssr.appendChild(document.createElement('span'));
+    shPeer.id = 'shPeer';
+    const light = sh.appendChild(document.createElement('p'));
+    light.id = 'light';
+    const sTrace = [];
+    for (const [el, name] of [[sh,'sh'],[ssr,'ssr'],[slot,'slot'],[light,'light']]) {
+      el.addEventListener('probe', e => sTrace.push(['cap',name,label(e.target),label(e.relatedTarget)]), true);
+      el.addEventListener('probe', e => sTrace.push(['bub',name,label(e.target),label(e.relatedTarget)]), false);
+    }
+    const evNoBub = new FocusEvent('probe', {bubbles:false, composed:false, relatedTarget:shPeer});
+    light.dispatchEvent(evNoBub);
+    const slottedNoBub = {trace:sTrace.splice(0), after:[label(evNoBub.target), label(evNoBub.relatedTarget)]};
+    const stop = e => e.stopPropagation();
+    slot.addEventListener('probe', stop, true);
+    const evStopped = new FocusEvent('probe', {bubbles:false, composed:false, relatedTarget:shPeer});
+    light.dispatchEvent(evStopped);
+    slot.removeEventListener('probe', stop, true);
+    const slottedStopped = {trace:sTrace.splice(0), after:[label(evStopped.target), label(evStopped.relatedTarget)]};
+    sh.remove();
+
+    // Checkbox inside closed shadow root: clearTargets before activation behavior.
+    const cbHost = document.body.appendChild(document.createElement('div'));
+    cbHost.id = 'cbHost';
+    const cbShadow = cbHost.attachShadow({mode:'closed'});
+    const cb = cbShadow.appendChild(document.createElement('input'));
+    cb.type = 'checkbox';
+    const cbPeer = cbShadow.appendChild(document.createElement('span'));
+    const cbSeen = [];
+    let activeEv = null, cbHostHeard = 0;
+    cbHost.addEventListener('click', () => { cbHostHeard++; });
+    cb.oninput = () => cbSeen.push([
+      activeEv.target === null ? null : activeEv.target === cbHost ? 'cbHost' : activeEv.target === cb ? 'cb' : 'other',
+      activeEv.relatedTarget === null ? null : activeEv.relatedTarget === document.body ? 'body'
+        : activeEv.relatedTarget === cbShadow ? 'sr' : activeEv.relatedTarget === cbPeer ? 'peer' : 'other',
+      activeEv.composedPath().length, cb.checked,
+    ]);
+    for (const init of [
+      {bubbles:true, cancelable:true, composed:false, relatedTarget:cbShadow},
+      {bubbles:true, cancelable:true, composed:true, relatedTarget:cbPeer},
+      {bubbles:true, cancelable:true, composed:true, relatedTarget:document.body},
+    ]) {
+      activeEv = new MouseEvent('click', init);
+      cb.dispatchEvent(activeEv);
+    }
+    cbHost.remove();
+
+    // Shadow-crossing click activation: button, slotted button, anchor, label, summary.
+    const form = document.body.appendChild(document.createElement('form'));
+    let submits = 0;
+    form.onsubmit = e => { e.preventDefault(); submits++; };
+    const btn = form.appendChild(document.createElement('button'));
+    btn.type = 'submit';
+    const bHost = btn.appendChild(document.createElement('span'));
+    const bsr = bHost.attachShadow({mode:'open'});
+    const bInner = bsr.appendChild(document.createElement('i'));
+    const bPeer = bsr.appendChild(document.createElement('b'));
+    bInner.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, composed:true}));
+    const afterComposed = submits;
+    bInner.dispatchEvent(new MouseEvent('click', {bubbles:false, cancelable:true, composed:true}));
+    const afterNonBubble = submits;
+    bInner.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, composed:false}));
+    const afterNonComposed = submits;
+    bInner.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, composed:true, relatedTarget:bPeer}));
+    const afterSameShadowRelated = submits;
+    form.remove();
+
+    const slotHost = document.body.appendChild(document.createElement('div'));
+    const slotSr = slotHost.attachShadow({mode:'open'});
+    const innerForm = slotSr.appendChild(document.createElement('form'));
+    let slotSubmits = 0;
+    innerForm.onsubmit = e => { e.preventDefault(); slotSubmits++; };
+    const slotBtn = innerForm.appendChild(document.createElement('button'));
+    slotBtn.type = 'submit';
+    slotBtn.appendChild(document.createElement('slot'));
+    const slotLight = slotHost.appendChild(document.createElement('span'));
+    slotLight.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, composed:true}));
+    const slottedComposed = slotSubmits;
+    slotLight.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, composed:false}));
+    const slottedNonComposed = slotSubmits;
+    slotLight.dispatchEvent(new MouseEvent('click', {bubbles:false, cancelable:true, composed:true}));
+    const slottedNonBubble = slotSubmits;
+    slotHost.remove();
+
+    const anchor = document.body.appendChild(document.createElement('a'));
+    anchor.href = '#shadow-click';
+    const aHost = anchor.appendChild(document.createElement('span'));
+    const aInner = aHost.attachShadow({mode:'open'}).appendChild(document.createElement('i'));
+    aInner.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, composed:true}));
+    const anchorHash = location.hash;
+    anchor.remove();
+
+    const lab = document.body.appendChild(document.createElement('label'));
+    const lcb = lab.appendChild(document.createElement('input'));
+    lcb.type = 'checkbox';
+    const lHost = lab.appendChild(document.createElement('span'));
+    const lInner = lHost.attachShadow({mode:'open'}).appendChild(document.createElement('i'));
+    lInner.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, composed:true}));
+    const labelDirect = lcb.checked;
+    const blocker = lab.appendChild(document.createElement('button'));
+    blocker.type = 'button';
+    const bHost2 = blocker.appendChild(document.createElement('span'));
+    const bInner2 = bHost2.attachShadow({mode:'open'}).appendChild(document.createElement('i'));
+    bInner2.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, composed:true}));
+    const labelBlocked = lcb.checked;
+    lab.remove();
+
+    const det = document.body.appendChild(document.createElement('details'));
+    const sum = det.appendChild(document.createElement('summary'));
+    const sHost = sum.appendChild(document.createElement('span'));
+    const sInner = sHost.attachShadow({mode:'open'}).appendChild(document.createElement('i'));
+    sInner.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, composed:true}));
+    const detailsOpened = det.open;
+    det.remove();
+
+    return {
+      sameOuter, crossBoth, earlyNested, outsideNested, nonNodeNested,
+      slottedNoBub, slottedStopped, cbSeen, cbHostHeard,
+      buttonShadow:[afterComposed,afterNonBubble,afterNonComposed,afterSameShadowRelated],
+      slottedButton:[slottedComposed,slottedNonComposed,slottedNonBubble],
+      anchorHash, label:[labelDirect,labelBlocked], detailsOpened,
+    };
+  });
+  console.log('shadow boundary retarget and activation', JSON.stringify(result));
+  assert.deepEqual(result.sameOuter, {
+    trace:[
+      ['cap','osr','inner','outerPeer'],['cap','inner','inner','outerPeer'],
+      ['cap','isr','leaf1','outerPeer'],['cap','leaf1','leaf1','outerPeer'],
+      ['bub','leaf1','leaf1','outerPeer'],['bub','isr','leaf1','outerPeer'],
+      ['bub','inner','inner','outerPeer'],['bub','osr','inner','outerPeer'],
+    ],
+    after:[null,null],
+  });
+  assert.deepEqual(result.crossBoth.after, ['outer','sib']);
+  assert.equal(result.crossBoth.trace.length, 12);
+  assert.deepEqual(result.earlyNested, {trace:[], after:[null, chromium ? 'leaf1' : null]});
+  assert.deepEqual(result.outsideNested, {trace:[['cap','doc','sib','outer'],['bub','doc','sib','outer']], after:['sib','outer']});
+  assert.deepEqual(result.nonNodeNested, [true, chromium ? 'leaf1' : 'outer']);
+  assert.deepEqual(result.slottedNoBub, {
+    trace:[['cap','sh','light','sh'],['cap','ssr','light','shPeer'],['cap','slot','light','shPeer'],['cap','light','light','sh'],['bub','light','light','sh']],
+    after:['light','sh'],
+  });
+  assert.deepEqual(result.slottedStopped, {
+    trace:[['cap','sh','light','sh'],['cap','ssr','light','shPeer'],['cap','slot','light','shPeer']],
+    after:['light', chromium ? 'shPeer' : 'sh'],
+  });
+  assert.equal(result.cbHostHeard, 1);
+  if (!chromium) {
+    assert.deepEqual(result.cbSeen, [
+      [null, null, 0, true],
+      [null, null, 0, false],
+      ['cbHost', 'body', 0, true],
+    ]);
+  } else {
+    assert.deepEqual(result.cbSeen.map(row => row.slice(2)), [[0,true],[0,false],[0,true]]);
+  }
+  assert.deepEqual(result.buttonShadow, [1, 1, 1, 1]);
+  assert.deepEqual(result.slottedButton, [1, 2, 2]);
+  assert.equal(result.anchorHash, '#shadow-click');
+  assert.deepEqual(result.label, [true, true]);
+  assert.equal(result.detailsOpened, true);
+
+  // Trusted mouse click inside a shadow tree beneath a submit button must activate it too.
+  await page.setContent('<!doctype html><body style="margin:0"><form id="f"><button type="submit" style="padding:0;border:0"><span id="h" style="display:block;width:60px;height:40px"></span></button></form>');
+  await page.evaluate(() => {
+    window.trustedSubmits = 0;
+    document.getElementById('f').onsubmit = e => { e.preventDefault(); window.trustedSubmits++; };
+    const sr = document.getElementById('h').attachShadow({mode:'closed'});
+    sr.innerHTML = '<div style="width:60px;height:40px"></div>';
+  });
+  await page.mouse.click(20, 20);
+  assert.equal(await page.evaluate(() => window.trustedSubmits), 1);
+}
