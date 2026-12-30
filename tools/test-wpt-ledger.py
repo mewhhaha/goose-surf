@@ -3,6 +3,7 @@ from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -26,7 +27,7 @@ def row(url=URLS[0], status='pass', host='node', attempt=1, runAttempt=1):
 
 
 def summary(**changes):
-    data = dict(suite='wpt', build=dict(hostMode='node', gitCommit=SNAPSHOT['commit']),
+    data = dict(suite='wpt', build=make_build('node'),
                 manifest=dict(ok=True, issues=[]), once=True, retries=0, total=1, actual={'PASS': 1},
                 coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]))
     return dict(data, **changes)
@@ -37,7 +38,8 @@ class Ledger(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'test/scorecard-manifest.json'):
+        for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'tools/print-ledger.py',
+                     'tools/manual_wpt.py', 'test/scorecard-manifest.json'):
             (self.root / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
         self.pin(URLS)
@@ -155,6 +157,30 @@ class Ledger(unittest.TestCase):
         path.write_text('{"/a":{"actual":"PASS"},"/a":{"actual":"FAIL"}}')
         self.cli('--snapshot', 'snapshot', '--pair', 'input', 'summary', error='duplicate JSON key: /a')
 
+    def test_primary_receipt_requires_build_counts_and_primary_type(self):
+        for url, change in [(CSS, {}), (URLS[0], dict(actual={'PASS': True})),
+                            (URLS[0], dict(build=dict(hostMode='node', gitCommit=SNAPSHOT['commit']))),
+                            (URLS[0], dict(manifest=dict(ok=True, issues=[], manifestSha256='0'*64))),
+                            (URLS[0], dict(build=make_build('node', extra=dict(tree=SNAPSHOT['tree'],
+                                                                              gitTree='0'*40))))]:
+            with self.subTest(url=url, change=change):
+                self.save('results', {url: dict(actual='PASS')})
+                self.save('summary', summary(**change))
+                self.cli('--snapshot', 'snapshot', '--pair', 'results', 'summary', error='wpt-ledger.py: error')
+
+    def test_archive_entry_names(self):
+        path = self.root / 'bad.zip'
+        with ZipFile(path, 'w') as archive:
+            archive.writestr('../summary.json', json.dumps(summary()))
+        self.cli('--snapshot', 'snapshot', '--archive', path, sha256(path.read_bytes()).hexdigest(),
+                 error='invalid archive entry')
+
+    def test_nonfinite_json(self):
+        parse = runpy.run_path(str(ROOT / 'tools/wpt-ledger.py'))['parse']
+        for token in ('NaN', 'Infinity', '-Infinity', '1e9999'):
+            with self.assertRaisesRegex(ValueError, 'invalid JSON number'):
+                parse('{"nested":[' + token + ']}')
+
     def test_surf_pair_and_explicit_missing(self):
         data = {URLS[i]: {'actual': status} for i, status in enumerate(('ERROR', 'SETUP_ERROR', 'SKIP'))}
         self.save('results', data)
@@ -165,14 +191,14 @@ class Ledger(unittest.TestCase):
                          dict(harness_error=1, setup_error=1, skipped=1, incomplete=1, unrun=9))
 
     def test_aggregate_retry_without_url_provenance(self):
-        self.save('results', {CSS: {'actual': 'PASS'}})
+        self.save('results', {URLS[1]: {'actual': 'PASS'}})
         self.save('summary', summary(once=False, retries=1))
         self.cli('--snapshot', 'snapshot', '--pair', 'results', 'summary')
         self.assertEqual(self.totals['node']['first'], dict(incomplete=1, unrun=12))
         self.assertEqual(self.totals['node']['unattributed'], {'pass': 1})
 
     def test_pair_verification(self):
-        self.save('results', {CSS: {'actual': 'PASS'}})
+        self.save('results', {URLS[1]: {'actual': 'PASS'}})
         for change in (dict(total=2), dict(manifest=dict(ok=False)), dict(actual={'FAIL': 1}),
                        dict(tree='b'*40), dict(build=dict(hostMode='node', gitCommit='c'*40))):
             self.save('summary', summary(**change))
@@ -180,14 +206,15 @@ class Ledger(unittest.TestCase):
 
     def test_cannot_relabel_a_retry_as_first(self):
         for extra in (dict(attempt=2), dict(runAttempt=2), dict(retried=True), dict(attempts=2),
+                      dict(attempt=True), dict(runAttempt=True), dict(rerun=True),
                       dict(host='native'), dict(url=URLS[0])):
-            self.save('results', {CSS: dict(actual='PASS', **extra)})
+            self.save('results', {URLS[1]: dict(actual='PASS', **extra)})
             self.save('summary', summary())
             self.cli('--snapshot', 'snapshot', '--pair', 'results', 'summary', error='wpt-ledger.py: error')
 
     def test_second_workflow_attempt(self):
         self.save('snapshot', dict(SNAPSHOT, runAttempt=2))
-        self.save('results', {CSS: dict(actual='PASS')})
+        self.save('results', {URLS[1]: dict(actual='PASS')})
         self.save('summary', summary())
         self.cli('--snapshot', 'snapshot', '--pair', 'results', 'summary')
         self.assertEqual(self.totals['node']['first'], dict(incomplete=1, unrun=12))
@@ -196,7 +223,7 @@ class Ledger(unittest.TestCase):
     def test_zip_and_normalized_replay(self):
         with ZipFile(self.root/'reports.zip', 'w') as archive:
             for path in ('node.json', 'copy/results.json'):
-                archive.writestr(path, json.dumps({CSS: {'actual': 'PASS'}}))
+                archive.writestr(path, json.dumps({URLS[1]: {'actual': 'PASS'}}))
             for path in ('node-summary.json', 'copy/summary.json'):
                 archive.writestr(path, json.dumps(summary()))
             archive.writestr('other-summary.json', '{"suite":"playwright"}')
@@ -295,7 +322,8 @@ class UnifiedAllNineTypes(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'test/scorecard-manifest.json', 'test/wpt-suite.mjs'):
+        for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'tools/print-ledger.py',
+                     'tools/manual_wpt.py', 'test/scorecard-manifest.json', 'test/wpt-suite.mjs'):
             (self.root / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
         self.urls = {
@@ -346,6 +374,15 @@ class UnifiedAllNineTypes(unittest.TestCase):
             for group in self.urls.values() for url in group
         }
         self.build_manifest()
+        rows = self.make_test262_receipt()['rows']
+        selected = [[r['url'], r['negative'], None, []] for r in rows]
+        selected[-1][2] = 'harness-source'
+        self.save('tools/wpt-receipt-pins.json', dict(
+            manifestSha256=self.manifest_sha, sourcesSha256='9'*64, vendor='d'*40,
+            planSha256='f'*64, shards=[selected], fixtures={
+                '/core-aam/aamtests/role/button.py': ['atspi', 'axapi', 'uia'],
+                '/mathml-aam/aamtests/attribute/mmultiscripts.py': ['axapi'],
+            }))
         self.save('snapshot.json', SNAPSHOT)
 
     def save(self, name, data):
@@ -476,9 +513,9 @@ class UnifiedAllNineTypes(unittest.TestCase):
         results = [
             dict(url='/css/css-page/ok-print.html', feature='/css/css-page',
                  refs=[['/ref.html', '==']], meta={}, status='PASS', test=make_print_doc('t1'),
-                 **(dict(ref=make_print_doc('r1'), pairs=[dict(testPage=1, refPage=1, difference=None)])
+                 **(dict(ref=make_print_doc('t1'), pairs=[dict(testPage=1, refPage=1, difference=None)])
                     if version == 2 else
-                    dict(comparisons=[dict(ref=make_print_doc('r1'), status='PASS',
+                    dict(comparisons=[dict(ref=make_print_doc('t1'), status='PASS',
                                            pairs=[dict(testPage=1, refPage=1, difference=None)])]))),
             dict(url='/css/css-page/fail-print.html', feature='/css/css-page',
                  refs=[['/ref.html', '==']], meta={}, status='FAIL', test=make_print_doc('t2'),
@@ -585,6 +622,8 @@ class UnifiedAllNineTypes(unittest.TestCase):
                 w, h = (w1, h1) if idx == 0 else (w2, h2)
                 (folder / (name + '.png')).write_bytes(raw_png)
                 captures[name] = dict(sha256=sha256(raw_png).hexdigest(), viewport=[w, h], windowScroll=[0, 0])
+                if kind == 'manual':
+                    captures[name].update(target='#test-container', scrollTop=idx * 100)
             attempt = dict(card=card, execution='executed', status='manual-required', verdict=None,
                            producer=prod, responses={url: dict(status=200)}, captures=captures)
             att_bytes = json.dumps(attempt).encode()
@@ -604,7 +643,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
             audit_obj[key] = rec
 
         add_card('node-vis-pass', 'node', '/css/CSS2/colors/color-applies-to-010.xht', 'visual',
-                 ['view'], ['greenText'], 'reviewed', verdict='PASS')
+                 ['view'], ['greenText', 'greenBulletOnLeft'], 'reviewed', verdict='PASS')
         add_card('node-vis-pend', 'node', '/css/CSS2/colors/color-pending.xht', 'visual',
                  ['view'], ['greenText'], 'manual-required')
         add_card('node-man-fail', 'node', '/css/css-backgrounds/background-attachment-local.html', 'manual',
@@ -654,6 +693,125 @@ class UnifiedAllNineTypes(unittest.TestCase):
             build=make_build(host), provider=provider, sourcesSha256='9'*64, attempt=1, rows=rows,
         )
 
+    def fresh_evidence(self):
+        module = runpy.run_path(str(self.root / 'tools/wpt-ledger.py'))
+        baseline, cases, details = module['inventory_full'](self.root / 'manifest.json')
+        return module['Evidence'](PIN, baseline['manifestSha256'], cases, details)
+
+    def test_suite_attempt_types_and_retries(self):
+        for flag, make, rows in [('wdspec', self.make_wdspec_receipt, 'rows'),
+                                 ('aamtest', self.make_aamtest_receipt, 'rows'),
+                                 ('test262', self.make_test262_receipt, 'rows'),
+                                 ('print', self.make_print_receipt, 'results')]:
+            for field, value in [('attempt', True), ('attempts', 1.0), ('runAttempt', 2), ('rerun', True)]:
+                with self.subTest(flag=flag, field=field):
+                    data = make()
+                    data[rows][0][field] = value
+                    with self.assertRaises(ValueError):
+                        getattr(self.fresh_evidence(), flag + '_receipt')(data, SNAPSHOT)
+
+    def test_normalized_replay_binds_snapshot_and_rows(self):
+        outputs = []
+        for attempt in (1, 2):
+            snap = dict(SNAPSHOT, runAttempt=attempt)
+            self.save('snap', snap)
+            self.save('wd', self.make_wdspec_receipt())
+            directory = self.cli('--snapshot', 'snap', '--wdspec', 'wd', out=f'out{attempt}')
+            outputs.append(json.loads((directory / 'receipts.json').read_bytes()))
+        current, retry = outputs
+        self.assertEqual(current['version'], 2)
+        self.assertEqual(current['builds'], dict(node=make_build('node')))
+        evidence = self.fresh_evidence()
+        evidence.normalized(current)
+        with self.assertRaisesRegex(ValueError, 'workflow attempts'):
+            evidence.normalized(retry)
+        retry['rows'][0]['runAttempt'] = 1
+        with self.assertRaisesRegex(ValueError, 'content mismatch'):
+            self.fresh_evidence().normalized(retry)
+        current['builds']['node'].pop('hostSha256')
+        with self.assertRaisesRegex(ValueError, 'artifact hashes'):
+            self.fresh_evidence().normalized(current)
+
+    def test_print_pairs_match_rasters_and_all_selected_pages(self):
+        for version in (2, 3):
+            for change in ('hash', 'geometry', 'page', 'missing', 'boolean'):
+                data = self.make_print_receipt(version=version)
+                row = data['results'][0]
+                comp = row
+                if version == 3:
+                    comp = row['comparisons'][0]
+                comp['ref']['pdf'] = '8'*64
+                if change == 'hash':
+                    comp['ref']['pages'][0]['rgb'] = '7'*64
+                elif change == 'geometry':
+                    comp['ref']['pages'][0]['width'] += 1
+                elif change == 'page':
+                    comp['pairs'][0]['refPage'] = 2
+                elif change == 'missing':
+                    row['test']['count'] = 2
+                    row['test']['pages'].append(dict(row['test']['pages'][0], number=2))
+                else:
+                    comp['pairs'][0]['testPage'] = True
+                with self.subTest(version=version, change=change), self.assertRaises(ValueError):
+                    self.fresh_evidence().print_receipt(data, SNAPSHOT)
+        for metrics in [dict(maxDifference=0, totalPixels=0), dict(totalPixels=1),
+                        dict(maxDifference=1, totalPixels=9999999)]:
+            data = self.make_print_receipt()
+            pair = dict(testPage=1, refPage=1, difference=None, **metrics)
+            data['results'][1]['comparisons'][0]['pairs'] = [pair]
+            with self.assertRaisesRegex(ValueError, 'fuzzy metrics'):
+                self.fresh_evidence().print_receipt(data, SNAPSHOT)
+
+    def test_manual_review_requires_files_and_valid_viewport(self):
+        _, directory, records = self.make_manual_evidence()
+        with self.assertRaisesRegex(ValueError, 'requires --manual-evidence'):
+            self.fresh_evidence().manual_audit(records, SNAPSHOT)
+        record = records['node-vis-pass']
+        folder = directory / 'node-vis-pass'
+        frame = folder / 'view.png'
+        backup = frame.rename(self.root / 'frame.png')
+        frame.symlink_to(backup)
+        with self.assertRaisesRegex(ValueError, 'invalid evidence path'):
+            self.fresh_evidence().manual_audit(records, SNAPSHOT, directory)
+        frame.unlink()
+        backup.rename(frame)
+        attempt = json.loads((folder / 'attempt.json').read_bytes())
+        attempt['captures']['view']['windowScroll'] = [False, 0]
+        _, record['attemptSha256'] = self.save(folder / 'attempt.json', attempt)
+        with self.assertRaisesRegex(ValueError, 'viewport'):
+            self.fresh_evidence().manual_audit(records, SNAPSHOT, directory)
+
+    def test_pinned_test262_controls_and_platform_fixtures(self):
+        for changes in (dict(negative=None), dict(observedPhase='runtime'), dict(observedType='Other')):
+            data = self.make_test262_receipt()
+            data['rows'][1].update(changes)
+            with self.assertRaisesRegex(ValueError, 'mismatch'):
+                self.fresh_evidence().test262_receipt(data, SNAPSHOT)
+        data = self.make_test262_receipt()
+        data['indexes'] = [1]
+        with self.assertRaisesRegex(ValueError, 'unknown test262 shard'):
+            self.fresh_evidence().test262_receipt(data, SNAPSHOT)
+        data = self.make_aamtest_receipt(provider='atspi')
+        data['rows'][0]['fixtures'] = ['atspi']
+        with self.assertRaisesRegex(ValueError, 'fixtures'):
+            self.fresh_evidence().aamtest_receipt(data, SNAPSHOT)
+        for subtests in ({'notrun': 1}, {'skip': 1}, {'fail': True}):
+            data = self.make_wdspec_receipt()
+            data['rows'][0].update(status='fail', subtests=subtests)
+            with self.assertRaisesRegex(ValueError, 'subtest'):
+                self.fresh_evidence().wdspec_receipt(data, SNAPSHOT)
+
+    def test_shard_plan_rebuilt_from_inventory(self):
+        path, report = self.make_shards_plan_and_report()
+        plan_file = self.root / 'plan/plan.json'
+        plan = json.loads(plan_file.read_bytes())
+        entry = plan['hosts']['node']
+        entry['deferred'][next(iter(report['hosts']['node']['results']))] = 'other test type'
+        _, report['run']['planSha256'] = self.save(plan_file, plan)
+        self.save(path, report)
+        self.cli('--snapshot', 'snapshot.json', '--shards', path, '--shards-plan', 'plan',
+                 error='plan differs')
+
     def test_all_nine_manifest_types_and_all_twelve_statuses_with_replay(self):
         # Primary pair covers testharness (pass, conflict with shards, harness_error, skipped, incomplete missing)
         self.save('pair-res.json', {
@@ -697,8 +855,6 @@ class UnifiedAllNineTypes(unittest.TestCase):
             'unsupported', 'incomplete', 'manual-required', 'unavailable-platform-api',
             'conflicting', 'unrun',
         }
-        # Note: add one unrun URL? Wait: every node URL had a receipt except let's check!
-        # Let's check which node URLs are unrun: native has unrun; on node all 29 have receipts except?
         rows_by_url = {json.loads(line)['url']: json.loads(line)
                        for line in (out_a / 'coverage.jsonl').read_bytes().splitlines()}
         self.assertEqual(rows_by_url['/dom/conflict.html']['hosts']['node']['first'], 'conflicting')
@@ -733,10 +889,10 @@ class UnifiedAllNineTypes(unittest.TestCase):
             '--snapshot', 'snapshot.json',
             '--aamtest', str(aam_node),
             '--wdspec', str(wd_node),
-            '--manual', str(manual_path),
+            '--manual-evidence', str(manual_path), str(ev_dir),
             '--test262', str(t262_node),
             '--print', str(print_node),
-            '--shards', str(shards_path),
+            '--shards', str(shards_path), '--shards-plan', 'plan',
             '--pair', 'pair-res.json', 'pair-sum.json',
         ]
         out_b = self.cli(*args_b, out='unified-b')
@@ -749,7 +905,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
         self.cli('--snapshot', 'snapshot.json', '--shards', str(shards_path), '--shards-plan', 'plan', out='ok')
         # Second workflow attempt must not establish first-attempt outcomes.
         self.save('snap2.json', dict(SNAPSHOT, runAttempt=2))
-        out2 = self.cli('--snapshot', 'snap2.json', '--shards', str(shards_path), out='retry-run')
+        out2 = self.cli('--snapshot', 'snap2.json', '--shards', str(shards_path), '--shards-plan', 'plan', out='retry-run')
         rep2 = json.loads((out2 / 'summary.json').read_bytes())
         self.assertNotIn('pass', rep2['totals']['hosts']['node']['first'])
         self.assertGreater(rep2['totals']['hosts']['node']['retries']['pass'], 0)
@@ -770,13 +926,13 @@ class UnifiedAllNineTypes(unittest.TestCase):
         first_url = next(iter(retried['hosts']['node']['results']))
         retried['hosts']['node']['results'][first_url]['retried'] = True
         p, _ = self.save('retried-shards.json', retried)
-        self.cli('--snapshot', 'snapshot.json', '--shards', str(p), out='bad2', error='retry substitution')
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(p), '--shards-plan', 'plan', out='bad2', error='retry substitution')
 
         # Negative mode counts / boolean counts must fail.
         neg = json.loads(json.dumps(base))
         neg['hosts']['node']['modes'][0]['firstAttempt']['PASS'] = -1
         p, _ = self.save('neg-shards.json', neg)
-        self.cli('--snapshot', 'snapshot.json', '--shards', str(p), out='bad3', error='invalid shard mode')
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(p), '--shards-plan', 'plan', out='bad3', error='invalid shard mode')
 
     def test_print_v2_v3_and_audited_report_validation(self):
         # v2 local receipt works and v3 audited report works.
@@ -868,6 +1024,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
         manual_path, ev_dir, audit_obj = self.make_manual_evidence()
         # Pending manual-required claiming verdict PASS must fail.
         bad = json.loads(json.dumps(audit_obj))
+        bad = {'node-vis-pend': bad['node-vis-pend']}
         bad['node-vis-pend']['verdict'] = 'PASS'
         p, _ = self.save('bad-man.json', bad)
         self.cli('--snapshot', 'snapshot.json', '--manual', str(p), out='bm1', error='cannot supply verdict')
@@ -883,7 +1040,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
         orig_png = png_path.read_bytes()
         png_path.write_bytes(orig_png[:-1] + bytes([orig_png[-1] ^ 1]))
         self.cli('--snapshot', 'snapshot.json', '--manual-evidence', str(manual_path), str(ev_dir),
-                 out='bm3', error='changed manual PNG')
+                 out='bm3', error='changed PNG')
         png_path.write_bytes(orig_png)
 
     def test_wdspec_and_aamtest_strict_validation(self):

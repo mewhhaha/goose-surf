@@ -491,21 +491,12 @@ def build_current(manifest, args=None, ledger_dir=None, out_dir=None):
     part = current_partition(cases, baseline)
     if ledger_dir is not None:
         evidence, ledger_summary, ledger_digests = ledger['verify_directory'](ledger_dir, baseline, cases)
-        evidence_sha = dict(ledger=ledger_digests)
     else:
         evidence = ledger['Evidence'](baseline['wpt'], baseline['manifestSha256'], cases, details)
-        evidence_sha = ledger['ingest'](evidence, args) if args is not None else {}
+        if args is not None:
+            ledger['ingest'](evidence, args)
+        require(not evidence.legacy, 'legacy receipts cannot establish current-tree provenance')
         ledger_summary, ledger_digests, _, _ = ledger['render'](baseline, cases, evidence, directory=out_dir)
-    if evidence.snapshot is None:
-        snap = None
-    else:
-        snap = dict(evidence.snapshot)
-        if evidence.commit is not None:
-            snap['commit'] = evidence.commit
-        if evidence.run_attempt is not None:
-            snap['runAttempt'] = evidence.run_attempt
-        if evidence.builds:
-            snap['builds'] = evidence.builds
     historical_path = DOCS / 'wpt-conformance/summary.json'
     historical_ref = dict(separate=True, summary='docs/wpt-conformance/summary.json')
     if historical_path.is_file():
@@ -518,8 +509,8 @@ def build_current(manifest, args=None, ledger_dir=None, out_dir=None):
         sourceFiles=baseline['sourceFiles'],
         runnerUrlsSha256=baseline['runnerSha256'],
         partition=part,
-        snapshot=snap,
-        evidenceSha256=evidence_sha,
+        snapshot=ledger_summary['snapshot'],
+        evidenceSha256=evidence.sources,
         ledgerSha256=ledger_digests,
         hosts=current_hosts(ledger_summary, part),
         unmatched=ledger_summary['unmatched'],
@@ -550,6 +541,10 @@ def main():
     args = parser.parse_args()
     has_current_opts = bool(args.ledger or args.out or args.receipts or args.snapshot
                             or ledger['has_raw_inputs'](args))
+    if args.test262_plan and not args.test262:
+        parser.error('--test262-plan requires --test262')
+    if args.shards_plan and not args.shards:
+        parser.error('--shards-plan requires --shards')
     if not args.current_tree and has_current_opts:
         parser.error('use --current-tree with current-tree ledger options')
     if args.current_tree:
@@ -558,8 +553,6 @@ def main():
         if not args.ledger:
             if ledger['has_raw_inputs'](args) != bool(args.snapshot):
                 parser.error('provide --snapshot exactly when importing Surf pairs, archives or suite receipts')
-            if args.shards_plan and not args.shards:
-                parser.error('--shards-plan requires --shards')
         if args.verify is DEFAULT_HISTORICAL_SUMMARY:
             parser.error('--current-tree --verify requires an explicit summary path')
         if args.out and args.verify is not None:

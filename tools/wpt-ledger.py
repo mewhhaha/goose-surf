@@ -1,20 +1,22 @@
 """Publish a complete pinned WPT inventory, optionally joined to one Surf run."""
 import argparse
 from collections import Counter, defaultdict
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import re
 import runpy
-import struct
 from urllib.parse import parse_qs, urlparse
 from zipfile import BadZipFile, ZipFile
-from zlib import crc32
+
+import manual_wpt
 
 ROOT = Path(__file__).resolve().parents[1]
 # Use the planner's v9 traversal, global names and independent fingerprints.
 shards = runpy.run_path(str(ROOT / 'tools/wpt-shards.py'))
+printing = runpy.run_path(str(ROOT / 'tools/print-ledger.py'))
 HOSTS = tuple(shards['HOSTS'])
 STATUSES = {'pass', 'fail', 'timeout', 'harness_error', 'setup_error',
             'skipped', 'unsupported', 'incomplete',
@@ -39,8 +41,6 @@ TEST262_STATUS = {
     'pass': 'pass', 'fail': 'fail', 'timeout': 'timeout',
     'harness_setup': 'setup_error', 'unsupported': 'unsupported',
 }
-PRINT_PAPER = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=True,
-                   margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
 AAM_APIS = ('atspi', 'axapi', 'uia', 'ia2')
 SUBTEST_STATUSES = {'pass', 'fail', 'error', 'timeout', 'notrun', 'skip'}
 TEST262_BOOTSTRAP = (
@@ -70,8 +70,14 @@ def invalid_number(value):
     raise ValueError(f'invalid JSON number: {value}')
 
 
+def finite(value):
+    number = float(value)
+    require(math.isfinite(number), 'invalid JSON number')
+    return number
+
+
 def parse(raw):
-    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_number)
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_number, parse_float=finite)
 
 
 def encode(value):
@@ -109,6 +115,7 @@ def inventory_full(path):
     require(pin == baseline['wpt'], 'WPT pin mismatch')
     require(sha256(raw).hexdigest() == baseline['manifestSha256'], 'manifest digest mismatch')
     data = parse(raw)
+    del raw
     require(data['version'] == 9 and data['url_base'] == '/', 'expected root-relative WPT v9')
     cases, details, counts, features, runner = {}, {}, {}, Counter(), set()
     for kind, tree in data['items'].items():
@@ -133,7 +140,10 @@ def inventory_full(path):
                     runner.add(url)
                 cases[url] = {'url': url, 'type': kind, 'feature': feature, 'source': source,
                               'protocol': protocol(url), 'global': shards['global_for'](source, url)}
-                details[url] = {'blob': blob, 'metadata': variant[1:]}
+                if kind in ('test262', 'visual', 'manual'):
+                    details[url] = blob
+                elif kind == 'print-reftest':
+                    details[url] = variant[1:]
         counts[kind] = (sources, entries, entries)
     shards['check_totals'](baseline, counts, features, runner)
     return baseline, cases, details
@@ -168,6 +178,27 @@ def check_snapshot(snapshot):
     return snapshot
 
 
+def checked_path(path):
+    require('..' not in path.parts and not path.is_symlink()
+            and not any(p.is_symlink() for p in path.parents), f'invalid evidence path: {path}')
+    return path
+
+
+def child_path(directory, name):
+    require(nonempty_text(name) and name not in ('.', '..') and '/' not in name
+            and '\\' not in name, 'invalid evidence name')
+    return checked_path(directory / name)
+
+
+def check_attempt(obj, snapshot):
+    for key in ('attempt', 'attempts'):
+        require(positive(obj.get(key, 1)) and obj.get(key, 1) == 1, 'retry substitution')
+    require(positive(obj.get('runAttempt', 1))
+            and obj.get('runAttempt', snapshot['runAttempt']) == snapshot['runAttempt']
+            and not any(obj.get(k) for k in ('retried', 'rerun', 'originalActual', 'synthetic')),
+            'retry substitution or workflow attempt mismatch')
+
+
 def webdriver_family(url):
     if url == '/infrastructure/webdriver/tests/test_load_file.py':
         return 'infrastructure'
@@ -177,119 +208,59 @@ def webdriver_family(url):
     raise ValueError('unknown WebDriver family: ' + url)
 
 
-def png_size(image):
-    require(image.startswith(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR'), 'missing PNG header')
-    offset = 8
-    has_data = False
-    while offset + 12 <= len(image):
-        length, kind = struct.unpack_from('>I4s', image, offset)
-        end = offset + 8 + length
-        require(end + 4 <= len(image) and
-                crc32(image[offset+4:end]) == struct.unpack_from('>I', image, end)[0], 'damaged PNG')
-        offset = end + 4
-        if kind == b'IDAT' and length:
-            has_data = True
-        if kind == b'IEND':
-            require(length == 0 and offset == len(image) and has_data, 'incomplete PNG')
-            return list(struct.unpack_from('>II', image, 16))
-    raise ValueError('incomplete PNG')
-
-
-def print_capability(url, refs, meta, version=3):
-    if not isinstance(refs, list) or not refs or any(
-            not isinstance(ref, list) or len(ref) != 2 or not isinstance(ref[0], str)
-            or not ref[0] or ref[1] not in ('==', '!=') for ref in refs):
-        return 'malformed', 'invalid reference'
-    if not isinstance(meta, dict) or not isinstance(meta.get('page_ranges', {}), dict):
-        return 'malformed', 'invalid metadata'
-    for target, spans in meta.get('page_ranges', {}).items():
-        if target not in [url, *(ref[0] for ref in refs)] or not isinstance(spans, list) or not spans or any(
-                not isinstance(s, list) or len(s) not in (1, 2) or any(type(n) is not int or n < 1 for n in s)
-                or s[0] > s[-1] for s in spans):
-            return 'malformed', 'invalid page range'
-    if version == 2:
-        if 'fuzzy' in meta:
-            return 'unsupported', 'fuzzy'
-        if len(refs) != 1:
-            return 'unsupported', 'mixed references'
-    if 'fuzzy' in meta:
-        fuzzy = meta['fuzzy']
-        if not isinstance(fuzzy, list) or not fuzzy or any(
-                not isinstance(entry, list) or len(entry) != 2 for entry in fuzzy):
-            return 'malformed', 'invalid fuzzy declaration'
-        if len(fuzzy) != 1 or fuzzy[0][0] is not None:
-            return 'unsupported', 'reference-specific fuzzy'
-        limits = fuzzy[0][1]
-        if not isinstance(limits, list) or len(limits) != 2 or any(
-                not isinstance(pair, list) or len(pair) != 2 or any(type(n) is not int for n in pair)
-                or not 0 <= pair[0] <= pair[1] for pair in limits) or limits[0][1] > 255:
-            return 'malformed', 'invalid fuzzy limits'
-    if 'testdriver' in meta:
-        return 'unsupported', 'testdriver'
-    if meta.keys() - {'page_ranges', 'timeout', 'fuzzy'}:
-        return 'unsupported', 'unknown metadata'
-    return 'supported', None
-
-
-def print_verdict(links, comparisons):
-    require(bool(links), 'missing print reference')
-    matches = []
-    for (_, relation), result in zip(links, comparisons, strict=True):
-        if not result['pairs']:
-            return 'FAIL'
-        if relation == '==':
-            matches.append(result['status'] == 'PASS')
-        elif result['status'] != 'PASS':
-            return 'FAIL'
-    if matches and not any(matches):
-        return 'FAIL'
-    return 'PASS'
-
-
 def verify_print_doc(doc):
     require(isinstance(doc, dict) and hex_digest(doc.get('pdf')), 'invalid print PDF digest')
     pages = doc.get('pages')
     require(isinstance(pages, list) and bool(pages), 'missing print page metadata')
-    if 'count' in doc:
-        require(type(doc['count']) is int and doc['count'] == len(pages), 'print page count mismatch')
+    require(set(doc) == {'pdf', 'count', 'pages'} and positive(doc['count'])
+            and doc['count'] == len(pages) <= 64, 'print page count mismatch')
     for number, page in enumerate(pages, 1):
         require(isinstance(page, dict) and type(page.get('number')) is int and page['number'] == number
                 and positive(page.get('width')) and positive(page.get('height'))
-                and hex_digest(page.get('rgb')), 'invalid print page entry')
+                and type(page.get('blank')) is bool and hex_digest(page.get('rgb')), 'invalid print page entry')
 
 
-def verify_print_pairs(pairs, relation, status, reason=None, fuzzy=None):
+def verify_print_pairs(row, test, link, comp):
+    ref = comp['ref']
+    verify_print_doc(ref)
+    if test['pdf'] == ref['pdf']:
+        require(test == ref, 'inconsistent pages for identical PDF')
+    pairs = comp['pairs']
     require(isinstance(pairs, list), 'missing print page pairs')
-    limits = fuzzy[0][1] if fuzzy else None
-    for pair in pairs:
-        require(isinstance(pair, dict) and {'testPage', 'refPage', 'difference'} <= pair.keys()
-                and pair['difference'] in (None, 'count', 'geometry', 'pixels')
-                and (pair['testPage'] is None or positive(pair['testPage']))
-                and (pair['refPage'] is None or positive(pair['refPage'])),
-                'invalid print page pair')
-        if limits is not None and pair['difference'] in (None, 'pixels') and pair['testPage'] and pair['refPage']:
-            if 'maxDifference' in pair or 'totalPixels' in pair:
-                md, tp = pair.get('maxDifference'), pair.get('totalPixels')
-                require(type(md) is int and type(tp) is int and md >= 0 and tp >= 0,
-                        'invalid print fuzzy metrics')
-                within = (limits[0][0] <= md <= limits[0][1] and limits[1][0] <= tp <= limits[1][1])
-                require((pair['difference'] is None) == within, 'print fuzzy threshold mismatch')
-    if not pairs:
-        require(status == 'FAIL' and nonempty_text(reason), 'empty print comparison must fail with reason')
-        return
-    equal = all(p['difference'] is None for p in pairs)
-    require((status == 'PASS') == (equal == (relation == '==')), 'print comparison verdict mismatch')
+    reported = iter(pairs)
+
+    def compare(a, b, limits):
+        pair = next(reported, None)
+        require(isinstance(pair, dict), 'missing print page pair')
+        expected = printing['compare_pages'](a, b, None)
+        if expected['difference'] in ('geometry', 'count'):
+            return expected
+        same = a['rgb'] == b['rgb']
+        require(not same or a['blank'] == b['blank'], 'print blank flag mismatch')
+        if limits:
+            maximum = pair.get('maxDifference')
+            pixels = pair.get('totalPixels')
+            require(type(maximum) is int and type(pixels) is int
+                    and 0 <= maximum <= 255 and 0 <= pixels <= a['width'] * a['height']
+                    and (maximum == 0) == (pixels == 0) == same, 'invalid print fuzzy metrics')
+            expected.update(maxDifference=maximum, totalPixels=pixels)
+            expected['difference'] = None
+            if not all(lo <= n <= hi for (lo, hi), n in zip(limits, (maximum, pixels))):
+                expected['difference'] = 'pixels'
+            require(pair.get('difference') == expected['difference'], 'print fuzzy threshold mismatch')
+        return expected
+
+    expected = printing['comparison'](row, test['pages'], ref['pages'], link, compare)
+    require(encode(pairs) == encode(expected['pairs']) and comp.get('status') == expected['status']
+            and comp.get('reason') == expected.get('reason'), 'print comparison verdict mismatch')
 
 
 def verify_print_result(url, refs, meta, result, version):
     require(isinstance(result, dict), 'invalid print result')
-    require(not any(result.get(k) for k in ('retried', 'rerun', 'originalActual', 'synthetic'))
-            and type(result.get('attempt', 1)) is int and result.get('attempt', 1) == 1
-            and type(result.get('attempts', 1)) is int and result.get('attempts', 1) == 1,
-            'retry substitution in print receipt')
+    row = dict(url=url, refs=refs, meta=meta)
     status = result.get('status')
     require(status in PRINT_STATUS, f'unknown print status: {status}')
-    support, expected_reason = print_capability(url, refs, meta, version)
+    support, expected_reason = printing['capability'](row, version)
     if support != 'supported':
         require(status == support.upper() and result.get('reason') == expected_reason,
                 f'unsupported or malformed print URL credited: {url}')
@@ -299,24 +270,21 @@ def verify_print_result(url, refs, meta, result, version):
         require(nonempty_text(result.get('reason')), f'missing print error reason: {url}')
         return PRINT_STATUS[status]
     verify_print_doc(result.get('test'))
-    fuzzy = meta.get('fuzzy')
     if version == 2:
-        verify_print_doc(result.get('ref'))
-        verify_print_pairs(result.get('pairs'), refs[0][1], status, result.get('reason'))
+        verify_print_pairs(row, result['test'], refs[0], result)
     else:
         comparisons = result.get('comparisons')
         require(isinstance(comparisons, list) and len(comparisons) == len(refs),
                 f'incomplete print comparisons: {url}')
-        for (_, relation), comp in zip(refs, comparisons, strict=True):
+        for link, comp in zip(refs, comparisons, strict=True):
             require(isinstance(comp, dict) and comp.get('status') in ('PASS', 'FAIL'),
                     f'invalid print comparison: {url}')
-            verify_print_doc(comp.get('ref'))
-            verify_print_pairs(comp.get('pairs'), relation, comp['status'], comp.get('reason'), fuzzy=fuzzy)
-        require(print_verdict(refs, comparisons) == status, f'print verdict mismatch: {url}')
+            verify_print_pairs(row, result['test'], link, comp)
+        require(printing['verdict'](refs, comparisons) == status, f'print verdict mismatch: {url}')
     return PRINT_STATUS[status]
 
 
-def verify_test262_row(row):
+def verify_test262_row(row, extra_harness):
     status = row.get('status')
     require(status in TEST262_STATUS, f'unknown test262 status: {status}')
     mode, path, negative = row.get('mode'), row.get('path'), row.get('negative')
@@ -324,7 +292,7 @@ def verify_test262_row(row):
             'invalid test262 mode or path')
     suffix = '.test262-module.html' if mode == 'module' else ('.test262.strict.html' if mode == 'strict' else '.test262.html')
     require(row['url'] == '/' + path[:-3] + suffix, f"test262 wrapper mismatch: {row['url']}")
-    trace = row.get('trace')
+    trace = row['trace']
     if status == 'unsupported':
         require(trace is None and nonempty_text(row.get('reason')), f"invalid unsupported test262: {row['url']}")
         return TEST262_STATUS[status]
@@ -347,15 +315,14 @@ def verify_test262_row(row):
     require(isinstance(reports, list) and isinstance(scripts, list) and isinstance(failed, list)
             and isinstance(resources, list) and isinstance(phases, list), 'incomplete test262 trace')
     child_errors = child.get('errors') if isinstance(child, dict) else None
-    if (not isinstance(child, dict) or not child.get('started') or resources
+    if (not isinstance(child, dict) or child.get('started') is not True or resources
             or not isinstance(child_errors, list)
-            or any(not isinstance(e, dict) or e.get('setup') for e in child_errors)):
+            or any(not isinstance(e, dict) or e.get('setup') is not False for e in child_errors)):
         require(status == 'harness_setup' and row.get('reason') == 'load-or-setup', 'test262 setup mismatch')
         return TEST262_STATUS[status]
-    if not all(s in scripts for s in TEST262_BOOTSTRAP):
+    required = [*TEST262_BOOTSTRAP, *('/' + path for path in extra_harness)]
+    if not all(s in scripts for s in required):
         require(status == 'harness_setup' and row.get('reason') == 'missing-harness', 'test262 harness mismatch')
-        return TEST262_STATUS[status]
-    if status == 'harness_setup' and row.get('reason') == 'missing-harness':
         return TEST262_STATUS[status]
     tests = completion.get('tests') if isinstance(completion, dict) else None
     if (not isinstance(completion, dict) or type(completion.get('status')) is not int or completion['status'] != 0
@@ -385,7 +352,8 @@ def verify_test262_row(row):
     elif error is not None:
         obs_phase = 'runtime'
     obs_type = error.get('type') if error is not None else None
-    require(row.get('observedPhase') == obs_phase and row.get('observedType') == obs_type,
+    require({'observedPhase', 'observedType'} <= row.keys()
+            and row['observedPhase'] == obs_phase and row['observedType'] == obs_type,
             f"test262 phase or type mismatch: {row['url']}")
     if len(child_errors) > 1:
         expected = ('fail', 'multiple-exceptions')
@@ -422,7 +390,10 @@ def verify_subtests(subtests, status):
     require(all(type(v) is int and v >= 0 for v in subtests.values()), 'invalid subtest count')
     nonzero = {k for k, v in subtests.items() if v > 0}
     require(bool(nonzero), 'empty subtest outcomes')
-    require((status == 'pass') == (nonzero == {'pass'}), 'subtest outcomes disagree with verdict')
+    if status == 'pass':
+        require(nonzero == {'pass'}, 'subtest outcomes disagree with verdict')
+    else:
+        require('fail' in nonzero, 'subtest outcomes disagree with verdict')
 
 
 class Evidence:
@@ -437,6 +408,8 @@ class Evidence:
         self.commit = None
         self.run_attempt = None
         self.engine = None
+        self.legacy = False
+        self.sources = {}
         self.builds = {}
         self.reports = defaultdict(lambda: defaultdict(set))
 
@@ -449,6 +422,7 @@ class Evidence:
             self.snapshot = identity
         require(identity == self.snapshot, 'mixed trees or runs: write separate ledgers')
         if 'commit' in data:
+            require(not self.legacy, 'cannot mix legacy and current receipts')
             require(revision(data['commit']), 'invalid tested commit')
             if self.commit is None:
                 self.commit = data['commit']
@@ -459,47 +433,33 @@ class Evidence:
                 self.run_attempt = data['runAttempt']
             require(data['runAttempt'] == self.run_attempt, 'mixed workflow attempts')
 
-    def check_build(self, build, host, commit=None, tree=None, require_hashes=True):
+    def check_metadata(self, obj, host):
+        check_attempt(obj, dict(runAttempt=self.run_attempt))
+        expected = dict(pin=self.pin, wpt=self.pin, manifestSha256=self.manifest_sha,
+                        commit=self.commit, gitCommit=self.commit, tree=self.snapshot['tree'],
+                        gitTree=self.snapshot['tree'], host=host, hostMode=host)
+        for key, value in expected.items():
+            require(obj.get(key, value) == value, f'report {key} mismatch')
+
+    def check_build(self, build, host):
         require(isinstance(build, dict), 'invalid build metadata')
         require(host in HOSTS and build.get('hostMode') == host, 'build host mismatch')
-        require(revision(build.get('gitCommit')), 'invalid build commit')
-        if commit is not None:
-            require(build['gitCommit'] == commit, 'tested commit mismatch')
-        if self.commit is None:
-            self.commit = build['gitCommit']
-        require(build['gitCommit'] == self.commit, 'mixed build commits')
-        if 'tree' in build or 'gitTree' in build:
-            build_tree = build.get('tree', build.get('gitTree'))
-            require(revision(build_tree), 'invalid build tree')
-            if tree is not None:
-                require(build_tree == tree, 'build tree mismatch')
-            if self.snapshot is not None:
-                require(build_tree == self.snapshot['tree'], 'mixed build trees')
+        require(build.get('gitCommit') == self.commit, 'tested commit mismatch')
+        self.check_metadata(build, host)
         engine = build.get('ksEngineSha256')
         host_sha = build.get('hostSha256')
         lib_sha = build.get('ksEngineLibrarySha256')
-        if require_hashes or engine is not None or host_sha is not None or lib_sha is not None:
-            require(hex_digest(engine) and hex_digest(host_sha), 'invalid build artifact hashes')
-            if lib_sha is not None:
-                require(hex_digest(lib_sha), 'invalid engine library hash')
-            if self.engine is None:
-                self.engine = engine
-            require(engine == self.engine, 'mixed engine builds')
-            record = dict(gitCommit=build['gitCommit'], hostMode=host,
-                          ksEngineSha256=engine, hostSha256=host_sha)
-            if lib_sha is not None:
-                record['ksEngineLibrarySha256'] = lib_sha
-            existing = self.builds.get(host)
-            if existing is not None:
-                for key in ('gitCommit', 'hostMode', 'ksEngineSha256', 'hostSha256'):
-                    require(existing[key] == record[key], f'mixed {host} host builds')
-                if 'ksEngineLibrarySha256' in existing and 'ksEngineLibrarySha256' in record:
-                    require(existing['ksEngineLibrarySha256'] == record['ksEngineLibrarySha256'],
-                            f'mixed {host} engine libraries')
-                if 'ksEngineLibrarySha256' in record:
-                    existing['ksEngineLibrarySha256'] = record['ksEngineLibrarySha256']
-            else:
-                self.builds[host] = record
+        require(hex_digest(engine) and hex_digest(host_sha), 'invalid build artifact hashes')
+        if self.engine is None:
+            self.engine = engine
+        require(engine == self.engine, 'mixed engine builds')
+        record = dict(gitCommit=self.commit, hostMode=host, ksEngineSha256=engine, hostSha256=host_sha)
+        if 'ksEngineLibrarySha256' in build:
+            require(hex_digest(lib_sha), 'invalid engine library hash')
+            record['ksEngineLibrarySha256'] = lib_sha
+        existing = self.builds.setdefault(host, {})
+        for key, value in record.items():
+            require(existing.setdefault(key, value) == value, f'mixed {host} host builds')
 
     def add(self, url, host, runAttempt, attempt, status):
         require(isinstance(url, str) and url.startswith('/') and not url.startswith('//'),
@@ -509,13 +469,62 @@ class Evidence:
         self.reports[url, host][runAttempt, attempt].add(status)
 
     def normalized(self, data):
-        require(set(data) == {'version', 'tree', 'run', 'pin', 'rows'} and
-                type(data['version']) is int and data['version'] == 1 and isinstance(data['rows'], list), 'bad receipt envelope')
+        fields = {'version', 'tree', 'run', 'pin', 'rows'}
+        require(type(data['version']) is int and data['version'] in (1, 2)
+                and isinstance(data['rows'], list), 'bad receipt envelope')
+        if data['version'] == 1:
+            require(self.commit is None, 'cannot mix legacy and current receipts')
+            self.legacy = True
+        else:
+            fields.update(('commit', 'runAttempt', 'manifestSha256', 'builds', 'evidenceSha256', 'contentSha256'))
+            require(data['manifestSha256'] == self.manifest_sha, 'receipt manifest mismatch')
+            check_snapshot({k: data[k] for k in ('pin', 'tree', 'run', 'commit', 'runAttempt')})
+        require(set(data) == fields, 'bad receipt envelope')
         self.identify(data)
+        if not self.legacy:
+            builds = data['builds']
+            require(isinstance(builds, dict) and set(builds) <= set(HOSTS), 'invalid receipt builds')
+            for host, build in builds.items():
+                self.check_build(build, host)
+            sources = data['evidenceSha256']
+            self.merge_sources(sources)
+            require(len(sources) > 1 and ('shards' in sources) == ('shardsPlan' in sources),
+                    'incomplete receipt sources')
+            payload = {k: v for k, v in data.items() if k != 'contentSha256'}
+            require(sha256(encode(payload)).hexdigest() == data['contentSha256'],
+                    'normalized receipt content mismatch')
         for row in data['rows']:
             require(isinstance(row, dict) and set(row) == {'url', 'host', 'runAttempt', 'attempt', 'status'},
                     'invalid normalized receipt')
+            if not self.legacy:
+                require(row['runAttempt'] == self.run_attempt, 'receipt workflow attempt mismatch')
+                case = self.cases.get(row['url'])
+                manual = case and case['type'] in ('manual', 'visual')
+                if manual and row['status'] in ('pass', 'fail'):
+                    require('manualEvidence' in sources, 'missing manual review evidence')
+                require(row['host'] in builds or (manual and row['status'] == 'setup_error'),
+                        'missing receipt host build')
             self.add(**row)
+
+    def merge_sources(self, sources):
+        require(isinstance(sources, dict) and 'snapshot' in sources, 'missing source digests')
+        for key, value in sources.items():
+            if key in ('snapshot', 'shardsPlan'):
+                require(hex_digest(value) and self.sources.setdefault(key, value) == value,
+                        f'incompatible {key} digest')
+                continue
+            require(key in ('pair', 'archive', 'shards', 'print', 'manual', 'manualEvidence',
+                            'test262', 'wdspec', 'aamtest') and isinstance(value, list) and value,
+                    'bad receipt source')
+            merged = {}
+            for item in self.sources.get(key, []) + value:
+                if key == 'pair':
+                    require(set(item) == {'results', 'summary'} and all(map(hex_digest, item.values())),
+                            'invalid pair digest')
+                else:
+                    require(hex_digest(item), 'invalid source digest')
+                merged[encode(item)] = item
+            self.sources[key] = [merged[k] for k in sorted(merged)]
 
     def pair(self, results, summary, snapshot):
         check_snapshot(snapshot)
@@ -524,15 +533,12 @@ class Evidence:
         build = summary['build']
         host = build['hostMode']
         require(summary['suite'] == 'wpt' and host in HOSTS, 'expected Surf WPT summary')
-        self.check_build(build, host, snapshot['commit'], snapshot['tree'], require_hashes=False)
-        for obj in (build, summary, *results.values()):
+        self.check_build(build, host)
+        for obj in (summary, summary['manifest'], *results.values()):
             require(isinstance(obj, dict), 'invalid report metadata')
-            for key in snapshot:
-                if key in obj:
-                    require(obj[key] == snapshot[key], f'report {key} mismatch')
-            require(obj.get('host', host) == host, 'report host mismatch')
-        require(summary['manifest'].get('wpt', self.pin) == self.pin, 'summary pin mismatch')
-        require(summary['manifest']['ok'] is True and not summary['manifest']['issues'],
+            self.check_metadata(obj, host)
+            require(obj.get('run', snapshot['run']) == snapshot['run'], 'report run mismatch')
+        require(summary['manifest']['ok'] is True and summary['manifest']['issues'] == [],
                 'unverified suite manifest')
         coverage = summary['coverage']
         missing = coverage['missing']
@@ -541,6 +547,8 @@ class Evidence:
                 and coverage['ok'] is (not missing) and not set(missing).intersection(results),
                 'ambiguous summary coverage')
         require(type(summary['total']) is int
+                and isinstance(summary['actual'], dict)
+                and all(positive(n) for n in summary['actual'].values())
                 and len(results) == summary['total'] and
                 Counter(r['actual'] for r in results.values()) == summary['actual'],
                 'summary totals disagree with results')
@@ -556,8 +564,8 @@ class Evidence:
             require(result.get('url', url) == url, 'report URL mismatch')
             status = result['actual']
             require(status in SURF, f'unknown Surf status: {status}')
-            require(not result.get('retried') and result.get('attempts', 1) == 1
-                    and result.get('attempt', 1) == 1, 'use normalized rows for explicit retries')
+            require(url not in self.cases or self.cases[url]['type'] in PRIMARY_TYPES[:3],
+                    f'non-primary Surf URL: {url}')
             self.add(url, host, snapshot['runAttempt'], attempt, SURF[status])
         for url in missing:
             self.add(url, host, snapshot['runAttempt'], 1, 'incomplete')
@@ -569,6 +577,12 @@ class Evidence:
         matched = 0
         with ZipFile(BytesIO(raw)) as archive:
             names = archive.namelist()
+            for name in names:
+                require('\\' not in name and ':' not in name and all(
+                    part not in ('', '.', '..') for part in name.removesuffix('/').split('/')),
+                    'invalid archive entry')
+            require(all(info.external_attr >> 28 != 0xa for info in archive.infolist()),
+                    'archive links unsupported')
             require(len(names) == len(set(names)), 'duplicate archive entry')
             for name in sorted(names):
                 if Path(name).name == 'summary.json':
@@ -588,7 +602,7 @@ class Evidence:
                 matched += 1
         require(matched, 'no Surf WPT reports in archive')
 
-    def shards_report(self, data, snapshot, plan_dir=None):
+    def shards_report(self, data, snapshot, plan, files):
         check_snapshot(snapshot)
         self.identify(snapshot)
         require(self.cases is not None, 'shard receipts require pinned inventory')
@@ -604,135 +618,45 @@ class Evidence:
         builds = run['builds']
         require(isinstance(builds, dict) and set(builds) <= set(HOSTS), 'invalid shard builds')
         for host, build in builds.items():
-            self.check_build(build, host, snapshot['commit'], snapshot['tree'], require_hashes=True)
+            self.check_build(build, host)
         hosts = data['hosts']
         require(isinstance(hosts, dict) and set(hosts) == set(HOSTS), 'invalid shard hosts')
 
-        plan = None
-        plan_modes = None
-        plan_primary = None
-        if plan_dir is not None:
-            plan_bytes = (plan_dir / 'plan.json').read_bytes()
-            require(sha256(plan_bytes).hexdigest() == run['planSha256'], 'shard plan digest mismatch')
-            plan = parse(plan_bytes)
-            require(plan['setup']['wpt'] == self.pin
-                    and plan['baseline']['manifestSha256'] == self.manifest_sha, 'shard plan pin mismatch')
-            plan_modes = defaultdict(list)
-            for case in plan['cases']:
-                plan_modes[case['type'], case['global'], case['protocol']].append(case)
-            plan_primary = [c for c in plan['cases'] if c['type'] in shards['RUNNER']]
-
+        require(sha256(files['plan.json']).hexdigest() == run['planSha256'], 'shard plan digest mismatch')
+        modes = defaultdict(list)
+        for case in plan['cases']:
+            modes[case['type'], case['global'], case['protocol']].append(case)
+        primary = [c for c in plan['cases'] if c['type'] in shards['RUNNER']]
         remaining = set(shard_names)
         for host in HOSTS:
+            entry = plan['hosts'][host]
+            selected = set()
+            for shard in entry['shards']:
+                name = shard['tests']
+                if name in remaining:
+                    remaining.remove(name)
+                    selected.update(parse(files[name]))
             record = hosts[host]
-            require(isinstance(record, dict) and set(record) == {
-                'denominator', 'tested', 'unrun', 'unsupported', 'firstAttempt', 'runner', 'modes', 'results'},
-                f'invalid shard host record: {host}')
             results = record['results']
-            require(isinstance(results, dict), 'invalid shard results')
-            host_shards = {n for n in remaining if n.startswith(host + '-') and n.endswith('.json')}
-            remaining -= host_shards
-            if results:
-                require(host in builds and bool(host_shards), f'unattributed shard results: {host}')
-            else:
-                require(not host_shards, f'missing shard results for executed shards: {host}')
+            require(isinstance(results, dict) and selected == results.keys()
+                    and selected.isdisjoint(entry['deferred']), f'shard coverage mismatch: {host}')
+            require((host in builds) == bool(selected), f'unattributed shard build: {host}')
 
-            if plan is not None:
-                entry = plan['hosts'][host]
-                selected = set()
-                matched_shards = set()
-                for shard in entry['shards']:
-                    name = shard['tests']
-                    if name not in host_shards:
-                        continue
-                    matched_shards.add(name)
-                    raw_urls = (plan_dir / name).read_bytes()
-                    require(sha256(raw_urls).hexdigest() == shard['sha256'], f'changed shard file: {name}')
-                    urls = parse(raw_urls)
-                    require(isinstance(urls, list) and len(urls) == shard['count']
-                            and selected.isdisjoint(urls), f'duplicate or altered shard URLs: {name}')
-                    selected.update(urls)
-                require(matched_shards == host_shards and selected == results.keys()
-                        and selected.isdisjoint(entry['deferred']), f'shard coverage mismatch: {host}')
+            def count(batch):
+                return shards['totals'](batch, results, entry['deferred'])
 
-            counts = Counter()
+            expected_modes = [{'type': t, 'global': g, 'protocol': p, **count(batch)}
+                              for (t, g, p), batch in sorted(modes.items())]
+            expected = dict(**count(plan['cases']), modes=expected_modes, runner=count(primary), results=results)
+            # Compare JSON types too. Python equality treats True and 1 as identical.
+            require(encode(record) == encode(expected), f'invalid shard mode or host totals: {host}')
             for url, res in results.items():
-                require(url in self.cases and self.cases[url]['type'] in shards['RUNNER'],
-                        f'unexpected shard URL or type: {url}')
-                require(isinstance(res, dict), f'invalid shard result entry: {url}')
-                require(res.get('url', url) == url and res.get('host', host) == host
-                        and type(res.get('runAttempt', snapshot['runAttempt'])) is int
-                        and res.get('runAttempt', snapshot['runAttempt']) == snapshot['runAttempt']
-                        and not any(res.get(k) for k in ('rerun', 'retried', 'originalActual', 'synthetic'))
-                        and type(res.get('attempts', 1)) is int and res.get('attempts', 1) == 1
-                        and type(res.get('attempt', 1)) is int and res.get('attempt', 1) == 1,
-                        f'retry substitution or mismatched shard result: {url}')
-                actual = res.get('actual')
+                self.check_metadata(res, host)
+                require(res.get('url', url) == url, 'mismatched shard URL')
+                actual = res['actual']
                 require(actual in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP'),
                         f'unknown shard status: {actual}')
-                counts[actual] += 1
-
-            tested = sum(counts[k] for k in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH'))
-            require(positive(record['denominator'])
-                    and isinstance(record['firstAttempt'], dict)
-                    and all(type(v) is int and v >= 0 for v in record['firstAttempt'].values())
-                    and record['firstAttempt'] == dict(counts)
-                    and type(record['tested']) is int and record['tested'] == tested
-                    and type(record['unrun']) is int and record['unrun'] == record['denominator'] - tested
-                    and type(record['unsupported']) is int
-                    and 0 <= record['unsupported'] <= record['unrun'],
-                    f'shard host totals disagree: {host}')
-            runner = record['runner']
-            require(isinstance(runner, dict)
-                    and isinstance(runner.get('firstAttempt'), dict)
-                    and all(type(v) is int and v >= 0 for v in runner['firstAttempt'].values())
-                    and runner['firstAttempt'] == dict(counts)
-                    and type(runner.get('tested')) is int and runner['tested'] == tested
-                    and type(runner.get('denominator')) is int
-                    and 0 <= runner['denominator'] <= record['denominator']
-                    and type(runner.get('unrun')) is int and runner['unrun'] == runner['denominator'] - tested
-                    and type(runner.get('unsupported')) is int
-                    and 0 <= runner['unsupported'] <= runner['unrun'],
-                    f'shard runner totals disagree: {host}')
-            modes = record['modes']
-            require(isinstance(modes, list) and bool(modes), f'missing shard mode totals: {host}')
-            mode_counts = Counter()
-            mode_keys = set()
-            mode_denom = mode_tested = mode_unsup = 0
-            for mode in modes:
-                require(isinstance(mode, dict) and positive(mode.get('denominator'))
-                        and type(mode.get('tested')) is int and type(mode.get('unrun')) is int
-                        and type(mode.get('unsupported')) is int
-                        and mode['tested'] + mode['unrun'] == mode['denominator']
-                        and 0 <= mode['unsupported'] <= mode['unrun']
-                        and isinstance(mode.get('firstAttempt'), dict)
-                        and all(type(v) is int and v >= 0 for v in mode['firstAttempt'].values())
-                        and sum(mode['firstAttempt'].get(k, 0) for k in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH')) == mode['tested'],
-                        f'invalid shard mode entry: {host}')
-                mode_key = (mode.get('type'), mode.get('global'), mode.get('protocol'))
-                require(all(isinstance(x, str) for x in mode_key) and mode_key not in mode_keys,
-                        f'duplicate or invalid shard mode key: {host}')
-                mode_keys.add(mode_key)
-                mode_denom += mode['denominator']
-                mode_tested += mode['tested']
-                mode_unsup += mode['unsupported']
-                mode_counts.update(mode['firstAttempt'])
-            require(mode_denom == record['denominator'] and mode_tested == tested
-                    and mode_unsup == record['unsupported'] and mode_counts == counts,
-                    f'shard mode totals disagree: {host}')
-
-            if plan is not None:
-                entry = plan['hosts'][host]
-                def count(batch):
-                    return shards['totals'](batch, results, entry['deferred'])
-                expected_modes = [{'type': t, 'global': g, 'protocol': p, **count(batch)}
-                                  for (t, g, p), batch in sorted(plan_modes.items())]
-                require(record == dict(**count(plan['cases']), modes=expected_modes,
-                                       runner=count(plan_primary), results=results),
-                        f'shard report disagrees with plan: {host}')
-
-            for url, res in results.items():
-                self.add(url, host, snapshot['runAttempt'], 1, SURF[res['actual']])
+                self.add(url, host, snapshot['runAttempt'], 1, SURF[actual])
         require(not remaining, f'unknown shard names: {sorted(remaining)}')
 
     def print_receipt(self, data, snapshot):
@@ -743,19 +667,20 @@ class Evidence:
         version = data.get('version')
         require(type(version) is int and version in (2, 3), 'unsupported print receipt version')
         require(data.get('pin') == self.pin and data.get('manifestSha256') == self.manifest_sha
-                and data.get('dpi') == 96 and data.get('paper') == PRINT_PAPER,
+                and type(data.get('dpi')) is int and data['dpi'] == 96
+                and encode(data.get('paper')) == encode(printing['PAPER']),
                 'print receipt identity or paper mismatch')
+        check_attempt(data, snapshot)
         print_urls = {u for u, c in self.cases.items() if c['type'] == 'print-reftest'}
 
-        if 'mode' in data and 'results' in data:
+        if 'mode' in data or 'results' in data:
+            require('snapshot' not in data and 'rows' not in data, 'ambiguous print receipt')
             host = data['mode']
             require(host in HOSTS, 'invalid print host')
             require(data.get('tree') == snapshot['tree'] and data.get('commit') == snapshot['commit'],
                     'print receipt tree or commit mismatch')
-            require(type(data.get('attempt', 1)) is int and data.get('attempt', 1) == 1
-                    and not data.get('retried'),
-                    'retry substitution in print receipt')
-            self.check_build(data.get('build'), host, snapshot['commit'], snapshot['tree'], require_hashes=True)
+            self.check_metadata(data, host)
+            self.check_build(data.get('build'), host)
             selection = data.get('selection')
             results = data.get('results')
             require(isinstance(selection, list) and bool(selection)
@@ -764,12 +689,13 @@ class Evidence:
                     and [r.get('url') for r in results] == selection,
                     'incomplete or duplicate print selection')
             for res in results:
+                self.check_metadata(res, host)
                 url = res['url']
                 require(url in print_urls, f'unexpected print URL: {url}')
-                meta_pair = self.details[url]['metadata']
+                meta_pair = self.details[url]
                 require(len(meta_pair) == 2, f'invalid print manifest metadata: {url}')
                 refs, meta = meta_pair
-                require(res.get('refs') == refs and res.get('meta') == meta,
+                require(res.get('refs') == refs and encode(res.get('meta')) == encode(meta),
                         f'print receipt metadata mismatch: {url}')
                 status = verify_print_result(url, refs, meta, res, version)
                 self.add(url, host, snapshot['runAttempt'], 1, status)
@@ -779,14 +705,16 @@ class Evidence:
         snap = data['snapshot']
         require(isinstance(snap, dict) and snap.get('tree') == snapshot['tree']
                 and snap.get('commit') == snapshot['commit'], 'print ledger tree or commit mismatch')
+        check_attempt(snap, snapshot)
+        require(hex_digest(snap.get('engine')), 'missing print engine')
         hosts_meta = snap.get('hosts')
         require(isinstance(hosts_meta, dict) and bool(hosts_meta) and set(hosts_meta) <= set(HOSTS),
                 'missing print ledger host metadata')
         for host, meta in hosts_meta.items():
             require(isinstance(meta, dict) and hex_digest(meta.get('sha256')), 'invalid print host snapshot')
-            self.check_build(meta.get('build'), host, snapshot['commit'], snapshot['tree'], require_hashes=True)
-            if 'engine' in snap:
-                require(snap['engine'] == meta['build']['ksEngineSha256'], 'print ledger engine mismatch')
+            self.check_metadata(meta, host)
+            self.check_build(meta.get('build'), host)
+            require(snap['engine'] == meta['build']['ksEngineSha256'], 'print ledger engine mismatch')
         selection = snap.get('selection')
         require(isinstance(selection, list) and bool(selection) and len(set(selection)) == len(selection)
                 and set(selection) <= print_urls, 'incomplete or duplicate print ledger selection')
@@ -795,15 +723,21 @@ class Evidence:
         require(isinstance(rows, list), 'invalid print ledger rows')
         seen = set()
         totals = {h: Counter() for h in hosts_meta}
+        capabilities = Counter()
         for row in rows:
             require(isinstance(row, dict), 'invalid print row')
+            check_attempt(row, snapshot)
             url = row.get('url')
             require(url in print_urls and url not in seen, f'duplicate or unknown print row: {url}')
             seen.add(url)
-            meta_pair = self.details[url]['metadata']
+            meta_pair = self.details[url]
             require(len(meta_pair) == 2, f'invalid print manifest metadata: {url}')
             refs, meta = meta_pair
-            require(row.get('refs') == refs and row.get('meta') == meta, f'print row metadata mismatch: {url}')
+            require(row.get('refs') == refs and encode(row.get('meta')) == encode(meta), f'print row metadata mismatch: {url}')
+            support, reason = printing['capability'](row, version)
+            capabilities[support] += 1
+            require(row.get('support', support) == support and row.get('reason', reason) == reason,
+                    'print capability mismatch')
             receipts = row.get('receipts')
             require(isinstance(receipts, dict), 'invalid print row receipts')
             if url not in selected:
@@ -811,61 +745,78 @@ class Evidence:
                 continue
             require(set(receipts) == set(hosts_meta), f'incomplete print host receipts: {url}')
             for host, res in receipts.items():
+                self.check_metadata(res, host)
                 status = verify_print_result(url, refs, meta, res, version)
                 totals[host][res['status']] += 1
                 self.add(url, host, snapshot['runAttempt'], 1, status)
         require(seen == print_urls, 'incomplete print ledger inventory')
+        require(encode(data.get('totals', capabilities)) == encode(capabilities), 'print capability totals mismatch')
         for host, meta in hosts_meta.items():
             require(isinstance(meta.get('totals'), dict)
                     and all(type(v) is int for v in meta['totals'].values())
                     and meta['totals'] == dict(totals[host]), f'print ledger totals disagree: {host}')
 
-    def test262_receipt(self, data, snapshot):
+    def receipt_pins(self):
+        pins = parse((ROOT / 'tools/wpt-receipt-pins.json').read_bytes())
+        require(pins['manifestSha256'] == self.manifest_sha, 'receipt pins differ from manifest')
+        return pins
+
+    def test262_receipt(self, data, snapshot, plan=None):
         check_snapshot(snapshot)
         self.identify(snapshot)
         require(self.cases is not None, 'test262 receipts require pinned inventory')
-        require(isinstance(data, dict) and data.get('version') == 1, 'invalid test262 receipt')
-        require(hex_digest(data.get('planSha256')) and data.get('manifestSha256') == self.manifest_sha
-                and revision(data.get('vendor')), 'test262 identity mismatch')
+        require(isinstance(data, dict) and positive(data.get('version')) and data['version'] == 1, 'invalid test262 receipt')
+        pins = self.receipt_pins()
+        require(all(data.get(k) == pins[k] for k in ('planSha256', 'manifestSha256', 'vendor')),
+                'test262 identity mismatch')
         host = data.get('host')
         require(host in HOSTS, 'invalid test262 host')
         build = data.get('build')
         require(isinstance(build, dict) and build.get('tree') == snapshot['tree'], 'test262 tree mismatch')
-        self.check_build(build, host, snapshot['commit'], snapshot['tree'], require_hashes=True)
-        require(type(data.get('attempt')) is int and data['attempt'] == 1 and not data.get('retried'),
-                'retry substitution in test262 receipt')
+        self.check_build(build, host)
+        self.check_metadata(data, host)
+        require('attempt' in data, 'missing attempt in test262 receipt')
+        require(data.keys() <= {'version', 'planSha256', 'manifestSha256', 'vendor', 'host', 'build',
+                               'indexes', 'attempt', 'runAttempt', 'totals', 'rows'}, 'unexpected test262 fields')
         indexes = data.get('indexes')
         require(isinstance(indexes, list) and bool(indexes)
                 and all(type(i) is int and i >= 0 for i in indexes)
                 and len(set(indexes)) == len(indexes), 'invalid test262 shard indexes')
         rows = data.get('rows')
-        require(isinstance(rows, list), 'invalid test262 rows')
+        require(isinstance(rows, list) and rows, 'invalid test262 rows')
+        groups = pins['shards']
+        if plan is not None:
+            groups = plan
+        require(max(indexes) < len(groups), 'unknown test262 shard, supply --test262-plan')
+        selected = [item for index in indexes for item in groups[index]]
         cohort_urls = {u for u, c in self.cases.items() if c['type'] == 'test262'}
         seen = set()
         counts = Counter()
         for row in rows:
-            require(isinstance(row, dict), 'invalid test262 row')
+            require(isinstance(row, dict) and row.keys() <= {
+                'wpt', 'type', 'url', 'host', 'path', 'blob', 'mode', 'negative', 'trace', 'observedPhase',
+                'observedType', 'status', 'reason', 'runAttempt', 'attempt'}, 'invalid test262 row')
             url = row.get('url')
             require(url in cohort_urls and url not in seen, f'duplicate or unknown test262 URL: {url}')
             seen.add(url)
             require(row.get('wpt') == self.pin and row.get('type') == 'test262' and row.get('host') == host
                     and revision(row.get('blob')), f'test262 row identity mismatch: {url}')
-            if url in self.details and revision(self.details[url]['blob']):
-                require(row['blob'] == self.details[url]['blob'], f'test262 source blob mismatch: {url}')
-            require(not any(row.get(k) for k in ('retried', 'rerun', 'originalActual', 'synthetic'))
-                    and row.get('attempt', 1) == 1 and row.get('attempts', 1) == 1,
-                    f'retry substitution in test262 row: {url}')
-            mapped = verify_test262_row(row)
+            require(row['blob'] == self.details[url], f'test262 source blob mismatch: {url}')
+            self.check_metadata(row, host)
+        require(len(selected) == len(rows), 'incomplete test262 shards')
+        for row, (url, negative, unsupported, harness) in zip(rows, selected, strict=True):
+            require(row['url'] == url and row['negative'] == negative, 'test262 selection or negative mismatch')
+            require((row['status'] == 'unsupported') == bool(unsupported)
+                    and (not unsupported or row['reason'] == unsupported), 'test262 exclusion mismatch')
+            mapped = verify_test262_row(row, harness)
             counts[row['status']] += 1
             self.add(url, host, snapshot['runAttempt'], 1, mapped)
         attempted = len(rows) - counts['unsupported']
         expected_totals = dict(
             cohort=len(cohort_urls), selected=len(rows), attempted=attempted,
             unrun=len(cohort_urls) - attempted, semanticDenominator=counts['pass'] + counts['fail'],
-            pass_=counts['pass'],
         )
-        expected_totals['pass'] = expected_totals.pop('pass_')
-        for key in ('fail', 'harness_setup', 'timeout', 'unsupported'):
+        for key in TEST262_STATUS:
             expected_totals[key] = counts[key]
         require(isinstance(data.get('totals'), dict)
                 and all(type(v) is int for v in data['totals'].values())
@@ -875,9 +826,8 @@ class Evidence:
         require(url in self.cases and self.cases[url]['type'] == kind and kind in ('manual', 'visual'),
                 f'unexpected manual or visual URL: {url}')
         require(host in HOSTS and isinstance(record, dict), 'invalid manual record')
-        require(not any(record.get(k) for k in ('retried', 'rerun', 'synthetic'))
-                and record.get('attempt', 1) == 1 and record.get('attempts', 1) == 1,
-                f'retry substitution in manual receipt: {url}')
+        self.check_metadata(record, host)
+        require('verdict' in record, 'missing manual verdict field')
         execution = record.get('execution')
         state = record.get('state')
         verdict = record.get('verdict')
@@ -893,7 +843,7 @@ class Evidence:
         producer = record.get('producer')
         require(isinstance(producer, dict) and producer.get('gitTree') == snapshot['tree'],
                 f'manual producer tree mismatch: {url}')
-        self.check_build(producer, host, snapshot['commit'], snapshot['tree'], require_hashes=True)
+        self.check_build(producer, host)
         if state == 'manual-required':
             require(verdict is None, f'pending manual review cannot supply verdict: {url}')
             return 'manual-required'
@@ -905,65 +855,45 @@ class Evidence:
         raise ValueError(f'invalid manual state: {state}')
 
     def _verify_manual_dir(self, key, record, folder):
-        execution = record['execution']
-        if execution == 'no-result':
-            require(not folder.exists(), f'unexpected manual directory for no-result: {key}')
-            return
-        require(folder.is_dir(), f'missing manual evidence directory: {key}')
-        attempt_bytes = (folder / 'attempt.json').read_bytes()
-        attempt = parse(attempt_bytes)
         card = record['card']
-        require(attempt.get('card') == card, f'manual attempt card mismatch: {key}')
-        if execution == 'blocked':
-            require(attempt.get('execution') == 'blocked' and attempt.get('reason') == record['reason']
-                    and {p.name for p in folder.iterdir()} == {'attempt.json'},
-                    f'invalid blocked manual directory: {key}')
-            return
-        require(sha256(attempt_bytes).hexdigest() == record['attemptSha256'],
-                f'manual attempt digest mismatch: {key}')
-        require(attempt.get('execution') == 'executed' and attempt.get('producer') == record['producer'],
-                f'manual attempt producer mismatch: {key}')
-        require(attempt.get('responses') == card.get('expectedResponses'),
-                f'manual attempt responses mismatch: {key}')
-        if 'status' in attempt or 'verdict' in attempt:
-            require(attempt.get('status') == 'manual-required' and attempt.get('verdict') is None,
-                    f'manual attempt cannot supply verdict: {key}')
-        captures = attempt.get('captures')
-        require(isinstance(captures, dict) and set(captures) == set(card['frames']),
-                f'manual capture set mismatch: {key}')
-        expected_files = {'attempt.json'} | {name + '.png' for name in captures}
+        for field in ('frames', 'checks'):
+            values = card[field]
+            require(isinstance(values, list) and values and all(map(nonempty_text, values))
+                    and len(values) == len(set(values)), f'invalid manual {field}')
+        require(nonempty_text(card['criterion']) and card['url'] in card['expectedResponses'],
+                'missing manual criterion or responses')
+        response = card['expectedResponses'][card['url']]
+        require(response['status'] == 200 and type(response['status']) is int
+                and response.get('blob', self.details[card['url']]) == self.details[card['url']],
+                'manual response mismatch')
+        for url, checks, frames in manual_wpt.CASES.values():
+            if card['url'] == url:
+                require(card['checks'] == list(checks) and card['frames'] == list(frames),
+                        'manual review card changed')
+        files = set()
+        if record['execution'] != 'no-result':
+            files.add('attempt.json')
+        if record['execution'] == 'executed':
+            if card['kind'] == 'manual':
+                require(set(card['frames']) == {'before', 'after'} and 'catVisibleBefore' in card['checks'],
+                        'invalid manual capture card')
+            files.update(name + '.png' for name in card['frames'])
         if record['state'] == 'reviewed':
-            expected_files.add('review.json')
-        require({p.name for p in folder.iterdir()} == expected_files, f'manual file set changed: {key}')
-        for name, capture in captures.items():
-            png = (folder / (name + '.png')).read_bytes()
-            require(sha256(png).hexdigest() == capture.get('sha256'), f'changed manual PNG: {key}/{name}')
-            dims = png_size(png)
-            require(dims == capture.get('viewport'), f'manual PNG viewport mismatch: {key}/{name}')
-        if record['state'] == 'reviewed':
-            review_bytes = (folder / 'review.json').read_bytes()
-            require(sha256(review_bytes).hexdigest() == record['reviewSha256'],
-                    f'manual review digest mismatch: {key}')
-            review = parse(review_bytes)
-            require(review.get('kind') == 'human'
-                    and review.get('attemptSha256') == record['attemptSha256']
-                    and review.get('reviewer') == record['reviewer']
-                    and review.get('verdict') == record['verdict'],
-                    f'manual review metadata mismatch: {key}')
-            obs = review.get('observations')
-            require(isinstance(obs, dict) and set(obs) == set(card['checks']),
-                    f'manual review observations mismatch: {key}')
-            for check in obs.values():
-                require(isinstance(check, dict) and type(check.get('met')) is bool
-                        and nonempty_text(check.get('note')), f'incomplete manual observation: {key}')
-            if card.get('kind') == 'manual' and {'before', 'after'} <= captures.keys():
-                require(review['verdict'] != 'PASS'
-                        or captures['before']['sha256'] != captures['after']['sha256'],
-                        f'same frame cannot show manual change: {key}')
-                if 'catVisibleBefore' in obs:
-                    require(obs['catVisibleBefore']['met'], f'block if initial target invisible: {key}')
-            require((review['verdict'] == 'PASS') == all(c['met'] for c in obs.values()),
-                    f'manual verdict inconsistent with observations: {key}')
+            files.add('review.json')
+        for name in files:
+            child_path(folder, name)
+        if folder.exists():
+            require(files and {p.name for p in folder.iterdir()} == files
+                    and all(p.is_file() for p in folder.iterdir()), f'manual file set changed: {key}')
+        if files:
+            attempt = parse((folder / 'attempt.json').read_bytes())
+            require(attempt['execution'] == record['execution'] and encode(attempt['card']) == encode(card),
+                    'manual attempt card mismatch')
+            if record['execution'] == 'executed':
+                require(encode(attempt['responses']) == encode(card['expectedResponses']),
+                        'manual responses mismatch')
+        audited = manual_wpt.audit(card, folder, expected_build=record.get('producer'))
+        require(encode(audited) == encode(record), f'manual audit differs from evidence: {key}')
 
     def manual_audit(self, data, snapshot, evidence_dir=None):
         check_snapshot(snapshot)
@@ -979,8 +909,12 @@ class Evidence:
             surf = data['surf']
             require(isinstance(surf, dict) and surf.get('gitTree') == snapshot['tree']
                     and surf.get('gitCommit') == snapshot['commit'], 'manual summary tree or commit mismatch')
+            check_attempt(data, snapshot)
             rows = data['rows']
-            require(isinstance(rows, list), 'invalid manual summary rows')
+            inventory = {url: dict(source=c['source'], kind=c['type']) for url, c in self.cases.items()
+                         if c['type'] in ('manual', 'visual')}
+            require(isinstance(rows, list) and len(rows) == len(inventory), 'invalid manual summary rows')
+            reports = {}
             for row in rows:
                 require(isinstance(row, dict), 'invalid manual summary row')
                 url, kind, hosts = row.get('url'), row.get('kind'), row.get('hosts')
@@ -990,12 +924,17 @@ class Evidence:
                     require(key not in seen, f'duplicate manual URL: {url}')
                     seen.add(key)
                     status = self._manual_record(url, kind, host, hosts[host], snapshot)
+                    require(status not in ('pass', 'fail'), 'human verdict requires --manual-evidence')
+                    reports[key] = dict(hosts[host], card=dict(wpt=self.pin, manifestSha256=self.manifest_sha,
+                                                              surf=surf, host=host, url=url, kind=kind))
                     if status is not None:
                         self.add(url, host, snapshot['runAttempt'], 1, status)
+            require(encode(manual_wpt.summarize(inventory, reports)) == encode(data),
+                    'manual summary totals or inventory mismatch')
             return
 
         if evidence_dir is not None:
-            require(evidence_dir.is_dir(), 'manual evidence path is not a directory')
+            require(checked_path(evidence_dir).is_dir(), 'manual evidence path is not a directory')
             require({p.name for p in evidence_dir.iterdir()} <= data.keys(), 'unknown manual evidence entry')
         for name, record in data.items():
             require(isinstance(record, dict) and isinstance(record.get('card'), dict),
@@ -1008,12 +947,15 @@ class Evidence:
                     and surf.get('gitCommit') == snapshot['commit'],
                     f'manual card tree or commit mismatch: {name}')
             url, kind, host = card.get('url'), card.get('kind'), card.get('host')
+            self.check_metadata(card, host)
             key = (url, host)
             require(key not in seen, f'duplicate manual URL: {url}')
             seen.add(key)
             status = self._manual_record(url, kind, host, record, snapshot)
             if evidence_dir is not None:
-                self._verify_manual_dir(name, record, evidence_dir / name)
+                self._verify_manual_dir(name, record, child_path(evidence_dir, name))
+            else:
+                require(status not in ('pass', 'fail'), 'human verdict requires --manual-evidence')
             if status is not None:
                 self.add(url, host, snapshot['runAttempt'], 1, status)
 
@@ -1021,36 +963,41 @@ class Evidence:
         check_snapshot(snapshot)
         self.identify(snapshot)
         require(self.cases is not None, 'wdspec receipts require pinned inventory')
-        require(isinstance(data, dict) and data.get('version') == 1 and data.get('type') == 'wdspec',
+        require(isinstance(data, dict) and positive(data.get('version'))
+                and data['version'] == 1 and data.get('type') == 'wdspec',
                 'invalid wdspec receipt')
         require(data.get('wpt') == self.pin and data.get('manifestSha256') == self.manifest_sha
                 and data.get('tree') == snapshot['tree'] and data.get('commit') == snapshot['commit'],
                 'wdspec receipt identity mismatch')
         host = data.get('host')
         require(host in HOSTS, 'invalid wdspec host')
-        self.check_build(data.get('build'), host, snapshot['commit'], snapshot['tree'], require_hashes=True)
-        require(type(data.get('attempt')) is int and data['attempt'] == 1 and not data.get('retried'),
-                'retry substitution in wdspec receipt')
+        self.check_build(data.get('build'), host)
+        self.check_metadata(data, host)
+        require('attempt' in data, 'missing attempt in wdspec receipt')
         runner = data.get('runner')
         require(runner in ('wptrunner-pytest', 'unsupported'),
                 'only stock wptrunner-pytest can establish wdspec outcomes')
         rows = data.get('rows')
-        require(isinstance(rows, list), 'invalid wdspec rows')
+        require(isinstance(rows, list) and rows, 'invalid wdspec rows')
+        require(data.keys() <= {'version', 'type', 'wpt', 'manifestSha256', 'tree', 'commit',
+                               'host', 'build', 'attempt', 'runAttempt', 'rows', 'runner'},
+                'unexpected wdspec fields')
         allowed = {'pass', 'fail', 'timeout', 'harness_error', 'setup_error',
                    'skipped', 'unsupported', 'incomplete'}
         seen = set()
         for row in rows:
-            require(isinstance(row, dict), 'invalid wdspec row')
+            require(isinstance(row, dict) and row.keys() <= {
+                'url', 'family', 'status', 'reason', 'subtests', 'attempt', 'runAttempt'},
+                'invalid wdspec row')
             url = row.get('url')
             require(url in self.cases and self.cases[url]['type'] == 'wdspec' and url not in seen,
                     f'duplicate or unknown wdspec URL: {url}')
             seen.add(url)
             require(row.get('family') == webdriver_family(url), f'wdspec family mismatch: {url}')
-            require(not any(row.get(k) for k in ('retried', 'rerun', 'originalActual', 'synthetic'))
-                    and row.get('attempt', 1) == 1 and row.get('attempts', 1) == 1,
-                    f'retry substitution in wdspec row: {url}')
+            self.check_metadata(row, host)
             status = row.get('status')
             require(status in allowed, f'invalid wdspec status: {status}')
+            require(status in ('pass', 'fail') or 'subtests' not in row, 'unexpected wdspec subtests')
             if runner == 'unsupported':
                 require(status == 'unsupported', 'unsupported wdspec runner cannot supply outcomes')
             if status in ('pass', 'fail'):
@@ -1064,28 +1011,35 @@ class Evidence:
         check_snapshot(snapshot)
         self.identify(snapshot)
         require(self.cases is not None, 'aamtest receipts require pinned inventory')
-        require(isinstance(data, dict) and data.get('version') == 1 and data.get('type') == 'aamtest',
+        require(isinstance(data, dict) and positive(data.get('version'))
+                and data['version'] == 1 and data.get('type') == 'aamtest',
                 'invalid aamtest receipt')
         require(data.get('wpt') == self.pin and data.get('manifestSha256') == self.manifest_sha
                 and data.get('tree') == snapshot['tree'] and data.get('commit') == snapshot['commit'],
                 'aamtest receipt identity mismatch')
         host = data.get('host')
         require(host in HOSTS, 'invalid aamtest host')
-        self.check_build(data.get('build'), host, snapshot['commit'], snapshot['tree'], require_hashes=True)
-        require(type(data.get('attempt')) is int and data['attempt'] == 1 and not data.get('retried'),
-                'retry substitution in aamtest receipt')
+        self.check_build(data.get('build'), host)
+        self.check_metadata(data, host)
+        require('attempt' in data, 'missing attempt in aamtest receipt')
         provider = data.get('provider')
         require(provider in ('none', *AAM_APIS),
                 'only OS accessibility providers can establish aamtest outcomes')
-        if 'sourcesSha256' in data:
-            require(hex_digest(data['sourcesSha256']), 'invalid aamtest sourcesSha256')
+        pins = self.receipt_pins()
+        require(data.get('sourcesSha256', pins['sourcesSha256']) == pins['sourcesSha256'],
+                'invalid aamtest sourcesSha256')
         rows = data.get('rows')
-        require(isinstance(rows, list), 'invalid aamtest rows')
+        require(isinstance(rows, list) and rows, 'invalid aamtest rows')
+        require(data.keys() <= {'version', 'type', 'wpt', 'manifestSha256', 'tree', 'commit',
+                               'host', 'build', 'attempt', 'runAttempt', 'rows', 'provider', 'sourcesSha256'},
+                'unexpected aamtest fields')
         allowed = {'pass', 'fail', 'timeout', 'harness_error', 'setup_error',
                    'skipped', 'unsupported', 'incomplete', 'unavailable-platform-api'}
         seen = set()
         for row in rows:
-            require(isinstance(row, dict), 'invalid aamtest row')
+            require(isinstance(row, dict) and row.keys() <= {
+                'url', 'fixtures', 'status', 'reason', 'subtests', 'attempt', 'runAttempt'},
+                'invalid aamtest row')
             url = row.get('url')
             require(url in self.cases and self.cases[url]['type'] == 'aamtest' and url not in seen,
                     f'duplicate or unknown aamtest URL: {url}')
@@ -1093,12 +1047,11 @@ class Evidence:
             fixtures = row.get('fixtures')
             require(isinstance(fixtures, list) and bool(fixtures)
                     and len(set(fixtures)) == len(fixtures)
-                    and set(fixtures) <= set(AAM_APIS), f'invalid aamtest fixtures: {url}')
-            require(not any(row.get(k) for k in ('retried', 'rerun', 'originalActual', 'synthetic'))
-                    and row.get('attempt', 1) == 1 and row.get('attempts', 1) == 1,
-                    f'retry substitution in aamtest row: {url}')
+                    and set(fixtures) == set(pins['fixtures'].get(url, ['atspi'])), f'invalid aamtest fixtures: {url}')
+            self.check_metadata(row, host)
             status = row.get('status')
             require(status in allowed, f'invalid aamtest status: {status}')
+            require(status in ('pass', 'fail') or 'subtests' not in row, 'unexpected aamtest subtests')
             if provider == 'none':
                 require(status == 'unavailable-platform-api',
                         'unavailable platform API cannot supply aamtest outcomes')
@@ -1108,7 +1061,9 @@ class Evidence:
                 verify_subtests(row.get('subtests'), status)
             elif status in ('unsupported', 'setup_error', 'harness_error', 'skipped'):
                 require(nonempty_text(row.get('reason')), f'missing aamtest reason: {url}')
-            elif status == 'unavailable-platform-api' and provider != 'none':
+            elif status == 'timeout':
+                require(provider in fixtures, 'platform provider does not apply to fixture')
+            elif status == 'unavailable-platform-api':
                 require(provider not in fixtures and nonempty_text(row.get('reason')),
                         f'inconsistent unavailable-platform-api status: {url}')
             self.add(url, host, snapshot['runAttempt'], 1, status)
@@ -1182,7 +1137,15 @@ def render(baseline, cases, evidence, directory=None):
                     if url not in cases:
                         summary['unmatched'].append(row)
         # Keep each normalized receipt on one line for review and diffs.
-        header = encode(dict(evidence.snapshot, version=1, pin=evidence.pin))
+        envelope = dict(evidence.snapshot, version=1, pin=evidence.pin)
+        if evidence.commit is not None:
+            envelope.update(version=2, manifestSha256=evidence.manifest_sha, commit=evidence.commit,
+                            runAttempt=evidence.run_attempt, builds=evidence.builds,
+                            evidenceSha256=evidence.sources)
+            envelope['contentSha256'] = sha256(encode(dict(envelope, rows=rows))).hexdigest()
+            summary.update(version=2, snapshot=dict(evidence.snapshot, commit=evidence.commit,
+                           runAttempt=evidence.run_attempt, builds=evidence.builds))
+        header = encode(envelope)
         receipts_bytes = header[:-1] + b',"rows":[\n' + b',\n'.join(map(encode, rows)) + b'\n]}\n'
         if directory is not None:
             (directory / 'receipts.json').write_bytes(receipts_bytes)
@@ -1202,41 +1165,25 @@ def verify_directory(directory, baseline, cases):
     require(names in ({'coverage.jsonl', 'summary.json'}, {'coverage.jsonl', 'summary.json', 'receipts.json'}),
             f'unexpected ledger files: {sorted(names)}')
     evidence = Evidence(baseline['wpt'], baseline['manifestSha256'], cases)
-    receipts_path = directory / 'receipts.json'
+    receipts_path = checked_path(directory / 'receipts.json')
     if receipts_path.exists():
         raw_receipts = receipts_path.read_bytes()
         evidence.normalized(parse(raw_receipts))
+        require(not evidence.legacy, 'legacy receipts cannot establish current-tree provenance')
     else:
         raw_receipts = None
     summary, digests, summary_bytes, receipts_bytes = render(baseline, cases, evidence)
-    raw_summary = (directory / 'summary.json').read_bytes()
+    raw_summary = checked_path(directory / 'summary.json').read_bytes()
     parse(raw_summary)
     require(raw_summary == summary_bytes, 'ledger summary differs from replayed receipts')
     if receipts_bytes is None:
         require(raw_receipts is None, 'unexpected receipts.json without snapshot')
     else:
         require(raw_receipts == receipts_bytes, 'ledger receipts differ from canonical replay')
-    # Verify coverage.jsonl byte-for-byte against fresh reconstruction.
-    cov_hash = sha256()
-    with (directory / 'coverage.jsonl').open('rb') as stream:
-        for url, case in sorted(cases.items()):
-            actual_line = stream.readline()
-            hosts = {}
-            for host in HOSTS:
-                reports = evidence.reports.get((url, host), {})
-                first = 'incomplete' if reports else 'unrun'
-                attempts = []
-                for (run, attempt), states in ordered(reports):
-                    status = outcome(states)
-                    attempts.append(dict(runAttempt=run, attempt=attempt, status=status, observed=sorted(states)))
-                    if (run, attempt) == (1, 1):
-                        first = status
-                hosts[host] = dict(first=first, attempts=attempts)
-            expected_line = encode(dict(case, hosts=hosts)) + b'\n'
-            require(actual_line == expected_line, f'coverage.jsonl differs at {url}')
-            cov_hash.update(actual_line)
-        require(stream.readline() == b'', 'extra trailing bytes in coverage.jsonl')
-    require(cov_hash.hexdigest() == digests['coverage.jsonl'], 'coverage.jsonl digest mismatch')
+    # render() already streamed every canonical line into this digest.
+    with checked_path(directory / 'coverage.jsonl').open('rb') as stream:
+        require(file_digest(stream, 'sha256').hexdigest() == digests['coverage.jsonl'],
+                'coverage.jsonl differs from replayed receipts')
     return evidence, summary, digests
 
 
@@ -1256,6 +1203,7 @@ def add_receipt_arguments(parser):
                         help='optional wpt-shards.py plan directory to cross-check --shards reports')
     parser.add_argument('--print', dest='print_receipts', type=Path, action='append', default=[],
                         help='validated print-ledger.py v2/v3 host receipt or audited report JSON')
+    parser.add_argument('--test262-plan', type=Path, help='pinned full plan for additional Test262 shards')
     parser.add_argument('--test262', type=Path, action='append', default=[],
                         help='validated wpt-test262.mjs host adapter receipt JSON')
     parser.add_argument('--manual', type=Path, action='append', default=[],
@@ -1282,7 +1230,6 @@ def ingest(evidence, args):
 
     for path in args.receipts:
         raw = path.read_bytes()
-        record_digest('receipts', raw)
         evidence.normalized(parse(raw))
     if args.snapshot:
         raw_snap = args.snapshot.read_bytes()
@@ -1296,28 +1243,51 @@ def ingest(evidence, args):
         for path, digest_hex in args.archive:
             evidence.archive(Path(path), digest_hex, snapshot)
             digests.setdefault('archive', []).append(digest_hex)
-        if args.shards_plan:
-            plan_bytes = (args.shards_plan / 'plan.json').read_bytes()
-            digests['shardsPlan'] = sha256(plan_bytes).hexdigest()
-        for path in args.shards:
-            raw = path.read_bytes()
-            record_digest('shards', raw)
-            evidence.shards_report(parse(raw), snapshot, plan_dir=args.shards_plan)
+        if args.shards:
+            size, selection = 5, 'all'
+            if args.shards_plan:
+                raw = child_path(args.shards_plan, 'plan.json').read_bytes()
+                supplied = parse(raw)
+                size = supplied['size']
+                require(positive(size), 'invalid shard size')
+                selection = [case['url'] for case in supplied['cases']]
+                del supplied, raw
+            plan, files = shards['generate'](args.manifest, selection, size)
+            if args.shards_plan:
+                for path in args.shards_plan.iterdir():
+                    require(not path.is_symlink() and path.is_file(), 'invalid shard file')
+                shards['audit'](args.shards_plan, plan, files)
+            digests['shardsPlan'] = sha256(files['plan.json']).hexdigest()
+            for path in args.shards:
+                raw = path.read_bytes()
+                record_digest('shards', raw)
+                evidence.shards_report(parse(raw), snapshot, plan, files)
+            del plan, files
         for path in args.print_receipts:
             raw = path.read_bytes()
             record_digest('print', raw)
             evidence.print_receipt(parse(raw), snapshot)
+        groups = None
+        if args.test262_plan:
+            raw = args.test262_plan.read_bytes()
+            require(sha256(raw).hexdigest() == evidence.receipt_pins()['planSha256'],
+                    'test262 plan digest mismatch')
+            plan = parse(raw)
+            entries = {r['url']: (r['url'], r['negative'], r['unsupported'], r['harness'][2:])
+                       for r in plan['rows']}
+            groups = [[entries[u] for u in g['urls']] for g in plan['shards']]
+            del plan, entries
         for path in args.test262:
             raw = path.read_bytes()
             record_digest('test262', raw)
-            evidence.test262_receipt(parse(raw), snapshot)
+            evidence.test262_receipt(parse(raw), snapshot, groups)
         for path in args.manual:
-            raw = path.read_bytes()
+            raw = checked_path(path).read_bytes()
             record_digest('manual', raw)
             evidence.manual_audit(parse(raw), snapshot)
         for audit_path, evidence_dir in args.manual_evidence:
-            raw = audit_path.read_bytes()
-            record_digest('manual', raw)
+            raw = checked_path(audit_path).read_bytes()
+            record_digest('manualEvidence', raw)
             evidence.manual_audit(parse(raw), snapshot, evidence_dir=evidence_dir)
         for path in args.wdspec:
             raw = path.read_bytes()
@@ -1327,19 +1297,7 @@ def ingest(evidence, args):
             raw = path.read_bytes()
             record_digest('aamtest', raw)
             evidence.aamtest_receipt(parse(raw), snapshot)
-    # Canonicalize ordering so repeated or reordered inputs never change digests.
-    canonical = {}
-    for key, value in sorted(digests.items()):
-        if isinstance(value, list):
-            if key == 'pair':
-                canonical[key] = sorted(
-                    {json.dumps(item, sort_keys=True): item for item in value}.values(),
-                    key=lambda item: (item['results'], item['summary']))
-            else:
-                canonical[key] = sorted(set(value))
-        else:
-            canonical[key] = value
-    return canonical
+        evidence.merge_sources(digests)
 
 
 def main():
@@ -1350,6 +1308,8 @@ def main():
     args = parser.parse_args()
     if has_raw_inputs(args) != bool(args.snapshot):
         parser.error('provide --snapshot exactly when importing Surf pairs, archives or suite receipts')
+    if args.test262_plan and not args.test262:
+        parser.error('--test262-plan requires --test262')
     if args.shards_plan and not args.shards:
         parser.error('--shards-plan requires --shards')
     try:
@@ -1358,7 +1318,8 @@ def main():
         ingest(evidence, args)
         print(encode(export(args.directory, baseline, cases, evidence)).decode())
         for path in sorted(args.directory.iterdir()):
-            print(sha256(path.read_bytes()).hexdigest(), path.name)
+            with path.open('rb') as stream:
+                print(file_digest(stream, 'sha256').hexdigest(), path.name)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, BadZipFile) as error:
         parser.error(str(error))
 

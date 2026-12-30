@@ -126,15 +126,24 @@ python3 -B tools/wpt-conformance.py --current-tree \
   --aamtest out/aam-node.json --aamtest out/aam-native.json \
   --verify out/current-tree-conformance.json
 
-# Or audit an exported wpt-ledger.py directory byte-for-byte from receipts.json:
+# Both replay paths verify the same published summary.
 python3 -B tools/wpt-conformance.py --current-tree \
-  --manifest out/MANIFEST.json \
-  --ledger out/current-tree-ledger \
-  > out/current-tree-ledger-audit.json
+  --manifest out/MANIFEST.json --ledger out/current-tree-ledger \
+  --verify out/current-tree-conformance.json
 python3 -B tools/wpt-conformance.py --current-tree \
-  --manifest out/MANIFEST.json \
-  --ledger out/current-tree-ledger \
-  --verify out/current-tree-ledger-audit.json
+  --manifest out/MANIFEST.json --receipts out/current-tree-ledger/receipts.json \
+  --verify out/current-tree-conformance.json
 ```
 
 The current-tree summary (`version: 2`) enforces exact zero-gap, zero-overlap accounting across the pinned 133,634-URL manifest (`73,016` primary + `60,618` non-automatic = `133,634`), records `snapshot` (`tree`, `run`, `commit`, `runAttempt`, `builds`), pins input SHA-256 digests in `evidenceSha256` and ledger file digests in `ledgerSha256`, and references the preserved historical summary separately under `historical`. For each host and each of the nine manifest types, `first` sums to `urls`, `exercised` counts only validated first-attempt `pass`, `fail`, and `timeout` outcomes, `notExercised` is `urls - exercised`, `withReceipt` is `urls - unrun`, and `retries` / `unattributed` stay separate without ever altering first-attempt counts. Pending `manual-required`, `unavailable-platform-api`, `unsupported`, `harness_error`, `setup_error`, `skipped`, `incomplete`, `conflicting`, and `unrun` states receive zero exercised credit. See [docs/wpt-ledger.md](wpt-ledger.md) for the exact per-receipt validation contracts.
+
+### Single-build replay example
+
+[Run 52826281966](https://github.com/mewhhaha/goose-surf/actions/runs/52826281966), attempt 1, tested commit `dccb777e72de16cbc6054934b0935d4ed3b3b81f` and tree `0b07015b5e70b6db6d6f7295bcb2b231b9e6338d`. Its `issue-wpt-results` archive has SHA-256 `3a9ad3e6826a325d560d0d7b1f268f7f1feda991456660ccb365ce1573cb819f`. This example imports that archive alone. Seven unmatched variants per host receive no credit.
+
+| Host | Exercised / all URLs | Pass | Fail | Timeout | Harness error | Unrun |
+|---|---:|---:|---:|---:|---:|---:|
+| Node | 1,235 / 133,634 | 1,103 | 130 | 2 | 3 | 132,396 |
+| Native | 1,208 / 133,634 | 1,076 | 126 | 6 | 4 | 132,422 |
+
+The exported `coverage.jsonl` SHA-256 is `8eaa58266987dd4dc040d752dfd325ec968c9252b8e66b3da3f23a68d2f890b8`. The other suite examples use separate builds and contribute no results here.

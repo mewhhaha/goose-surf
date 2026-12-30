@@ -61,7 +61,7 @@ The root-relative v9 manifest must have SHA-256 `eafdc124a9e848c038ea79d281224b6
 - `summary.json` binds the export to its pin, manifest digest and optional tree/run snapshot. `totals`, `types` and `features` use the same structure. For each host the counts in `first` sum to the group's `denominator`. Absent counts are zero. `retries` counts later attempts and `unattributed` counts final results without a known attempt. Neither changes the first-attempt counts.
 - `receipts.json` appears when evidence is supplied. Pass it back with `--receipts` for byte-identical replay. Input order and repeated copies have no effect. Every JSON input rejects duplicate keys, including nested fields and repeated result URLs.
 
-A normalized envelope contains `version` 1, the WPT `pin`, a 40-character Git `tree`, a string `run` ID and an array of `rows`. Each row has this form.
+The historical normalized envelope contains `version` 1, the WPT `pin`, a 40-character Git `tree`, a string `run` ID and an array of `rows`. Each row has this form.
 
 ```json
 {"url":"/dom/idlharness.window.html?include=Node","host":"node","runAttempt":1,"attempt":1,"status":"pass"}
@@ -108,7 +108,8 @@ EOF_SNAPSHOT
 python3 -B tools/wpt-ledger.py out/MANIFEST.json out/wpt-ci \
   --snapshot out/245-snapshot.json --archive out/issue-245.zip \
   98d3bfa6ca7122b4cd2b1a4a8b9505d780bba90c00e912feb30c3fef5a18e1d9
-diff -qr out/wpt-ci out/wpt-joined
+# Raw imports now add build provenance to summary.json and receipts.json.
+cmp out/wpt-ci/coverage.jsonl out/wpt-joined/coverage.jsonl
 ```
 
 For local runs, use a unique local run ID, the tested clean commit and its tree, the independently checked WPT pin and the real attempt number. Supply the original files from `test/wpt-suite.mjs`.
@@ -118,7 +119,7 @@ python3 -B tools/wpt-ledger.py out/MANIFEST.json out/wpt-local \
   --snapshot out/local-snapshot.json --pair out/results.json out/summary.json
 ```
 
-Repeat `--pair`, `--archive`, `--shards`, `--print`, `--test262`, `--manual`, `--manual-evidence`, `--wdspec`, `--aamtest`, or `--receipts` to combine validated reports for a single Git tree and build. Each ZIP requires its expected SHA-256 and is read without extraction. Within any directory, `summary.json` pairs with `results.json` and `NAME-summary.json` pairs with `NAME.json`. Other suites and Chromium references are excluded. The adapter checks the tested commit, suite manifest verification, coverage and actual outcome counts. Only once-mode reports with zero retries supply known test attempt 1. When Surf only has aggregate retry metadata, all final results in that report remain unattributed. Use normalized rows for individually verified attempts.
+Repeat `--pair`, `--archive`, `--shards`, `--print`, `--test262`, `--manual`, `--manual-evidence`, `--wdspec`, `--aamtest`, or `--receipts` to combine validated reports for a single Git tree and build. Each ZIP requires its expected SHA-256 and is read without extraction. Within any directory, `summary.json` pairs with `results.json` and `NAME-summary.json` pairs with `NAME.json`. Other suites and Chromium references are excluded. The adapter checks the tested commit, suite manifest verification, coverage and actual outcome counts. Both host and engine artifact hashes are required. Only once-mode reports with zero retries supply known test attempt 1. When Surf only has aggregate retry metadata, all final results in that report remain unattributed. Use normalized rows for individually verified attempts.
 
 ## Unified current-tree ledger across all nine manifest types
 
@@ -127,12 +128,16 @@ Repeat `--pair`, `--archive`, `--shards`, `--print`, `--test262`, `--manual`, `-
 | Flag | Manifest types | Accepted input and verification |
 |---|---|---|
 | `--pair RESULTS SUMMARY` / `--archive ZIP SHA256` | Primary (`testharness`, `reftest`, `crashtest`) | Surf `test/wpt-suite.mjs` reports and CI ZIP archives. Verifies `pin`, `commit`, `manifest.ok`, `coverage`, `actual`, and first-attempt provenance. |
-| `--shards REPORT` (optional `--shards-plan DIR`) | Primary (`testharness`, `reftest`, `crashtest`) | Validated `tools/wpt-shards.py` `report.json`. Rejects non-empty `errors`, retry markers, mismatched totals/modes/runner counts, mixed builds, and (with `--shards-plan`) changed `planSha256` or shard membership. |
-| `--print RECEIPT` | `print-reftest` | `tools/print-ledger.py` v2/v3 host `results.json` or audited `--local` report JSON. Verifies manifest `refs`/`meta`, capability exclusions (`testdriver`), PDF/page hashes, fuzzy limits, and recomputed verdicts. |
-| `--test262 RECEIPT` | `test262` | `tools/wpt-test262.mjs` host adapter receipt JSON. Verifies manifest source blobs, `totals`, `attempt: 1`, and replays reporter/phase/exception classification from each row's `trace`. |
-| `--manual AUDIT` / `--manual-evidence AUDIT DIR` | `manual`, `visual` | `tools/manual_wpt.py` card audit JSON or `--summary` JSON (`--manual-evidence` also checks `attempt.json`, PNG digests/CRC/viewport, and `review.json` on disk). Pending captures record `manual-required`; only bound human reviews record `pass`/`fail`. |
+| `--shards REPORT` (optional `--shards-plan DIR`) | Primary (`testharness`, `reftest`, `crashtest`) | Rebuilds the full size-five plan by default. Supply `--shards-plan` for other sizes or selections. Checks the plan digest, every shard file when supplied, membership, deferred URLs and mode, runner and host totals. |
+| `--print RECEIPT` | `print-reftest` | `tools/print-ledger.py` v2/v3 host `results.json` or audited `--local` report JSON. Replays page selection, counts, geometry, RGB hash comparisons, fuzzy bounds, capability exclusions and verdicts. For independent PDF and pixel verification run `print-ledger.py --local` against the original PDFs first. |
+| `--test262 RECEIPT` | `test262` | `tools/wpt-test262.mjs` host adapter receipt JSON. Checks source blobs, selection, negative controls, exclusions, harness scripts, totals and first-attempt trace classification. Supply `--test262-plan out/test262-full.json` for shards beyond 0 and 1. |
+| `--manual AUDIT` / `--manual-evidence AUDIT DIR` | `manual`, `visual` | `tools/manual_wpt.py` card audit JSON or `--summary` JSON for pending, blocked or absent results. Reviewed verdicts require `--manual-evidence` with the card audit, `attempt.json`, original PNGs and a human `review.json` bound to the attempt. Pending captures stay `manual-required`. |
 | `--wdspec RECEIPT` | `wdspec` | Version-1 `wdspec` receipt JSON (`runner`: `"wptrunner-pytest"` or `"unsupported"`). Rejects local Classic smoke and CDP; `pass`/`fail` requires `wptrunner-pytest` and matching `subtests` counts. |
-| `--aamtest RECEIPT` | `aamtest` | Version-1 `aamtest` receipt JSON (`provider`: `"none"`, `"atspi"`, `"axapi"`, `"uia"`, or `"ia2"`). Rejects CDP/Classic browser fields; `pass`/`fail` requires an applicable OS `provider` in the URL's `fixtures` and matching `subtests` counts. |
+| `--aamtest RECEIPT` | `aamtest` | Version-1 `aamtest` receipt JSON (`provider`: `"none"`, `"atspi"`, `"axapi"`, `"uia"`, or `"ia2"`). Rejects CDP/Classic browser fields; `pass`/`fail` requires an applicable OS `provider` in the URL's pinned fixture set and matching `subtests` counts. |
+
+Current imports write version 2 of `receipts.json`. It retains the manifest, commit, workflow attempt, builds and original input digests. The content digest detects changes to the normalized payload. Treat the producer as the source of the assertion and verify the published summary against the raw inputs for an independent audit. Version 1 receipts lack this provenance and remain separate. Use the historical join above to replay them.
+
+The [receipt pins](../tools/wpt-receipt-pins.json) contain only input metadata. The fixture table comes from [the AAM inventory](wpt-accessibility-mappings.md) and lists every exception to the single `atspi` fixture. The two pilot shards come from [the full Test262 plan](wpt-test262.md) in shard URL order. Each entry contains the URL, negative expectation, exclusion reason and harness scripts following `assert.js` and `sta.js`. The same plan digest applies to every shard.
 
 Every raw or suite receipt requires `--snapshot` (`pin`, `tree`, `commit`, `run`, `runAttempt`). All combined receipts must agree on `pin`, `manifestSha256`, Git `tree`, `commit`, shared `ksEngineSha256`, and per-host `hostSha256`. Duplicate JSON keys at any depth, duplicate URL variants, retry flags (`attempt != 1`, `retried`, `rerun`), and mixed trees or builds are rejected. A rerun with `runAttempt > 1` records attempts under `retries` and leaves `first` as `incomplete`.
 

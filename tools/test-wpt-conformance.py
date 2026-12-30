@@ -3,6 +3,7 @@ from collections import Counter
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+from manual_wpt import png_size
 from pathlib import Path
 import shutil
 import subprocess
@@ -352,23 +353,42 @@ class CurrentTreeUnifiedLedger(unittest.TestCase):
         # Manual & visual audit (1 reviewed visual PASS, 1 pending visual manual-required, 1 reviewed manual FAIL)
         surf = dict(gitCommit=self.snapshot['commit'], gitTree=self.snapshot['tree'])
         prod = dict(self._build('node'), gitTree=self.snapshot['tree'])
-        manual_path = self.save('manual.json', {
-            'node-vis-ok': dict(
-                card=dict(host='node', surf=surf, wpt=self.pin, manifestSha256=self.manifest_sha,
-                          url='/css/CSS2/colors/vis-reviewed.xht', kind='visual'),
-                execution='executed', state='reviewed', verdict='PASS',
-                attemptSha256='7'*64, reviewSha256='8'*64, reviewer='human-1', producer=prod),
-            'node-vis-pend': dict(
-                card=dict(host='node', surf=surf, wpt=self.pin, manifestSha256=self.manifest_sha,
-                          url='/css/CSS2/colors/vis-pending.xht', kind='visual'),
-                execution='executed', state='manual-required', verdict=None,
-                attemptSha256='7'*64, producer=prod),
-            'node-man-fail': dict(
-                card=dict(host='node', surf=surf, wpt=self.pin, manifestSha256=self.manifest_sha,
-                          url='/css/css-backgrounds/man-reviewed.html', kind='manual'),
-                execution='executed', state='reviewed', verdict='FAIL',
-                attemptSha256='7'*64, reviewSha256='8'*64, reviewer='human-1', producer=prod),
-        })
+        self.save('tools/wpt-receipt-pins.json', dict(
+            manifestSha256=self.manifest_sha, sourcesSha256='9'*64, vendor='d'*40, planSha256='f'*64,
+            fixtures={}, shards=[[[self.urls['test262'][0], None, None, []],
+                                  [self.urls['test262'][1], None, 'harness-source', []]]]))
+        manual = {}
+        png = (audit.DOCS / 'rendering-examples/line-break-anywhere-001/goose.png').read_bytes()
+        for key, kind, url, verdict in [('visual', 'visual', self.urls['visual'][0], 'PASS'),
+                                       ('pending', 'visual', self.urls['visual'][1], None),
+                                       ('manual', 'manual', self.urls['manual'][0], 'FAIL')]:
+            frames, checks = ['view'], ['greenText']
+            if kind == 'manual':
+                frames, checks = ['before', 'after'], ['catVisibleBefore', 'catScrolledOut']
+            card = dict(host='node', surf=surf, wpt=self.pin, manifestSha256=self.manifest_sha,
+                        url=url, kind=kind, criterion='check', checks=checks, frames=frames,
+                        expectedResponses={url: dict(status=200)})
+            captures = {}
+            directory = self.root / 'evidence' / key
+            directory.mkdir(parents=True)
+            for i, frame in enumerate(frames):
+                (directory / (frame + '.png')).write_bytes(png)
+                captures[frame] = dict(sha256=audit.digest(png), viewport=png_size(png),
+                                       windowScroll=[0, 0])
+                if kind == 'manual':
+                    captures[frame].update(target='#test-container', scrollTop=i * 100)
+            attempt = self.save(directory / 'attempt.json', dict(card=card, execution='executed',
+                                producer=prod, responses=card['expectedResponses'], captures=captures))
+            record = dict(card=card, execution='executed', state='manual-required', verdict=verdict,
+                          attemptSha256=audit.digest(attempt.read_bytes()), producer=prod)
+            if verdict:
+                observations = {c: dict(met=c != 'catScrolledOut', note='checked') for c in checks}
+                review = self.save(directory / 'review.json', dict(kind='human', reviewer='human-1',
+                                   attemptSha256=record['attemptSha256'], observations=observations,
+                                   verdict=verdict))
+                record.update(state='reviewed', reviewer='human-1', reviewSha256=audit.digest(review.read_bytes()))
+            manual[key] = record
+        manual_path = self.save('manual.json', manual)
         # WebDriver & AAM receipts
         wd_path = self.save('wd-node.json', dict(
             version=1, type='wdspec', wpt=self.pin, manifestSha256=self.manifest_sha,
@@ -393,7 +413,7 @@ class CurrentTreeUnifiedLedger(unittest.TestCase):
             '--pair', str(pair_res), str(pair_sum),
             '--print', str(print_path),
             '--test262', str(t262_path),
-            '--manual', str(manual_path),
+            '--manual-evidence', str(manual_path), 'evidence',
             '--wdspec', str(wd_path),
             '--aamtest', str(aam_path),
         ]
@@ -459,6 +479,9 @@ class CurrentTreeUnifiedLedger(unittest.TestCase):
 
         # Auditing the exported ledger directory via --ledger reproduces exact host totals & ledgerSha256.
         ledger_raw = self.run_cli('--current-tree', '--ledger', 'ledger-out')
+        self.assertEqual(raw, ledger_raw)
+        self.assertEqual(raw, self.run_cli('--current-tree', '--receipts', 'ledger-out/receipts.json'))
+        self.run_cli('--current-tree', '--ledger', 'ledger-out', '--verify', str(published))
         ledger_sum = audit.parse(ledger_raw)
         self.assertEqual(ledger_sum['hosts'], summary['hosts'])
         self.assertEqual(ledger_sum['ledgerSha256'], summary['ledgerSha256'])
