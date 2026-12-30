@@ -51,17 +51,7 @@ const fontWeights = w => { const n = w.trim().split(/\s+/).map(x => (x === 'norm
 // A descriptor's value as it is told back, or null when it says nothing.
 const fontDescriptor = (k, v) => {
   if (k === 'variant') return v;
-  if (k === 'unicodeRange') {
-    const out = [];
-    for (const r of v.split(',')) {
-      const m = /^\s*u\+(?:([0-9a-f]{1,6})(?:-([0-9a-f]{1,6}))?|([0-9a-f]{0,5}\?{1,6}))\s*$/i.exec(r);
-      if (!m || (m[3] && m[3].length > 6)) return null;
-      const a = parseInt(m[3] ? m[3].replace(/\?/g, '0') : m[1], 16), b = m[3] ? parseInt(m[3].replace(/\?/g, 'f'), 16) : m[2] ? parseInt(m[2], 16) : a;
-      if (a > b || b > 0x10ffff) return null;
-      out.push('U+' + a.toString(16).toUpperCase() + (a === b ? '' : '-' + b.toString(16).toUpperCase()));
-    }
-    return out.join(', ');
-  }
+  if (k === 'unicodeRange') return $.unicodeRange(v, false);
   const x = K.fontDescriptor(FONT_DESCRIPTORS[k][0], v);
   if (k === 'style' && x === 'oblique 0deg') return 'normal';
   return x !== null && k === 'featureSettings' ? x.replace(/ on\b/g, '').replace(/ off\b/g, ' 0') : x;
@@ -229,16 +219,6 @@ const fontSources = (src, base, veiled = K.veiledSheets.has(base)) => {
   }
   return out;
 };
-// The characters a font is for, as pairs of numbers; none for all.
-const charRanges = s => {
-  const out = [];
-  for (const r of s.split(',')) {
-    const m = /^\s*u\+([0-9a-f]{0,6})(\?{0,6})(?:-([0-9a-f]{1,6}))?\s*$/i.exec(r);
-    if (!m || !(m[1] + m[2])) return [];
-    out.push(parseInt(m[1] + m[2].replace(/\?/g, '0'), 16), m[3] ? parseInt(m[3], 16) : parseInt(m[1] + m[2].replace(/\?/g, 'f'), 16));
-  }
-  return out.length === 2 && out[0] === 0 && out[1] >= 0x10ffff ? [] : out;
-};
 // A WOFF2 file with its tables' one stream let out, which the host does.
 const letOut = s => {
   if ($.nativeWoff2 || !s.startsWith('wOF2') || s.length < 48) return s;
@@ -281,7 +261,7 @@ const fontLimits = f => {
   return [...ordered(wide[0], wide[1]), ...lean, f.auto || 0, share(f.ascentOverride), share(f.descentOverride), share(f.lineGapOverride), scale < 0 ? 1 : scale];
 };
 const settingsText = v => (/["']/.test(v) ? v : '');
-const fontFace = f => [lc(f.family), ...fontWeights(f.weight), fontSlant(f.style), charRanges(f.unicodeRange).join(' '), fontLimits(f), settingsText(f.variationSettings), settingsText(f.featureSettings)];
+const fontFace = f => [lc(f.family), ...fontWeights(f.weight), fontSlant(f.style), $.unicodeRange(f.unicodeRange, true), fontLimits(f), settingsText(f.variationSettings), settingsText(f.featureSettings)];
 // The fonts that get loaded once the page has text for them, by number.
 const waitingFonts = new Map();
 const awaitFont = (face, owner, offset) => {
@@ -368,8 +348,9 @@ const removeFont = (set, face) => { const f = face[FACE]; set[FACE].list.delete(
 // Match the family and face first. Its unicode-range can split it into
 // several downloads. An empty string needs none, even for an unrestricted face.
 const coversText = (face, text) => {
-  const ranges = charRanges(face.unicodeRange);
-  if (!ranges.length) return true;
+  const said = $.unicodeRange(face.unicodeRange, true);
+  if (!said) return true;
+  const ranges = said.split(' ').map(Number);
   for (const ch of text) {
     const cp = ch.codePointAt(0);
     for (let i = 0; i < ranges.length; i += 2) {

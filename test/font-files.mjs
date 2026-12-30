@@ -38,6 +38,7 @@ const server = createServer((request, reply) => {
   const name = request.url.slice(1);
   if (pages[name]) return void reply.writeHead(200, { 'content-type': 'text/html' }).end(pages[name][0]);
   if (name === 'canvas') return void reply.writeHead(200, { 'content-type': 'text/html' }).end(page(face('A', 'sans', all) + face('A', 'mono', all), 'serif', ''));
+  if (name === 'last') return void reply.writeHead(200, { 'content-type': 'text/html' }).end(page(face('A', 'mono', 'U+11,U+1000-1001') + face('A', 'sans', 'U+1F000-10FFFD'), 'A', '\u{1f0a1}'));
   asked.push(name);
   if (!fonts[name]) return void reply.writeHead(404).end();
   reply.writeHead(200, { 'content-type': 'font/ttf', 'cache-control': 'max-age=600' }).end(fonts[name]);
@@ -87,6 +88,60 @@ async function canvas(browser) {
   }, rare);
   assert.equal(got, right, 'canvas');
 }
+// How unicode-range is told back, what it refuses and which characters it has,
+// beside the words of the standard: random ones that are mostly nearly right.
+async function ranges(browser) {
+  const p = await (await browser.newContext()).newPage();
+  await p.goto(base + 'canvas');
+  const wrong = await p.evaluate(async () => {
+    const told = v => {
+      const out = [], pairs = [];
+      for (const r of v.split(',')) {
+        const m = /^\s*u\+(?:([0-9a-f]{1,6})(?:-([0-9a-f]{1,6}))?|([0-9a-f]{0,5}\?{1,6}))\s*$/i.exec(r);
+        if (!m || m[3]?.length > 6) return null;
+        const a = parseInt(m[3] ? m[3].replace(/\?/g, '0') : m[1], 16), b = parseInt(m[3] ? m[3].replace(/\?/g, 'f') : m[2] ?? m[1], 16);
+        if (a > b || b > 0x10ffff) return null;
+        out.push('U+' + a.toString(16).toUpperCase() + (a === b ? '' : '-' + b.toString(16).toUpperCase())); pairs.push([a, b]);
+      }
+      return [out.join(', '), pairs];
+    };
+    let seed = 7;
+    const below = n => (seed = seed * 48271 % 2147483647) % n, pick = l => l[below(l.length)];
+    const hex = () => pick(['0', '7f', '10FFFF', '110000', '4e00', '9FFF', 'ffffff', '00041', '0000041', '', 'g', '100000', '10fffe', '1F6']);
+    const space = () => (below(4) ? '' : pick([' ', '\t', '\n ', '\u00a0', '\u3000', '\v', '/**/']));
+    const one = () => space() + pick(['U+', 'u+', 'U+', 'u+', 'U +', 'U', '+', '']) + hex() + pick(['', '', '-' + hex(), '?', '??', '??????', '-', '?-7f', ' -7f', '?1']) + space();
+    const wrong = [];
+    for (let i = 0; i < 6000; i++) {
+      let v = one();
+      for (let k = below(3); k; k--) v += pick([',', ',', ', ', ';', ',,']) + one();
+      if (below(3)) v = v.replace(/[;g]|\/\*\*\/| (?=\+|-)/g, '').replace(/(^|,)\s*(?=\+?[0-9a-f])/gi, '$1U+').replace(/U\+\+/g, 'U+');
+      const right = told(v);
+      let got = null, face;
+      try { const f = new FontFace('R', 'url(/none)'); f.unicodeRange = v; got = f.unicodeRange; face = f; } catch (e) { if (e.name !== 'SyntaxError') got = String(e); }
+      if (got !== (right && right[0])) { wrong.push([v, got, right && right[0]]); continue; }
+      if (!face || i % 4) continue;
+      document.fonts.add(face);
+      for (const c of [0x41, 0x7f, 0x80, 0x4e00, 0x1f600, 0x10fffd, 0x10ffff, right[1][0][0], right[1].at(-1)[1]]) {
+        if (c >= 0xd800 && c < 0xe000) continue;
+        // Without a file, a face that has the character isn't ready yet.
+        const has = !document.fonts.check('10px R', String.fromCodePoint(c));
+        if (has !== right[1].some(([a, b]) => c >= a && c <= b)) wrong.push([v, c, has]);
+      }
+      document.fonts.delete(face);
+    }
+    return wrong;
+  });
+  assert.deepEqual(wrong.slice(0, 10), []);
+}
+// The engine's own numbers go through the same: a range that ends in the last plane.
+async function lastPlane(browser) {
+  const p = await (await browser.newContext()).newPage();
+  asked = [];
+  await p.goto(base + 'last');
+  await p.evaluate('document.body.offsetWidth;document.fonts.ready.then(()=>0)');
+  assert.deepEqual(asked, ['sans'], 'a range that ends at U+10FFFD');
+}
+
 const native = process.env.KS_HOST;
 const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serve.mjs']), '--port', '0'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
 try {
@@ -94,6 +149,8 @@ try {
   const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
   await check(browser);
   await canvas(browser);
+  await ranges(browser);
+  await lastPlane(browser);
   if (process.env.CHROMIUM) {
     const other = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] });
     await check(other);
