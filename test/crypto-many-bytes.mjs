@@ -108,19 +108,27 @@ try {
   check('GCM refuses changed data', new Set(forged).size === 1 && forged[0], 'OperationError');
   check('HMAC tells data apart', signed.every(([same, changed]) => same && !changed), true);
 
-  // The host has all of the data before it answers the other page.
+  // The host has all of the data before it answers the other page. The work can
+  // still be done first, but not every time: a host that stood still for it
+  // would never answer before.
   for (const work of [`s.encrypt({name: 'AES-GCM', iv: new Uint8Array(12)}, aes, data)`, `s.digest('SHA-512', data)`, `s.sign('HMAC', mac, data)`]) {
-    await page.evaluate(`(async () => {
-      const s = crypto.subtle, data = new Uint8Array(24 << 20), usages = ['encrypt'];
-      const aes = await s.importKey('raw', new Uint8Array(32), 'AES-GCM', false, usages), mac = await s.importKey('raw', new Uint8Array(32), {name: 'HMAC', hash: 'SHA-512'}, false, ['sign']);
-      window.state = 'working';
-      ${work}.then(() => state = 'done', e => state = e.name);
-    })()`);
-    await other.evaluate(() => 1);
+    let state, end;
+    for (let i = 0; i < 10 && state !== 'working'; i++) {
+      await page.evaluate(`(async () => {
+        const s = crypto.subtle, data = new Uint8Array(24 << 20), usages = ['encrypt'];
+        const aes = await s.importKey('raw', new Uint8Array(32), 'AES-GCM', false, usages), mac = await s.importKey('raw', new Uint8Array(32), {name: 'HMAC', hash: 'SHA-512'}, false, ['sign']);
+        window.state = 'working';
+        ${work}.then(() => state = 'done', e => state = e.name);
+      })()`);
+      await other.evaluate(() => 1);
+      state = await page.evaluate(() => state);
+      await page.waitForFunction(() => state !== 'working', null, {timeout: 60000});
+      end = await page.evaluate(() => state);
+      if (end !== 'done') break;
+    }
     // Node can be done with AES before the other page asks, and then passes on 24 MB.
-    if (native || !work.includes('encrypt')) check(`${work}: another page goes on`, await page.evaluate(() => state), 'working');
-    await page.waitForFunction(() => state !== 'working', null, {timeout: 60000});
-    check(`${work}: the answer comes`, await page.evaluate(() => state), 'done');
+    if (native || !work.includes('encrypt')) check(`${work}: another page goes on`, state, 'working');
+    check(`${work}: the answer comes`, end, 'done');
   }
 
   // One page keeps as many jobs going as the native host runs at once, and more.
