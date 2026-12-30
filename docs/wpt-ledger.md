@@ -24,6 +24,12 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Competing frame navigation follow-up
+
+For [#512](https://github.com/mewhhaha/goose-surf/issues/512), [build `7bde7777`](https://github.com/mewhhaha/goose-surf/commit/7bde7777392c78bf3ed0fc82f5749376af4acd6c) passed `005.html` through `008.html` in `/html/browsers/browsing-the-web/navigating-across-documents/` on Node, native and Chromium 161. Each URL passed its one assertion on the first attempt. In `007.html`, the target frame delivered `href` without the competing `click` message.
+
+The [eight Surf receipts](wpt-ledger-512.json) belong to a separate local run at the pinned revision below. Run the ledger with `--receipts docs/wpt-ledger-512.json` in a fresh output directory. The [original shard results](wpt-shards.md) and historical counts above remain unchanged.
+
 ## Issue #515 · Test262 first attempts
 
 [Local receipts for PR #522](wpt-ledger-522.json) cover Surf `c80dd91021bfd4cccd7f974768c3f3b56a400d61`

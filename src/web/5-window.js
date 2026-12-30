@@ -441,6 +441,31 @@ expose('close', function () {
 const CROSS_SAFE = new Set(['window', 'self', 'frames', 'parent', 'top', 'location', 'closed', 'opener', 'close', 'focus', 'blur', 'postMessage', 'length', 'then', Symbol.toStringTag, Symbol.hasInstance]);
 const mayNavigateTop = k => k.may('top-navigation') ||
   (k.may('top-navigation-by-user-activation') && k.userActive());
+const checkRemoteNavigation = (id, u) => {
+  const sibling = id.startsWith('sibling:');
+  if (id.startsWith('popup:')) checkPopupNavigation(G);
+  const caller = treeState.sandboxed && treeState.sandboxed.get($.incumbent(K.invokeListener));
+  if (caller && caller !== K) {
+    if (id === 'top' || id === 'parent' && K.frameParentIsTop) {
+      if (!mayNavigateTop(caller)) fail('SecurityError', 'This sandboxed document cannot navigate the top window.');
+    } else if (id === 'parent' || sibling || id === 'opener') {
+      fail('SecurityError', 'This sandboxed document cannot navigate the target window.');
+    }
+  }
+  if (K.sandbox) {
+    if (id === 'top' || (id === 'parent' && K.frameParentIsTop)) {
+      if (!mayNavigateTop(K)) {
+        fail('SecurityError', 'The frame attempting navigation of the top-level window is sandboxed without allow-top-navigation.');
+      }
+    } else if (id === 'parent' || id === 'opener' || sibling) {
+      fail('SecurityError', 'The frame attempting navigation is sandboxed.');
+    }
+  }
+  // A page may lead the page around all others elsewhere, but not a frame
+  // between, unless one further out is of its own origin.
+  if (id === 'parent' && !K.frameParentIsTop && !G.location.ancestorOrigins.contains(K.originHere()))
+    fail('SecurityError', `The current window does not have permission to navigate the target frame to '${str(u)}'.`);
+};
 const otherWindow = (id, url, w) => {
   const existing = !!w;
   const inside = id.startsWith('frame:'), nested = id.startsWith('nested:'), sibling = id.startsWith('sibling:');
@@ -448,28 +473,7 @@ const otherWindow = (id, url, w) => {
   Object.setPrototypeOf(w, Window.prototype);
   const tell = (type, data) => $.post('window', JSON.stringify({ to: id, type, ...data }));
   const go = (u, replace = false) => {
-    if (id.startsWith('popup:')) checkPopupNavigation(G);
-    const caller = treeState.sandboxed && treeState.sandboxed.get($.incumbent(K.invokeListener));
-    if (caller && caller !== K) {
-      if (id === 'top' || id === 'parent' && K.frameParentIsTop) {
-        if (!mayNavigateTop(caller)) fail('SecurityError', 'This sandboxed document cannot navigate the top window.');
-      } else if (id === 'parent' || sibling || id === 'opener') {
-        fail('SecurityError', 'This sandboxed document cannot navigate the target window.');
-      }
-    }
-    if (K.sandbox) {
-      if (id === 'top' || (id === 'parent' && K.top() === windowFor('parent', ''))) {
-        if (!mayNavigateTop(K)) {
-          fail('SecurityError', 'The frame attempting navigation of the top-level window is sandboxed without allow-top-navigation.');
-        }
-      } else if (id === 'parent' || id === 'opener' || sibling) {
-        fail('SecurityError', 'The frame attempting navigation is sandboxed.');
-      }
-    }
-    // A page may lead the page around all others elsewhere, but not a frame
-    // between, unless one further out is of its own origin.
-    if (id === 'parent' && !K.frameParentIsTop && !G.location.ancestorOrigins.contains(K.originHere()))
-      fail('SecurityError', `The current window does not have permission to navigate the target frame to '${str(u)}'.`);
+    checkRemoteNavigation(id, u);
     tell('navigate', { url: new URL(str(u), K.baseURL()).href, replace, userActivation: K.userActive() });
   };
   const deny = () => fail('SecurityError', `Blocked a frame with origin "${K.originHere()}" from accessing a cross-origin frame.`);
@@ -608,6 +612,12 @@ const popupPlacer = () => {
   while (k.frameParent && !k.left && k.frameParent.originHere() === K.originHere()) k = k.frameParent;
   return k.placesPopups() ? k : null;
 };
+// A remote WindowProxy rejects even a private symbol lookup. Only
+// windows still registered in a local slot can have a keeper here.
+const popupKeeper = id => {
+  for (const p of popupPlaces.values()) if (p.id === id) return keeperOf(windows.get(id));
+  return null;
+};
 const dropPopup = (slot, w) => {
   keeperOf(w)?.leave?.(true);
   $.realmGone(slot); // its things move out of the window, which stays in use
@@ -615,6 +625,10 @@ const dropPopup = (slot, w) => {
   $.realmGone(slot, true);
 };
 K.windowEvent = m => {
+  if (m.type === 'navigationEnded') {
+    if (K.navigating === m.serial) K.navigating = false;
+    return;
+  }
   if (m.from && (m.type === 'remote' || m.type === 'closed')) {
     for (const [slot,{id,gone}] of popupPlaces) if (id === m.from) {
       const w = windows.get(id);
@@ -633,7 +647,7 @@ K.windowEvent = m => {
     delete popupOwners[m.place]; delete popupWindows[m.place];
   }
   if (m.type === 'closing') {
-    const k = m.from && keeperOf(windows.get(m.from));
+    const k = m.from && popupKeeper(m.from);
     if (k) k.closing = true; else K.gone.add(m.from);
   } else if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
   else if (m.type === 'fragment' && m.url.split('#')[0] === K.url.split('#')[0]) hashTo(m.url,m.replace,null,false,true);
@@ -660,24 +674,65 @@ const windowOpen = (u, t, f) => {
 expose('open', windowOpen);
 Object.defineProperty(windowOpen, 'name', { value: 'open', configurable: true });
 // The window that has the name, which this one opened.
-const openedAs = t => named.has(t) && !K.gone.has(named.get(t)) ? windows.get(named.get(t)) : null;
+const openedAs = t => {
+  const w = windows.get(named.get(t));
+  if (w && !w.closed) return w;
+  return null;
+};
+// A local realm can still be inaccessible after a document.domain change.
+const localAncestor = t => {
+  if (K.left || !K.inFrame) return null;
+  let k = K.frameParent;
+  if (t === '_top') {
+    while (k && !k.left && k.inFrame) k = k.frameParent;
+  }
+  if (!k || k.left || !sameDomain(k)) return null;
+  if (K.sandbox && (k.inFrame || !mayNavigateTop(K))) return null;
+  return k;
+};
 // `by` is the link or form that asks for it, and `sent` what comes along.
 const openWindow = (url, t, f, by = null, sent = null, user = false, entries = null) => {
   const noopener = by ? opensAlone(by, t) : /\bno(opener|referrer)\b/.test(str(f === undefined ? '' : f));
   const policy = by ? linkPolicy(by) : f !== undefined && /\bnoreferrer\b/.test(str(f)) ? 'no-referrer' : undefined;
-  if (t === '_self' || (!K.inFrame && (t === '_top' || t === '_parent'))) { goTo(url,false,null,false,true); return G; }
+  if (t === '_self' || (!K.inFrame && (t === '_top' || t === '_parent'))) {
+    if (entries) K.navigateTarget(url, sent, by, user, entries);
+    else goTo(url, !!sent?.replace, by, user, true);
+    return G;
+  }
   if (K.inFrame && K.sandbox && (t === '_top' || t === '_parent') &&
       (!mayNavigateTop(K) || t === '_parent' && G.parent !== G.top)) return null;
-  if (t === '_top' || t === '_parent') { G[t.slice(1)].location = url; return G[t.slice(1)]; }
+  // Local targets own the navigate event. Remote targets receive the
+  // request through the host, never a DOM node or a script to evaluate.
+  const target = (w, id, k) => {
+    if (K.left || !w || w.closed) return null;
+    if (k) k.navigateTarget(url, sent, by, user, entries);
+    else {
+      if (url.startsWith('javascript:')) return null;
+      checkRemoteNavigation(id, url);
+      plannedForms.delete(t);
+      $.post('window', JSON.stringify({ to:id, type:'navigate', url, ...sent, policy, userActivation:K.userActive() }));
+    }
+    return w;
+  };
+  if (t === '_top' || t === '_parent') {
+    const id = t.slice(1);
+    return target(G[id], id, localAncestor(t));
+  }
   const near = windowNear(t);
   if (near === K) { if (url !== 'about:blank') goTo(url,false,null,false,true); return G; }
   if (near) { if (url !== 'about:blank') near.navigateTarget(url, null, null, false, null); return near.window(); }
   const known = openedAs(t);
-  if (known) { if (url !== 'about:blank' || by) { const k = keeperOf(known); if (k) k.navigateTarget(url, sent, by, user, entries); else if (sent?.method === 'POST') $.post('window', JSON.stringify({ to: named.get(t), type: 'navigate', url, ...sent, policy })); else known.location = url; } return known; }
+  if (known) {
+    if (url === 'about:blank' && !by) return known;
+    const id = named.get(t);
+    return target(known, id, popupKeeper(id));
+  }
   let holder = K;
   if (!K.sandbox) while (holder && (holder.left || !holder.frameNamed(t))) holder = holder.frameParent;
   if (holder?.frameNamed(t, url, sent, by, user, entries)) return holder.frameWindow(holder.frameNamed(t));
   if (!K.may('popups')) return null;
+  // A new named window has no document to cancel an earlier form for it.
+  if (t && lc(t) !== '_blank' && !url.startsWith('javascript:')) plannedForms.delete(t);
   // Features with a size ask for a window apart, of that size.
   let size = null;
   if (f !== undefined) {
@@ -951,10 +1006,12 @@ K.beforeUnload = () => {
   unloading = true;
   try {
     K.askBeforeUnload();
+    if (K.left) return false;
     cancelRefresh();
     flushHistoryScroll();
     if (!K.left && K.tabHistory && K.loadComplete) { const kept = K.controlsToKeep(); if (kept) saveHistoryScroll(hist[histAt], kept); }
     if (K.readyState !== 'complete') stopParsing();
+    K.dropURL();
     return true;
   } finally { unloading = false; }
 };
@@ -994,11 +1051,14 @@ const loadDocument = (url, o) => {
   if (!K.beforeUnload()) return;
   // The host may not have assigned a context to an initial empty
   // document yet. Send its navigation through the embedding frame.
-  if (K.initialBlank && K.frameParent?.navigateInitialFrame(K.framePlace, url, o)) return;
+  if (K.initialBlank && K.frameParent) {
+    K.frameParent.navigateInitialFrame(K.framePlace, url, o);
+    return;
+  }
+  K.navigating = navigationSerial;
   if (K.frameParent) K.frameParent.frameNavigating(K.framePlace);
   K.lookForSwap();
-  K.navigating = true;
-  $.post('navigate', JSON.stringify({ url, ...o }));
+  $.post('navigate', JSON.stringify({ url, ...o, serial:K.tabHistory && navigationSerial || undefined }));
 };
 // Scroll offsets belong to individual entries. Coalesce movement until
 // the end of the task, but finish the old entry before a history change.
@@ -1150,56 +1210,75 @@ const writeHistory = (url, state, push, navState) => {
 // A string completion replaces the document. An initial empty frame
 // keeps its Window (and queued messages) across this first navigation.
 let initialScript = false;
-let scriptPlanned = -1;
-// A form sent here goes before a javascript: URL that hasn't run.
-K.dropURL = () => { if (scriptPlanned === loadGeneration) { loadGeneration++; scriptPlanned = -1; } };
+let queuedScripts = null, navigationSerial = 0;
+let plannedForm = null;
+K.planForm = (drop, script) => {
+  if (!script) K.dropURL();
+  else plannedForm?.();
+  plannedForm = drop;
+  return () => { if (plannedForm === drop) plannedForm = null; };
+};
+K.dropURL = (navigating = true) => {
+  queuedScripts = null;
+  if (navigating) navigationSerial++;
+  if (plannedForm) { const drop = plannedForm; plannedForm = null; drop(); }
+};
 K.runURL = (url, initial = false) => {
   K.abortNavigation?.();
   if (initial) { initialScript = true; loadGeneration++; }
-  // document.open() supersedes a queued javascript: navigation.
-  const generation = scriptPlanned = loadGeneration;
+  // Take the whole list when the task starts. stop(), open() and a new
+  // navigation can cancel a pending task, but cannot unschedule scripts
+  // already taken by this one. A string replacement ends the list.
+  if (queuedScripts) { queuedScripts.push({url, initial}); return; }
+  const batch = queuedScripts = [{url, initial}];
   queueTask(() => {
-    if (K.left || generation !== loadGeneration) return;
-    scriptPlanned = -1;
-    let code = url.slice(11), v;
-    if (K.may('scripts')) {
-      const planned = plannedForms.get(G);
-      K.navigating = false;
-      try { code = decodeURIComponent(code); } catch {}
-      try { v = $.run(code); } catch (e) { report(e); }
-      // A form it submitted or an address it went to goes before the text it returned.
-      if (plannedForms.get(G) !== planned || K.navigating) v = undefined;
+    if (queuedScripts !== batch) return;
+    queuedScripts = null;
+    for (const item of batch) {
+      if (K.left || runScriptURL(item.url, item.initial)) break;
     }
-    if (typeof v === 'string') {
-      if (K.frameParent && !initial) {
-        // Leave the listeners attached through pagehide and unload.
-        K.frameParent.replaceFrame(K.framePlace,K.url,v.toWellFormed());
-        return;
-      }
-      if (initial) {
-        clearDocumentListeners(document,true);
-        hide(document, DOC, {url:K.url, type:K.contentType, charset:K.charset, quirks:$.quirks()});
-        K.initialBlank = false;
-        K.activationType = 'replace';
-        $.post('replaceInitial', '{}');
-        document = K.document = $.document(true);
-        expose('document', document);
-        K.located(document);
-      }
-      if (K.contentType !== 'text/html') {
-        // What it says is HTML, whatever was here before.
-        K.contentType = 'text/html';
-        K.charset = 'UTF-8';
-        K.mainXML = false;
-        parser.xml = null;
-        $.setState(document, $.state(document) & ~(XML_OWNER | 16384));
-        Object.setPrototypeOf(document, HTMLDocument.prototype);
-      }
-      K.open(document, initial);
-      K.write(document, v.toWellFormed());
-      K.close(document);
-    } else if (initial) finishLoad();
   });
+};
+const runScriptURL = (url, initial) => {
+  let code = url.slice(11), v;
+  const before = navigationSerial;
+  if (K.may('scripts')) {
+    try { code = decodeURIComponent(code); } catch {}
+    try { v = $.run(code); } catch (e) { report(e); }
+  }
+  if (K.left || before !== navigationSerial) return false;
+  if (typeof v === 'string') {
+    if (K.frameParent && !initial) {
+      // Leave the listeners attached through pagehide and unload.
+      K.frameParent.replaceFrame(K.framePlace,K.url,v.toWellFormed());
+      return true;
+    }
+    if (initial) {
+      clearDocumentListeners(document,true);
+      hide(document, DOC, {url:K.url, type:K.contentType, charset:K.charset, quirks:$.quirks()});
+      K.initialBlank = false;
+      K.activationType = 'replace';
+      $.post('replaceInitial', '{}');
+      document = K.document = $.document(true);
+      expose('document', document);
+      K.located(document);
+    }
+    if (K.contentType !== 'text/html') {
+      // What it says is HTML, whatever was here before.
+      K.contentType = 'text/html';
+      K.charset = 'UTF-8';
+      K.mainXML = false;
+      parser.xml = null;
+      $.setState(document, $.state(document) & ~(XML_OWNER | 16384));
+      Object.setPrototypeOf(document, HTMLDocument.prototype);
+    }
+    K.open(document, initial);
+    K.write(document, v.toWellFormed());
+    K.close(document);
+    return true;
+  }
+  if (initial && initialScript) finishLoad();
+  return false;
 };
 // A same-origin child may have a reference to another window's popup.
 // Its own allow-popups flag only permits it to navigate popups it opened.
@@ -1280,11 +1359,32 @@ const changeFragment = (href, replace) => {
   if (href !== old) queueTask(() => fire(G, new HashChangeEvent('hashchange', { oldURL: old, newURL: href })));
 };
 let ancestorList = null;
-class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { checkLocationNavigation(); if (K.initialBlank && K.frameParent) { if (!K.frameParent.lazyFrame(K.framePlace)) K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() {
-  const list = K.left ? [] : K.ancestors || [];
-  if (!ancestorList || ancestorList.of !== list && (list.length || ancestorList.of.length)) ancestorList = { of:list, names:domStrings(list) };
-  return ancestorList.names;
-} }
+const reloadDocument = () => {
+  if (K.initialBlank && K.frameParent) {
+    if (!K.frameParent.lazyFrame(K.framePlace))
+      K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true});
+    return;
+  }
+  K.dropURL();
+  $.post('reload', '{}');
+};
+class Location {
+  get href() { return K.url; }
+  set href(v) { goTo(v); }
+  assign(u) { goTo(u); }
+  replace(u) { goTo(u, true); }
+  reload() {
+    checkLocationNavigation();
+    if (K.navigate) K.navigate({url:K.url,type:'reload'});
+    else reloadDocument();
+  }
+  toString() { return K.url; }
+  get ancestorOrigins() {
+    const list = K.left ? [] : K.ancestors || [];
+    if (!ancestorList || ancestorList.of !== list && (list.length || ancestorList.of.length)) ancestorList = { of:list, names:domStrings(list) };
+    return ancestorList.names;
+  }
+}
 let locUrl = null, locRec = null;
 const locState = () => {
   const u = K.url;
@@ -2630,7 +2730,8 @@ const stopParsing = () => {
 };
 K.stopLoading = () => {
   K.navigating = false;
-  plannedForms.delete(G);
+  if (K.initialBlank) K.frameParent?.stopInitialFrame(K.framePlace, false);
+  K.dropURL(false);
   if (K.abortNavigation) K.abortNavigation();
   cancelRefresh();
   const loading = K.readyState !== 'complete';
@@ -3193,6 +3294,7 @@ K.open = (d, keepWindow = false) => {
   Object.assign(parser, { on: true, busy: false, between: false, closing: false, cr: false, lines: 0, rest: '', later: [], written: '', closed: false, network: null, wait: null, style: null, deferred: [], shadows: new Set() });
   $.parseOpen(d, replacing, K.srcdoc);
   loadGeneration++;
+  K.dropURL(false);
   K.parsed = false; K.loadedSoon = false; K.loaded = K.loadComplete = false;
   K.readyState = 'loading';
   // The initial empty document reports no load of its own. The one that
@@ -3308,10 +3410,12 @@ const seal = () => {
 };
 // The host calls start(url, html, options) to commit a document.
 K.start = (url, html, o) => {
+  K.navigating = false;
   if (o.initialWindow && K.initialBlank) {
     // The document itself is replaced. Keep references to its old tree
     // valid and cancel any deferred load of the empty document.
     loadGeneration++;
+    K.dropURL(false);
     cancelRefresh();
     hide(document, DOC, {url:K.url, type:K.contentType, charset:K.charset, quirks:$.quirks()});
     document = K.document = $.document(true);
