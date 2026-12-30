@@ -32,6 +32,19 @@ const cases = [
     '300 60, 0 0 10 40, 42.3 0 10 40, 0 40 72.3 20'],
   ['grid-template-columns:fit-content(80px) max-content 20px', ['width:10px', 'width:10px', 'grid-column:span 3'],
     '300 60, 0 0 10 40, 10 0 10 40, 0 40 72.3 20'],
+  // A grid without explicit tracks ends with its last item.
+  ['gap:5px', ['grid-row:-4'],
+    '300 20, 0 0 300 20'],
+  ['grid-auto-rows:60px', ['grid-row:auto/-3'],
+    '300 60, 0 0 300 60'],
+  ['', ['grid-column:auto/-3'],
+    '300 20, 0 0 300 20'],
+  ['', ['grid-column:auto/-2', ''],
+    '300 20, 0 0 150 20, 150 0 150 20'],
+  ['gap:5px;grid-auto-flow:column', ['', 'grid-area:auto/1/-4'],
+    '300 45, 0 25 300 20, 0 0 300 20'],
+  ['gap:5px;grid-template-rows:20px', ['grid-row:-4'],
+    '300 50, 0 0 300 20'],
 ];
 try {
   const [line] = await once(host.stdout, 'data');

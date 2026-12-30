@@ -938,6 +938,10 @@ recursive fn grid_setup(es: Es&, b: i64, cw: f64, ch: f64, cgap: f64, rgap: f64,
     }
     if sg.cs > 0 { nc = sg.cs; }
     if sg.rs > 0 { nr = sg.rs; }
+    // Without explicit tracks the grid ends with its last item, as in
+    // Chromium, even if that is before the explicit line.
+    if s.ec == 0 && !lanes { nc = 0; }
+    if s.er == 0 && !lanes { nr = 0; }
     for i in gm..es.gi.len { let g = es.gi[i]; nc = max(nc, g.c + g.cs); nr = max(nr, g.r + g.rs); }
     // Reverse the implicit stacking levels after placement, before sizing.
     // Definite positions and line names on the track axis keep their indices.
