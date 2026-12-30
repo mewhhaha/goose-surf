@@ -23,6 +23,7 @@ const kinds = {
   containers: `.f0{container-type:inline-size}.f1{container:side/size;height:90px}.f2{width:50cqw;font-size:max(9px,4cqw)}.f3{height:30cqh}
     @container (min-width:250px){.f4{display:flex;padding:5px}.f5::before{content:"wide "}.f2+*{margin:7px}}
     @container side (max-height:80px){.f4{font-size:20px}.f5{display:none}}@container (max-width:120px){.f0{float:left;width:60%}.f3{position:absolute}}`,
+  columns: `.f0{columns:2}.f1{column-width:90px;height:80px}.f2{columns:3;column-gap:4px;max-height:90px}.f3{column-span:all}.f4{break-inside:avoid;break-before:column}.f5{columns:2;column-fill:auto;height:120px;column-rule:2px solid}.f5::before{content:"some words";columns:2;display:block}`,
 };
 const text = 'some words that take more than one line';
 const flex = '<div style="display:flex"><p>a</p><p>b</p></div>';
@@ -38,6 +39,20 @@ const cases = {
       't.style.height="200px"', 't.style.width="50%"', 'u.textContent="a"', 't.style.containerType="normal"', 't.style.containerType="inline-size"'],
     'the first query comes later': [`${rows}<div id=t style="container-type:inline-size"><b>a</b></div><p id=u>${text}</p>`,
       'u.textContent="b"', 'document.head.append(Object.assign(document.createElement("style"),{textContent:"@container (min-width:9px){b{display:block;height:33px}}"}))', 'u.textContent="c"', 't.style.width="5px"', 'document.head.lastChild.remove()'],
+  },
+  columns: {
+    'columns beside the change': [`${rows}<div id=u style="columns:2"><p>${text}</p><div style="display:flex"><p>a</p><p>b</p></div><p>${text}</p></div><div style="display:flex"><p id=t>a</p><p>${text}</p></div>`,
+      't.textContent="longer text"', 'u.firstChild.textContent="b"', 't.style.width="90px"', 'u.style.columns="3 40px"', 't.textContent="b"', 'u.style.columns="auto"', 't.textContent="c"', 'u.style.columnWidth="99px"'],
+    'what goes across all columns': [`${rows}<div id=u style="columns:2"><div><p>${text}</p><p id=t style="column-span:all">a</p><p>${text}</p></div><p>b</p></div><p>c</p>`,
+      'u.nextSibling.textContent="longer"', 't.textContent="b"', 't.style.columnSpan="none"', 'u.nextSibling.textContent="d"', 't.style.columnSpan="all"', 'u.before("a")', 'u.lastChild.remove()'],
+    'columns in columns, and what is positioned': [`${rows}<div style="position:relative;columns:2"><div id=u style="columns:2;height:50px"><p>${text}</p><i style="position:absolute;right:0;top:9px">a</i></div><p>${text}</p></div><p id=t>a</p>`,
+      't.textContent="longer text"', 'u.style.height="90px"', 't.style.position="absolute"', 'u.lastChild.textContent="b"', 'u.style.columns=""'],
+    'columns of a pseudo-element': [`<style>.x::before{content:"${text}";display:block;columns:2;width:200px}</style>${rows}<div id=u class=x>a</div><p id=t>a</p>`,
+      't.textContent="longer text"', 'u.append("b")', 'u.className=""', 't.textContent="b"', 'u.className="x"', 't.className="x"'],
+    'columns in the top layer': [`${rows}<dialog id=u style="columns:2;width:300px"><div style="display:flex"><p>${text}</p></div><p>${text}</p></dialog><p id=t>a</p>`,
+      'u.showModal()', 't.textContent="longer text"', 'u.lastChild.textContent="b"', 't.textContent="b"', 'u.close()'],
+    'columns in what is measured': [`${rows}<div style="display:flex"><div id=u style="columns:2 60px"><p>${text}</p></div><table><tr><td><div style="columns:2"><p>${text}</p></div><td id=t>b</table></div>`,
+      't.textContent="longer text"', 'u.append("more")', 't.style.width="90px"', 'u.parentNode.style.display="grid"', 't.textContent=""'],
   },
 };
 
@@ -166,7 +181,7 @@ try {
 
   // One text beside many rows takes a small part of the time of the whole page.
   const times = [];
-  const beside = {containers: '<style>.w{container-type:inline-size}@container (min-width:300px){b{color:red}}</style><div class=w>x</div>'};
+  const beside = {containers: '<style>.w{container-type:inline-size}@container (min-width:300px){b{color:red}}</style><div class=w>x</div>', columns: '<div style="columns:2">a<br>b</div>'};
   for (const [kind, body] of Object.entries(beside)) {
     if (!wanted(kind)) continue;
     const page = await open(`${body}<main>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</main><p id=t>a</p>`, false);

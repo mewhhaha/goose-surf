@@ -2191,7 +2191,7 @@ root struct Es {
     kept: KeptNode[>..] = [], kept_list: i32[>..] = [], kept_full: bool = true, kept_ok: bool = false, kept_ver: i64 = -2, kept_doc: i64 = -1, kept_shown: i64 = -1, kept_vw: f64 = 0.0, kept_vh: f64 = 0.0,
     kept_boxes: i64 = 0, kept_memos: i64 = 0, kept_side: i64 = 0,
     keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [], keep_cut: i32[>..] = [],
-    keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_cols: bool = false, keep_rest: i64 = 0,
+    keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_loose: i32[>..] = [], keep_rest: i64 = 0,
     lay_gen: u8 = 1, lay_pass0: i64 = 0, lay_in: i32[>..] = [], // the memo of what is in place in a box
     // The styles of that layout, once a full pass has made new ones, and which of those is the same as an old one, row of
     // values or list of variables.

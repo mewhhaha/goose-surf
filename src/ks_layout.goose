@@ -511,7 +511,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.bfc_x = 0.0;
     es.bfc_y = 0.0;
     es.root_box = -1;
-    es.keep_taint = 0; es.keep_items = 0; es.keep_cols = false;
+    es.keep_taint = 0; es.keep_items = 0; es.keep_loose.clear();
     es.cnts.clear();
     es.cnt_mark = 0;
     es.cnt_wall = 0;
@@ -2014,7 +2014,7 @@ fn wrap_runs(es: Es&, b: i64, mode: i64) {
         es.boxes[run].ifc = true;
         c = nx;
     }
-    if mode == 0 && in_columns(es, b) { split_column_blocks(es, b, b); }
+    if mode == 0 && in_columns(es, b) { keep_apart(es, b); split_column_blocks(es, b, b); }
 }
 // What part of a table a box is: 0 none, 1 cell, 2 row, 3 group, 4 caption, 5 columns.
 fn table_part(es: const Es&, b: i64) -> i64 {
