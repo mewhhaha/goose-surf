@@ -516,7 +516,7 @@ class CurrentTreeUnifiedLedger(unittest.TestCase):
         doc = dict(pdf='5'*64, count=1, pages=[dict(number=1, width=480, height=288, blank=False, rgb='6'*64)])
         paper = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=True,
                      margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
-        print_v4 = self.save('print-v4-node.json', dict(
+        print_v4 = self.save('print-v4-node.json', audit.printing['seal'](dict(
             version=4, pin=self.pin, manifestSha256=self.manifest_sha,
             tree=self.snapshot['tree'], commit=self.snapshot['commit'], mode='node', run='p4',
             dpi=96, paper=paper, build=self._build('node'),
@@ -529,7 +529,7 @@ class CurrentTreeUnifiedLedger(unittest.TestCase):
                      refs=[['/ref.html', '==']], meta={'testdriver': True}, status='PASS', test=doc,
                      comparisons=[dict(ref=doc, status='PASS', pairs=[dict(testPage=1, refPage=1, difference=None)])]),
             ],
-        ))
+        )))
         raw = self.run_cli('--current-tree', '--snapshot', 'snapshot.json', '--print', str(print_v4), '--out', 'v4-ledger')
         summary = audit.parse(raw)
         pr = summary['hosts']['node']['types']['print-reftest']

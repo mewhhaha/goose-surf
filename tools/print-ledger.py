@@ -301,6 +301,25 @@ def measure(directory, i, row, version=4):
     return dict(status=verdict(row['refs'], comparisons), test=test, comparisons=comparisons)
 
 
+def canonical(value):
+    # Python equality treats True as 1, including inside page and pair lists.
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(',', ':')).encode()
+
+
+def seal(data):
+    if data['version'] == 4:
+        data.pop('contentSha256', None)
+        data['contentSha256'] = sha256(canonical(data)).hexdigest()
+    return data
+
+
+def verify_content(data):
+    if data['version'] == 4:
+        payload = {k: v for k, v in data.items() if k != 'contentSha256'}
+        require(data.get('contentSha256') == sha256(canonical(payload)).hexdigest(),
+                'changed print receipt content')
+
+
 def record(directory, output, capture):
     rows = {r['url']: r for r in output['rows']}
     results = []
@@ -318,7 +337,7 @@ def record(directory, output, capture):
         results.append(dict(url=url, feature=row['feature'], refs=row['refs'], meta=row['meta'], **result))
         print(result['status'], url, result.get('reason', ''), flush=True)
     del capture['errors']
-    receipt = dict(**capture, results=results)
+    receipt = seal(dict(**capture, results=results))
     data = (json.dumps(receipt, sort_keys=True, indent=2) + '\n').encode()
     path = directory / 'results.json'
     with path.open('xb') as f:
@@ -332,7 +351,15 @@ def record(directory, output, capture):
 def read_run(path, digest):
     data = path.read_bytes()
     require(sha256(data).hexdigest() == digest, 'changed local receipt')
-    return json.loads(data)
+
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), 'duplicate receipt key')
+        return obj
+
+    run = json.loads(data, object_pairs_hook=unique)
+    verify_content(run)
+    return run
 
 
 def audit(output, path, digest, run):
@@ -340,7 +367,7 @@ def audit(output, path, digest, run):
     snapshot = output['snapshot']
     require(host in ('node', 'native') and host not in snapshot['hosts'], 'duplicate or invalid host')
     for key in ('pin', 'manifestSha256', 'version', 'dpi', 'paper'):
-        require(run[key] == output[key], 'receipt identity mismatch')
+        require(canonical(run[key]) == canonical(output[key]), 'receipt identity mismatch')
     for key in ('commit', 'tree', 'selection'):
         require(snapshot.setdefault(key, run[key]) == run[key], 'mixed local runs')
     build = run['build']
@@ -355,19 +382,19 @@ def audit(output, path, digest, run):
             [r['url'] for r in run['results']] == urls, 'incomplete or duplicate selection')
     for i, result in enumerate(run['results']):
         row = rows[result['url']]
-        require(all(row[k] == result[k] for k in ('refs', 'meta')), 'changed comparison')
+        require(all(canonical(row[k]) == canonical(result[k]) for k in ('refs', 'meta')), 'changed comparison')
         status = result['status']
         if row['support'] != 'supported':
             expected = dict(status=row['support'].upper(), reason=row['reason'])
         elif status in ('ERROR', 'TIMEOUT'):
-            require(result.get('reason'), 'missing error')
+            require(isinstance(result.get('reason'), str) and result['reason'].strip(), 'missing error')
             expected = dict(status=status, reason=result['reason'])
         else:
             expected = measure(path.parent, i, row, output['version'])
         fields = dict(url=row['url'], refs=row['refs'], meta=row['meta'])
         if output['version'] >= 3:
             fields['feature'] = row['feature']
-        require(result == dict(**fields, **expected),
+        require(canonical(result) == canonical(dict(**fields, **expected)),
                 'changed PDF, raster or verdict: ' + row['url'])
         row['receipts'][host] = expected
     snapshot['hosts'][host] = dict(sha256=digest, build=build, run=run['run'],
@@ -395,6 +422,8 @@ def current(manifest, local=()):
                   rows=[rows[url] for url in sorted(rows)])
     for path, digest, run in runs:
         audit(output, path, digest, run)
+    if runs:
+        seal(output)
     return output
 
 

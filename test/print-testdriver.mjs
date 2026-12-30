@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 // CDP-backed testdriver.js scripted action bridge for print-reftest execution.
 // Uses ordinary CDP Runtime.addBinding, Page.addScriptToEvaluateOnNewDocument,
 // and Input.dispatch* commands with zero loading-policy or engine bypasses.
@@ -122,7 +124,7 @@ const PUNCTUATION_KEYS = {
 };
 
 export function resolveKey(value) {
-  if (typeof value !== 'string' || !value.length) {
+  if (typeof value !== 'string' || [...value].length !== 1) {
     throw new Error('Invalid key value');
   }
   const special = SPECIAL_KEYS[value];
@@ -144,45 +146,34 @@ export function resolveKey(value) {
 
 export const TESTDRIVER_INIT_SCRIPT = `(() => {
   const BINDING = ${JSON.stringify(TESTDRIVER_BINDING_NAME)};
-  function ensureStore(win) {
-    if (!win.__ks_print_td) {
-      win.__ks_print_td = { seq: 0, queue: [], pending: Object.create(null) };
-    }
-    return win.__ks_print_td;
+  const root = globalThis.top;
+  let harness = root;
+  if (root === globalThis) {
+    globalThis.__ks_print_td = { seq: 0, queue: [], pending: Object.create(null) };
   }
-  function getStore() {
-    try {
-      if (globalThis.top && globalThis.top !== globalThis && globalThis.top.__ks_print_td) {
-        return { td: globalThis.top.__ks_print_td, host: globalThis.top };
-      }
-    } catch {}
-    return { td: ensureStore(globalThis), host: globalThis };
-  }
-  ensureStore(globalThis);
 
-  function frameOffset(el) {
+  // Only share the top-level queue across reachable same-origin frames.
+  // Never fall back to dispatching child coordinates in the parent.
+  function frameOffset(win) {
     let x = 0, y = 0;
-    let win = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis;
-    try {
-      while (win && win !== win.top) {
-        const fe = win.frameElement;
-        if (!fe) break;
-        const r = fe.getBoundingClientRect();
-        const cs = fe.ownerDocument && fe.ownerDocument.defaultView
-          ? fe.ownerDocument.defaultView.getComputedStyle(fe) : null;
-        x += r.left + (parseFloat(cs && cs.borderLeftWidth) || 0) + (parseFloat(cs && cs.paddingLeft) || 0);
-        y += r.top + (parseFloat(cs && cs.borderTopWidth) || 0) + (parseFloat(cs && cs.paddingTop) || 0);
-        win = win.parent;
-      }
-    } catch {}
+    if (!win || win.top !== root || !root.document) throw new Error('Invalid test context');
+    while (win !== root) {
+      const fe = win.frameElement;
+      if (!fe || !fe.isConnected || fe.contentWindow !== win) throw new Error('Inaccessible test frame');
+      const r = fe.getBoundingClientRect();
+      const cs = fe.ownerDocument.defaultView.getComputedStyle(fe);
+      x += r.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
+      y += r.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
+      win = win.parent;
+    }
     return { x, y };
   }
 
   function elementCenter(el) {
-    if (!el || typeof el.getBoundingClientRect !== 'function') {
+    if (!el || !el.isConnected || typeof el.getBoundingClientRect !== 'function') {
       throw new Error('Expected a DOM element');
     }
-    const off = frameOffset(el);
+    const off = frameOffset(el.ownerDocument.defaultView);
     const rects = typeof el.getClientRects === 'function' ? el.getClientRects() : null;
     const r = rects && rects.length ? rects[0] : el.getBoundingClientRect();
     const win = (el.ownerDocument && el.ownerDocument.defaultView) || globalThis;
@@ -204,58 +195,56 @@ export const TESTDRIVER_INIT_SCRIPT = `(() => {
     throw new Error('Unsupported action origin');
   }
 
-  function request(action, args) {
-    const { td, host } = getStore();
+  function request(action, args, focus) {
+    frameOffset(harness);
+    const td = root.__ks_print_td;
+    if (!td) throw new Error('Missing print testdriver queue');
     const id = ++td.seq;
     return new Promise((resolve, reject) => {
-      td.pending[id] = { resolve, reject };
+      td.pending[id] = { resolve, reject, focus };
       td.queue.push({ id, action, args });
-      try {
-        const ring = host[BINDING] || globalThis[BINDING];
-        if (typeof ring === 'function') ring(String(id));
-      } catch {}
+      root[BINDING](String(id));
     });
   }
 
   function install(v) {
     if (!v || typeof v !== 'object') return;
     v.in_automation = true;
-    v.set_test_context = function () {};
-    v.click = function (element, coords) {
-      let x, y;
-      if (coords && Number.isFinite(coords.x) && Number.isFinite(coords.y)) {
-        const off = frameOffset(element);
-        x = off.x + coords.x;
-        y = off.y + coords.y;
-      } else {
-        ({ x, y } = elementCenter(element));
-      }
-      return request('click', { x, y });
+    v.set_test_context = function (context) {
+      const target = context || root;
+      frameOffset(target);
+      harness = target;
     };
-    v.send_keys = function (element, keys) {
-      if (element && typeof element.focus === 'function') {
-        const doc = element.ownerDocument;
-        if (!doc || doc.activeElement !== element) element.focus();
-      }
-      return request('send_keys', { keys: String(keys) });
+    v.click = async function (element, coords) {
+      if (!element.isConnected) throw new Error('Detached click target');
+      if (!coords) return request('click', elementCenter(element));
+      const off = frameOffset(element.ownerDocument.defaultView);
+      return request('click', { x: off.x + coords.x, y: off.y + coords.y });
     };
-    v.action_sequence = function (actions) {
-      if (!Array.isArray(actions)) return Promise.reject(new Error('actions must be an array'));
-      let normalized;
-      try {
-        normalized = actions.map(source => ({
-          id: source.id,
-          type: source.type,
-          parameters: source.parameters ? { ...source.parameters } : undefined,
-          actions: (source.actions || []).map(action => {
-            const copy = { ...action };
-            if ('origin' in copy) copy.origin = normalizeOrigin(copy.origin);
-            return copy;
-          }),
-        }));
-      } catch (err) {
-        return Promise.reject(err);
-      }
+    v.send_keys = async function (element, keys) {
+      if (!element.isConnected || typeof keys !== 'string') throw new Error('Invalid send_keys target or keys');
+      frameOffset(element.ownerDocument.defaultView);
+      return request('send_keys', { keys }, () => {
+        if (element.ownerDocument.activeElement !== element) element.focus();
+        if (!element.isConnected || element.ownerDocument.activeElement !== element)
+          throw new Error('Could not focus send_keys target');
+      });
+    };
+    v.action_sequence = async function (actions, context) {
+      const off = frameOffset(context || globalThis);
+      const normalized = actions.map(source => ({
+        id: source.id,
+        type: source.type,
+        parameters: source.parameters,
+        actions: source.actions.map(action => {
+          const copy = { ...action };
+          if (copy.type === 'pointerMove' || copy.type === 'scroll') {
+            copy.origin = normalizeOrigin(copy.origin);
+            if (copy.origin === 'viewport') copy.origin = { type: 'point', x: off.x, y: off.y };
+          }
+          return copy;
+        }),
+      }));
       return request('action_sequence', { actions: normalized });
     };
   }
@@ -279,10 +268,9 @@ const DRAIN_EXPRESSION = `(() => {
   return JSON.stringify(t.queue.splice(0));
 })()`;
 
-function settleExpression(id, error, result) {
-  const tail = error
-    ? `p.reject(new Error(${JSON.stringify(error)}))`
-    : `p.resolve(${JSON.stringify(result)})`;
+function settleExpression(id, error) {
+  let tail = 'p.resolve()';
+  if (error) tail = `p.reject(new Error(${JSON.stringify(error)}))`;
   return `(() => {
     const t = globalThis.__ks_print_td;
     const p = t && t.pending[${id}];
@@ -292,16 +280,13 @@ function settleExpression(id, error, result) {
   })()`;
 }
 
-function isTransientContextError(err) {
-  const msg = String((err && err.message) || err);
-  return /Execution context was destroyed|Cannot find context|Target closed|Session closed|detached|has been closed/i.test(msg);
-}
-
 export async function attachPrintTestdriver(page) {
   const session = await page.context().newCDPSession(page);
-  await session.send('Runtime.enable');
-  await session.send('Runtime.addBinding', { name: TESTDRIVER_BINDING_NAME });
-  await page.addInitScript(TESTDRIVER_INIT_SCRIPT);
+  const controller = new AbortController();
+  const { signal } = controller;
+  let script;
+  let cleanup;
+  let failure;
 
   const state = {
     x: 0,
@@ -319,7 +304,7 @@ export async function attachPrintTestdriver(page) {
   let nextTouchId = 0;
   let draining = null;
   let pendingWake = false;
-  let disposed = false;
+
   let executed = 0;
 
   async function mouse(type, extra) {
@@ -335,6 +320,7 @@ export async function attachPrintTestdriver(page) {
   }
 
   async function pointerMove(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Invalid pointer coordinates');
     state.x = x;
     state.y = y;
     await mouse('mouseMoved', { button: 'none' });
@@ -418,16 +404,32 @@ export async function attachPrintTestdriver(page) {
   }
 
   async function sendKeys(keys) {
-    for (const ch of Array.from(String(keys))) {
-      await keyDown(ch);
-      await keyUp(ch);
+    const modifiers = new Set();
+    async function release() {
+      for (const key of [...modifiers].reverse()) await keyUp(key);
+      modifiers.clear();
     }
+    for (const ch of keys) {
+      if (ch === '\uE000') {
+        await release();
+      } else if (MODIFIER_BIT[resolveKey(ch).key]) {
+        if (modifiers.delete(ch)) await keyUp(ch);
+        else {
+          modifiers.add(ch);
+          await keyDown(ch);
+        }
+      } else {
+        await keyDown(ch);
+        await keyUp(ch);
+      }
+    }
+    await release();
   }
 
   function resolvePoint(action, currentX, currentY) {
     const origin = action.origin ?? 'viewport';
-    const dx = Number(action.x ?? 0);
-    const dy = Number(action.y ?? 0);
+    const { x: dx, y: dy } = action;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) throw new Error('Invalid action coordinates');
     if (origin === 'pointer') return { x: currentX + dx, y: currentY + dy };
     if (origin === 'viewport') return { x: dx, y: dy };
     if (origin && typeof origin === 'object' && origin.type === 'point') {
@@ -463,6 +465,28 @@ export async function attachPrintTestdriver(page) {
   }
 
   async function runActions(sources) {
+    const ids = new Set();
+    const allowed = {
+      key: ['keyDown', 'keyUp'], pointer: ['pointerMove', 'pointerDown', 'pointerUp'],
+      wheel: ['scroll'], none: [],
+    };
+    for (const source of sources) {
+      if (typeof source.id !== 'string' || ids.has(source.id) || !Object.hasOwn(allowed, source.type))
+        throw new Error('Invalid action source');
+      ids.add(source.id);
+      if (source.type === 'pointer' && !['mouse', 'pen', 'touch'].includes(source.parameters?.pointerType ?? 'mouse'))
+        throw new Error('Unsupported pointer type');
+      for (const action of source.actions) {
+        if (action.type !== 'pause' && !allowed[source.type].includes(action.type))
+          throw new Error('Unsupported action: ' + action.type);
+        if (!Number.isSafeInteger(action.duration ?? 0) || action.duration < 0)
+          throw new Error('Invalid action duration');
+        if (['pointerDown', 'pointerUp'].includes(action.type) &&
+            (!Number.isInteger(action.button) || !BUTTON_NAME[action.button])) throw new Error('Invalid pointer button');
+        if (action.type === 'scroll' && ![action.deltaX, action.deltaY].every(Number.isFinite))
+          throw new Error('Invalid scroll delta');
+      }
+    }
     const ticks = sources.reduce((n, s) => Math.max(n, (s.actions || []).length), 0);
     for (let tick = 0; tick < ticks; tick++) {
       let maxPause = 0;
@@ -472,10 +496,8 @@ export async function attachPrintTestdriver(page) {
       for (const source of sources) {
         const action = (source.actions || [])[tick];
         if (!action) continue;
-        if (action.type === 'pause') {
-          if ((action.duration ?? 0) > maxPause) maxPause = action.duration;
-          continue;
-        }
+        maxPause = Math.max(maxPause, action.duration ?? 0);
+        if (action.type === 'pause') continue;
         if (source.type === 'pointer' && source.parameters?.pointerType === 'touch') {
           let t = touches.get(source.id);
           if (!t) touches.set(source.id, t = { id: nextTouchId++, x: 0, y: 0, down: false });
@@ -507,7 +529,7 @@ export async function attachPrintTestdriver(page) {
       if (touchEnds.length) {
         await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: touchEnds });
       }
-      if (maxPause > 0) await new Promise(r => setTimeout(r, Math.min(maxPause, 200)));
+      if (maxPause > 0) await delay(Math.min(maxPause, 2147483647), undefined, { signal });
     }
   }
 
@@ -515,9 +537,10 @@ export async function attachPrintTestdriver(page) {
     const args = item.args || {};
     switch (item.action) {
       case 'click':
-        return click(Number(args.x ?? 0), Number(args.y ?? 0));
+        return click(args.x, args.y);
       case 'send_keys':
-        return sendKeys(args.keys ?? '');
+        await evaluate(`globalThis.__ks_print_td.pending[${item.id}].focus()`);
+        return sendKeys(args.keys);
       case 'action_sequence':
         return runActions(Array.isArray(args.actions) ? args.actions : []);
       default:
@@ -525,74 +548,78 @@ export async function attachPrintTestdriver(page) {
     }
   }
 
-  async function drain() {
-    if (disposed) return;
-    if (draining) {
-      pendingWake = true;
-      await draining;
-      return;
-    }
-    let finish;
-    draining = new Promise(resolve => { finish = resolve; });
-    try {
-      do {
-        pendingWake = false;
-        if (disposed) break;
-        let items = [];
+  async function evaluate(expression) {
+    const reply = await session.send('Runtime.evaluate', { expression, returnByValue: true });
+    if (reply.exceptionDetails) throw new Error('Print testdriver evaluation failed: ' + reply.exceptionDetails.text);
+    return reply.result.value;
+  }
+
+  async function pump() {
+    while (!signal.aborted) {
+      pendingWake = false;
+      const items = JSON.parse(await evaluate(DRAIN_EXPRESSION));
+      if (!items.length && !pendingWake) return;
+      for (const item of items) {
+        signal.throwIfAborted();
+        if (!Number.isSafeInteger(item.id)) throw new Error('Invalid action id');
         try {
-          const reply = await session.send('Runtime.evaluate', {
-            expression: DRAIN_EXPRESSION,
-            returnByValue: true,
-          });
-          const raw = reply?.result?.value;
-          if (typeof raw === 'string' && raw !== '[]') items = JSON.parse(raw);
+          await perform(item);
+          executed++;
         } catch (err) {
-          if (isTransientContextError(err)) break;
-          throw err;
+          const message = 'testdriver ' + item.action + ' failed: ' + err.message;
+          if (!signal.aborted) await evaluate(settleExpression(item.id, message));
+          throw new Error(message, { cause: err });
         }
-        for (const item of items) {
-          if (disposed) break;
-          let error = null;
-          let result;
-          try {
-            result = await perform(item);
-            executed += 1;
-          } catch (err) {
-            error = `testdriver ${item.action} failed: ${String((err && err.message) || err).slice(0, 300)}`;
-          }
-          try {
-            await session.send('Runtime.evaluate', {
-              expression: settleExpression(item.id, error, result),
-              returnByValue: true,
-            });
-          } catch (err) {
-            if (!isTransientContextError(err)) throw err;
-          }
-        }
-      } while (pendingWake && !disposed);
-    } finally {
-      draining = null;
-      finish();
+        signal.throwIfAborted();
+        await evaluate(settleExpression(item.id));
+      }
     }
   }
 
-  const onBinding = ({ name }) => {
-    if (name === TESTDRIVER_BINDING_NAME) {
-      void drain().catch(() => {});
+  function drain() {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    if (failure) return Promise.reject(failure);
+    if (!draining) {
+      draining = pump().catch(err => {
+        failure = err;
+        throw err;
+      }).finally(() => { draining = null; });
+    } else {
+      pendingWake = true;
     }
-  };
-  session.on('Runtime.bindingCalled', onBinding);
+    return draining;
+  }
 
-  async function dispose() {
-    disposed = true;
+  function onBinding({ name }) {
+    // Surface background failures on the runner's next drain.
+    if (name === TESTDRIVER_BINDING_NAME) void drain().catch(() => {});
+  }
+
+  function dispose() {
+    if (cleanup) return cleanup;
+    controller.abort();
+    page.off('close', dispose);
     session.off('Runtime.bindingCalled', onBinding);
-    if (draining) await draining.catch(() => {});
-    await session.detach().catch(() => {});
+    cleanup = (async () => {
+      if (!page.isClosed()) {
+        await session.send('Runtime.removeBinding', { name: TESTDRIVER_BINDING_NAME }).catch(() => {});
+        if (script) await session.send('Page.removeScriptToEvaluateOnNewDocument', script).catch(() => {});
+      }
+      await session.detach().catch(() => {});
+    })();
+    return cleanup;
   }
 
-  return {
-    drain,
-    dispose,
-    get executed() { return executed; },
-  };
+  page.once('close', dispose);
+  try {
+    await session.send('Runtime.enable');
+    await session.send('Runtime.addBinding', { name: TESTDRIVER_BINDING_NAME });
+    script = await session.send('Page.addScriptToEvaluateOnNewDocument', { source: TESTDRIVER_INIT_SCRIPT });
+    session.on('Runtime.bindingCalled', onBinding);
+  } catch (err) {
+    await dispose();
+    throw err;
+  }
+
+  return { drain, dispose, get executed() { return executed; } };
 }

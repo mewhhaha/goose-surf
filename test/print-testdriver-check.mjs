@@ -73,6 +73,17 @@ const PAGES = {
     type: 'text/html',
     body: `<!DOCTYPE html><style>* { margin: 0; padding: 0; } div { height: 180px; }</style><div>page 1</div><div>page 2</div>`,
   },
+  '/frame.html': {
+    type: 'text/html',
+    body: `<!DOCTYPE html><script src="/resources/testdriver.js"></script>
+      <style>body{margin:0}button{width:80px;height:40px}</style>
+      <button onclick="if (event.isTrusted) this.textContent='trusted'">button</button>`,
+  },
+  '/parent.html': {
+    type: 'text/html',
+    body: `<!DOCTYPE html><script src="/resources/testdriver.js"></script>
+      <iframe style="margin:100px;border:4px solid;padding:6px" src="/frame.html"></iframe>`,
+  },
   // Mirrors WPT /infrastructure/reftest/testdriver-print.html exactly.
   '/click-sync.html': {
     type: 'text/html',
@@ -133,13 +144,13 @@ const PAGES = {
 <script>
   const box = document.getElementById("box");
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
+    if (e.isTrusted && e.key === "Enter") {
       document.getElementById("out").textContent = "TYPED:" + box.value;
       box.remove();
       document.documentElement.classList.remove("reftest-wait");
     }
   });
-  test_driver.send_keys(box, "Hi42\\uE006");
+  test_driver.send_keys(box, "\\uE008h\\uE000i42\\uE006");
 </script>`,
   },
   // Exercises action_sequence (element-origin pointer click + Shift+keyDown/keyUp) + unsupported method rejection.
@@ -302,8 +313,61 @@ try {
   assert.equal(actionsPdf.count, 1);
   assert(actionsPdf.text.includes('OK:Ab'), 'PDF missing action_sequence output: ' + actionsPdf.text);
 
+  const url = new URL('/parent.html', 'http://127.0.0.1:' + server.address().port).href;
+  const page = await browser.newPage();
+  const td = await attachPrintTestdriver(page);
+  await page.goto(url);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<input id="a"><input id="b">');
+    test_driver.send_keys(document.querySelector('#a'), 'first');
+    test_driver.send_keys(document.querySelector('#b'), 'second');
+  });
+  await td.drain();
+  assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll('input'), el => el.value)),
+    ['first', 'second']);
+  const frame = page.frames()[1];
+  await frame.evaluate(() => {
+    test_driver.set_test_context(parent);
+    test_driver.click(document.querySelector('button'));
+  });
+  await td.drain();
+  assert.equal(await frame.evaluate(() => document.querySelector('button').textContent), 'trusted');
+  await page.evaluate(() => {
+    const child = document.querySelector('iframe').contentWindow;
+    child.document.querySelector('button').textContent = 'reset';
+    test_driver.action_sequence([{ type: 'pointer', id: 'm', actions: [
+      { type: 'pointerMove', x: 15, y: 15 }, { type: 'pointerDown', button: 0 },
+      { type: 'pointerUp', button: 0 },
+    ] }], child);
+  });
+  await td.drain();
+  assert.equal(await frame.evaluate(() => document.querySelector('button').textContent), 'trusted');
+  assert.equal(td.executed, 4);
+  assert.throws(() => resolveKey('invalid'));
+  await assert.rejects(page.evaluate(() => test_driver.set_test_context({})), /Invalid test context/);
+
+  await page.evaluate(() => {
+    test_driver.action_sequence([{ type: 'key', id: 'k', actions: [{ type: 'bad' }] }])
+      .catch(() => { window.rejected = true; });
+  });
+  await assert.rejects(td.drain(), /Unsupported action/);
+  assert.equal(await page.evaluate(() => window.rejected), true);
+  await td.dispose();
+  await page.goto(url);
+  assert.equal(await page.evaluate(() => test_driver_internal.in_automation), false);
+
+  const slow = await attachPrintTestdriver(page);
+  await page.goto(url);
+  await page.evaluate(() => {
+    test_driver.action_sequence([{ type: 'none', id: 'wait', actions: [{ type: 'pause', duration: 60000 }] }]);
+  });
+  const pending = slow.drain().catch(() => {});
+  await page.close();
+  await pending;
+  await slow.dispose();
+  assert.equal(slow.executed, 0);
   const label = process.env.KS_HOST ? 'native' : 'node';
-  console.log(`print-testdriver-check (${label}): all 4 scripted print checks passed`);
+  console.log(`print-testdriver-check (${label}): scripted print, frame, rejection and teardown checks passed`);
 } finally {
   await browser?.close().catch(() => {});
   host?.kill();

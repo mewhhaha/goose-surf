@@ -108,8 +108,10 @@ async function print(browser, url, path, timeout, { testdriver = false } = {}) {
       }
       await page.evaluate(() => new Promise(done =>
         requestAnimationFrame(() => requestAnimationFrame(done))));
-    } else if (td) {
+    }
+    if (td) {
       await td.drain();
+      assert(td.executed > 0, 'No scripted testdriver input executed');
     }
     // Playwright streams Page.printToPDF using the host's normal CDP connection.
     const pdf = await page.pdf(paper);
@@ -146,7 +148,7 @@ try {
     try {
       await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout, { testdriver });
       for (const [j, [ref]] of row.refs.entries()) {
-        await print(browser, ref, directory + '/' + i + '-ref' + j + '.pdf', timeout, { testdriver });
+        await print(browser, ref, directory + '/' + i + '-ref' + j + '.pdf', timeout);
       }
     } catch (e) {
       let status = 'ERROR';

@@ -227,7 +227,7 @@ class PrintLedger(unittest.TestCase):
         run.update(build=build, commit=build['gitCommit'], tree='d'*40, mode='node', run='test',
                    selection=[row['url']], results=[result | dict(status='PASS')])
         path = ledger.ROOT / 'receipt.json'
-        path.write_text(json.dumps(run))
+        path.write_text(json.dumps(ledger.seal(run)))
         digest = sha256(path.read_bytes()).hexdigest()
         with self.assertRaisesRegex(ValueError, 'changed local receipt'):
             ledger.current(self.raw, [(path, '0'*64)])
@@ -254,7 +254,7 @@ class PrintLedger(unittest.TestCase):
         fields = {k: row[k] for k in ('url', 'refs', 'meta', 'feature')}
         measured = dict(status='PASS', test=dict(pdf='1'*64, count=1, pages=[]), comparisons=[])
         v4_path = ledger.ROOT / 'v4.json'
-        v4_path.write_text(json.dumps(base | dict(version=4, results=[fields | measured])))
+        v4_path.write_text(json.dumps(ledger.seal(base | dict(version=4, results=[fields | measured]))))
         v4_digest = sha256(v4_path.read_bytes()).hexdigest()
         with patch.object(ledger, 'measure', return_value=measured):
             audited = ledger.current(raw, [(v4_path, v4_digest)])
@@ -262,9 +262,21 @@ class PrintLedger(unittest.TestCase):
             self.assertEqual(next(r for r in audited['rows'] if r['url'] == url)['receipts']['node']['status'], 'PASS')
             # In v4, marking testdriver as UNSUPPORTED must fail replay audit.
             bad_v4 = ledger.ROOT / 'bad-v4.json'
-            bad_v4.write_text(json.dumps(base | dict(version=4, results=[fields | dict(status='UNSUPPORTED', reason='testdriver')])))
+            bad_v4.write_text(json.dumps(ledger.seal(base | dict(version=4, results=[fields | dict(status='UNSUPPORTED', reason='testdriver')]))))
             with self.assertRaisesRegex(ValueError, 'changed PDF'):
                 ledger.current(raw, [(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())])
+            bad = json.loads(v4_path.read_bytes())
+            bad['results'][0]['test']['count'] = True
+            bad_v4.write_text(json.dumps(ledger.seal(bad)))
+            with self.assertRaisesRegex(ValueError, 'changed PDF'):
+                ledger.current(raw, [(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())])
+            bad['results'][0]['meta']['testdriver'] = 1
+            bad_v4.write_text(json.dumps(ledger.seal(bad)))
+            with self.assertRaisesRegex(ValueError, 'changed comparison'):
+                ledger.current(raw, [(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())])
+            bad_v4.write_text('{"status":"PASS","status":"FAIL"}')
+            with self.assertRaisesRegex(ValueError, 'duplicate receipt key'):
+                ledger.read_run(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())
         # Historical v3 receipts still classify testdriver as UNSUPPORTED.
         v3_path = ledger.ROOT / 'v3.json'
         v3_path.write_text(json.dumps(base | dict(version=3, results=[fields | dict(status='UNSUPPORTED', reason='testdriver')])))
