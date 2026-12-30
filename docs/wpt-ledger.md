@@ -206,3 +206,22 @@ Minimal version-1 envelopes for `--wdspec` and `--aamtest` receipts:
   ]
 }
 ```
+
+## Shadow-event retargeting, activation and scrollbar fixture follow-up
+
+For [#496](https://github.com/mewhhaha/goose-surf/issues/496), [build `2bb562d6`](https://github.com/mewhhaha/goose-surf/commit/2bb562d642460e73b12fe79724b000e5664240f3) ran 20 exact URLs (the three `#206` IDs 35, 36 and 169 plus 17 adjacent shadow `relatedTarget`, click activation, `scrollend` and wheel transaction controls) on Node and native (`out/ks-serve`) at the pinned WPT revision above. Both Surf hosts returned identical first-attempt results (`ONCE=1`, 31-second deadline, zero retries): 17 PASS, two FAIL and one TIMEOUT. The [40 version 2 receipts](wpt-ledger-496.json) include both builds and source digests. Replay them with `--receipts docs/wpt-ledger-496.json` in a fresh output directory, separate from the historical sample.
+
+| Pinned WPT URL | Node and native, each | Chromium 160.0.8195.19 |
+|---|---:|---:|
+| `/dom/events/relatedTarget.window.html` (#206 ID 35) | FAIL 4/6 | FAIL 3/6 |
+| `/dom/events/scrolling/scrollend-event-fires-to-iframe-window.html` (36) | TIMEOUT 1/6 (1 TIMEOUT, 4 NOTRUN) | TIMEOUT 1/6 (1 TIMEOUT, 4 NOTRUN) |
+| `/shadow-dom/wheel-event-related-target.html` (169) | FAIL 0/1 | FAIL 0/1 |
+| Adjacent shadow `relatedTarget` & drag controls (5 URLs) | 5/5 PASS (35/35) | 3/5 PASS (33/35) |
+| Adjacent click activation controls (3 URLs) | 3/3 PASS (171/171) | 1/3 PASS (162/171) |
+| Adjacent `scrollend` & wheel transaction controls (9 URLs) | 9/9 PASS (11/11) | 5/9 PASS (7/11) |
+
+IDs 35, 36 and 169 retain their truthful outcomes (3 FAIL, 1 TIMEOUT, 4 NOTRUN per host) with zero expectation-only edits:
+
+- **ID 35 (`/dom/events/relatedTarget.window.html`)**: Subtest 2 (`Retarget a shadow-tree relatedTarget`) tests `(target=host, relatedTarget=shadow)` expecting `target === host` and `relatedTarget === host`, directly contradicting Subtest 5 (`Reset targets on early return`, which Surf passes and Chromium fails) on the identical pair expecting `null`/`null` and no listener invocation. Subtest 6 (`Reset targets before activation behavior`) expects cleared targets for a light-DOM checkbox with `relatedTarget: shadow`, even though retargeting against the checkbox yields light-DOM `host` (`clearTargets` is `false` per WHATWG DOM `#concept-event-dispatch` step 6.11). Independent control `shadowBoundaryRetargetAndActivation` verifies boundary-crossing retargeting, target clearing before activation when `clearTargets` is `true`, and the fixed shadow-crossing/slotted/`relatedTarget`-bounded `K.click` activation path.
+- **ID 36 (`/dom/events/scrolling/scrollend-event-fires-to-iframe-window.html`)**: Both Surf hosts and Chromium pass touch drag and time out clicking the 1 px right border because `scrollend-user-scroll-common.js` treats `offsetWidth - clientWidth` (`202 - 200 = 2 px` from `border: solid 1px red`) as a classic scrollbar gutter on overlay-scrollbar hosts. Independent control `iframeChildScrollAndGutter` verifies overlay and `scrollbar-gutter: stable` geometry plus all four non-scrollbar-track iframe child-scroll paths (touch drag, center wheel, `focus()` + `ArrowDown`, and iframe viewport wheel) on Node, native and Chromium.
+- **ID 169 (`/shadow-dom/wheel-event-related-target.html`)**: The fixture uses `id=` instead of `style=` on the spacer and passes WebDriver center-relative `(10, 10)` coordinates that already hit `#host` before scrolling. Independent control `shadowWheelBoundaryAndRemoval` verifies top-edge wheel crossing into open and closed shadow roots, slotted shadow scrolling, and the fixed `flatHas` shadow-host removal cleanup for latched wheel transactions.
