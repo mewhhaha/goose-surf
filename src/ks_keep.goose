@@ -118,7 +118,8 @@ fn keep_begin(es: Es&) -> bool {
         keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, st) });
     }
     // With so much new, little stays, and the new boxes would only take more memory beside the old ones.
-    if changed > es.kept_boxes { es.keep_notes.clear(); old_styles_free(es); return false; }
+    // But starting over looks at all nodes, also those of earlier pages: not for a small part of them.
+    if changed > es.kept_boxes && changed * 2 > es.nodes.len { es.keep_notes.clear(); old_styles_free(es); return false; }
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
@@ -138,31 +139,38 @@ fn keep_begin(es: Es&) -> bool {
 // Is this node as it was, and nothing that has to be looked at anyway?
 fn node_plain(d: const DNode&, k: const KeptNode&) -> bool { return d.style == k.style && d.data == k.data && d.child_ver == k.kids && d.ns != 1; }
 // Nothing stays. Take the notes for the next layout on the way, if it can have use for them.
+// This goes over all nodes for every page however small, so it goes over them once.
 fn keep_fresh(es: Es&) {
     es.svg_has_foreign = false; es.svg_has_blend = false;
     es.keep_dirty.clear();
     es.kept_list.clear();
+    es.kept_full = !keep_worth(es);
+    let notes = !es.kept_full;
+    if notes { es.kept.resize(es.nodes.len, KeptNode {}); }
+    var beside: i64[>..] = [];
     for n in es.nodes.len {
-        if es.nodes[n].kind == 0 { continue; }
+        let kind = es.nodes[n].kind;
+        if kind == 0 { if notes { es.kept[n] = KeptNode {}; } continue; }
         es.nodes[n].box = -1;
         svg_look(es, n);
+        if !notes { continue; }
+        es.kept_list.push(n as i32);
+        es.kept[n] = KeptNode { style: es.nodes[n].style, data: es.nodes[n].data, kids: es.nodes[n].child_ver, listed: true };
+        if es.nodes[n].parent < 0 && kind != NK_DOCUMENT && es.nodes[n].ns >= 0 && nd_host(es, n) < 0 { beside.push(n); }
     }
-    es.kept_full = !keep_worth(es);
-    if es.kept_full { return; }
-    es.kept.resize(es.nodes.len, KeptNode {});
-    for n in es.nodes.len {
-        let d = es.nodes[n];
-        es.kept[n] = if d.kind == 0 { KeptNode {} } else { KeptNode { style: d.style, data: d.data, kids: d.child_ver, listed: true } };
-    }
+    if beside.len == 0 { return; }
     // Scripts can hold much that is not on the page. It takes no looking after until it is put there (keep_joined).
     // Shadow trees and the engine's own nodes are no one's children, and stay.
-    for n in es.nodes.len {
-        let d = es.nodes[n];
-        if d.kind == 0 || d.parent >= 0 || d.kind == NK_DOCUMENT || d.ns < 0 || nd_host(es, n) >= 0 { continue; }
-        var at = n;
-        while at >= 0 { es.kept[at].listed = false; at = keep_after(es, at, n, true); }
+    for top in beside {
+        var at = top;
+        while at >= 0 { es.kept[at].listed = false; at = keep_after(es, at, top, true); }
     }
-    for n in es.nodes.len { if es.kept[n].listed { es.kept_list.push(n as i32); } }
+    var to: i64 = 0;
+    for i in es.kept_list.len {
+        let n = es.kept_list[i];
+        if es.kept[n].listed { es.kept_list[to] = n; to += 1; }
+    }
+    es.kept_list.resize(to, 0);
 }
 fn svg_look(es: Es&, n: i64) {
     if es.nodes[n].ns != 1 || es.nodes[n].kind != NK_ELEMENT { return; }
