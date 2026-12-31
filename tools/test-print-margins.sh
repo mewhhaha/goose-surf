@@ -16,7 +16,7 @@ dir="$(mktemp -d)"
 trap 'rm -rf -- "$dir"' EXIT
 ln -s "$PWD"/src/*.goose "$PWD"/src/codecs "$dir/"
 cp tools/test-print-margins.goose "$dir/check.goose"
-"$compiler" "$dir/check.goose" --target wasm-direct --wasm-max-pages 32768 -O2 -o "$dir/check.wasm"
+"$compiler" "$dir/check.goose" --target wasm-direct --reachable-program --wasm-max-pages 32768 -O2 -o "$dir/check.wasm"
 node --input-type=module - "$dir/check.wasm" <<'JS'
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
