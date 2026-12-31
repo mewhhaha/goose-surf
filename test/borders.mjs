@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { connect, createServer as listen } from 'node:net';
@@ -45,6 +45,7 @@ async function test() {
     log.push({ method: q.method, path: u.pathname, cookie: q.headers.cookie ?? '', type: q.headers['content-type'], a: q.headers['x-a'] });
     if (u.pathname === '/set') headers['set-cookie'] = ['lax=1; SameSite=Lax', 'def=1', 'ho=server; HttpOnly'];
     if (u.searchParams.has('xfo')) headers['x-frame-options'] = u.searchParams.get('xfo').split('|');
+    if (u.searchParams.has('name')) Object.assign(headers, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${u.searchParams.get('name')}"` });
     r.writeHead(200, headers).end(u.searchParams.get('html') ?? '<title>x</title><p>shown');
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -110,6 +111,19 @@ async function test() {
       await put(page, `<iframe src="${middle}"></iframe>`);
       await asked('/f'); await pause(150);
       assert.ok(!page.frames().some(f => f.url().includes('/f?')));
+    });
+
+    await check('a download leaves files that are there, and what links lead to', async page => {
+      const to = mkdtempSync(join(dir, 'to-'));
+      writeFileSync(join(to, 'a.json'), 'mine'); writeFileSync(join(dir, 'outside'), 'mine'); symlinkSync(join(dir, 'outside'), join(to, 'link'));
+      const session = await browser.newBrowserCDPSession();
+      await session.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: to });
+      for (const n of ['a.json', 'link']) await page.evaluate(u => { const f = document.createElement('iframe'); f.src = u; document.body.append(f); }, `${evil}/dl?name=${n}`);
+      await until(() => readdirSync(to).length === 4); await pause(100);
+      assert.deepEqual(readdirSync(to).sort(), ['a (1).json', 'a.json', 'link', 'link (1)']);
+      assert.equal(readFileSync(join(to, 'a.json'), 'utf8') + readFileSync(join(dir, 'outside'), 'utf8'), 'minemine');
+      assert.ok(lstatSync(join(to, 'link')).isSymbolicLink());
+      assert.match(readFileSync(join(to, 'a (1).json'), 'utf8'), /shown/);
     });
 
     await check('an engine can not say that its document is of another site', async page => {
