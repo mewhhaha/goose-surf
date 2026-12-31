@@ -378,9 +378,17 @@ class UnifiedAllNineTypes(unittest.TestCase):
         rows = self.make_test262_receipt()['rows']
         selected = [[r['url'], r['negative'], None, []] for r in rows]
         selected[-1][2] = 'harness-source'
+        selected_v2 = [
+            [rows[0]['url'], rows[0]['negative'], None, [], 'window'],
+            [rows[1]['url'], rows[1]['negative'], None, [], 'raw'],
+            [rows[2]['url'], rows[2]['negative'], None, [], 'worker'],
+            [rows[3]['url'], rows[3]['negative'], None, [], 'window'],
+            [rows[4]['url'], rows[4]['negative'], None, [], 'window'],
+            [rows[5]['url'], rows[5]['negative'], 'harness-source', [], 'window'],
+        ]
         self.save('tools/wpt-receipt-pins.json', dict(
             manifestSha256=self.manifest_sha, sourcesSha256='9'*64, vendor='d'*40,
-            planSha256='f'*64, shards=[selected], fixtures={
+            planSha256='f'*64, planV2Sha256='e'*64, shards=[selected], shardsV2=[selected_v2], fixtures={
                 '/core-aam/aamtests/role/button.py': ['atspi', 'axapi', 'uia'],
                 '/mathml-aam/aamtests/attribute/mmultiscripts.py': ['axapi'],
             }))
@@ -1119,6 +1127,47 @@ class UnifiedAllNineTypes(unittest.TestCase):
         dup['rows'].append(dict(dup['rows'][0]))
         p, _ = self.save('t262-dup.json', dup)
         self.cli('--snapshot', 'snapshot.json', '--test262', str(p), out='bad-t4', error='duplicate or unknown')
+
+    def test_test262_v2_raw_and_worker_validation(self):
+        v2 = json.loads(json.dumps(self.make_test262_receipt('node')))
+        v2['version'] = 2
+        v2['planSha256'] = 'e' * 64
+        execs = ['window', 'raw', 'worker', 'window', 'window', 'window']
+        for row, ex in zip(v2['rows'], execs, strict=True):
+            row['execution'] = ex
+        # Raw row has zero harness scripts in trace.
+        v2['rows'][1]['trace']['scripts'] = ['/resources/testharness.js', '/resources/testharnessreport.js']
+        # Worker row includes its .test262-worker.js bootstrap script.
+        v2['rows'][2]['trace']['scripts'].append('/infrastructure/test262/basic-failure.test262-worker.js')
+        p_ok, _ = self.save('t262-v2-ok.json', v2)
+        out = self.cli('--snapshot', 'snapshot.json', '--test262', str(p_ok), out='ok-v2')
+        summary = json.loads((out / 'summary.json').read_bytes())
+        self.assertEqual(summary['types']['test262']['hosts']['node']['first'],
+                         {'fail': 1, 'pass': 2, 'setup_error': 1, 'timeout': 1, 'unsupported': 1})
+
+        # Raw row with forbidden harness script injected must fail verification unless classified harness_setup.
+        bad_raw = json.loads(json.dumps(v2))
+        bad_raw['rows'][1]['trace']['scripts'].append('/third_party/test262/harness/assert.js')
+        p_br, _ = self.save('t262-v2-bad-raw.json', bad_raw)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_br), out='bad-v2-r', error='raw harness mismatch')
+
+        # Worker row missing .test262-worker.js must fail verification unless classified harness_setup.
+        bad_worker = json.loads(json.dumps(v2))
+        bad_worker['rows'][2]['trace']['scripts'].remove('/infrastructure/test262/basic-failure.test262-worker.js')
+        p_bw, _ = self.save('t262-v2-bad-worker.json', bad_worker)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_bw), out='bad-v2-w', error='worker bootstrap mismatch')
+
+        # Wrong execution mode must be rejected.
+        bad_exec = json.loads(json.dumps(v2))
+        bad_exec['rows'][1]['execution'] = 'window'
+        p_be, _ = self.save('t262-v2-bad-exec.json', bad_exec)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_be), out='bad-v2-e', error='execution mode mismatch')
+
+        # v2 receipt referencing v1 planSha256 must be rejected.
+        bad_pin = json.loads(json.dumps(v2))
+        bad_pin['planSha256'] = 'f' * 64
+        p_bp, _ = self.save('t262-v2-bad-pin.json', bad_pin)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_bp), out='bad-v2-p', error='identity mismatch')
 
     def test_manual_and_visual_evidence_rejection(self):
         manual_path, ev_dir, audit_obj = self.make_manual_evidence()

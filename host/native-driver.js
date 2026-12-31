@@ -22,6 +22,7 @@ function openClient(id, text) {
   const browser = new Browser({program:'', assets:'', send: msg => bridge(3, id, msg)});
   const send = browser.send.bind(browser);
   browser.send = message => {
+    message = browser.wrapMessage(message);
     if (message.result instanceof ImageReply || message.result instanceof StringReply) {
       const {result, ...header} = message;
       bridge(14, result.page, id + JSON.stringify(header));

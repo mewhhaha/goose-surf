@@ -508,6 +508,11 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             event_close(es);
             return v_undef(), true;
         },
+        2168 => {
+            // A controlled GC binding installed only via CDP Kitesurf.setGcBinding.
+            gc_force_sync(es);
+            return v_undef(), true;
+        },
         _ => { return v_undef(), true; },
     }
 }
@@ -2889,7 +2894,8 @@ recursive fn add_binding(es: Es&, binding: Val) {
     }
     if name < 0 { return; }
     let k = intern(es, name);
-    let f = make_native_anon(es, 1499, 1);
+    let is_gc = binding.k != VK_STR && param_true(es, binding, "gc");
+    let f = make_native_anon(es, if is_gc { 2168 } else { 1499 }, if is_gc { 0 } else { 1 });
     es.objs[f].b = k;
     if offset > 0 { ensure_world(es, es.realm, offset); }
     let r = es.realms[es.realm];

@@ -977,6 +977,17 @@ fn lex_ident_at(p: Ps&, es: Es&, start: i64, q_in: i64) {
                     p.pos += 2;
                     let cp = lex_unicode_escape(p, src);
                     if cp < 0 { ps_error(p, "Invalid Unicode escape sequence"); return; }
+                    if p.ub.len == 0 {
+                        if (cp < 0x80 && !((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || cp == '$' || cp == '_')) ||
+                           cp == 0x200C || cp == 0x200D || (cp >= 0xD800 && cp <= 0xDFFF) {
+                            ps_error(p, "Invalid Unicode escape sequence");
+                            return;
+                        }
+                    } else if (cp < 0x80 && !((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9') || cp == '$' || cp == '_')) ||
+                              (cp >= 0xD800 && cp <= 0xDFFF) {
+                        ps_error(p, "Invalid Unicode escape sequence");
+                        return;
+                    }
                     push_cp(p.ub, cp);
                     escaped = true;
                     continue;
@@ -1582,6 +1593,7 @@ recursive fn next(p: Ps&, es: Es&) {
         p.pos += 1;
         if p.pos < slen && id_start(es.src[base + p.pos]) {
             lex_ident(p, es);
+            if p.err { return; }
             // The spelling, including #, names a binding in the class scope.
             p.ub.clear();
             p.ub.push('#' as u16);

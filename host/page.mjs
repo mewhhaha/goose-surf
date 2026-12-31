@@ -1974,6 +1974,22 @@ export class Page {
         return {};
       }
       case 'Runtime.removeBinding': this.#bindings.get(sessionId)?.delete(p.name); return {};
+      case 'Kitesurf.setGcBinding': {
+        if (typeof p?.name !== 'string' || !p.name) throw new Error('Expected binding name');
+        let entries = this.#bindings.get(sessionId);
+        if (!entries) this.#bindings.set(sessionId, entries = new Map());
+        let list = entries.get(p.name);
+        if (!list) entries.set(p.name, list = []);
+        const world = p.executionContextName ? this.#world(this.main, p.executionContextName) - this.main.base : 0;
+        const binding = {name:p.name, world, gc:true};
+        const idx = list.findIndex(b => b.contextId === undefined && b.world === world);
+        if (idx >= 0) list[idx] = binding; else list.push(binding);
+        for (const f of this.main.tree()) if (f.base) {
+          if (f.engine?.isLazy) f.engine.updateLazy(c => { (c.bindings ??= []).push(binding); });
+          else await f.call('Runtime.addBinding', binding);
+        }
+        return {};
+      }
       case 'Runtime.getHeapUsage': case 'HeapProfiler.collectGarbage':
         return this.main.call(method, p);
       case 'Runtime.runIfWaitingForDebugger': this.#resumeStart(sessionId); return {};

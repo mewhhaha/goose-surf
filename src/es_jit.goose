@@ -7520,7 +7520,8 @@ fn jit_truthy_u(es: const Es&, u: u64) -> bool {
     let k = ((u >> 32) & 0xFFFF) as! i64;
     if k == VK_BOOL { return pv_r(u) != 0; }
     if k == VK_UNDEF || k == VK_NULL { return false; }
-    if k == VK_OBJ || k == VK_SYM { return true; }
+    if k == VK_OBJ { return !es.objs[pv_r(u)].html_dda; }
+    if k == VK_SYM { return true; }
     if k == VK_STR { return es.strs[pv_r(u)].len > 0; }
     return !big_zero(es, pv_r(u));
 }
@@ -10749,9 +10750,11 @@ recursive fn jit_run_cb_fast(
     let cb_base_jfp = es.jit_fp;
     if es.jit_ret_stack.len < 512 { es.jit_ret_stack.resize(512, 0); }
     let cb_base_jhp = es.jit_ret_stack[382] as! i64;
-    if ctx.gc_gen != (es.jit_gc_gen as i32) || ctx.base_lver != ((es.proto_ver * 2) as! i32) ||
+    if es.has_html_dda || ctx.gc_gen != (es.jit_gc_gen as i32) || ctx.base_lver != ((es.proto_ver * 2) as! i32) ||
        ctx.kept_any != es.kept_any || ctx.base_jfp != cb_base_jfp || ctx.base_jhp != cb_base_jhp {
-        let nctx, okc = jit_init_cb_ctx(es, fw, cb_base_jfp, cb_base_jhp);
+        var nctx = JCallCtx {};
+        var okc = false;
+        if !es.has_html_dda { nctx, okc = jit_init_cb_ctx(es, fw, cb_base_jfp, cb_base_jhp); }
         if !okc {
             if coll_co >= 0 {
                 var io = if es.jit_regs[coll_iter_slot] >= PV_TAG && ((es.jit_regs[coll_iter_slot] >> 32) & 0xFFFF) == VK_OBJ { pv_r(es.jit_regs[coll_iter_slot]) as i64 } else { -1 };
@@ -11670,6 +11673,9 @@ recursive fn jit_exec(
     var cur_osr_base = init_osr_base;
     var limit = limit_in;
     let before = heap_mark(es);
+    let prev_gc_mark = es.gc_active_mark;
+    es.gc_active_mark = before;
+    defer { es.gc_active_mark = prev_gc_mark; }
     var turns: i64 = JIT_LOOP_TURNS;
     var cached_fn_id: i64 = -1;
     var cached_world: i64 = -1;
@@ -11833,7 +11839,7 @@ recursive fn jit_exec(
             jpc = njpc; turns = nturns;
         }
         // If we stopped at a property/element/length/cmp/str/guard op and no active page_trap, run the lean object/array kernel!
-        if !skip_kernel && !want_call && turns > 0 && rfp == 0 && no_trap {
+        if !es.has_html_dda && !skip_kernel && !want_call && turns > 0 && rfp == 0 && no_trap {
             let op2_w = es.jit_ops[jpc];
             let op2 = op2_w & 255;
             let op2_aux = ((op2_w >> 32) as! i32) as i64;
@@ -11911,7 +11917,7 @@ recursive fn jit_exec(
                 want_call = true;
             }
         }
-        if want_call && turns > 0 && call_ok {
+        if !es.has_html_dda && want_call && turns > 0 && call_ok {
             let init_cfp = es.jit_fp - base_jfp;
             let rem_frames = MAX_JS_FRAMES - (es.fp + init_cfp + 1);
             let add_cfp = if rem_frames > 0 { min(JIT_CALL_DEPTH, rem_frames) } else { 0 };
@@ -15971,7 +15977,7 @@ fn jit_precompile_prelude(es: Es&) {
 }
 
 recursive fn jit_try_call(es: Es&, f: i64, argbase: i64, argc: i64) -> bool, bool {
-    if es.loading_prelude || es.debug_step != 0 || es.debug_bps.count > 0 || es.in_pause_loop { return false, true; }
+    if es.has_html_dda || es.loading_prelude || es.debug_step != 0 || es.debug_bps.count > 0 || es.in_pause_loop { return false, true; }
     let fw = fn_world(es.objs[f].pv);
     if es.realms[world_realm(fw)].debug_mask != 0 { return false, true; }
     jit_sync_state(es);
@@ -16048,7 +16054,7 @@ recursive fn jit_try_call(es: Es&, f: i64, argbase: i64, argc: i64) -> bool, boo
 }
 
 recursive fn jit_enter_loop(es: Es&, pc: i64, env: i64, can_pause: bool, limit: i64) -> i64 {
-    if es.depth + es.jit_depth >= MAX_RUNS { return JIT_DONE_BAIL; }
+    if es.has_html_dda || es.depth + es.jit_depth >= MAX_RUNS { return JIT_DONE_BAIL; }
     if es.loading_prelude || es.debug_step != 0 || es.debug_bps.count > 0 || es.in_pause_loop { return JIT_DONE_BAIL; }
     let fi = es.fp - 1;
     if fi < 0 { return JIT_DONE_BAIL; }

@@ -76,7 +76,7 @@ export class Worker {
       page.browser.registerWorker(this);
       const host = parent || page;
       for (const [session, sub] of host.autoAttach) {
-        if (matchesTargetFilter(sub.filter, this.info.type)) page.browser.attach(this, sub.wait, session, true);
+        if (matchesTargetFilter(sub.filter, this.info.type)) page.browser.attach(this, sub.wait, session, true, sub.flat !== false);
       }
     }
     // Code that has no address of its own keeps the policies of who made it.

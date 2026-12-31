@@ -2729,7 +2729,7 @@ fn gc_after_sweep(before: i64, used: i64, spare: i64) -> i64 {
     return used + max(TASK_SLACK / 4, slack - cut - spare);
 }
 // Answers the weight at which to come again.
-fn gc_task(es: Es&, since: HeapMark) -> i64 {
+fn gc_task(es: Es&, since: HeapMark, force: bool = false) -> i64 {
     es.heap_peak = max(es.heap_peak, gc_weight(es));
     jit_flush_spares(es);
     let base = HeapMark { props: es.gc_base_props, accessors: es.gc_base_accessors, els: es.gc_base_els, envs: es.gc_base_envs,
@@ -2747,7 +2747,7 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     let ended = es.free_realms.len;
     gc_trace(es, v_undef());
     let weight = gc_weight(es);
-    let budget = if es.free_realms.len == ended { gc_skip_budget(es, since, weight) } else { 0 };
+    let budget = if force || es.free_realms.len != ended { 0 } else { gc_skip_budget(es, since, weight) };
     if budget > 0 {
         es.gc_tight = false;
         gc_unpin(es, base);
@@ -2774,6 +2774,22 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     // New objects and strings use free places first, so these are room as well.
     let used = gc_weight(es);
     return gc_after_sweep(weight, used, es.gc_spare);
+}
+// Controlled synchronous GC hook for CDP-authorized test bindings.
+fn gc_force_sync(es: Es&) {
+    if es.gc_host || es.loading_prelude || es.gc_floor == 0 || es.gc_inside { return; }
+    if es.fp == 0 && es.jit_fp == 0 && es.depth == 0 && es.sp == 0 && !es.in_jobs && es.w_fp == 0 && es.w_sp == 0 {
+        let _collected = gc_collect(es, true);
+        return;
+    }
+    if es.w_fp != 0 || es.w_sp != 0 { return; }
+    var pin = es.gc_active_mark;
+    if pin.epoch == 0 { pin = heap_mark(es); }
+    pin.envs = es.envs.len;
+    pin.env_vals = es.env_vals.len;
+    es.gc_inside = true;
+    let _next = gc_task(es, pin, true);
+    es.gc_inside = false;
 }
 fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es), limbs: es.big_limbs.len, units: es.units.len }; }
 fn between_calls(es: Es&, pace: CallPace&) {

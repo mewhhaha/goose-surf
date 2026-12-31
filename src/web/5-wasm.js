@@ -179,7 +179,7 @@ const compileModuleMeta = (l, what, options) => {
 CLONES.WasmModule = [v => pack($.wasmBytes($.wasmInfo(6, v[WASM].id, 0), $.wasmInfo(6, v[WASM].id, 1), G.ArrayBuffer.prototype)), s => { const a = unpack(s); return makeModule($.wasmModule(a.buffer, 0, a.length)); }];
 const KIND_NAMES = ['function', 'table', 'memory', 'global', 'tag'];
 const AbstractModuleSource = class AbstractModuleSource { constructor() { throw new TypeError('Illegal constructor'); } };
-Object.defineProperty(AbstractModuleSource.prototype, Symbol.toStringTag, { get: { toStringTag() { return wasmIs(this, 'Module') ? 'WebAssembly.Module' : undefined; } }.toStringTag, configurable: true });
+Object.defineProperty(AbstractModuleSource.prototype, Symbol.toStringTag, { get: Object.getOwnPropertyDescriptor({ get [Symbol.toStringTag]() { return wasmIs(this, 'Module') ? 'WebAssembly.Module' : undefined; } }, Symbol.toStringTag).get, enumerable: false, configurable: true });
 const Module = class Module extends AbstractModuleSource {
   constructor(bytes, compileOptions = undefined) {
     const l = moduleInput(bytes, compileOptions, 'WebAssembly.Module()');

@@ -243,6 +243,26 @@ async function checkWorker(send, events, until, pageId, wCode, helper) {
   assert.equal(imported.scriptSource,helper);
   await evalPage('w2.terminate(); 0');
   await call('Target.setAutoAttach', {autoAttach: false, waitForDebuggerOnStart: false});
+
+  // Non-flattened auto-attach wraps worker CDP traffic via Target.sendMessageToTarget / Target.receivedMessageFromTarget.
+  await call('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: true, flatten: false, filter: [{type: 'worker'}]});
+  const markWrap = events.length;
+  await evalPage('window.wWrapAns = 0; window.wWrap = new Worker("/bonus.js"); 0');
+  const wrapAttached = await until(() => events.slice(markWrap).find(e => e.sessionId === pageSession && e.method === 'Target.attachedToTarget' && e.params.targetInfo.type === 'worker')?.params);
+  assert.equal(wrapAttached.waitingForDebugger, true);
+  const wrapSid = wrapAttached.sessionId;
+  await call('Target.sendMessageToTarget', {sessionId: wrapSid, message: JSON.stringify({id: 901, method: 'Debugger.enable', params: {}})});
+  await until(() => events.slice(markWrap).some(e => e.sessionId === pageSession && e.method === 'Target.receivedMessageFromTarget' && e.params.sessionId === wrapSid && JSON.parse(e.params.message).id === 901));
+  await call('Target.sendMessageToTarget', {sessionId: wrapSid, message: JSON.stringify({id: 902, method: 'Runtime.runIfWaitingForDebugger', params: {}})});
+  const wrapParsed = await until(() => events.slice(markWrap).find(e => {
+    if (e.sessionId !== pageSession || e.method !== 'Target.receivedMessageFromTarget' || e.params.sessionId !== wrapSid) return false;
+    const inner = JSON.parse(e.params.message);
+    return inner.method === 'Debugger.scriptParsed' && inner.params?.url === 'worker-bonus.js';
+  }));
+  assert.ok(wrapParsed);
+  await evalPage('wWrap.terminate(); 0');
+  await call('Target.setAutoAttach', {autoAttach: false, waitForDebuggerOnStart: false});
+
   await send('Target.setDiscoverTargets', {discover: false}, observer);
   await send('Target.detachFromTarget', {sessionId: observer});
   await send('Target.closeTarget', {targetId: pageId});

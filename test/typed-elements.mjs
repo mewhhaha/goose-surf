@@ -53,6 +53,68 @@ try {
   const got = await page.evaluate(elements), want = elements();
   assert.equal(got.length, want.length);
   want.forEach((line, i) => assert.equal(got[i], line, `round ${i}`));
+
+  // Issue #483 regressions: IsHTMLDDA (including TypedArray.from), AbstractModuleSource,
+  // malformed hashbang/escape SyntaxError without crashing, and CDP-gated Kitesurf.setGcBinding.
+  const hostChecks = await page.evaluate(() => {
+    const dda = document.all;
+    let ctorThrows = false;
+    try { new dda(); } catch (e) { ctorThrows = e instanceof TypeError; }
+    let fromThrows = false;
+    try { Uint8Array.from({ [Symbol.iterator]: dda }); } catch (e) { fromThrows = e instanceof TypeError; }
+    const syntaxErrors = ['#\\041', '#\\x21', '\\u0023\\u0021'].map(src => {
+      try { eval(src); return null; } catch (e) { return e.name; }
+    });
+    const AMS = Object.getPrototypeOf(WebAssembly.Module);
+    const tagDesc = Object.getOwnPropertyDescriptor(AMS.prototype, Symbol.toStringTag);
+    return {
+      typeofDDA: typeof dda,
+      boolDDA: Boolean(dda),
+      ifDDA: dda ? 1 : 0,
+      eqNull: dda == null,
+      eqUndef: dda == undefined,
+      strictNull: dda === null,
+      strictUndef: dda === undefined,
+      callDDA: dda('missing'),
+      ctorThrows,
+      fromThrows,
+      syntaxErrors,
+      amsTagGetter: typeof tagDesc?.get === 'function' && tagDesc.get.name === 'get [Symbol.toStringTag]' && !tagDesc.enumerable && tagDesc.configurable,
+      gcPresentBeforeCdp: '__test483Gc' in window,
+    };
+  });
+  assert.deepEqual(hostChecks, {
+    typeofDDA: 'undefined',
+    boolDDA: false,
+    ifDDA: 0,
+    eqNull: true,
+    eqUndef: true,
+    strictNull: false,
+    strictUndef: false,
+    callDDA: null,
+    ctorThrows: true,
+    fromThrows: true,
+    syntaxErrors: ['SyntaxError', 'SyntaxError', 'SyntaxError'],
+    amsTagGetter: true,
+    gcPresentBeforeCdp: false,
+  });
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Kitesurf.setGcBinding', {name: '__test483Gc'});
+  await page.setContent('<!doctype html><body>');
+  const beforeGc = (await cdp.send('Kitesurf.getMemoryStats')).byTarget;
+  const beforeCount = Object.values(beforeGc)[0]?.collections ?? 0;
+  const gcRan = await page.evaluate(() => {
+    const fn = window.__test483Gc;
+    if (typeof fn !== 'function') return false;
+    fn();
+    return true;
+  });
+  assert.equal(gcRan, true);
+  const afterGc = (await cdp.send('Kitesurf.getMemoryStats')).byTarget;
+  const afterCount = Object.values(afterGc)[0]?.collections ?? 0;
+  assert.ok(afterCount > beforeCount, `Expected GC collections to increase (${beforeCount} -> ${afterCount})`);
+
   console.log('ok typed elements');
 } finally {
   host.kill();

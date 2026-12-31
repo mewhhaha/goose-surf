@@ -335,6 +335,7 @@ fn truthy(es: const Es&, v: Val) -> bool {
         VK_NUM => !(v.n == 0.0 || v.n != v.n),
         VK_STR => es.strs[v.r].len > 0,
         VK_BIG => !big_zero(es, v.r),
+        VK_OBJ => !es.objs[v.r].html_dda,
         _ => true,
     }
 }
@@ -348,7 +349,7 @@ fn typeof_atom(es: Es&, v: Val) -> i64 {
         VK_STR => A_STRING,
         VK_SYM => A_SYMBOL,
         VK_BIG => A_BIGINT,
-        VK_OBJ => { if es.objs[v.r].callable { A_FUNCTION } else { A_OBJECT } },
+        VK_OBJ => { if es.objs[v.r].html_dda { A_UNDEFINED } else if es.objs[v.r].callable { A_FUNCTION } else { A_OBJECT } },
         _ => A_UNDEFINED,
     }
 }
@@ -660,6 +661,8 @@ fn scan_loop(es: Es&, env: i64, top: i64, operand: i64, body: i64, exit: i64, ke
 recursive fn loose_eq(es: Es&, a: Val, b: Val) -> bool, bool {
     if a.k == b.k { return strict_eq(es, a, b), true; }
     if is_nullish(a) && is_nullish(b) { return true, true; }
+    if a.k == VK_OBJ && es.objs[a.r].html_dda && is_nullish(b) { return true, true; }
+    if b.k == VK_OBJ && es.objs[b.r].html_dda && is_nullish(a) { return true, true; }
     if (a.k == VK_NUM && b.k == VK_STR) {
         return a.n == units_to_num(str_units(es, b.r)), true;
     }
@@ -3308,7 +3311,8 @@ fn pv_truthy(es: const Es&, u: u64) -> bool {
     if u < PV_TAG { let n = f64_from(u); return !(n == 0.0 || n != n); }
     let k = ((u >> 32) & 0xFFFF) as! i32;
     if k == VK_BOOL { return (u as! u32) != 0; }
-    if k == VK_OBJ || k == VK_SYM { return true; }
+    if k == VK_OBJ { return !es.objs[(u as! u32) as! i32].html_dda; }
+    if k == VK_SYM { return true; }
     if k == VK_STR { return es.strs[(u as! u32) as! i32].len > 0; }
     if k == VK_BIG { return !big_zero(es, (u as! u32) as! i32); }
     return false;
@@ -4826,6 +4830,9 @@ fn exec_return_val(es: Es&, v_in: Val, fi: i64, env: i64) -> bool, bool {
 recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
     es.debug_escape = 0;
     let before = heap_mark(es);
+    let prev_gc_mark = es.gc_active_mark;
+    es.gc_active_mark = before;
+    defer { es.gc_active_mark = prev_gc_mark; }
     var limit: i64 = 0;      // the heap's weight at which to collect, 0 when not known yet
     var turns = LOOP_TURNS;  // back edges to go before memory is looked at and compiled code asked to take a loop over
     var turns_left: i64 = 0; // the rest of them, when memory has to be looked at before
@@ -5919,7 +5926,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                                         let rv = es.stack[es.sp];
                                         let tr = if rv.k == VK_BOOL { rv.r != 0 }
                                             else if rv.k == VK_NUM { !(rv.n == 0.0 || rv.n != rv.n) }
-                                            else if rv.k == VK_OBJ { true }
+                                            else if rv.k == VK_OBJ { !es.objs[rv.r].html_dda }
                                             else if rv.k == VK_UNDEF || rv.k == VK_NULL { false }
                                             else { truthy(es, rv) };
                                         if tr { pc += 2; } else { pc = code_base + tw; }
@@ -6062,7 +6069,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let v = pop(es);
                 let tr = if v.k == VK_BOOL { v.r != 0 }
                     else if v.k == VK_NUM { !(v.n == 0.0 || v.n != v.n) }
-                    else if v.k == VK_OBJ { true }
+                    else if v.k == VK_OBJ { !es.objs[v.r].html_dda }
                     else if v.k == VK_UNDEF || v.k == VK_NULL { false }
                     else { truthy(es, v) };
                 if !tr {
