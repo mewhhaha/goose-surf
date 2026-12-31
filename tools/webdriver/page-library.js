@@ -1,7 +1,7 @@
-// What the driver runs inside a document: the nodes that it has handed out,
-// the JSON clone of values, and the questions and changes that WebDriver
-// defines over elements. The driver holds the only reference to the result.
-(function (token) {
+// What the driver runs inside a document: the JSON clone of values, and the
+// questions and changes that WebDriver defines over elements. The driver holds
+// the only reference to the result, and hands it the nodes that they are about.
+(function () {
   'use strict';
   const ELEMENT = 'element-6066-11e4-a52e-4f735466cecf', SHADOW = 'shadow-6066-11e4-a52e-4f735466cecf';
   const WINDOW = 'window-fcc6-11e5-b4f8-330a88ab9d7f', FRAME = 'frame-075b-4da1-b6ba-e579c2d3230a';
@@ -14,111 +14,89 @@
   const isShadow = value => kind(value) === 11 && !!value.host;
   const isElement = value => kind(value) === 1;
   const html = (element, ...names) => element.namespaceURI === HTML && (!names.length || names.includes(element.localName));
-  class Failure { constructor(code, message, data) { this.code = code; this.message = message; this.data = data; } }
-  const fail = (code, message, data) => { throw new Failure(code, message, data); };
+  class Failure { constructor(code, message, stack = '') { this.code = code; this.message = message; this.stack = stack; } }
+  const fail = (code, message) => { throw new Failure(code, message); };
 
-  // Nodes, by the references that the driver handed out for them.
-  const ids = new WeakMap(), nodes = new Map();
-  let count = 0;
-  const refer = node => {
-    let id = ids.get(node);
-    if (!id) { id = token + (++count).toString(16).padStart(12, '0'); ids.set(node, id); nodes.set(id, node); }
-    return { [isShadow(node) ? SHADOW : ELEMENT]: id };
-  };
+  // Checks a node that a client's reference was to.
   const stale = node => !node.isConnected || node.ownerDocument !== doc;
-  const elementOf = id => {
-    const node = nodes.get(id);
-    if (!node || !isElement(node)) fail('no such element', `no such element: ${id}`);
+  const elementOf = node => {
+    if (!isElement(node)) fail('no such element', 'the node is not an element');
     if (stale(node)) fail('stale element reference', 'the element is not in the document any more');
     return node;
   };
-  const shadowOf = id => {
-    const node = nodes.get(id);
-    if (!node || !isShadow(node)) fail('no such shadow root', `no such shadow root: ${id}`);
+  const shadowOf = node => {
+    if (!isShadow(node)) fail('no such shadow root', 'the node is not a shadow root');
     if (stale(node)) fail('detached shadow root', 'the shadow root is not in the document any more');
     return node;
   };
 
   const isWindow = value => { try { return value === value.window && value === value.self && typeof value.postMessage === 'function'; } catch { return false; } };
-  // Where a window is: the places to take from the top window of its page.
-  const pathOf = win => {
-    const path = [];
-    for (let w = win; w !== w.parent; w = w.parent) {
-      let at = -1;
-      for (let i = 0; i < w.parent.length; i++) if (w.parent[i] === w) { at = i; break; }
-      if (at < 0) fail('stale element reference', 'the frame has gone');
-      path.unshift(at);
-    }
-    return path;
-  };
   const LISTS = /^\[object (Arguments|Array|DOMTokenList|FileList|HTMLAllCollection|HTMLCollection|HTMLFormControlsCollection|HTMLOptionsCollection|NodeList|RadioNodeList)\]$/;
-  // The JSON clone of a value. A window becomes a marker for the driver.
-  const clone = (value, seen = [], windows = []) => {
-    if (value === undefined || value === null) return tag(value) === '[object HTMLAllCollection]' ? copy(value, seen, windows) : null;
+  // The JSON clone of a value. Its nodes and windows get their names later.
+  const clone = (value, seen = []) => {
+    if (value === undefined || value === null) return tag(value) === '[object HTMLAllCollection]' ? copy(value, seen) : null;
     const type = typeof value;
     if (type === 'boolean' || type === 'string') return value;
     if (type === 'number') return Number.isFinite(value) ? value : null;
     if (type === 'bigint' || type === 'symbol') fail('javascript error', `a ${type} has no JSON form`);
-    if (tag(value) === '[object HTMLAllCollection]') return copy(value, seen, windows);
+    if (tag(value) === '[object HTMLAllCollection]') return copy(value, seen);
     if (isElement(value)) {
       if (!value.isConnected) fail('stale element reference', 'the element is not in the document');
       if (value.ownerDocument !== doc) fail('javascript error', 'the element belongs to another document');
-      return refer(value);
+      return value;
     }
     if (isShadow(value)) {
       if (!value.isConnected) fail('detached shadow root', 'the shadow root is not in the document');
-      return refer(value);
+      return value;
     }
     if (isWindow(value)) {
       if (value.closed || !value.top) fail('no such window', 'the window has gone');
-      const mark = { [WINDOW]: windows.length };
-      windows.push(value);
-      return mark;
+      return value;
     }
     if (seen.includes(value)) fail('javascript error', 'cyclic object value');
-    if (typeof value.toJSON === 'function') return clone(value.toJSON(), [...seen, value], windows);
-    if (type === 'function') return copy(value, seen, windows);
-    return copy(value, seen, windows);
+    if (typeof value.toJSON === 'function') return clone(value.toJSON(), [...seen, value]);
+    return copy(value, seen);
   };
-  const copy = (value, seen, windows) => {
+  const copy = (value, seen) => {
     const within = [...seen, value];
     if (isArray(value) || LISTS.test(tag(value))) {
       const list = [];
-      for (let i = 0; i < value.length; i++) list.push(clone(value[i], within, windows));
+      for (let i = 0; i < value.length; i++) list.push(clone(value[i], within));
       return list;
     }
     const result = {}, names = keys(value);
     // What a File has to say is all on its prototype.
     if (tag(value) === '[object File]') for (const key in value) if (typeof value[key] !== 'function') names.push(key);
-    for (const key of names) result[key] = clone(value[key], within, windows);
+    for (const key of names) result[key] = clone(value[key], within);
     return result;
   };
-  const revive = (value, windows) => {
-    if (isArray(value)) return value.map(v => revive(v, windows));
+  // The other way around. A reference is a place in the list of what it is to.
+  const revive = (value, objects) => {
+    if (isArray(value)) return value.map(v => revive(v, objects));
     if (!value || typeof value !== 'object') return value;
-    if (ELEMENT in value) return elementOf(value[ELEMENT]);
-    if (SHADOW in value) return shadowOf(value[SHADOW]);
-    if (WINDOW in value || FRAME in value) return windows[value[WINDOW] ?? value[FRAME]];
+    if (ELEMENT in value) return elementOf(objects[value[ELEMENT]]);
+    if (SHADOW in value) return shadowOf(objects[value[SHADOW]]);
+    if (WINDOW in value || FRAME in value) return objects[value[WINDOW] ?? value[FRAME]];
     const result = {};
-    for (const key of keys(value)) result[key] = revive(value[key], windows);
+    for (const key of keys(value)) result[key] = revive(value[key], objects);
     return result;
   };
 
   const thenable = value => value !== null && /^(object|function)$/.test(typeof value) && typeof value.then === 'function';
-  const saying = error => {
+  // What a script threw, as a failure of the command that ran it.
+  const thrown = (error, code = 'javascript error') => {
+    if (error instanceof Failure) return error;
     let message, stack = '';
     try { message = error instanceof Error || typeof error?.message === 'string' ? `${error.name ?? 'Error'}: ${error.message}` : String(error); } catch { message = 'an exception'; }
     try { stack = String(error?.stack ?? ''); } catch {}
-    return { error: 'javascript error', message, stack };
+    return new Failure(code, message, stack);
   };
-  let lastWindows = [];
-  const answer = value => { const windows = [], result = clone(value, [], windows); lastWindows = windows; return { value: result, windows: windows.map(w => ({ path: pathOf(w), here: w.top === view.top })) }; };
-  const caught = error => error instanceof Failure ? { error: error.code, message: error.message, data: error.data } : saying(error);
-  const run = (body, args, asynchronous, waits, ...windows) => new PromiseOf(done => {
-    const settle = value => { try { done(answer(value)); } catch (error) { done(caught(error)); } };
-    const refuse = error => done(caught(error));
+  const failure = ({ code, message, stack }) => ({ error: code, message, stack });
+  const run = (body, args, asynchronous, waits, ...objects) => new PromiseOf(done => {
+    const refuse = error => done(failure(thrown(error)));
+    const settle = value => { try { done({ value: clone(value) }); } catch (error) { refuse(error); } };
     try {
-      const list = revive(args, windows);
+      const list = revive(args, objects);
       const later = value => { if (thenable(value)) value.then(settle, refuse); else settle(value); };
       if (asynchronous) list.push(later);
       const result = body.apply(view, list);
@@ -231,55 +209,50 @@
     },
   };
 
+  // Each gets its arguments, and the node that it is about if there is one.
   const commands = {
-    find({ using, value, element, shadow }) {
-      const root = element ? elementOf(element) : shadow ? shadowOf(shadow) : doc;
+    find({ using, value }, root = doc) {
       let list;
       try { list = from(STRATEGIES[using](root, value)); } catch (error) { fail('invalid selector', `${using} ${value}: ${error?.message ?? error}`); }
-      return list.map(node => isElement(node) ? refer(node) : fail('invalid selector', 'the selector gave something other than an element'));
+      return list.map(node => isElement(node) ? node : fail('invalid selector', 'the selector gave something other than an element'));
     },
     active() {
-      const element = doc.activeElement;
-      if (!element) fail('no such element', 'no element has the focus');
-      return refer(element);
+      return doc.activeElement || fail('no such element', 'no element has the focus');
     },
     // Null for a closed root, which only the driver can come by.
-    shadow({ id }) { const root = elementOf(id).shadowRoot; return root && refer(root); },
-    hold({ id }) { refer(elementOf(id)); return null; },
-    selected({ id }) {
-      const element = elementOf(id);
+    shadow(_, element) { return element.shadowRoot; },
+    check() { return null; },
+    property({ name }, element) { try { return clone(element[name]); } catch (error) { throw thrown(error); } },
+    selected(_, element) {
       return html(element, 'input') && /^(checkbox|radio)$/.test(element.type) ? element.checked : html(element, 'option') ? element.selected : false;
     },
-    attribute({ id, name }) {
-      const element = elementOf(id);
+    attribute({ name }, element) {
       if (element.namespaceURI === HTML && (BOOLEAN[element.localName]?.split(' ').includes(name.toLowerCase()) || /^(hidden|itemscope)$/i.test(name)))
         return element.hasAttribute(name) ? 'true' : null;
       return element.getAttribute(name);
     },
-    css({ id, name }) { const element = elementOf(id); return doc.contentType === 'text/xml' && element.namespaceURI !== HTML ? '' : style(element).getPropertyValue(name); },
-    text({ id }) { return textOf(elementOf(id)); },
-    name({ id }) { const { prefix, localName } = elementOf(id); return prefix ? `${prefix}:${localName}` : localName; },
-    rect({ id }) {
-      const box = elementOf(id).getBoundingClientRect();
+    css({ name }, element) { return doc.contentType === 'text/xml' && element.namespaceURI !== HTML ? '' : style(element).getPropertyValue(name); },
+    text(_, element) { return textOf(element); },
+    name(_, { prefix, localName }) { return prefix ? `${prefix}:${localName}` : localName; },
+    rect(_, element) {
+      const box = element.getBoundingClientRect();
       return { x: box.x + view.scrollX, y: box.y + view.scrollY, width: box.width, height: box.height };
     },
-    enabled({ id }) { const element = elementOf(id); return !/(^|[/+])xml$/.test(doc.contentType) || doc.contentType === 'application/xhtml+xml' ? !disabled(element) : false; },
-    displayed({ id }) { return displayed(elementOf(id)); },
+    enabled(_, element) { return !/(^|[/+])xml$/.test(doc.contentType) || doc.contentType === 'application/xhtml+xml' ? !disabled(element) : false; },
+    displayed(_, element) { return displayed(element); },
     title() { return doc.title; },
     source() { return doc.documentElement ? doc.contentType === 'text/html' ? doc.documentElement.outerHTML : new XMLSerializer().serializeToString(doc) : ''; },
     state() { return { ready: doc.readyState, url: doc.URL }; },
     size() { return { width: view.innerWidth, height: view.innerHeight }; },
-    centre({ id }) { const at = centre(elementOf(id)); return at && { x: at.x, y: at.y }; },
+    centre(_, element) { const at = centre(element); return at && { x: at.x, y: at.y }; },
     // Brings an element into the viewport for its picture.
-    picture({ id }) {
-      const element = elementOf(id);
+    picture(_, element) {
       if (!inside(element)) element.scrollIntoView({ behavior: 'instant', block: 'end', inline: 'nearest' });
       const box = element.getBoundingClientRect();
       const left = max(0, box.x), top = max(0, box.y);
       return { x: left, y: top, width: min(view.innerWidth, box.x + box.width) - left, height: min(view.innerHeight, box.y + box.height) - top };
     },
-    clicking({ id }) {
-      const element = elementOf(id);
+    clicking(_, element) {
       if (html(element, 'input') && element.type === 'file') fail('invalid argument', 'a file input takes its files from Element Send Keys');
       const container = html(element, 'option', 'optgroup') ? selectOf(element) : element;
       scrollTo(container);
@@ -299,8 +272,8 @@
       tell(container, 'click');
       return null;
     },
-    clear({ id }) {
-      const element = elementOf(id), field = html(element, 'input', 'textarea');
+    clear(_, element) {
+      const field = html(element, 'input', 'textarea');
       const editable = !field && (element.isContentEditable || doc.designMode === 'on');
       if (field ? html(element, 'input') && !EDITS.test(element.type) || element.readOnly || element.hasAttribute('readonly') || disabled(element) : !editable) fail('invalid element state', 'the element cannot be edited');
       scrollTo(element);
@@ -321,8 +294,7 @@
       return null;
     },
     // Gets an element ready for keys: what kind of typing it takes, if any.
-    typing({ id, text, strict }) {
-      const element = elementOf(id);
+    typing({ text, strict }, element) {
       const file = html(element, 'input') && element.type === 'file';
       if (file && !strict) return { file: true, multiple: element.multiple, files: element.files.length };
       if (rendered(element) && !inView(element)) element.scrollIntoView({ behavior: 'instant', block: 'end', inline: 'nearest' });
@@ -347,8 +319,14 @@
       }
       return {};
     },
+    frames() { return view.length; },
+  };
+  return {
+    call(name, args, node, shadow) {
+      try { return { value: commands[name](args, node && (shadow ? shadowOf(node) : elementOf(node))) }; } catch (error) { return failure(thrown(error, 'unknown error')); }
+    },
     // The element that holds the frame at a place among a window's frames.
-    ownerAt({ index }) {
+    owner(index) {
       const win = view[index], search = root => {
         for (const e of root.querySelectorAll('*')) {
           if (html(e, 'iframe', 'frame', 'object', 'embed') && e.contentWindow === win) return e;
@@ -359,23 +337,6 @@
       };
       return win ? search(doc) : null;
     },
-    frames() { return view.length; },
-    mark({ index, name }) { lastWindows[index][name] = true; return null; },
-    unmark({ index, name }) { delete lastWindows[index][name]; return null; },
-    marked({ name }) { return Object.prototype.hasOwnProperty.call(view, name); },
-  };
-  return {
-    call(name, args) {
-      try { return { value: commands[name](args) }; } catch (error) {
-        if (error instanceof Failure) return { error: error.code, message: error.message, data: error.data };
-        return { ...saying(error), error: 'unknown error' };
-      }
-    },
-    owner: args => commands.ownerAt(args),
-    node: id => elementOf(id),
-    refer,
-    frame: index => view[index],
-    property(id, name) { try { return answer(elementOf(id)[name]); } catch (error) { return caught(error); } },
     // Where the content of a frame begins, in the viewport of this document.
     offset(element) {
       const box = element.getBoundingClientRect(), css = style(element), n = text => parseFloat(text) || 0;
