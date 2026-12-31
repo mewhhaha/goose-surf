@@ -16,7 +16,7 @@ var defaultSingleLineContainerName = "div";
 var globalRange = null;
 
 // Commands are stored in a dictionary where we call their actions and such
-var commands = {};
+var commands = Object.create(null);
 
 ///////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// Utility functions //////////////////////////////
@@ -436,7 +436,7 @@ function normalizeColor(color) {
     }
 
     if (normalizeColor.resultCache === undefined) {
-        normalizeColor.resultCache = {};
+        normalizeColor.resultCache = Object.create(null);
     }
 
     if (normalizeColor.resultCache[color] !== undefined) {
@@ -1278,26 +1278,19 @@ function getActiveRange(command) {
 var hasOverrides, overrideStates, getStateOverride, setStateOverride, unsetStateOverride,
     getValueOverride, setValueOverride, unsetValueOverride;
 (function() {
-    var stateOverrides = {};
-    var valueOverrides = {};
-    var storedRange = null;
+    // Inherited page properties must never become pending edits.
+    var stateOverrides, valueOverrides, storedRange;
 
     function resetOverrides() {
         var active = getActiveRange();
-        if (!active) {
-            stateOverrides = {};
-            valueOverrides = {};
-            storedRange = null;
-            return;
-        }
-        if (!storedRange
+        if (!active || !storedRange
         || storedRange.startContainer != active.startContainer
         || storedRange.endContainer != active.endContainer
         || storedRange.startOffset != active.startOffset
         || storedRange.endOffset != active.endOffset) {
-            stateOverrides = {};
-            valueOverrides = {};
-            storedRange = active.cloneRange();
+            stateOverrides = Object.create(null);
+            valueOverrides = Object.create(null);
+            storedRange = active && active.cloneRange();
         }
     }
 
@@ -1309,7 +1302,7 @@ var hasOverrides, overrideStates, getStateOverride, setStateOverride, unsetState
 
     overrideStates = function() {
         resetOverrides();
-        return Object.keys(stateOverrides).reverse().map(function(key) {
+        return Object.keys(stateOverrides).map(function(key) {
             return [key, stateOverrides[key]];
         });
     };
@@ -1600,19 +1593,20 @@ function wrap(nodeList, siblingCriteria, newParentInstructions) {
     // list's last member's nextSibling is a br, append that br to node list."
     if (isInlineNode(nodeList[nodeList.length - 1])
     && !isHtmlElement(nodeList[nodeList.length - 1], "br")
-    && isHtmlElement(nodeList[nodeList.length - 1].nextSibling, "br")) {
+    && isHtmlElement(nodeList[nodeList.length - 1].nextSibling, "br")
+    && isEditable(nodeList[nodeList.length - 1].nextSibling)) {
         nodeList.push(nodeList[nodeList.length - 1].nextSibling);
     }
 
     // "While node list's first member's previousSibling is invisible, prepend
     // it to node list."
-    while (isInvisible(nodeList[0].previousSibling)) {
+    while (isInvisible(nodeList[0].previousSibling) && isEditable(nodeList[0].previousSibling)) {
         nodeList.unshift(nodeList[0].previousSibling);
     }
 
     // "While node list's last member's nextSibling is invisible, append it to
     // node list."
-    while (isInvisible(nodeList[nodeList.length - 1].nextSibling)) {
+    while (isInvisible(nodeList[nodeList.length - 1].nextSibling) && isEditable(nodeList[nodeList.length - 1].nextSibling)) {
         nodeList.push(nodeList[nodeList.length - 1].nextSibling);
     }
 
@@ -1935,7 +1929,8 @@ function isAllowedChild(child, parent_) {
 // "A node node is effectively contained in a range range if range is not
 // collapsed, and at least one of the following holds:"
 function isEffectivelyContained(node, range) {
-    if (range.collapsed) {
+    // All children of a shadow root can be selected. Stop at the root.
+    if (!node || range.collapsed) {
         return false;
     }
 
@@ -2248,7 +2243,7 @@ function areLooselyEquivalentValues(command, val1, val2) {
     // Static variables in JavaScript?
     var callee = areLooselyEquivalentValues;
     if (callee.sizeMap === undefined) {
-        callee.sizeMap = {};
+        callee.sizeMap = Object.create(null);
         var font = document.createElement("font");
         document.body.appendChild(font);
         ["x-small", "small", "medium", "large", "x-large", "xx-large",
@@ -2891,7 +2886,7 @@ function pushDownValues(node, command, newValue) {
 ///// Forcing the value of a node /////
 //@{
 
-function forceValue(node, command, newValue, strikeTag) {
+function forceValue(node, command, newValue, strikeTag, restoring) {
     // The placeholder in an empty paragraph has no text to resize.
     if (command == "fontsize" && isHtmlElement(node, "br") && isCollapsedBlockProp(node)) {
         return;
@@ -2908,13 +2903,16 @@ function forceValue(node, command, newValue, strikeTag) {
     }
 
     // "If node is an allowed child of "span":"
-    if (isAllowedChild(node, "span")) {
-        // "Reorder modifiable descendants of node's previousSibling."
+    if (restoring != "inner" && isAllowedChild(node, "span")) {
+        // A pending pair keeps its nesting. Reordering the neighbor
+        // would change unselected markup just to make a match.
         var left = node.previousSibling, right = node.nextSibling;
-        reorderModifiableDescendants(left, command, newValue);
-
-        // "Reorder modifiable descendants of node's nextSibling."
-        reorderModifiableDescendants(right, command, newValue);
+        var nested = restoring == "outer" && !cssStylingFlag && isHtmlElement(node, ["b", "i"])
+            && !node.attributes.length && (command == "bold" || command == "italic");
+        if (!nested) {
+            reorderModifiableDescendants(left, command, newValue);
+            reorderModifiableDescendants(right, command, newValue);
+        }
         var reordered = left != node.previousSibling || right != node.nextSibling;
 
         // "Wrap the one-node list consisting of node, with sibling criteria
@@ -2922,7 +2920,7 @@ function forceValue(node, command, newValue, strikeTag) {
         // command value is equivalent to new value and whose effective command
         // value is loosely equivalent to new value and false otherwise, and
         // with new parent instructions returning null."
-        wrap([node],
+        var joined = wrap([node],
             function(node) {
                 // A formatting command must not extend semantic emphasis
                 // to adjacent text or merge a CSS run into a legacy tag.
@@ -2939,6 +2937,16 @@ function forceValue(node, command, newValue, strikeTag) {
             },
             function() { return null }
         );
+        if (nested && joined) {
+            // Join identical inner tags only after their parents merge.
+            var inner = wrap([node], function(sibling) {
+                return isHtmlElement(sibling, node.tagName) && !sibling.attributes.length && isInlineNode(sibling);
+            });
+            if (inner) {
+                removePreservingDescendants(node);
+                return;
+            }
+        }
     }
 
     // "If node is invisible, abort this algorithm."
@@ -3274,10 +3282,46 @@ function splitFormattingRange() {
     }
 }
 
+// A pending toggle affects only the inserted text. Keep the unselected
+// prefix in its original nesting instead of pushing its outer style inward.
+function formatTypedRun(command, value) {
+    var range = getActiveRange(), text = range.startContainer;
+    if (text != range.endContainer || text.nodeType != Node.TEXT_NODE) return false;
+    var inner = text.parentNode;
+    if (!isEditable(inner) || !isModifiableElement(inner) || !isInlineNode(inner)) return false;
+
+    // Extend an empty styled span without restyling neighboring content.
+    if (cssStylingFlag && isHtmlElement(inner, "span") && inner.hasAttribute("style")
+    && !text.previousSibling && !text.nextSibling) {
+        inner.style[commands[command].relevantCssProperty] = value;
+        return true;
+    }
+
+    var outer = inner.parentNode;
+    if (value != "normal" || !text.previousSibling || inner.attributes.length
+    || !isHtmlElement(inner, ["b", "i"]) || !isHtmlElement(outer, ["b", "i"])
+    || !isEditable(outer) || outer.attributes.length || !isInlineNode(outer)
+    || !getSpecifiedCommandValue(outer, command) || getSpecifiedCommandValue(inner, command)) return false;
+
+    // The first break belongs to the typed line. Any subsequent break
+    // stays in the original style for the next line.
+    if (!text.nextSibling && isHtmlElement(inner.nextSibling, "br") && isEditable(inner.nextSibling)) {
+        movePreservingRanges(inner.nextSibling, inner, -1);
+    }
+    var last = text;
+    if (isHtmlElement(text.nextSibling, "br") && isEditable(text.nextSibling)) last = text.nextSibling;
+    isolateRun(text, last);
+    isolateRun(inner, inner);
+    removePreservingDescendants(outer);
+    return areEquivalentValues(command, getEffectiveCommandValue(text, command), value);
+}
+
 function setSelectionValue(command, newValue, restoring) {
     // "If there is no formattable node effectively contained in the active
     // range:"
     if (!getFirstFormattableNode(getActiveRange())) {
+        // A new formatting command supersedes the deleted run's markup.
+        unsetValueOverride("typingWrapper");
         // "If command has inline command activated values, set the state
         // override to true if new value is among them and false if it's not."
         if ("inlineCommandActivatedValues" in commands[command]) {
@@ -3312,6 +3356,9 @@ function setSelectionValue(command, newValue, restoring) {
     }
 
     splitFormattingRange();
+
+    if (restoring && (command == "bold" || command == "italic")
+    && formatTypedRun(command, newValue)) return;
 
     // A partially selected run needs siblings for the old and new styles.
     // Isolate only participating children and preserve the original element
@@ -3432,7 +3479,7 @@ function setSelectionValue(command, newValue, restoring) {
         if (node.nodeType == Node.ELEMENT_NODE && isBlockNode(node)
         && /^(inline-)?(flex|grid)$/.test(getComputedStyle(node.parentNode).display)) return;
         if (isAllowedChild(node, "span")) {
-            forceValue(node, command, newValue, "strike");
+            forceValue(node, command, newValue, "strike", restoring);
         }
     });
 }
@@ -3663,7 +3710,7 @@ commands.fontsize = {
 
 function getLegacyFontSize(size) {
     if (getLegacyFontSize.resultCache === undefined) {
-        getLegacyFontSize.resultCache = {};
+        getLegacyFontSize.resultCache = Object.create(null);
     }
 
     if (getLegacyFontSize.resultCache[size] !== undefined) {
@@ -4841,7 +4888,7 @@ function precedesLineBreak(node) {
 ///// Recording and restoring overrides /////
 //@{
 
-function recordCurrentOverrides() {
+function recordCurrentOverrides(typing) {
     // "Let overrides be a list of (string, string or boolean) ordered pairs,
     // initially empty."
     var overrides = [];
@@ -4852,9 +4899,11 @@ function recordCurrentOverrides() {
         overrides.push(["createlink", getValueOverride("createlink")]);
     }
 
-    // Each successive inline command wraps the previous one. Restore
-    // innermost styles first, then apply font properties around them.
-    overrides = overrides.concat(overrideStates());
+    // Keep the command order when moving a caret. Only typing builds
+    // wrappers, from the innermost style out to the font properties.
+    var states = overrideStates();
+    if (typing) states.reverse();
+    overrides = overrides.concat(states);
     ["hilitecolor", "fontsize", "fontname", "forecolor"].forEach(function(command) {
         if (getValueOverride(command) !== undefined) {
             overrides.push([command, getValueOverride(command)]);
@@ -4890,7 +4939,7 @@ function recordCurrentStatesAndValues(node) {
 
     // "For each command in the list "fontName", "foreColor", "hiliteColor", in
     // order: add (command, command's value) to overrides."
-    ["fontname", "fontsize", "forecolor", "hilitecolor"].forEach(function(command) {
+    ["fontname", "forecolor", "hilitecolor"].forEach(function(command) {
         overrides.push([command, commands[command].value()]);
     });
 
@@ -4919,7 +4968,13 @@ function restoreStatesAndValues(overrides) {
             // command, with value equal to the empty string."
             if (typeof override == "boolean"
             && myQueryCommandState(command) != override) {
-                commands[command].action("", true);
+                // Joining a neighbor now would put it outside the styles
+                // still to come. Only the outermost run may merge.
+                var mode = "outer";
+                if (override && overrides.slice(i + 1).some(function(pair) { return pair[1] === true; })) {
+                    mode = "inner";
+                }
+                commands[command].action("", mode);
 
             // "Otherwise, if override is a string, and command is neither
             // "createLink" nor "fontSize", and queryCommandValue(command)
@@ -4969,6 +5024,10 @@ function restoreStatesAndValues(overrides) {
                 // "Convert override to an integer number of pixels, and set
                 // override to the legacy font size for the result."
                 override = getLegacyFontSize(override);
+                // A script's relative size can already resolve to the
+                // requested legacy step without matching its exact pixels.
+                if (getEffectiveCommandValue(node, "subscript")
+                && getLegacyFontSize(getEffectiveCommandValue(node, "fontsize")) == override) continue;
 
                 // "Take the action for "fontSize", with value equal to
                 // override."
@@ -7498,7 +7557,22 @@ function deleteCommandSelection(forward) {
             return;
         }
     }
-    if (!deleteToList(range, forward)) deleteSelection({clearSoleParagraph: !forward});
+    if (deleteToList(range, forward)) return;
+
+    // An emptied block needs a bare placeholder until the next insertion.
+    // Remember its single explicit style too: computed state alone cannot
+    // distinguish <th><b> from the header's inherited bold weight.
+    var wrapper = range.startContainer.parentNode;
+    var block = wrapper && wrapper.parentNode;
+    var keep = range.startContainer.nodeType == Node.TEXT_NODE && !range.startOffset
+        && isHtmlElement(wrapper, ["b", "i", "u", "strike", "font"])
+        && isSimpleModifiableElement(wrapper) && isEditable(wrapper) && isInlineNode(wrapper)
+        && !wrapper.previousSibling && !wrapper.nextSibling && isBlockNode(block);
+    deleteSelection({clearSoleParagraph: !forward});
+    if (keep && range.startContainer == block && isHtmlElement(block.firstChild, "br")
+    && !block.firstChild.nextSibling && !wrapper.isConnected) {
+        setValueOverride("typingWrapper", {placeholder: block.firstChild, style: wrapper.cloneNode(false)});
+    }
 }
 
 commands["delete"] = {
@@ -9092,7 +9166,8 @@ commands.insertlinebreak = {
         }
         // Preserve the formatting carried by a replaced selection
         // when the next run is outside its original wrappers.
-        if (replacing && next && !isAncestor(line.parentNode, next)) next = null;
+        if (replacing && next && (!isAncestor(line.parentNode, next)
+        || (next.nodeType == Node.TEXT_NODE && next.parentNode != line.parentNode))) next = null;
         finishLineBreak(line, next);
 
         // "Return true."
@@ -9222,10 +9297,12 @@ commands.insertparagraph = {
 
         // "If node is a Text node, and offset is neither 0 nor the length of
         // node, call splitText(offset) on node."
+        var splitTail = null;
+        if (!replacingSelection && !offset && node.nodeType == Node.TEXT_NODE) splitTail = node;
         if (node.nodeType == Node.TEXT_NODE
         && offset != 0
         && offset != getNodeLength(node)) {
-            node.splitText(offset);
+            splitTail = node.splitText(offset);
         }
 
         // "If node is a Text node and offset is its length, set offset to one
@@ -9660,7 +9737,9 @@ commands.insertparagraph = {
 
         // A split in text starts the next line inside the text run. Keep
         // empty lines and padding breaks at the element boundary.
-        if (caretNode.firstChild && caretNode.firstChild.nodeType == Node.TEXT_NODE
+        if (splitTail && newContainer.contains(splitTail) && isVisible(splitTail) && isEditable(splitTail)) {
+            caretNode = splitTail;
+        } else if (caretNode.firstChild && caretNode.firstChild.nodeType == Node.TEXT_NODE
         && isVisible(caretNode.firstChild) && isEditable(caretNode.firstChild)) {
             caretNode = caretNode.firstChild;
         }
@@ -9787,7 +9866,12 @@ commands.inserttext = {
         }
         // Replace the placeholder on an empty final line.
         if (node.nodeType == Node.ELEMENT_NODE && offset + 1 == node.childNodes.length && isHtmlElement(node.lastChild, "br")
-        && isEditable(node.lastChild) && isCollapsedBlockProp(node.lastChild)) node.lastChild.remove();
+        && isEditable(node.lastChild) && isCollapsedBlockProp(node.lastChild)) {
+            var wrapper = getValueOverride("typingWrapper");
+            var placeholder = node.lastChild;
+            placeholder.remove();
+            if (wrapper && !offset && wrapper.placeholder == placeholder) node = node.appendChild(wrapper.style);
+        }
 
         // "If node has a child whose index is offset \u2212 1, and that child is a
         // Text node, set node to that child, then set offset to node's
@@ -9808,11 +9892,15 @@ commands.inserttext = {
             offset = 0;
         }
 
-        if (node.nodeType == Node.TEXT_NODE && offset == node.length
-        && isHtmlElement(node.nextSibling, "br") && isEditable(node.nextSibling) && !node.nextSibling.nextSibling
-        && ((!offset && isCollapsedBlockProp(node.nextSibling))
-            || (node.data[offset - 1] == "\n" && preservesNewlines(node.parentNode)))) {
-            node.nextSibling.remove();
+        if (node.nodeType == Node.TEXT_NODE && offset == node.length) {
+            var next = node.nextSibling;
+            while (next && next.nodeType == Node.TEXT_NODE && !next.length) next = next.nextSibling;
+            if (isHtmlElement(next, "br") && isEditable(next)) {
+                var after = next.nextSibling;
+                while (after && after.nodeType == Node.TEXT_NODE && !after.length) after = after.nextSibling;
+                if (!after && ((!offset && isCollapsedBlockProp(next))
+                || (node.data[offset - 1] == "\n" && preservesNewlines(node.parentNode)))) next.remove();
+            }
         }
         // Typing replaces a single preserved newline holding an empty
         // block open. A break following real text still ends the line.
@@ -9831,7 +9919,7 @@ commands.inserttext = {
         }
 
         // "Record current overrides, and let overrides be the result."
-        var overrides = recordCurrentOverrides();
+        var overrides = recordCurrentOverrides(true);
 
         // "Call collapse(node, offset) on the context object's Selection."
         getSelection().collapse(node, offset);
@@ -9867,9 +9955,8 @@ commands.inserttext = {
             // "If node has only one child, which is a collapsed line break,
             // remove its child from it."
             //
-            // FIXME: IE incorrectly returns false here instead of true
-            // sometimes?
-            if (node.childNodes.length == 1
+            // After replacing a placeholder the preceding break is real.
+            if (!offset && node.childNodes.length == 1
             && isCollapsedLineBreak(node.firstChild)) {
                 node.removeChild(node.firstChild);
             }
@@ -10332,17 +10419,10 @@ commands.usecss = {
 };
 //@}
 
-// Some final setup
+// Keep page-defined prototype properties out of command metadata.
 //@{
-(function() {
-// Opera 11.50 doesn't implement Object.keys, so I have to make an explicit
-// temporary, which means I need an extra closure to not leak the temporaries
-// into the global namespace.  >:(
-var commandNames = [];
-for (var command in commands) {
-    commandNames.push(command);
-}
-commandNames.forEach(function(command) {
+Object.keys(commands).forEach(function(command) {
+    Object.setPrototypeOf(commands[command], null);
     // "If a command does not have a relevant CSS property specified, it
     // defaults to null."
     if (!("relevantCssProperty" in commands[command])) {
@@ -10458,13 +10538,22 @@ commandNames.forEach(function(command) {
                 var end = getActiveRange().endContainer;
                 if (end != getActiveRange().startContainer && end.nodeType == Node.TEXT_NODE
                 && getActiveRange().endOffset < end.length
-                && (end == text || isHtmlElement(text, "img")) && isModifiableElement(end.parentNode)) {
+                // When plain text is cut through the start of an inline,
+                // the new line begins inside the surviving formatted tail.
+                && (end == text || isHtmlElement(text, "img")
+                    || (text && isBlockNode(text.parentNode) && text.parentNode == getBlockNodeOf(end)))
+                && isModifiableElement(end.parentNode)) {
                     tail = end;
                 } else if (text && text.nodeType == Node.TEXT_NODE && isInlineNode(text.parentNode)) {
                     // Carry inline styles to the new line. Formatting from a
                     // block (for example a heading) ends with the block.
                     var styles = [];
                     for (var el = text.parentNode; isEditable(el) && isInlineNode(el); el = el.parentNode) {
+                        ["forecolor", "fontname", "fontsize"].forEach(function(key) {
+                            if (getSpecifiedCommandValue(el, key) !== null) {
+                                styles.unshift([key, getEffectiveCommandValue(text, key)]);
+                            }
+                        });
                         ["bold", "italic", "strikethrough", "subscript", "superscript", "underline"].forEach(function(key) {
                             var value = getSpecifiedCommandValue(el, key);
                             if (value !== null && commands[key].inlineCommandActivatedValues.indexOf(value) != -1) {
@@ -10478,9 +10567,7 @@ commandNames.forEach(function(command) {
             var ret = oldAction(value, byKey);
             if (getActiveRange().collapsed) {
                 if (tail && tail.isConnected && inSameEditingHost(tail, getActiveRange().startContainer)) {
-                    getSelection().collapse(tail, 0);
-                    getActiveRange().setStart(tail, 0);
-                    getActiveRange().collapse(true);
+                    placeParagraphCaret(tail);
                 }
                 restoreStatesAndValues(overrides);
             }
@@ -10488,7 +10575,6 @@ commandNames.forEach(function(command) {
         };
     }
 });
-})();
 //@}
 
 

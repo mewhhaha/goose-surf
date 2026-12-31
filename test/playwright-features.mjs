@@ -16079,7 +16079,7 @@ T.passwordHistoryBoundaries = async ({page}) => {
   }), [true,false,false,'']);
 };
 
-T.editingMixedCommandsComparison = async ({page}) => {
+T.editingMixedCommandsComparison = async ({page,reference}) => {
   const cases = [
     ['delete all bold', '<div><b>abc</b></div>', ['b',0,0], ['b',0,3],
       [['delete'],['insertText','a']]],
@@ -16137,16 +16137,37 @@ T.editingMixedCommandsComparison = async ({page}) => {
     },[start,end,commands]);
     console.log('editing mixed command steps',JSON.stringify({label,...result}));
     assert.equal(result.states.length,commands.length+1,label);
+    assert(result.returns.every(Boolean),label);
     if (label.startsWith('delete all bold')) {
-      assert(result.returns.every(Boolean),label);
       assert.equal(result.states[1].html,'<br>',label);
       assert.deepEqual(result.states[1].styles,[true,false,false],label);
       assert.equal(result.states.at(-1).html,
         label === 'delete all bold' ? '<b>a</b>' : '<br><div><b>a</b></div>',label);
       assert.deepEqual(result.states.at(-1).anchor,['#text','B',1],label);
     }
+    if (label === 'switch bold and italic at an inline boundary') {
+      assert.deepEqual(result.states.map(s => s.styles),[
+        [false,false,false],[true,false,false],[true,true,false],[true,true,false],
+      ]);
+      assert.equal(result.states.at(-1).html,'a<b><i>b</i></b><i>c</i>');
+      assert.deepEqual(result.states.at(-1).anchor,['#text','I',1]);
+    }
+    if (label === 'type into an empty CSS-bold inline') {
+      assert.deepEqual(result.states.map(s => s.styles),[
+        [true,false,false],[true,false,false],[true,true,false],[true,true,false],
+      ]);
+      assert.equal(result.states.at(-1).html,'<span style="font-weight: bold; font-style: italic;">a</span>');
+    }
+    if (label.startsWith('replace')) {
+      assert.deepEqual(result.states.map(s => s.size),['2','2','2']);
+      assert.equal(result.states[1].styles[2],!reference);
+      assert.equal(result.states[2].styles[2],true);
+      let suffix = 'baz';
+      if (label.endsWith('through plain suffix')) suffix = '';
+      assert.equal(result.states[1].html,'foo'+suffix);
+      assert.equal(result.states[2].html,'foo<sub>a</sub>'+suffix);
+    }
     if (label === 'forward delete on a trailing break') {
-      assert.deepEqual(result.returns,[true,true]);
       assert.deepEqual(result.states.slice(1).map(s => s.html),['<p>abc</p>','<p>abcd</p>']);
       assert.deepEqual(result.states.slice(1).map(s => s.anchor),[['#text','P',3],['#text','P',4]]);
     }

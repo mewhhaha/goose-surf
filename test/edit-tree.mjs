@@ -246,6 +246,8 @@ export async function editingBlockJoins({page,reference}) {
   if (!reference) await beforeinputTargetRanges({page});
   await beforeinputDeletionSafety({page});
   await editingTreeF12({page, reference});
+  if (!reference) await replacementStyles(page);
+  if (!reference) await splitTyping(page);
 }
 
 // Regression checks for beforeinput getTargetRanges() across Backspace,
@@ -1213,5 +1215,129 @@ export async function editingListCommandState({page,reference}) {
   assert.deepEqual(rows.mergeSplit.splitAfter,[
     reference ? '<ol><li>foo</li></ol>bar<br><ol><li>baz</li></ol>' : '<ol><li>foo</li></ol><div>bar</div><ol><li>baz</li></ol>',
     'bar', none,
+  ]);
+}
+
+async function replacementStyles(page) {
+  await editor(page);
+  const rows = await page.evaluate(() => {
+    const host = document.getElementById('editor'), sel = getSelection();
+    host.focus();
+    document.execCommand('styleWithCSS', false, 'false');
+    const rows = [];
+    function edit(command, value = '') {
+      if (!document.execCommand(command, false, value)) throw Error(command);
+      rows.push([host.innerHTML, document.queryCommandState('bold'), document.queryCommandState('italic'),
+        document.queryCommandValue('foreColor'), sel.anchorNode.parentNode.nodeName, sel.anchorOffset]);
+    }
+    host.innerHTML = '<div>abc<b><i>def</i></b></div>';
+    sel.setBaseAndExtent(host.firstChild.firstChild, 2, host.querySelector('i').firstChild, 2);
+    edit('insertParagraph');
+    edit('insertText', 'c');
+    edit('insertText', 'de');
+    for (const command of ['delete', 'forwardDelete']) {
+      host.innerHTML = '<table><tr><th><b>x</b><th><b>y</b></table>';
+      const tags = host.querySelectorAll('b');
+      sel.setBaseAndExtent(tags[0].firstChild, 0, tags[1].firstChild, 1);
+      edit(command);
+      edit('insertText', 'z');
+    }
+    host.innerHTML = '<blockquote><font color="blue">abc</font></blockquote>';
+    const text = host.querySelector('font').firstChild;
+    sel.setBaseAndExtent(text, 0, text, text.length);
+    edit('delete');
+    edit('insertText', 'z');
+    // A new explicit choice must supersede the deleted wrapper.
+    sel.setBaseAndExtent(sel.anchorNode, 0, sel.anchorNode, 1);
+    edit('delete');
+    edit('foreColor', 'red');
+    edit('insertText', 'r');
+    return rows;
+  });
+  const black = 'rgb(0, 0, 0)', blue = 'rgb(0, 0, 255)';
+  const line = text => '<div>ab</div><div><b><i>'+text+'f</i></b></div>';
+  const table = text => '<table><tbody><tr><th>'+text+'</th><th><br></th></tr></tbody></table>';
+  const emptied = [table('<br>'),true,false,black,'TR',0];
+  const filled = [table('<b>z</b>'),true,false,black,'B',1];
+  assert.deepEqual(rows, [
+    [line(''),true,true,black,'I',0],
+    [line('c'),true,true,black,'I',1],
+    [line('cde'),true,true,black,'I',3],
+    emptied, filled, emptied, filled,
+    ['<blockquote><br></blockquote>',false,false,blue,'DIV',0],
+    ['<blockquote><font color="blue">z</font></blockquote>',false,false,blue,'FONT',1],
+    ['<blockquote><br></blockquote>',false,false,blue,'DIV',0],
+    ['<blockquote><br></blockquote>',false,false,'red','DIV',0],
+    ['<blockquote><font color="#ff0000">r</font></blockquote>',false,false,'rgb(255, 0, 0)','FONT',1],
+  ]);
+}
+
+async function splitTyping(page) {
+  await editor(page);
+  const rows = await page.evaluate(() => {
+    let host = document.getElementById('editor');
+    const sel = getSelection(), rows = [];
+    function start(html) {
+      host.innerHTML = html;
+      host.focus();
+      return document.createTreeWalker(host, NodeFilter.SHOW_TEXT).nextNode();
+    }
+    function edit(command, value = '') {
+      if (!document.execCommand(command, false, value)) throw Error(command);
+    }
+    function type() {
+      const styles = [document.queryCommandState('bold'), document.queryCommandState('italic'),
+        document.queryCommandValue('foreColor')];
+      edit('insertText', 'x');
+      rows.push([host.innerHTML, ...styles, sel.anchorOffset]);
+    }
+    edit('styleWithCSS', 'false');
+    edit('defaultParagraphSeparator', 'div');
+    for (const offset of [0, 1]) {
+      sel.collapse(start('<ul><li><b><i>ab</i></b></li></ul>'), offset);
+      edit('insertParagraph');
+      type();
+    }
+    let text = start('<div><b>abc</b></div>');
+    sel.setBaseAndExtent(text, 1, text, 2);
+    edit('bold');
+    edit('insertLineBreak');
+    type();
+    text = start('<div><span style="color:red">abc</span></div>');
+    sel.setBaseAndExtent(text, 0, text, 3);
+    edit('insertParagraph');
+    type();
+    const colored = '<blockquote><font color="blue">abc</font></blockquote>';
+    text = start(colored);
+    sel.setBaseAndExtent(text, 0, text, 3);
+    edit('delete');
+    edit('insertLineBreak');
+    type();
+    text = start(colored);
+    text.before(document.createTextNode(''));
+    text.after(document.createTextNode(''));
+    sel.setBaseAndExtent(text, 0, text, 3);
+    edit('delete');
+    type();
+    const root = document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'});
+    host = root.appendChild(document.createElement('div'));
+    host.contentEditable = 'true';
+    text = start(colored);
+    sel.setBaseAndExtent(text, 0, text, 3);
+    edit('delete');
+    type();
+    host.remove();
+    rows.push([document.execCommand('insertText', false, 'y'), host.textContent]);
+    return rows;
+  });
+  const black = 'rgb(0, 0, 0)', blue = 'rgb(0, 0, 255)';
+  const filled = ['<blockquote><font color="blue">x</font></blockquote>', false, false, blue, 1];
+  assert.deepEqual(rows, [
+    ['<ul><li><b><i><br></i></b></li><li><b><i>xab</i></b></li></ul>', true, true, black, 1],
+    ['<ul><li><b><i>a</i></b></li><li><b><i>xb</i></b></li></ul>', true, true, black, 1],
+    ['<div><b>a</b><br>x<b>c</b></div>', false, false, black, 1],
+    ['<br><div><font color="#ff0000">x</font></div>', false, false, 'rgb(255, 0, 0)', 1],
+    ['<blockquote><br><font color="#0000ff">x</font></blockquote>', false, false, blue, 1],
+    filled, filled, [false, 'x'],
   ]);
 }
