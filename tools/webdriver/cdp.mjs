@@ -27,7 +27,7 @@ export class CdpConnection {
     if (this.#closed) return Promise.reject(new CdpError('the browser has gone', 'closed'));
     const id = this.#next++;
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject, method });
+      this.#pending.set(id, { resolve, reject, method, sessionId });
       this.#socket.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
     });
   }
@@ -35,6 +35,11 @@ export class CdpConnection {
   #receive(message) {
     if (message.id === undefined) {
       for (const listener of [...this.#listeners]) listener(message);
+      // What a page was still to answer, it never will.
+      if (message.method === 'Target.detachedFromTarget') for (const [id, { sessionId, reject, method }] of this.#pending) if (sessionId === message.params.sessionId) {
+        this.#pending.delete(id);
+        reject(new CdpError('the page has gone', 'closed', method));
+      }
       return;
     }
     const waiting = this.#pending.get(message.id);

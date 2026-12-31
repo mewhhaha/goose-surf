@@ -353,7 +353,7 @@ export class ContextModule {
       const size = how[`paper${how.landscape ? { Height: 'Width', Width: 'Height' }[whole] : whole}`];
       if (isObject(params.margin) && params.margin[side.toLowerCase()] === undefined) how[`margin${side}`] = Math.max(0, Math.min(how[`margin${side}`], size - how[`margin${other}`] - LEAST));
     }
-    try { return { data: (await frame.tab.send('Page.printToPDF', { ...how, ...frame.parent && { frameId: frame.id } })).data }; } catch (error) { throw unsupported(error.message); }
+    try { return { data: (await frame.tab.send('Page.printToPDF', { ...how, ...frame.parent && { frameId: frame.id } })).data }; } catch (error) { throw error.gone ? error : unsupported(error.message); }
   }
 
   // ----------------------------------------------------------------- nodes

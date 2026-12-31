@@ -63,11 +63,13 @@ export class Bidi {
   }
   // What to do before a page's first script runs.
   async prepare(tab) {
-    const sending = this.modules.map(module => module.prepare?.(tab));
     const { windowId } = await tab.send('Browser.getWindowForTarget', { targetId: tab.id });
     tab.window = String(windowId);
+    await Promise.all(this.modules.map(module => module !== this.script && module.prepare?.(tab)));
+    // Preload scripts may run at once, so they come after the rest.
+    const scripts = this.script.prepare(tab);
     this.#release(tab);
-    await Promise.all(sending);
+    await scripts;
   }
   // What a page did by now is told before the answer to a command. A page that
   // is stopped has no more to say.
