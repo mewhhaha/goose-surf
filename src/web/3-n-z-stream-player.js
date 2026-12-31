@@ -2,7 +2,7 @@
 // something changes, and from that its readyState, how far its clock may run
 // and the pictures there are. `s.stream` is {source, view, run, reach}.
 const STREAM_START = 0.125;   // what may be missing before a range
-const mediaSourceAt = url => { const i = url.indexOf('#'); return SOURCES.get(i < 0 ? url : url.slice(0, i)); };
+const mediaSourceAt = url => { const i = url.indexOf('#'); return treeState.sources.get(i < 0 ? url : url.slice(0, i)); };
 const attachStream = (n, s, source, bad) => {
   const stream = { source, view: { ready: false, live: null, ended: false, duration: NaN, ranges: [], runs: [], w: 0, h: 0, pictures: false }, run: null, reach: 0, tracks: false };
   const link = {
@@ -15,7 +15,7 @@ const attachStream = (n, s, source, bad) => {
     time: () => mediaTime(s),
     broken: () => !!s.error,
   };
-  if (!source || !(source.open ? source.open(link) : openSource(source, link))) { bad(); return; }
+  if (!source || !source.open(link)) { bad(); return; }
   s.stream = stream;
   s.clean = true;
   s.movie = { duration: NaN, w: 0, h: 0, times: null };
