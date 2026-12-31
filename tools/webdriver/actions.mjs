@@ -129,8 +129,10 @@ export class Player {
   async play(ticks) {
     // The clicks of two commands do not add up to a double click.
     for (const source of this.state.sources.values()) source.click = null;
+    let { tab } = this.session;
     for (const tick of ticks.map(together)) {
-      const tab = this.session.tab;
+      // What the ticks before did can have closed the window or the frame.
+      ({ tab } = this.session);
       this.session.frame;
       if (tab.dialog) return;
       const length = Math.max(0, ...tick.map(action => action.duration ?? 0)), end = Date.now() + length, moves = [];
@@ -142,8 +144,8 @@ export class Player {
       const rest = end - Date.now();
       if (rest > 0) await pause(rest);
     }
-    if (this.session.tab.dialog) return;
-    await this.session.tab.settle();
+    // So can the last one, but nothing more is asked of it then.
+    await tab.settle();
   }
   async release() {
     const undo = this.state.cancel.reverse();

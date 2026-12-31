@@ -32,6 +32,7 @@ const pages = {
   '/framed': '<!doctype html><title>Framed</title><iframe src="/two"></iframe>',
   '/log': '<!doctype html><script>console.warn("early", {a: 1}); setTimeout(() => { throw new RangeError("late") })</script>',
   '/stay': '<!doctype html><button style="position:absolute;left:0;top:0;width:50px;height:50px">b</button><script>addEventListener("beforeunload", e => e.preventDefault())</script>',
+  '/closing': '<!doctype html><input style="position:absolute;left:0;top:0;width:200px;height:50px" onmousedown="window.close()">',
   '/files': '<!doctype html><input id=file type=file multiple style="position:absolute;left:0;top:0;width:200px;height:50px">',
 };
 const seen = [];
@@ -258,6 +259,16 @@ try {
   await ok('script.removePreloadScript', { script });
   await no('no such script', 'script.removePreloadScript', { script });
   await ok('session.unsubscribe', { subscriptions: [logs] });
+
+  // A press can close its own window. Only an action after it is refused.
+  const { subscription: loads } = await ok('session.subscribe', { events: ['browsingContext.load'] });
+  for (let i = 0; i < 24; i++) {
+    client.events.length = 0;
+    await run(`window.open('${origin}/closing') && 0`);
+    const { context: closing } = await client.heard('browsingContext.load'), press = [{ type: 'pointerMove', x: 10, y: 10 }, { type: 'pointerDown', button: 0 }];
+    await (i % 8 ? ok : no.bind(null, 'no such frame'))('input.performActions', { context: closing, actions: [{ type: 'pointer', id: 'mouse', actions: i % 8 ? press : [...press, { type: 'pause', duration: 200 }, { type: 'pointerUp', button: 0 }] }] });
+  }
+  await ok('session.unsubscribe', { subscriptions: [loads] });
 
   // ------------------------------------------------------------------ prompts
   const { subscription: prompts } = await ok('session.subscribe', { events: ['browsingContext.userPromptOpened', 'browsingContext.userPromptClosed'] });

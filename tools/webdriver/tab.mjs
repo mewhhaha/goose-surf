@@ -132,7 +132,8 @@ export class Tab {
     opened.catch(() => {});
     try { return await Promise.race([promise, opened]); } finally { stop.abort(); }
   }
-  act(method, params) { return this.race(this.send(method, params)).catch(error => { if (!(error instanceof CdpError && error.gone)) throw error; }); }
+  // Something a user does. The page may close or go elsewhere over it.
+  act(method, params) { return this.race(this.send(method, params)).catch(error => { if (!this.closed && !(error instanceof CdpError && error.gone)) throw error; }); }
   // Lets the page take in what was just done to it.
   async settle() {
     const { main } = this;
