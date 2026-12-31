@@ -4021,6 +4021,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_int(es.web_fonts.len - 1), true;
     }
     if id == 1524 { // randomBytes(buffer, from, n), from the system's own source
+        if !buffer_has(es, a0, arg(es, ab, argc, 1).n, arg(es, ab, argc, 2).n) { return v_undef(), throw_range(es, "Invalid byte range"); }
         let at = es.objs[a0.r].a + (arg(es, ab, argc, 1).n as! i64);
         let n = arg(es, ab, argc, 2).n as! i64;
         var got: u64 = 0;

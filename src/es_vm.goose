@@ -1817,7 +1817,7 @@ recursive fn enter_frame(es: Es&, f: i64, argbase: i64, argc: i64, construct: bo
 // Nested runs of the interpreter and of compiled code use up the machine's stack. The
 // longest known way from one to the next, a callback of `replace`, fits 1,150 times.
 const MAX_RUNS: i64 = 800;
-fn too_deep(es: const Es&) -> bool { return es.depth > 400 || es.depth + es.jit_depth > MAX_RUNS; }
+fn too_deep(es: const Es&) -> bool { return es.depth > 400 || es.depth + es.jit_depth + es.gen_depth / 2 > MAX_RUNS; }
 
 // Run a non-derived, non-gen, non-async, fieldless constructor through JIT.
 recursive fn jit_try_construct(es: Es&, f: i64, argbase: i64, argc: i64, newtarget: Val) -> bool, bool {
@@ -2129,6 +2129,9 @@ recursive fn gen_resume(es: Es&, sid: i64, mode: i64, v: Val) -> i64 {
         push(es, v);
         return 0;
     }
+    // A generator resumed by another one takes about half as much of the
+    // machine's stack as the nested runs that MAX_RUNS counts.
+    if es.depth + es.jit_depth + es.gen_depth / 2 >= MAX_RUNS { throw_range(es, "Maximum call stack size exceeded"); return 1; }
     resume_frame(es, sid);
     es.susp[sid].state = GEN_RUNNING;
     let fi = es.fp - 1;
@@ -2145,7 +2148,9 @@ recursive fn gen_resume(es: Es&, sid: i64, mode: i64, v: Val) -> i64 {
             es.frames[fi].pc = -1 - es.frames[fi].pc;
         }
     }
+    es.gen_depth += 1;
     var st = run(es, fi);
+    es.gen_depth -= 1;
     st = finish_return(es, sid, st);
     if st != 2 && st != 3 { es.susp[sid].state = GEN_DONE; }
     return st;
