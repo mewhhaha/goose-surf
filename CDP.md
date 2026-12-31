@@ -61,9 +61,34 @@ raises `Fetch.authRequired` with the same request ID. The intercepting
 session can reply using `Fetch.continueWithAuth`. The [fixture test](test/playwright-features.mjs)
 checks both hosts against Chromium. Default, cancellation and detach
 deliver the original 401 response. A supplied answer retries this
-request once, preserving its method and body. Goose does not cache the
+request, preserving its method and body, and `Fetch.authRequired` comes again
+if the server does not take it. `Retry`, an addition to the protocol, sends the
+request again without an answer. The event carries the status and headers of the
+challenge. Goose does not cache the
 answer for later requests or redirects. Proxy challenges, other schemes
 and cross-origin fetches are outside this support.
+
+## Stopping requests and answers
+
+`Fetch.enable` takes patterns with `requestStage: 'Response'`. Such a request
+stops again once its status and headers are there, before the page has any of
+the answer. `Fetch.getResponseBody` reads the whole body there.
+`Fetch.continueResponse` lets it go on, with another status, phrase or headers
+if they are given. `Fetch.continueRequest` also takes `cookies`, an addition to
+the protocol, as the text of the `Cookie` header. Headers of the same name are
+joined.
+
+`Network.enable` has two more options. With `enableDurableMessages: true` the
+bodies kept for a session stay when the page navigates, within the same limits.
+`requestDetails: true`, an addition to the protocol, tells that session's page
+events of what they otherwise leave out: CORS preflights, with a request ID and
+a stop of their own, and loads of `data:` and `blob:` URLs. It also adds
+`destination`, `initiatorType` and `associatedCookies` to
+`Network.requestWillBeSent`. The [checks](test/bidi-contracts.mjs) run on both
+hosts.
+
+Cookies take a `partitionKey`. One that has it is sent and shown only under
+that top-level site.
 
 ## Navigation, print and input details
 
@@ -79,6 +104,51 @@ same turn of the page, so no timer runs between. So does a press whose release
 at the same place already waits behind it.
 A script's `window.close()` also closes a tab whose
 history has one entry. The [checks](test/automation-contracts.mjs) run on both hosts.
+
+`Page.printToPDF` with a `frameId` prints that frame by itself. With
+`shrinkToFit: true` it prints a page that is wider than the paper smaller, by half at
+most. Both are additions to the protocol.
+
+`Page.navigatedWithinDocument` tells `fragment`, `historyApi` and `other` apart.
+`Page.documentOpened` comes when a script opens a loaded document again. A frame
+that goes is told of before the frames in it. A page whose user touched it can
+answer `Page.navigate`, `Page.reload` and `Page.close` with a `beforeunload`
+dialog. If it is dismissed, the navigation ends in `net::ERR_ABORTED`. If no
+client listens for dialogs, the page is left.
+
+`Page.setInterceptFileChooserDialog` with `cancel: true` closes each picker as
+well, so the page hears `cancel`. `DOM.setFileInputFiles` with the files that
+are chosen already does the same. A chosen file that does not exist has its
+name and no content. A download that fails or gets an HTTP error ends as
+`canceled` and leaves no file. `Browser.downloadWillBegin` names the frame.
+
+`Emulation.setEmulatedMedia` takes any feature by name.
+`Emulation.setDeviceMetricsOverride` takes `screenOrientation`, and its screen
+size also answers `device-width` and `device-height`. User agent, language and
+touch points reach documents and shared and service workers that are there
+already.
+
+As in headless Chrome, every window has the focus.
+`Kitesurf.setWindowFocus` with `exclusive: true`, sent before the first page
+opens, gives it to one window of each browser context: the last one activated.
+
+## Values and contexts
+
+`Runtime.evaluate` and `Runtime.callFunctionOn` take `serializationOptions` with
+`serialization: 'deep'`, `maxDepth`, and in `additionalParameters` `maxNodeDepth`
+and `includeShadowTree`. The result and a thrown value then carry
+`deepSerializedValue`. It is made from what the page had before its scripts ran,
+so a replaced `toJSON` or prototype method has no part in it. Nodes in it have
+`frameId` and `loaderId` too. The [checks](test/deep-values.mjs) compare it on
+both hosts.
+
+Console events and exceptions name the execution context that they came from,
+also when that is an isolated world. What a world declares with `let`, `const` or
+`class` stays in that world.
+
+A shared worker or service worker is a target for a client whose
+`Target.setAutoAttach` at the browser names `shared_worker` or `service_worker`
+in its filter. No other client hears of one.
 
 ## Remote target locations
 
@@ -209,12 +279,11 @@ second argument, while `console.dirxml` leaves formatting to the client.
 
 The [WPT driver](test/wpt-testdriver.patch) adapts CDP console events to
 the current window’s `log.entryAdded` test hook. It supports the console
-fixtures’ subscriptions and text formatting. The browser does not expose
-a WebDriver BiDi endpoint.
+fixtures’ subscriptions and text formatting.
 
-The [WebDriver Classic server](docs/webdriver-classic.md) is a separate test
-tool with its own loopback HTTP listener. It drives a host over CDP. Neither
-host exposes Classic routes.
+The server for [WebDriver Classic](docs/webdriver-classic.md) and
+[BiDi](docs/webdriver-bidi.md) is a separate test tool with its own loopback
+listener. It drives a host over CDP. Neither host exposes routes of either.
 
 The [replay check](test/playwright-features.mjs) verifies messages before,
 during and after a subscription against Chromium.
