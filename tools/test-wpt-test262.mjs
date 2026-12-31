@@ -11,7 +11,7 @@ import {
   reconcile, variant, planShards, verifyShards, makeReceipt, ledger,
   parseShardSelection, parseRunOptions, mergeReceipts,
 } from './wpt-test262.mjs';
-import { classify, sourceURL, observe, runPool, runWorker, MAX_WORKERS } from './wpt-test262-adapter.mjs';
+import { classify, sourceURL, workerURL, observe, runPool, runWorker, MAX_WORKERS } from './wpt-test262-adapter.mjs';
 import { ROOT } from '../test/manifest.mjs';
 
 const url = '/synthetic.test262.strict.html';
@@ -347,6 +347,46 @@ test('hostile thrown values cannot fake a matching constructor or suppress the e
     assert.equal(classify(classic, event).reason, 'unexpected-throw');
     assert.equal(classify(negative, event).status === 'pass', i === 8);
   }
+});
+
+test('raw wrappers run without init scripts and detaching releases pending worker commands', async () => {
+  const handlers = new Map(), commands = [], injected = [];
+  const cdp = {
+    on(event, fn) { handlers.set(event, fn); },
+    off(event, fn) { assert.equal(handlers.get(event), fn); handlers.delete(event); },
+    async send(method) { commands.push(method); },
+  };
+  const host = {
+    child:{exitCode:null, signalCode:null}, stop() {},
+    browser:{
+      isConnected:() => true, close() {},
+      newPage() {
+        return {
+          setDefaultTimeout() {}, on() {}, close() {},
+          context:() => ({newCDPSession:() => cdp}),
+          addInitScript(fn) { injected.push(fn); },
+          goto(url) {
+            if (url.includes('raw')) {
+              assert.deepEqual(injected, []);
+              assert.deepEqual(commands, ['Debugger.enable', 'Runtime.enable']);
+            } else {
+              const sessionId = 'worker';
+              handlers.get('Target.attachedToTarget')({sessionId, targetInfo:{type:'worker'}});
+              handlers.get('Target.detachedFromTarget')({sessionId});
+            }
+            return null;
+          },
+        };
+      },
+    },
+  };
+  const rows = [{...sample('raw'), execution:'raw'}, {...sample('worker'), execution:'worker'}];
+  const events = await runPool(rows, 1, (_, next, record, signal) =>
+    runWorker(next, record, signal, '', async () => host));
+  assert.deepEqual(events, [{problem:'navigation'}, {problem:'navigation'}]);
+  assert(commands.includes('Target.sendMessageToTarget'));
+  assert(!commands.includes('Kitesurf.setGcBinding'));
+  assert(![...handlers.keys()].some(event => event.startsWith('Target.')));
 });
 
 test('each timeout, transport failure or failed close recycles only for the next URL', async () => {
@@ -692,6 +732,228 @@ test('merged and split Test262 batch receipts ingest byte-identically into wpt-l
     // Omitting --test262-plan when shard index 2 is present must fail loudly.
     assert.throws(() => execFileSync('python3', ['-B', 'tools/wpt-ledger.py', manifestPath,
       join(dir, 'ledger-no-plan'), '--snapshot', snapPath, ...mergedFiles], {cwd:dir, stdio:'pipe'}));
+  } finally {
+    rmSync(dir, {recursive:true, force:true});
+  }
+});
+
+test('v2 capability mapping unlocks raw, blocking-mode, host-gc, IsHTMLDDA and AbstractModuleSource while retaining harness-source and agents', () => {
+  const sampleV2 = (name, suffix = '.test262.html', {flags = [], features = [], includes = [], negative = null, apis = []} = {}) =>
+    variant(name + '.js', 'a'.repeat(40), [name + suffix, {}], [flags, features, includes, negative, apis], 2);
+
+  const rawClassic = sampleV2('raw-c', undefined, {flags:['raw'], negative:parse});
+  assert.equal(rawClassic.unsupported, null);
+  assert.equal(rawClassic.execution, 'raw');
+  assert.deepEqual(rawClassic.harness, []);
+
+  const rawMod = sampleV2('raw-m', '.test262-module.html', {flags:['raw', 'module']});
+  assert.equal(rawMod.unsupported, null);
+  assert.equal(rawMod.execution, 'raw');
+  assert.deepEqual(rawMod.harness, []);
+
+  const blockTrue = sampleV2('block-true', undefined, {flags:['CanBlockIsTrue']});
+  assert.equal(blockTrue.unsupported, null);
+  assert.equal(blockTrue.execution, 'worker');
+  assert.equal(workerURL(blockTrue), '/block-true.test262-worker.js');
+
+  const blockFalse = sampleV2('block-false', undefined, {flags:['CanBlockIsFalse']});
+  assert.equal(blockFalse.unsupported, null);
+  assert.equal(blockFalse.execution, 'window');
+
+  for (const options of [
+    {features:['host-gc-required']}, {apis:['gc']},
+    {features:['IsHTMLDDA']}, {apis:['IsHTMLDDA']},
+    {apis:['AbstractModuleSource']},
+  ]) {
+    const r = sampleV2('cap', undefined, options);
+    assert.equal(r.unsupported, null);
+    assert.equal(r.execution, 'window');
+  }
+
+  for (const [options, reason] of [
+    [{apis:['agent']}, 'agents'],
+    [{includes:['atomicsHelper.js']}, 'agents'],
+    [{flags:['CanBlockIsTrue', 'CanBlockIsFalse']}, 'conflicting-mode'],
+    [{flags:['CanBlockIsTrue', 'async']}, 'conflicting-mode'],
+    [{flags:['raw', 'async']}, 'conflicting-mode'],
+    [{flags:['raw'], includes:['propertyHelper.js']}, 'conflicting-mode'],
+    [{flags:['future']}, 'unknown-flag'],
+  ]) {
+    assert.equal(sampleV2('excl', undefined, options).unsupported, reason, JSON.stringify(options));
+  }
+  assert.equal(sampleV2('third_party/test262/harness/assert').unsupported, 'harness-source');
+});
+
+test('v2 raw and worker classification enforce zero-harness and worker-bootstrap invariants', () => {
+  const sampleV2 = (name, suffix = '.test262.html', {flags = [], negative = null} = {}) =>
+    variant(name + '.js', 'a'.repeat(40), [name + suffix, {}], [flags, [], [], negative, []], 2);
+
+  const rawRow = sampleV2('raw-ok', undefined, {flags:['raw']});
+  const rawNeg = sampleV2('raw-neg', undefined, {flags:['raw'], negative:parse});
+  const rawTrace = (row, {parseFail = false, type = null, report = 0} = {}) => ({
+    reports:[report],
+    completion:{status:0, tests:[['Test', report === 0 ? 0 : 1]]},
+    child:{started:true, errors:type ? [{setup:false, type}] : []},
+    scripts:parseFail ? ['/resources/testharness.js', '/resources/testharnessreport.js']
+      : ['/resources/testharness.js', '/resources/testharnessreport.js', sourceURL(row)],
+    failed:parseFail ? [sourceURL(row)] : [],
+    resources:[],
+    phases:[],
+  });
+
+  assert.equal(classify(rawRow, rawTrace(rawRow)).status, 'pass');
+  assert.equal(classify(rawNeg, rawTrace(rawNeg, {parseFail:true, type:'SyntaxError'})).status, 'pass');
+  for (const forbidden of [
+    '/resources/test262/test262-reporter.js',
+    '/resources/test262/test262-provider.js',
+    '/third_party/test262/harness/assert.js',
+    '/third_party/test262/harness/sta.js',
+  ]) {
+    const bad = rawTrace(rawRow);
+    bad.scripts.push(forbidden);
+    assert.deepEqual(classify(rawRow, bad), {status:'harness_setup', reason:'unexpected-raw-harness'});
+  }
+
+  const failedHarness = rawTrace(rawRow);
+  failedHarness.failed.push('/third_party/test262/harness/propertyHelper.js');
+  assert.equal(classify(rawRow, failedHarness).reason, 'unexpected-raw-harness');
+
+  const workerRow = sampleV2('wait-ok', undefined, {flags:['CanBlockIsTrue']});
+  const wt = trace(workerRow);
+  assert.deepEqual(classify(workerRow, wt), {status:'harness_setup', reason:'missing-worker-bootstrap'});
+  wt.scripts.push(workerURL(workerRow));
+  assert.equal(classify(workerRow, wt).status, 'pass');
+});
+
+test('v2 receipts with raw, worker, window and unsupported rows merge and ingest into wpt-ledger', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-wpt-test262-v2-'));
+  try {
+    const hashBytes = bytes => createHash('sha256').update(bytes).digest('hex');
+    const copy = rel => {
+      const dest = join(dir, rel);
+      mkdirSync(dirname(dest), {recursive:true});
+      copyFileSync(join(ROOT, rel), dest);
+    };
+    for (const rel of [
+      'tools/wpt-ledger.py', 'tools/wpt-conformance.py', 'tools/wpt-non-automatic.py',
+      'tools/wpt-shards.py', 'tools/print-ledger.py', 'tools/manual_wpt.py', 'tools/aam_wpt.py',
+      'test/scorecard-manifest.json', 'test/wpt-suite.mjs', 'docs/wpt-conformance/summary.json',
+    ]) copy(rel);
+
+    const wptPin = JSON.parse(readFileSync(join(ROOT, 'test/scorecard-manifest.json'), 'utf8')).revisions.wpt;
+    const blobFor = s => createHash('sha256').update(s).digest('hex').slice(0, 40);
+    const rWin = variant('third_party/test262/test/dda.js', blobFor('dda'),
+      ['third_party/test262/test/dda.test262.html', {}], [[], ['IsHTMLDDA'], [], null, ['IsHTMLDDA']], 2);
+    const rRaw = variant('third_party/test262/test/raw-parse.js', blobFor('raw'),
+      ['third_party/test262/test/raw-parse.test262.html', {}], [['raw'], [], [], parse, []], 2);
+    const rWork = variant('third_party/test262/test/wait.js', blobFor('wait'),
+      ['third_party/test262/test/wait.test262.html', {}], [['CanBlockIsTrue'], [], [], null, []], 2);
+    const rAgent = variant('third_party/test262/test/agent.js', blobFor('agent'),
+      ['third_party/test262/test/agent.test262.html', {}], [[], [], ['atomicsHelper.js'], null, ['agent']], 2);
+    const tRows = [rWin, rRaw, rWork, rAgent];
+    const tShards = planShards(tRows, [[rWin.url, rRaw.url], [rWork.url, rAgent.url]], 2);
+
+    const manifestObj = {
+      version: 9,
+      url_base: '/',
+      items: {
+        support: {'empty.txt': ['0'.repeat(40), []]},
+        testharness: {'dom/ok.html': [blobFor('dom'), [null, {}]]},
+        test262: Object.fromEntries(tRows.map(r => [r.path, [r.blob, [r.url.slice(1), {}]]])),
+      },
+    };
+    const manifestBytes = Buffer.from(JSON.stringify(manifestObj));
+    const manifestPath = join(dir, 'manifest.json');
+    writeFileSync(manifestPath, manifestBytes);
+    const manifestSha256 = hashBytes(manifestBytes);
+
+    const runnerUrls = ['/dom/ok.html'];
+    const allUrls = [...runnerUrls, ...tRows.map(r => r.url)];
+    const areas = {};
+    for (const u of allUrls) {
+      const area = u.split('/')[1];
+      areas[area] = (areas[area] ?? 0) + 1;
+    }
+    const countsObj = {
+      areas: Object.fromEntries(Object.entries(areas).sort()),
+      types: {support:[1, 0, 0], test262:[tRows.length, tRows.length, tRows.length], testharness:[1, 1, 1]},
+    };
+    const baseline = {
+      wpt: wptPin,
+      sourceFiles: tRows.length + 2,
+      allUrls: allUrls.length,
+      runnerUrls: runnerUrls.length,
+      manifestSha256,
+      countsSha256: hashBytes(Buffer.from(JSON.stringify(countsObj, null, 2) + '\n')),
+      runnerSha256: hashBytes(Buffer.from(runnerUrls.join('\n') + '\n')),
+      missingReceipts: {node:1, native:1, either:1},
+    };
+    writeFileSync(join(dir, 'tools/wpt-shards-baseline.json'), JSON.stringify(baseline));
+
+    const vendor = 'b'.repeat(40);
+    const synthPlan = {
+      version:2, wpt:wptPin, manifestSha256, vendor, cohort:tRows.length,
+      shards:tShards, rows:tRows,
+    };
+    const planBytes = Buffer.from(JSON.stringify(synthPlan) + '\n');
+    const planPath = join(dir, 'test262-v2.json');
+    writeFileSync(planPath, planBytes);
+    const planV2Sha256 = hashBytes(planBytes);
+
+    writeFileSync(join(dir, 'tools/wpt-receipt-pins.json'), JSON.stringify({
+      manifestSha256,
+      sourcesSha256: '9'.repeat(64),
+      vendor,
+      planSha256: '0'.repeat(64),
+      planV2Sha256,
+      fixtures: {},
+      shards: [],
+      shardsV2: tShards.slice(0, 1).map(s => s.urls.map(u => {
+        const row = tRows.find(r => r.url === u);
+        return [row.url, row.negative, row.unsupported, row.execution === 'raw' ? [] : row.harness.slice(2), row.execution];
+      })),
+    }));
+
+    const commit = 'a'.repeat(40), tree = 'd'.repeat(40);
+    const snapPath = join(dir, 'snapshot.json');
+    writeFileSync(snapPath, JSON.stringify({pin:wptPin, commit, tree, run:'t262-v2-test', runAttempt:1}));
+
+    const tWin = trace(rWin);
+    const tRaw = {
+      reports:[0], completion:{status:0, tests:[['Test', 0]]},
+      child:{started:true, errors:[{setup:false, type:'SyntaxError'}]},
+      scripts:['/resources/testharness.js', '/resources/testharnessreport.js'],
+      failed:[sourceURL(rRaw)], resources:[], phases:[],
+    };
+    const tWork = trace(rWork);
+    tWork.scripts.push(workerURL(rWork));
+
+    const hostBuild = hostMode => ({
+      gitCommit:commit, hostMode, ksEngineSha256:'e'.repeat(64),
+      hostSha256:(hostMode === 'node' ? '1' : '2').repeat(64), tree,
+    });
+    const receiptArgs = [];
+    for (const host of ['node', 'native']) {
+      const rec = makeReceipt(synthPlan, planV2Sha256, hostBuild(host), [0, 1], [tWin, tRaw, tWork, null]);
+      assert.equal(rec.version, 2);
+      const p = join(dir, `${host}-v2.json`);
+      writeFileSync(p, JSON.stringify(rec) + '\n');
+      receiptArgs.push('--test262', p);
+    }
+
+    const outDir = join(dir, 'ledger-v2');
+    execFileSync('python3', ['-B', 'tools/wpt-ledger.py', manifestPath, outDir,
+      '--snapshot', snapPath, '--test262-plan', planPath, ...receiptArgs], {cwd:dir});
+    const summary = JSON.parse(readFileSync(join(outDir, 'summary.json'), 'utf8'));
+    for (const host of ['node', 'native']) {
+      assert.deepEqual(summary.types.test262.hosts[host].first, {pass:3, unsupported:1});
+    }
+    const confBytes = execFileSync('python3', ['-B', 'tools/wpt-conformance.py',
+      '--manifest', manifestPath, '--current-tree', '--ledger', outDir], {cwd:dir});
+    const confPath = join(dir, 'conf-v2.json');
+    writeFileSync(confPath, confBytes);
+    execFileSync('python3', ['-B', 'tools/wpt-conformance.py',
+      '--manifest', manifestPath, '--current-tree', '--ledger', outDir, '--verify', confPath], {cwd:dir});
   } finally {
     rmSync(dir, {recursive:true, force:true});
   }

@@ -497,8 +497,15 @@ const reifyOne = (p, text, computed) => {
   return opaque(p, text);
 };
 const OPAQUE_WORDS = new Set(['font-family', 'transition-property', 'vertical-align', 'will-change']);
-const positionLonghands = new Set(['object-position','perspective-origin','transform-origin']);
-const OPAQUE_NUMBERS = new Set([...positionLonghands, 'aspect-ratio', 'border-image-slice', 'border-image-width', 'border-image-outset', 'rotate', 'scale', 'translate', 'vertical-align']);
+const positionLonghands = new Map([
+  ['object-position', null],
+  ['perspective-origin', null],
+  ['transform-origin', null],
+  ['mask-position', null],
+  ['offset-anchor', new Set(['auto'])],
+  ['offset-position', new Set(['normal', 'auto'])],
+]);
+const OPAQUE_NUMBERS = new Set([...positionLonghands.keys(), 'aspect-ratio', 'border-image-slice', 'border-image-width', 'border-image-outset', 'rotate', 'scale', 'translate', 'vertical-align']);
 const hasVar = text => CSSV.some(tokenize(text), CSSP.substitutes);
 // The computed value of a custom property that is registered with a type.
 const reifyRegistered = (p, text) => {
@@ -539,7 +546,7 @@ const given = (p, v, what) => {
   if (p.startsWith('--')) { if ($.registered(p) !== null) bad(); return text; }
   if (v instanceof CSSTransformValue && p !== 'transform') bad();
   // A token that parses as part of a position is not a typed position.
-  if (v instanceof CSSKeywordValue && positionLonghands.has(p) && !CSSV.WIDE.has(lc(text))) bad();
+  if (v instanceof CSSKeywordValue && positionLonghands.has(p) && !CSSV.WIDE.has(lc(text)) && !positionLonghands.get(p)?.has(lc(text))) bad();
   if (p === 'shape-image-threshold' && v instanceof CSSNumericValue && !same(d.type, {})) bad();
   if (v instanceof CSSNumericValue && ((OPAQUE_NUMBERS.has(p) && !compound.test(p)) || gridLine.test(p))) bad();
   if (CSSP.SHORTS.has(p) && !d.prop && !CSSV.WIDE.has(lc(text))) bad();

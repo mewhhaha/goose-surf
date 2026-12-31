@@ -365,12 +365,21 @@ def coverage(groups, tested, errors):
                 coverage=f'{len(tested)}/{total}')
 
 
+# Frozen #203 shard-plan setup hashes used when replaying the historical
+# cross-build snapshot (docs/wpt-shards-results.json / docs/wpt-conformance/summary.json).
+HISTORICAL_SHARD_SETUP = {
+    'scorecardSha256': '97c0831fc0bcae3ff2a05c57c7d2dd8dd61593fc6b25bcba083af61d7c164f92',
+    'runnerSha256': '4d758a4ccfdc9989c99e6797887f19a1436e197686fa90d656fa74f1bce4902c',
+}
+
+
 def build(manifest):
     baseline, inventory = ledger['inventory'](manifest)
     require(baseline['wpt'] == PIN and baseline['manifestSha256'] == MANIFEST, 'wrong inventory')
     groups, _ = other['partition'](inventory)
     del inventory
-    plan, files = planner['generate'](manifest, 'all', 5)
+    plan, files = planner['generate'](manifest, 'all', 5,
+                                      historical_setup=HISTORICAL_SHARD_SETUP, defer_nested=True, defer_routing=True)
     cases = {c['url']: c for c in plan['cases']}
     require(len(cases) == len(plan['cases']) == 133634 and all(
         u in groups[c['type']] for u, c in cases.items()), 'planner and ledger differ')

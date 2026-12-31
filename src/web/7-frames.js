@@ -442,6 +442,7 @@ const frameLater = (n, url, html) => {
 // no browsing context. A document uses the ordinary frame machinery.
 const OBJECT_DOCUMENT = 8192, OBJECT_IMAGE = 16384, OBJECT_ACTIVE = OBJECT_DOCUMENT | OBJECT_IMAGE;
 const hiddenObjects = new Set(), pendingObjects = new WeakMap(), objectImages = new WeakMap();
+let pendingObjectTasks = 0;
 const objectState = (n, kind) => {
   const old = $.state(n);
   if ((old & OBJECT_ACTIVE) !== kind) $.setState(n, (old & ~OBJECT_ACTIVE) | kind);
@@ -517,12 +518,13 @@ const queueObject = (n, callback) => {
   const request = {callback};
   pendingObjects.set(n, request);
   K.pending++;
+  pendingObjectTasks++;
   setTimeout(() => {
     try {
       if (pendingObjects.get(n) !== request) return;
       pendingObjects.delete(n);
       if ($.connected(n) && docOf(n) === document) callback(n);
-    } finally { K.settle(); }
+    } finally { pendingObjectTasks--; K.settle(); }
   }, 0);
 };
 K.isEmbedFrame = n => {
@@ -545,7 +547,7 @@ const embedResource = (n, rendered = false) => {
   }
   let u;
   try { u = new URL(resolved(src, n)); } catch { return; }
-  if (!/^(?:https?|about|blob|data):$/.test(u.protocol) || !allowed(n, 'object', u.href)) return;
+  if (!/^(?:https?|about|blob|data):$/.test(u.protocol) || (u.protocol === 'about:' && u.pathname !== 'blank') || !allowed(n, 'object', u.href)) return;
   // It loads once it is rendered.
   if (!rendered && !frameOf(n) && !$.rects(n).length) { hiddenObjects.add(n); return; }
   loadFrame(n, u.href, null, { object: 'embed' });
@@ -813,7 +815,6 @@ K.syncFrameSights = () => {
 };
 K.hasFrames = () => frames.size > 0;
 K.hasSightFrames = () => sightWanted.size > 0;
-let awaitPrintObjects = false;
 const forHost = {
   // May the frame show the URL, or the form's answer come from there?
   frameAllowed: ({ key, url, asked, object }) => !policies.length || mayLoad(object ? 'object' : 'frame', url, K.frameElement(key), { asked }),
@@ -854,20 +855,25 @@ const forHost = {
   mediaChanged() { K.mediaTurned?.(); K.scheduleMediaCheck?.(); },
   clearImageCache: K.clearImageCache,
   images(print) {
-    if (print) awaitPrintObjects = true;
-    const hidden = print && hiddenObjects.size ? [...hiddenObjects] : undefined;
-    K.cssImages(true, print, hidden);
+    const paper = print && typeof print === 'object' ? print : undefined;
+    const hidden = paper && hiddenObjects.size ? [...hiddenObjects] : undefined;
+    K.cssImages(true, paper, hidden);
     if (hidden) {
-      for (const n of hidden) if (n && $.connected(n)) {
+      const queued = new Set(hidden.filter(n => n && $.connected(n)));
+      const load = n => {
+        if (!queued.delete(n) || !hiddenObjects.has(n) || !$.connected(n)) return;
+        for (let p = $.parent(n); p; p = $.parent(p)) if (queued.has(p)) load(p);
+        if (!hiddenObjects.has(n) || !$.connected(n)) return;
         hiddenObjects.delete(n);
         if ($.name(n) === 'embed') embedResource(n, true);
         else objectResource(n, true);
-      }
+      };
+      for (const n of hidden) if (n) load(n);
     }
     let pending = K.cssPending;
-    if (awaitPrintObjects) {
+    if (print) {
+      pending += pendingObjectTasks;
       for (const f of frames.values()) if (f.loading && ($.name(f.el) === 'object' || $.name(f.el) === 'embed')) pending++;
-      if (!pending) awaitPrintObjects = false;
     }
     return pending;
   },

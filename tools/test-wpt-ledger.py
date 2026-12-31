@@ -378,9 +378,17 @@ class UnifiedAllNineTypes(unittest.TestCase):
         rows = self.make_test262_receipt()['rows']
         selected = [[r['url'], r['negative'], None, []] for r in rows]
         selected[-1][2] = 'harness-source'
+        selected_v2 = [
+            [rows[0]['url'], rows[0]['negative'], None, [], 'window'],
+            [rows[1]['url'], rows[1]['negative'], None, [], 'raw'],
+            [rows[2]['url'], rows[2]['negative'], None, [], 'worker'],
+            [rows[3]['url'], rows[3]['negative'], None, [], 'window'],
+            [rows[4]['url'], rows[4]['negative'], None, [], 'window'],
+            [rows[5]['url'], rows[5]['negative'], 'harness-source', [], 'window'],
+        ]
         self.save('tools/wpt-receipt-pins.json', dict(
             manifestSha256=self.manifest_sha, sourcesSha256='9'*64, vendor='d'*40,
-            planSha256='f'*64, shards=[selected], fixtures={
+            planSha256='f'*64, planV2Sha256='e'*64, shards=[selected], shardsV2=[selected_v2], fixtures={
                 '/core-aam/aamtests/role/button.py': ['atspi', 'axapi', 'uia'],
                 '/mathml-aam/aamtests/attribute/mmultiscripts.py': ['axapi'],
             }))
@@ -393,14 +401,15 @@ class UnifiedAllNineTypes(unittest.TestCase):
         path.write_bytes(raw)
         return path, sha256(raw).hexdigest()
 
-    def build_manifest(self):
+    def build_manifest(self, refs=None):
         items = {'support': {'img.png': ['0'*40, []]}}
         for url in self.urls['testharness']:
             source = url.split('?')[0][1:]
             leaf = items.setdefault('testharness', {}).setdefault(source, [self.blobs[url]])
             leaf.append([None if url == '/' + source else url[1:], {}])
         for url in self.urls['reftest']:
-            items.setdefault('reftest', {})[url[1:]] = [self.blobs[url], [None, [['/ref.html', '==']], {}]]
+            links = (refs or {}).get(url, [['/ref.html', '==']])
+            items.setdefault('reftest', {})[url[1:]] = [self.blobs[url], [None, links, {}]]
         for url in self.urls['crashtest']:
             items.setdefault('crashtest', {})[url[1:]] = [self.blobs[url], [None, {}]]
         print_meta = {
@@ -464,7 +473,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
                 '/dom/conflict.html': {'actual': 'FAIL', 'theirs': 'PASS', 'reason': 'diff', 'pass': 0, 'failed': []},
                 '/css/css-display/ref-ok.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'reftest [== 0px]', 'pass': 0, 'failed': []},
                 '/css/css-display/ref-fail.html': {'actual': 'FAIL', 'theirs': 'PASS', 'reason': 'reftest [== 10px]', 'pass': 0, 'failed': []},
-                '/css/css-display/no-crash.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'crashtest: ok', 'pass': 0, 'failed': []},
+                '/css/css-display/no-crash.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'crashtest: loaded without crashing', 'pass': 0, 'failed': []},
                 '/css/css-display/do-crash.html': {'actual': 'CRASH', 'theirs': 'PASS', 'reason': 'crashtest: crash', 'pass': 0, 'failed': []},
             },
             'native': {
@@ -472,6 +481,16 @@ class UnifiedAllNineTypes(unittest.TestCase):
                 '/css/css-display/ref-fail.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'reftest [== 0px]', 'pass': 0, 'failed': []},
             },
         }
+        for host, rows in results_by_host.items():
+            origin = 'http://' + plan['setup']['hosts'][host]['origin'] + ':8000'
+            for url, row in rows.items():
+                if url in self.urls['reftest']:
+                    diff = 10 * int(row['actual'] == 'FAIL')
+                    row['reftest'] = dict(media='', nested=False, comparisons=[{
+                        'from': origin + url, 'to': origin + '/ref.html', 'rel': 'match', 'depth': 1,
+                        'match': not diff, 'diffPixels': diff, 'totalPixels': 100, 'worstDelta': diff,
+                        'fuzzy': None, 'refCached': False, 'reason': row['reason'],
+                    }])
         chosen_shards = []
         hosts_out = {}
         builds = {}
@@ -1109,6 +1128,52 @@ class UnifiedAllNineTypes(unittest.TestCase):
         p, _ = self.save('t262-dup.json', dup)
         self.cli('--snapshot', 'snapshot.json', '--test262', str(p), out='bad-t4', error='duplicate or unknown')
 
+    def test_test262_v2_raw_and_worker_validation(self):
+        v2 = json.loads(json.dumps(self.make_test262_receipt('node')))
+        v2['version'] = 2
+        v2['planSha256'] = 'e' * 64
+        execs = ['window', 'raw', 'worker', 'window', 'window', 'window']
+        for row, ex in zip(v2['rows'], execs, strict=True):
+            row['execution'] = ex
+        # Raw row has zero harness scripts in trace.
+        v2['rows'][1]['trace']['scripts'] = ['/resources/testharness.js', '/resources/testharnessreport.js']
+        # Worker row includes its .test262-worker.js bootstrap script.
+        v2['rows'][2]['trace']['scripts'].append('/infrastructure/test262/basic-failure.test262-worker.js')
+        p_ok, _ = self.save('t262-v2-ok.json', v2)
+        out = self.cli('--snapshot', 'snapshot.json', '--test262', str(p_ok), out='ok-v2')
+        summary = json.loads((out / 'summary.json').read_bytes())
+        self.assertEqual(summary['types']['test262']['hosts']['node']['first'],
+                         {'fail': 1, 'pass': 2, 'setup_error': 1, 'timeout': 1, 'unsupported': 1})
+
+        # Raw row with forbidden harness script injected must fail verification unless classified harness_setup.
+        bad_raw = json.loads(json.dumps(v2))
+        bad_raw['rows'][1]['trace']['scripts'].append('/third_party/test262/harness/assert.js')
+        p_br, _ = self.save('t262-v2-bad-raw.json', bad_raw)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_br), out='bad-v2-r', error='raw harness mismatch')
+
+        bad_helper = json.loads(json.dumps(v2))
+        bad_helper['rows'][1]['trace']['failed'].append('/third_party/test262/harness/propertyHelper.js')
+        helper, _ = self.save('t262-v2-helper.json', bad_helper)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(helper), out='bad-v2-h', error='raw harness mismatch')
+
+        # Worker row missing .test262-worker.js must fail verification unless classified harness_setup.
+        bad_worker = json.loads(json.dumps(v2))
+        bad_worker['rows'][2]['trace']['scripts'].remove('/infrastructure/test262/basic-failure.test262-worker.js')
+        p_bw, _ = self.save('t262-v2-bad-worker.json', bad_worker)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_bw), out='bad-v2-w', error='worker bootstrap mismatch')
+
+        # Wrong execution mode must be rejected.
+        bad_exec = json.loads(json.dumps(v2))
+        bad_exec['rows'][1]['execution'] = 'window'
+        p_be, _ = self.save('t262-v2-bad-exec.json', bad_exec)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_be), out='bad-v2-e', error='execution mode mismatch')
+
+        # v2 receipt referencing v1 planSha256 must be rejected.
+        bad_pin = json.loads(json.dumps(v2))
+        bad_pin['planSha256'] = 'f' * 64
+        p_bp, _ = self.save('t262-v2-bad-pin.json', bad_pin)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_bp), out='bad-v2-p', error='identity mismatch')
+
     def test_manual_and_visual_evidence_rejection(self):
         manual_path, ev_dir, audit_obj = self.make_manual_evidence()
         # Pending manual-required claiming verdict PASS must fail.
@@ -1199,6 +1264,132 @@ class UnifiedAllNineTypes(unittest.TestCase):
         self.save('foreign-receipts.json', dict(version=1, pin=PIN, tree='c'*40, run=SNAPSHOT['run'], rows=[]))
         self.cli('--receipts', 'foreign-receipts.json', '--snapshot', 'snapshot.json',
                  '--test262', str(t_ok), out='mx4', error='mixed trees or runs')
+
+    def test_nested_reftest_evidence_pair_and_v2_replay(self):
+        # Verify Surf --pair receipts carrying nested reftest link comparisons and
+        # cycle-rejected ERROR outcomes ingest into v2 receipts and replay identically.
+        self.urls['reftest'].append('/mid.html')
+        self.blobs['/mid.html'] = 'a' * 40
+        self.build_manifest({'/css/css-display/ref-ok.html': [['/mid.html', '==']],
+                             '/mid.html': [['/notref.html', '!=']],
+                             '/css/css-display/ref-fail.html': [['/css/css-display/ref-fail.html', '==']]})
+        pair_res = {
+            '/css/css-display/ref-ok.html': {
+                'actual': 'PASS', 'theirs': 'UNLISTED', 'pass': 0, 'failed': [],
+                'reason': 'reftest [mismatch] [d1 match] byte-equal; [d2 mismatch] diff=67',
+                'reftest': {
+                    'rel': 'mismatch', 'href': 'http://web-platform.test:8000/notref.html',
+                    'nested': True, 'fuzzy': None, 'diffPixels': 67, 'totalPixels': 480000,
+                    'worstDelta': 255, 'refCached': False,
+                    'comparisons': [
+                        {'from': 'http://web-platform.test:8000/css/css-display/ref-ok.html',
+                         'to': 'http://web-platform.test:8000/mid.html', 'rel': 'match',
+                         'depth': 1, 'match': True, 'diffPixels': 0, 'worstDelta': 0},
+                        {'from': 'http://web-platform.test:8000/mid.html',
+                         'to': 'http://web-platform.test:8000/notref.html', 'rel': 'mismatch',
+                         'depth': 2, 'match': True, 'diffPixels': 67, 'worstDelta': 255},
+                    ],
+                },
+            },
+            '/css/css-display/ref-fail.html': {
+                'actual': 'ERROR', 'theirs': 'UNLISTED', 'pass': 0, 'failed': [],
+                'reason': 'reftest [cycle] reftest cycle detected',
+                'reftest': {
+                    'rel': 'match', 'href': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                    'nested': True, 'fuzzy': None, 'diffPixels': 0, 'totalPixels': 0,
+                    'worstDelta': 0, 'refCached': False,
+                    'comparisons': [
+                        {'from': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                         'to': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                         'rel': 'match', 'depth': 1, 'cycle': True, 'error': 'reftest cycle detected'},
+                    ],
+                },
+            },
+        }
+        row = pair_res['/css/css-display/ref-ok.html']
+        for link in row['reftest']['comparisons']:
+            link.update(totalPixels=480000, fuzzy=None, refCached=False, reason='compared')
+        p_res, _ = self.save('nested-node.json', pair_res)
+        p_sum, _ = self.save('nested-node-summary.json', summary(
+            total=2, actual={'PASS': 1, 'ERROR': 1},
+            coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
+        ))
+        out1 = self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum), out='nested-v2')
+        rec = json.loads((out1 / 'receipts.json').read_bytes())
+        self.assertEqual(rec['version'], 2)
+        self.assertEqual(rec['commit'], SNAPSHOT['commit'])
+        self.assertEqual(
+            {r['url']: r['status'] for r in rec['rows']},
+            {'/css/css-display/ref-ok.html': 'pass', '/css/css-display/ref-fail.html': 'harness_error'},
+        )
+        row['reftest']['comparisons'].pop()
+        self.save('nested-node.json', pair_res)
+        self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum),
+                 out='truncated', error='missing reftest link evidence')
+        del row['reftest']
+        self.save('nested-node.json', pair_res)
+        self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum),
+                 out='absent', error='missing reftest link evidence')
+        out2 = self.cli('--receipts', str(out1 / 'receipts.json'), out='nested-v2-replay')
+        for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((out1 / name).read_bytes(), (out2 / name).read_bytes())
+
+    def test_compact_shard_cannot_substitute_crash_or_print_results(self):
+        _, report = self.make_shards_plan_and_report()
+        for url, change, error in [
+            ('/dom/conflict.html', {'actual': 'PASS', 'reason': 'crashtest: loaded without crashing'}, 'misrouted'),
+            ('/dom/conflict.html', {'actual': 'PASS'}, 'harness assertions'),
+            ('/css/css-display/ref-ok.html', {'media': 'print'}, 'non-screen media'),
+            ('/css/css-display/no-crash.html', {'reason': 'crashtest: navigation failed HTTP 503'}, 'missing crashtest'),
+        ]:
+            rows = json.loads(json.dumps(report['hosts']['node']['results']))
+            if 'media' in change:
+                rows[url]['reftest'].update(change)
+            else:
+                rows[url].update(change)
+            mod = runpy.run_path(str(self.root / 'tools/wpt-shards.py'))
+            plan, _ = mod['generate'](self.root / 'manifest.json', 'all', 2)
+            bad = mod['build_report'](plan, report['run'], {'node': rows, 'native': report['hosts']['native']['results']})
+            path, _ = self.save('bad-routing.json', bad)
+            self.cli('--snapshot', 'snapshot.json', '--shards', str(path), '--shards-plan', 'plan',
+                     out='bad-routing', error=error)
+
+    def test_crashtest_shard_print_media_and_timeout_guards(self):
+        self.urls['crashtest'].append('/css/css-page/crashtests/negative-margin-print.html')
+        self.blobs['/css/css-page/crashtests/negative-margin-print.html'] = 'f' * 40
+        self.build_manifest()
+        plan_dir = self.root / 'crash-plan'
+        shards_mod = runpy.run_path(str(self.root / 'tools/wpt-shards.py'))
+        plan, files = shards_mod['generate'](self.root / 'manifest.json', 'all', 5)
+        plan_dir.mkdir()
+        for name, data in files.items():
+            (plan_dir / name).write_bytes(data)
+        p_url = '/css/css-page/crashtests/negative-margin-print.html'
+        p_shard = next(s['tests'] for s in plan['hosts']['node']['shards']
+                       if p_url in json.loads(files[s['tests']]))
+
+        def make_report(actual, reason):
+            row = {'actual': actual, 'theirs': 'UNLISTED', 'reason': reason, 'pass': 0, 'failed': []}
+            res = {'node': {p_url: row}, 'native': {}}
+            run = dict(planSha256=sha256(files['plan.json']).hexdigest(),
+                       shards=[p_shard], builds={'node': make_build('node')})
+            return shards_mod['build_report'](plan, run, res)
+
+        # Valid print-media crashtest PASS ingests and replays identically.
+        ok_rep, _ = self.save('crash-ok.json', make_report('PASS', 'crashtest: loaded and printed without crashing'))
+        out_ok = self.cli('--snapshot', 'snapshot.json', '--shards', str(ok_rep), '--shards-plan', str(plan_dir),
+                          out='crash-v2')
+        out_rep = self.cli('--receipts', str(out_ok / 'receipts.json'), out='crash-v2-replay')
+        for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((out_ok / name).read_bytes(), (out_rep / name).read_bytes())
+
+        # Print crashtest PASS without print execution or timeout masquerading as PASS must be rejected.
+        bad1, _ = self.save('crash-bad1.json', make_report('PASS', 'crashtest: loaded without crashing'))
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(bad1), '--shards-plan', str(plan_dir),
+                 out='crash-b1', error='missing print-media crashtest')
+        bad2, _ = self.save('crash-bad2.json', make_report('PASS', 'crashtest: test-wait never cleared'))
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(bad2), '--shards-plan', str(plan_dir),
+                 out='crash-b2', error='missing print-media crashtest')
 
 
 if __name__ == '__main__':

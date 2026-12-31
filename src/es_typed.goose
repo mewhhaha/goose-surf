@@ -465,6 +465,12 @@ fn buffer_new(es: Es&, n: i64, proto: i64) -> i64 {
     bytes_grow_zero(es, n);
     return o;
 }
+// All buffers share es.bytes. Scripts can give their views properties of their
+// own that say any `buffer`, `byteOffset` and `byteLength`.
+fn buffer_has(es: const Es&, buffer: Val, at: f64, n: f64) -> bool {
+    if buffer.k != VK_OBJ || es.objs[buffer.r].cls != OC_BUFFER { return false; }
+    return n == 0.0 || at >= 0.0 && n > 0.0 && at + n <= (es.objs[buffer.r].b as f64);
+}
 fn buffer_copy(es: Es&, from: i64, to: i64, n: i64) {
     if n <= 0 || from == to { return; }
     if to + n <= from || from + n <= to {
@@ -950,6 +956,7 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         return v_int(typed_len(es, a0.r)), true;
     }
     if id == 1468 { // bytesCopy(from, at, to, at, n)
+        if !buffer_has(es, a0, a1.n, a4.n) || !buffer_has(es, a2, a3.n, a4.n) { return v_undef(), throw_range(es, "Invalid byte range"); }
         let from = es.objs[a0.r].a + (a1.n as! i64);
         let to = es.objs[a2.r].a + (a3.n as! i64);
         let n = a4.n as! i64;

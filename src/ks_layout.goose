@@ -5474,10 +5474,12 @@ fn float_place(es: Es&, b: i64, c: i64, y0: f64, cw: f64) {
     es.boxes[c].cut = false;
     let x = es.boxes[c];
     let w = x.w + lb_ml(es, x) + lb_mr(es, x);
-    let h = x.h + lb_mt(es, x) + lb_mb(es, x);
+    var h = x.h + lb_mt(es, x) + lb_mb(es, x);
     var y = y0;
-    if es.paginating && c < es.page_constraints.len && es.page_constraints[c].float_floor >= 0.0 {
-        y = max(y, es.page_constraints[c].float_floor);
+    if es.paginating && c < es.page_constraints.len {
+        let constraint = es.page_constraints[c];
+        if constraint.float_floor >= 0.0 { y = max(y, constraint.float_floor); }
+        h += constraint.float_growth;
     }
     // The top margin edge cannot rise above an earlier float in this
     // formatting context, even when only the earlier float had clearance.

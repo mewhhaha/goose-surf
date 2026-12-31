@@ -18,6 +18,8 @@ const ACCEPT = {
   document: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
   stylesheet: 'text/css,*/*;q=0.1', image: 'image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
 };
+// Methods that a cookie with SameSite=Lax goes along with, from another site.
+const SAFE = /^(?:GET|HEAD|OPTIONS|TRACE)$/i;
 // Headers a page may not set.
 const FORBIDDEN = /^(accept-charset|accept-encoding|access-control-request-.*|connection|content-length|cookie2?|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via|proxy-.*|sec-.*)$/i;
 
@@ -54,6 +56,8 @@ export const refererFor = (policy, from, target) => {
   }
 };
 // Cross-origin scripts must ask first before sending anything a plain form could not.
+const formHeader = (kind, name, value) => /^(?:accept|accept-language|content-language|range|ping-from|ping-to)$/.test(name) ||
+  name === 'content-type' && (SIMPLE_TYPE.test(value) || value === 'text/ping' || kind === 'cspreport');
 const UNSAFE_BYTE = /[\0-\x08\x0a-\x1f"():<>?@[\\\]{}\x7f]/;
 const SIMPLE_TYPE = /^\s*(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(;|$)/i;
 const safelisted = (name, value) => {
@@ -1958,7 +1962,7 @@ export class PageNetwork {
         const bare = target.href;
         if (this.cacheDisabled && cache === 'default') cache = 'reload';
         const cookies = !script && kind !== 'cspreport' && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || !tainted));
-        const cookie = !cookies || page.context.cookies.empty ? '' : page.context.cookies.header(target.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document');
+        const cookie = !cookies || page.context.cookies.empty ? '' : page.context.cookies.header(target.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(method));
         const signs = cookies && isHttp;
         let given = signs && !page.context.logins.empty ? page.context.logins.near(target) : null;
         const own = signs && !(script && tainted) ? login : null;
@@ -2124,7 +2128,7 @@ export class PageNetwork {
               // Always refresh cookies from the browser cookie store on continue.
               const finalUrl = request.url === hop ? target : new URL(request.url);
               const sendCookies = !script && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || (!tainted && finalUrl.origin === origin)));
-              const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document');
+              const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(request.method));
               request.headers = request.headers.filter(([k]) => k.toLowerCase() !== 'cookie');
               if (freshCookie) request.headers.push(['cookie', freshCookie]);
             }
@@ -4197,6 +4201,12 @@ export class PageNetwork {
   async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite, follow, asker }) {
     // Documents are for the host to load. Their text goes to their own site.
     if (o.kind === 'document' || !Object.hasOwn(TYPES,o.kind)) return {error:'net::ERR_ABORTED'};
+    // Without CORS another site gets no more than a form could send it. The page
+    // sees to that too, but its process may have been taken over.
+    if (o.mode === 'no-cors' || !/^(?:fetch|xhr|eventsource|module)$/.test(o.kind) && o.mode !== 'cors') {
+      if (o.method && !/^(?:GET|HEAD|POST)$/.test(o.method)) return {error:'net::ERR_FAILED'};
+      if (o.headers?.length) o = {...o, headers:o.headers.filter(([k, v]) => formHeader(o.kind, String(k).toLowerCase(), String(v)))};
+    }
     if (o.url.startsWith('blob:')) return this._page.context.readBlob(asker ?? frame.origin,o,asker === undefined ? frame.originKey : undefined);
     const abort = new AbortController();
     control(abort);

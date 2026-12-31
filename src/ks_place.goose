@@ -939,6 +939,7 @@ fn sticky_shift(es: Es&, b: i64, col: bool) -> f64 {
     var v1 = es.doc_sx + es.vw;
     var scr = es.stx;
     if col { v0 = es.doc_sy; v1 = es.doc_sy + es.vh; scr = es.sty; }
+    if scr < 0 && es.paginating { return 0.0; }
     if scr >= 0 {
         let s = es.boxes[scr];
         if col { v0 = s.ay + lb_bt(es, s) + lb_pt(es, s); v1 = s.ay + s.h - lb_bb(es, s) - lb_pb(es, s); }
@@ -7196,7 +7197,7 @@ fn computed(es: Es&, n: i64, name: i64, pe: i64) -> i64 {
     if str_eq_ascii(es, a, "border-right") { return join_three(es, n, st, X_BORDER_RIGHT_WIDTH, X_BORDER_RIGHT_STYLE, X_BORDER_RIGHT_COLOR, ps); }
     if str_eq_ascii(es, a, "border-bottom") { return join_three(es, n, st, X_BORDER_BOTTOM_WIDTH, X_BORDER_BOTTOM_STYLE, X_BORDER_BOTTOM_COLOR, ps); }
     if str_eq_ascii(es, a, "border-left") { return join_three(es, n, st, X_BORDER_LEFT_WIDTH, X_BORDER_LEFT_STYLE, X_BORDER_LEFT_COLOR, ps); }
-    if str_eq_ascii(es, a, "outline") { return join_three(es, n, st, X_OUTLINE_COLOR, X_OUTLINE_STYLE, X_OUTLINE_WIDTH, ps); }
+    if str_eq_ascii(es, a, "outline") { return join_three(es, n, st, X_OUTLINE_WIDTH, X_OUTLINE_STYLE, X_OUTLINE_COLOR, ps); }
     if str_eq_ascii(es, a, "flex") { return join_three(es, n, st, X_FLEX_GROW, X_FLEX_SHRINK, X_FLEX_BASIS, ps); }
     if str_eq_ascii(es, a, "overflow") { return join_two(es, n, st, X_OVERFLOW_X, X_OVERFLOW_Y, ps); }
     if str_eq_ascii(es, a, "gap") { return join_two(es, n, st, X_ROW_GAP, X_COLUMN_GAP, ps); }
@@ -8185,7 +8186,11 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         if events >= 0 { return v_obj(events), true; }
         return v_bool(active), true;
     }
-    if id == 1457 { let q = web_str(es, a0); return v_bool(css_media(es, q)), true; }
+    if id == 1457 {
+        if es.style_ver != es.dom_ver { es.page_night = page_schemes(es); }
+        let q = web_str(es, a0);
+        return v_bool(css_media(es, q)), true;
+    }
     if id == 1459 {
         if es.ua_sheet < 0 { css_init(es); }
         let p = web_str(es, a0);

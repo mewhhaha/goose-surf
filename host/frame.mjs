@@ -3,10 +3,10 @@
 import { Engine, Seat, sendAnswer } from './engine.mjs';
 import { site } from './cookies.mjs';
 import { displayable, isMedia, refererFor, referrerPolicyOf } from './network.mjs';
-import { Worker, SharedWorkers } from './worker.mjs';
+import { Worker, SharedWorkers, workerWish } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
-import { ancestorsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld } from './policy.mjs';
+import { ancestorsRefuse, frameOptionsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld } from './policy.mjs';
 import { Sockets } from './socket.mjs';
 import { basename } from 'node:path';
 import { bytesOf, isBlank, newId, now, safeDecode } from './common.mjs';
@@ -343,7 +343,7 @@ export class Frame {
   // Calls a function the prelude offers the host.
   // Waits for the images its styles ask for, if not for long.
   async imagesLoaded(print) {
-    for (let i = 0; i < 200 && (await this.hook('images', i === 0 ? print : undefined).catch(() => 0)) > 0; i++) await new Promise(f => setTimeout(f, 5));
+    for (let i = 0; i < 200 && (await this.hook('images', i === 0 ? print : !!print).catch(() => 0)) > 0; i++) await new Promise(f => setTimeout(f, 5));
   }
   async hook(name, argument) { return JSON.parse((await this.call('Host.call', { name, argument })).json ?? 'null'); }
   console(type, text) {
@@ -396,6 +396,7 @@ export class Frame {
     clearTimeout(this._idleTimer);
     this._idleTimer = null;
     this._idleDue = 0;
+    this.page.revokeGc(this);
     this.page.context.services?.leave(this);
     this.page.context.shared?.leave(this);
     if (this.engine) {
@@ -733,7 +734,7 @@ export class Frame {
       case 'sharedWorker':
         (page.context.shared ??= new SharedWorkers()).connect(this,data);
         break;
-      case 'worker': this.workers.set(data.id, new Worker(this, data)); break;
+      case 'worker': this.workers.set(data.id, new Worker(this, workerWish(data))); break;
       case 'workerGone': this.workers.get(data.id)?.close(); this.workers.delete(data.id); break;
     }
   }
@@ -912,8 +913,8 @@ export class Frame {
       // Its opener sees that at once, before what is told it next.
       other.page.openerFrame?.windowEvent(other, { type: 'closing' });
       this.#soon(() => other.unloadTree().finally(() => this.page.browser.closePage(other.page)));
-    } else if (type === 'message') other.windowEvent(this, {
-      type, ...data, differentCluster: this.#agentCluster !== other.#agentCluster,
+    } else if (type === 'message' && (data.targetOrigin === '*' || data.targetOrigin === other.origin)) other.windowEvent(this, {
+      type, ...data, origin: this.origin, differentCluster: this.#agentCluster !== other.#agentCluster,
     });
   }
   // The origins around a document that a page may know. The policy of the
@@ -943,6 +944,7 @@ export class Frame {
     }
   }
   #frame({ container, elementPolicy, key, url, html, csp, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript, refused, form, timed }) {
+    if (html !== null && html !== undefined && !this.#ownAddress(url)) return;
     let child = this.children.get(key), old;
     if (!child) {
       child = new Frame(this.page, { parent: this, key, name, place });
@@ -1233,7 +1235,7 @@ export class Frame {
         }
         const frames = header('x-frame-options').join().trim().toLowerCase();
         const framed = r.headers.some(([k, v]) => k.toLowerCase() === 'content-security-policy' && /(?:^|[;,])\s*frame-ancestors(?:\s|;|,|$)/i.test(v));
-        if (!this.main && !framed && (frames === 'deny' || (frames === 'sameorigin' && new URL(r.url).origin !== this.parent.origin))) {
+        if (!this.main && !framed && frameOptionsRefuse(frames, r.url, this)) {
           // Streaming may probe the headers before the final response.
           // Report once, on the embedding document's live context.
           if (report) this.parent.console('error', `Refused to display '${new URL(r.url).origin}' in a frame because it set 'X-Frame-Options' to '${frames}'.`);
@@ -1612,7 +1614,7 @@ export class Frame {
         sessionStorage: this.opaque ? [] : [...(page.sessionStorage.get(this.origin) ?? [])],
         ...(this.main ? {} : { frame: { name:this.name, parent:this.parent.site, parentIsTop:this.parent === page.main, parentOrigin:this.parent.origin, ancestors:this.ancestors, sized:!!this.sized, topHasOpener:!!page.openerFrame, object:this.object, remoteParent:this.#localRoot ? this.parent.key : 0, localLoad:!keep && !this.object && !this.#localRoot && this.engine instanceof Seat, sight: this.sight || null }, base: /^about:/.test(url) ? this.parent.site : null }),
       },
-      ...page.documentSetup(), metrics: this.#metrics(), layoutOff: page.layoutMode === 'off',
+      ...page.documentSetup(this, url), metrics: this.#metrics(), layoutOff: page.layoutMode === 'off',
     });
     if (keep) this.hook('setToolMeta', { frameId: this.id, docId: this._doc, pageId: page.id, toolsAllowed: this.toolsAllowed }).catch(() => {});
     page.watchTools(this);
@@ -1621,8 +1623,17 @@ export class Frame {
     page.watchDom(this);
     if (this.main) page.infoChanged();
   }
+  // Is this an address that the document may have, or give what it writes?
+  // Origins come from addresses, so a process can't be left to choose them.
+  #ownAddress(url) {
+    if (typeof url !== 'string' || !URL.canParse(url)) return false;
+    if (/^about:/.test(url)) return true;
+    const { origin } = new URL(url), own = /^https?:/.test(this.site) ? new URL(this.site).origin : this.origin;
+    return origin === own && (origin !== 'null' || url.startsWith('blob:'));
+  }
   #sameDocument(url, how, delta, position) {
     if (this._closed || this._detached) return;
+    if (typeof url !== 'string' || url.split('#')[0] !== this.url.split('#')[0] && (/^about:/.test(url) || !this.#ownAddress(url))) return;
     this.url = url;
     const referrer = this.history[this.at]?.referrer;
     if (how === 1) {
