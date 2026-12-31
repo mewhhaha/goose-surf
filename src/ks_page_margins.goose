@@ -387,10 +387,7 @@ fn pdf_margin_op(style: const PdfStyle&, prop: i64, parent: CVal) -> CVal {
 
 fn pdf_margin_apply_decl(es: Es&, style: PdfStyle&, d: CssDecl, rank: i64, mode: i64, rtl: bool, decl_index: i64, winner: i64&, page_safety: i64 = 0) {
     if d.prop == -4 && str_eq_ascii(es, d.name, "page-margin-safety") {
-        if rank >= style.safety_rank {
-            let s = pdf_parse_margin_safety(es, d.v.s, page_safety);
-            if s >= 0 { style.safety = s; style.safety_rank = rank; }
-        }
+        pdf_apply_safety(es, style, d.v.s, rank, page_safety);
         return;
     }
     if d.prop < 0 || d.prop >= NX { return; }

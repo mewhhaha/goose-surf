@@ -64,7 +64,25 @@ const server = createServer((req, res) => {
   res.writeHead(200, {'Content-Type':type}).end(cache.get(path));
 });
 
-async function print(browser, url, path, timeout, { testdriver = false, safePrintableInset = null, readSafeInset = false } = {}) {
+// Manifest v9 omits this printer setting. Accept only the static meta
+// declaration in the pinned test's header, before any active content.
+// Neither page scripts nor a reference document can configure the printer.
+function pinnedInset(url) {
+  const bytes = cache.get(url.split('?', 1)[0]);
+  if (!bytes?.includes('safe-printable-inset')) return 0;
+  for (const line of bytes.toString().split('\n')) {
+    const tag = line.trim();
+    if (!tag || /^(?:<!doctype html>|<title>[^<]*<\/title>|<link [^<>]*>|<!--.*-->)$/i.test(tag)) continue;
+    const match = /^<meta name="safe-printable-inset" content="(\d+(?:\.\d+)?)">$/.exec(tag);
+    if (!match) return 0;
+    const cm = Number(match[1]);
+    if (Number.isFinite(cm)) return cm;
+    return 0;
+  }
+  return 0;
+}
+
+async function print(browser, url, path, timeout, { testdriver = false, safePrintableInset } = {}) {
   const page = await browser.newPage();
   const failures = [];
   let td = null;
@@ -113,21 +131,14 @@ async function print(browser, url, path, timeout, { testdriver = false, safePrin
       await td.drain();
       assert(td.executed > 0, 'No scripted testdriver input executed');
     }
-    let inset = safePrintableInset;
-    if (readSafeInset && inset === null) {
-      inset = await page.evaluate(() => {
-        const meta = document.querySelector('meta[name="safe-printable-inset"]');
-        if (!meta) return null;
-        const raw = (meta.getAttribute('content') || '').trim();
-        if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)) return null;
-        const n = Number(raw);
-        return Number.isFinite(n) && n >= 0 ? n : null;
-      });
-    }
+    const inset = safePrintableInset ?? pinnedInset(url);
     let pdf;
-    if (inset !== null && inset > 0) {
-      // Forward WPT's simulated printer unprintable margin via CDP Page.printToPDF.
-      const toInches = v => typeof v === 'number' ? v : parseFloat(v) / (String(v).endsWith('px') ? 96 : 1);
+    if (inset > 0) {
+      // The pinned ledger specifies paper and margins in inches.
+      const toInches = value => {
+        assert.match(value, /^\d+(?:\.\d+)?in$/);
+        return parseFloat(value);
+      };
       const session = await page.context().newCDPSession(page);
       try {
         const reply = await session.send('Page.printToPDF', {
@@ -183,7 +194,7 @@ try {
     if (row.meta.timeout === 'long') timeout = 60000;
     const testdriver = row.meta.testdriver === true;
     try {
-      const safePrintableInset = await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout, { testdriver, readSafeInset: true });
+      const safePrintableInset = await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout, { testdriver });
       for (const [j, [ref]] of row.refs.entries()) {
         await print(browser, ref, directory + '/' + i + '-ref' + j + '.pdf', timeout, { safePrintableInset });
       }

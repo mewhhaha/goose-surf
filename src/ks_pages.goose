@@ -342,6 +342,57 @@ fn page_band(es: Es&, b: i64, height: f64, columns: bool = false) -> PageBand {
     return band;
 }
 
+fn page_register_band(es: Es&, band: const PageBand&, delta: f64) -> f64 {
+    let b = band.box;
+    let box = es.boxes[b];
+    let id = es.page_bands.len;
+    es.page_bands.push(band);
+    while es.page_boxes.len <= b { es.page_boxes.push(PageBox {}); }
+    es.page_boxes[b].band = id;
+    var c = box.first;
+    while c >= 0 {
+        if es.boxes[c].out < 3 { mark_page_band(es, c, id, c); }
+        c = es.boxes[c].next;
+    }
+    es.boxes[b].h += delta;
+    return delta;
+}
+
+// A tall atomic child occupies one continuous fragment. Close it once,
+// then reserve both edges for each continuation on its actual sheet.
+// :first and :left/:right can all have different content heights.
+fn page_continue_clone(es: Es&, band: PageBand&, top: f64, end: f64) -> f64 {
+    let reserved = band.before + band.after;
+    var remaining = es.boxes[band.box].h - band.after - end;
+    let close = end + band.after;
+    var start = top + close;
+    var delta = 0.0;
+    var i = page_at(es, start);
+    while i < 500 {
+        let sheet = es.page_sheets[i];
+        let bottom = sheet.top + sheet.h;
+        let capacity = bottom - start - reserved;
+        if capacity <= 0.0 {
+            // Skip a short remainder, but never retry a full unusable sheet.
+            if start <= sheet.top || band.resume_page >= 0 { return 0.0; }
+            delta = bottom - start;
+        } else {
+            if band.resume_page < 0 {
+                band.resume_page = i;
+                band.resume_src = end;
+                band.resume_y = close + delta;
+            }
+            delta += reserved;
+            if remaining <= capacity { return page_register_band(es, band, delta); }
+            remaining -= capacity;
+        }
+        if i >= 499 { break; }
+        start = bottom;
+        i = page_at(es, start);
+    }
+    return 0.0;
+}
+
 fn page_repeat(es: Es&, b: i64, top: f64, height: f64) -> f64 {
     let box = es.boxes[b];
     let room = page_rest(top, height);
@@ -355,44 +406,7 @@ fn page_repeat(es: Es&, b: i64, top: f64, height: f64) -> f64 {
         // An overflowing atomic child leaves no internal break at which
         // to clone the outer border. Keep its continuous paint coordinates.
         if clone && end >= box.h - band.after { return 0.0; }
-        if clone && box.kind == BX_BLOCK {
-            // Keep the first fragment continuous through the tall monolithic
-            // child, close its bottom decoration, then clone remaining content
-            // into new fragments starting immediately after it.
-            let frag1_h = end + band.after;
-            let rem = (box.h - band.after) - end;
-            let cap = height - reserved;
-            var resume_y = frag1_h;
-            var first_room = page_rest(top + resume_y, height);
-            if first_room <= reserved {
-                resume_y += first_room;
-                first_room = height;
-            }
-            let first_cap = first_room - reserved;
-            var new_h = 0.0;
-            if rem <= first_cap {
-                new_h = resume_y + rem + reserved;
-            } else {
-                let tail = rem - first_cap;
-                let extra_pages = floor((tail - 0.0001) / cap);
-                if extra_pages > 500.0 { return 0.0; }
-                new_h = resume_y + first_room + extra_pages * height + (tail - extra_pages * cap) + reserved;
-            }
-            let delta = new_h - box.h;
-            band.resume_src = end;
-            band.resume_y = resume_y;
-            let id = es.page_bands.len;
-            es.page_bands.push(band);
-            while es.page_boxes.len <= b { es.page_boxes.push(PageBox {}); }
-            es.page_boxes[b].band = id;
-            var c = box.first;
-            while c >= 0 {
-                if es.boxes[c].out < 3 { mark_page_band(es, c, id, c); }
-                c = es.boxes[c].next;
-            }
-            es.boxes[b].h = new_h;
-            return delta;
-        }
+        if clone && box.kind == BX_BLOCK { return page_continue_clone(es, band, top, end); }
         if !clone && box.kind == BX_TABLE && box.h - end <= height - band.before {
             let growth = page_resume(es, band, child, top + end, height, box.h - end);
             let id = es.page_bands.len;
@@ -410,17 +424,7 @@ fn page_repeat(es: Es&, b: i64, top: f64, height: f64) -> f64 {
     // Leave room for the original outer spacing and decorations as well.
     if band.head >= 0 && es.boxes[band.head].y + es.boxes[band.head].h > room - band.after { return 0.0; }
     if band.foot >= 0 && es.boxes[band.foot].y + delta < room + (count - 1.0) * height + band.before { return 0.0; }
-    let id = es.page_bands.len;
-    es.page_bands.push(band);
-    while es.page_boxes.len <= b { es.page_boxes.push(PageBox {}); }
-    es.page_boxes[b].band = id;
-    var c = box.first;
-    while c >= 0 {
-        if es.boxes[c].out < 3 { mark_page_band(es, c, id, c); }
-        c = es.boxes[c].next;
-    }
-    es.boxes[b].h += delta;
-    return delta;
+    return page_register_band(es, band, delta);
 }
 // Forced breaks inside cells advance in the table's source coordinates.
 // A repeated header and footer reduce the usable height of each fragment.

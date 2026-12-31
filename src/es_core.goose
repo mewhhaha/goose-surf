@@ -1052,7 +1052,7 @@ struct PageBand {
     // Source edge and sheet range for a continuous vertical block.
     strip: f64 = 0.0, first_top: f64 = -1.0, last_top: f64 = -1.0,
     // Source cut and document-space resume offset after a tall monolithic child.
-    resume_src: f64 = -1.0, resume_y: f64 = 0.0
+    resume_src: f64 = -1.0, resume_y: f64 = 0.0, resume_page: i64 = -1
 }
 struct FlexI { box: i64, strut: f64 = 0.0, base: f64, main: f64, cross: f64, lo: f64, hi: f64, grow: f64, shrink: f64, frozen: bool, column_group: bool = false, column_end: bool = false, column_line: f64 = 0.0, mm: f64, line: i64, order: f64 }
 struct LaneSlot { start: f64 = 0.0, end: f64, previous: i64 = -1, next: i64 = -1 }

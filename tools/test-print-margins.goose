@@ -416,6 +416,36 @@ export fn check_geometry(length: i32) -> i32 {
     activate(es, ["@page { page-margin-safety: clamp; margin: 0; }"][..], doc);
     let fallback = pdf_sheet(es, -1, 0, 0.0);
     if !near(fallback.w, 384.0) || !near(fallback.h, 192.0) || es.page_settings.invalid { return 59; }
+    // A definite content area must not turn a huge inset into a poster.
+    activate(es, ["@page { size: 300px; width: 200px; height: 200px; margin: auto; page-margin-safety: add; }"][..], doc);
+    let huge = pdf_sheet(es, -1, 0, 0.0);
+    if !near(huge.pw, 360.0) || !near(huge.ph, 216.0) || !near(huge.h, 192.0) { return 60; }
+
+    es.named_use.clear();
+    es.named_roots.clear();
+    es.page_settings.safe_inset = 24.0;
+    activate(es, [
+        "@page { margin: 40px; page-margin-safety: AdD; page-margin-safety: clamp none !important;",
+        "@top-left { content: ''; page-margin-safety: inherit; }",
+        "@top-center { content: ''; page-margin-safety: add; page-margin-safety: unset; }",
+        "@top-right { content: ''; page-margin-safety: CLAMP !important; page-margin-safety: add() !important; page-margin-safety: none; } }",
+        "@page :left { page-margin-safety: inherit; }"
+    ][..], doc);
+    pdf_margin_rules(es, margins);
+    let right_page = pdf_sheet(es, -1, 0, 0.0);
+    let left_page = pdf_sheet(es, -1, 1, right_page.h);
+    if !near(right_page.mt, 48.0) || !near(left_page.mt, 30.0) { return 61; }
+    if !pdf_margin_layout(es, margins, right_page, 0, boxes) ||
+        !near(boxes[1].y, 24.0) || !near(boxes[2].y, 0.0) || !near(boxes[3].y, 24.0) { return 62; }
+    if !pdf_margin_layout(es, margins, left_page, 1, boxes) || !near(boxes[1].y, 0.0) { return 63; }
+    // A positive page area can still produce a zero or negative sheet.
+    for margin in ["-50px", "-60px"] {
+        es.named_use.clear();
+        es.named_roots.clear();
+        activate(es, ["@page { width: 100px; height: 100px; margin: ", margin, "; }"][..], doc);
+        let collapsed = pdf_sheet(es, -1, 0, 0.0);
+        if !near(collapsed.pw, 360.0) || !near(collapsed.ph, 216.0) || collapsed.k <= 0.0 { return 64; }
+    }
     return 0;
 }
 

@@ -5,7 +5,7 @@ import ks_paint;
 import ks_page_margins;
 import dictionary;
 
-struct PdfPage { clip_sides: bool = false, clip_left: f64 = 0.0, width: f64 = 0.0, canvas: i64 = -1, x: f64, y: f64, k: f64, top: f64, bottom: f64 }
+struct PdfPage { index: i64 = 0, clip_sides: bool = false, clip_left: f64 = 0.0, width: f64 = 0.0, canvas: i64 = -1, x: f64, y: f64, k: f64, top: f64, bottom: f64 }
 
 fn pdf_num(es: Es&, o: u8[>..]&, v: f64) {
     var r = floor(v * 100.0 + 0.5) as! i64;
@@ -840,8 +840,15 @@ recursive fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage
         pdf_string(es, o, images, g, q.st, s, q.ax - w - off, q.ay + base, s_color_own(es, q.st), lb_alpha(es, q));
     }
 }
-fn pdf_page_rest(top: f64, height: f64) -> f64 {
-    return (floor(top / height) + 1.0) * height - top;
+// Paint and display-list culling must agree on the source interval.
+// Each previous continuation consumed its sheet minus both cloned edges.
+fn pdf_clone_range(band: const PageBand&, ay: f64, height: f64, index: i64, top: f64, bottom: f64) -> f64, f64, f64 {
+    let resume = ay + band.resume_y;
+    let start = max(top, resume);
+    let edges = band.before + band.after;
+    let source = ay + band.resume_src + (start - resume) - (index - band.resume_page) * edges;
+    let size = max(0.0, min(ay + height, bottom) - start - edges);
+    return start, source, size;
 }
 // Map the page clip back to source coordinates. Repeated groups are
 // translated independently, so their cells, text and borders move together.
@@ -876,28 +883,13 @@ fn pdf_fragment(es: Es&, o: u8[>..]&, images: PdfImages&, page: const PdfPage&, 
             if g1.bottom > src_cut { g1.bottom = src_cut; }
             pdf_item(es, o, images, g1, d, bg);
         }
-        let frag_top = max(split_doc, page.top);
-        let frag_bot = min(box.ay + box.h, page.bottom);
-        if frag_bot > frag_top {
-            let h = page.bottom - page.top;
-            let cap = h - band.before - band.after;
-            if cap <= 0.0 { return; }
-            let first_room = pdf_page_rest(split_doc, h);
-            let first_end = split_doc + first_room;
-            let first_cap = max(0.0, first_room - band.before - band.after);
-            var src_top = src_cut;
-            if page.top >= first_end - 0.0001 {
-                let k_pages = floor((page.top - first_end + 0.0001) / h);
-                src_top = src_cut + first_cap + k_pages * cap;
-            }
-            let content_h = max(0.0, frag_bot - frag_top - band.before - band.after);
-            if content_h > 0.0 {
-                var g2 = page;
-                g2.top = src_top;
-                g2.bottom = src_top + content_h;
-                g2.y = page.y - (frag_top + band.before - page.top) * g2.k;
-                pdf_item(es, o, images, g2, d, bg);
-            }
+        let start, source, size = pdf_clone_range(band, box.ay, box.h, page.index, page.top, page.bottom);
+        if size > 0.0 {
+            var g = page;
+            g.top = source;
+            g.bottom = source + size;
+            g.y -= (start + band.before - page.top) * g.k;
+            pdf_item(es, o, images, g, d, bg);
         }
         return;
     }
@@ -987,8 +979,8 @@ const PMS_NONE: i64 = 0;
 const PMS_CLAMP: i64 = 1;
 const PMS_ADD: i64 = 2;
 
-fn pdf_parse_margin_safety(es: Es&, raw: i64, inherited: i64) -> i64 {
-    if raw < 0 { return -1; }
+fn pdf_apply_safety(es: Es&, style: PdfStyle&, raw: i64, rank: i64, inherited: i64) {
+    if raw < 0 || rank < style.safety_rank { return; }
     let v = es.strs[raw];
     let m = es.vt.len;
     css_tokens(es, v.start, v.start + v.len);
@@ -1002,7 +994,7 @@ fn pdf_parse_margin_safety(es: Es&, raw: i64, inherited: i64) -> i64 {
         else if str_eq_ascii(es, s, "add") { out = PMS_ADD; }
     }
     es.vt.resize(m);
-    return out;
+    if out >= 0 { style.safety = out; style.safety_rank = rank; }
 }
 
 // The page box is in CSS px until fitting it to the output paper. Margin
@@ -1076,16 +1068,6 @@ fn pdf_descriptor(es: Es&, page: PdfStyle&, key: i64, m: i64, n: i64, rank: i64,
         else if str_eq_ascii(es, s, "upright") { page.rotate = 0; }
         else { return; }
         page.rotate_rank = rank;
-        return;
-    }
-    if str_eq_ascii(es, key, "page-margin-safety") {
-        if n != 1 || es.vt[m].t != VT_IDENT || rank < page.safety_rank { return; }
-        let s = es.vt[m].s;
-        if s == W_NONE || s == W_INITIAL || s == W_UNSET { page.safety = PMS_NONE; }
-        else if str_eq_ascii(es, s, "clamp") { page.safety = PMS_CLAMP; }
-        else if str_eq_ascii(es, s, "add") { page.safety = PMS_ADD; }
-        else { return; }
-        page.safety_rank = rank;
         return;
     }
 }
@@ -1247,7 +1229,9 @@ fn pdf_style(es: Es&, pw: f64, ph: f64, name: i64, index: i64) -> PdfStyle {
     page.fs = pdf_length(es, page, X_FONT_SIZE, page.fs, page.fs);
     for rule in rules {
         let d = rule.d;
-        if d.prop == -4 && (str_eq_ascii(es, d.name, "size") || str_eq_ascii(es, d.name, "page-orientation") || str_eq_ascii(es, d.name, "page-margin-safety")) {
+        if d.prop == -4 && str_eq_ascii(es, d.name, "page-margin-safety") {
+            pdf_apply_safety(es, page, d.v.s, rule.rank, PMS_NONE);
+        } else if d.prop == -4 && (str_eq_ascii(es, d.name, "size") || str_eq_ascii(es, d.name, "page-orientation")) {
             let v = es.strs[d.v.s];
             let m = es.vt.len;
             css_tokens(es, v.start, v.start + v.len);
@@ -1342,13 +1326,18 @@ fn pdf_sheet(es: Es&, name: i64, index: i64, top: f64) -> PrintSheet {
     let height = pdf_length(es, page, X_HEIGHT, page.height, -1.0);
     es.vw = saved_vw;
     es.vh = saved_vh;
+    // A simulated printer inset cannot consume the entire sheet, even
+    // when a definite area would otherwise enlarge it to fit the inset.
+    let no_printable_area = page.safety != PMS_NONE && settings.safe_inset * 2.0 >= min(page.width, page.height);
     page.width = pdf_axis(es, page, 1, width, edge[1] + edge[3], m, settings.safe_inset);
     page.height = pdf_axis(es, page, 0, height, edge[0] + edge[2], m, settings.safe_inset);
     var left = m[3] + edge[3]; var right = m[1] + edge[1];
     var top_margin = m[0] + edge[0]; var bottom = m[2] + edge[2];
     // If CSS leaves no printable area, Chromium retries with the
     // requested paper and margins. Reject unusable API settings below.
-    if page.width <= left + right || page.height <= top_margin + bottom {
+    // Explicit negative margins can also collapse the sheet itself.
+    if no_printable_area || page.width < 1.0 || page.height < 1.0 ||
+        page.width <= left + right || page.height <= top_margin + bottom {
         page.width = paper_w; page.height = paper_h; page.rotate = 0; frame = PrintFrame {};
         left = settings.left; right = settings.right; top_margin = settings.top; bottom = settings.bottom;
     }
@@ -1586,8 +1575,7 @@ fn pdf_band_view(es: const Es&, v: PdfView&, band: const PageBand&, first: i64, 
     v.low.clear(); v.high.clear();
     if band.resume_src >= 0.0 {
         let src_cut = ay + band.resume_src;
-        let split_doc = ay + band.resume_y;
-        let box_end = ay + es.boxes[band.box].h;
+        let height = es.boxes[band.box].h;
         for i in first..end {
             let page = es.page_sheets[i];
             let h = page.h;
@@ -1597,23 +1585,10 @@ fn pdf_band_view(es: const Es&, v: PdfView&, band: const PageBand&, first: i64, 
                 lo = min(lo, page.top);
                 hi = max(hi, min(page.top + h, src_cut));
             }
-            let frag_top = max(split_doc, page.top);
-            let frag_bot = min(box_end, page.top + h);
-            let cap = h - band.before - band.after;
-            if frag_bot > frag_top && cap > 0.0 {
-                let first_room = pdf_page_rest(split_doc, h);
-                let first_end = split_doc + first_room;
-                let first_cap = max(0.0, first_room - band.before - band.after);
-                var src_top = src_cut;
-                if page.top >= first_end - 0.0001 {
-                    let k_pages = floor((page.top - first_end + 0.0001) / h);
-                    src_top = src_cut + first_cap + k_pages * cap;
-                }
-                let content_h = max(0.0, frag_bot - frag_top - band.before - band.after);
-                if content_h > 0.0 {
-                    lo = min(lo, src_top);
-                    hi = max(hi, src_top + content_h);
-                }
+            let _start, source, size = pdf_clone_range(band, ay, height, i, page.top, page.top + h);
+            if size > 0.0 {
+                lo = min(lo, source);
+                hi = max(hi, source + size);
             }
             v.low.push(lo);
             v.high.push(hi);
@@ -1671,11 +1646,11 @@ fn pdf_sheets(es: Es&, pages: i64, out: PdfSheets&) {
     }
 }
 
-fn pdf_contents(es: Es&, c: u8[>..]&, images: PdfImages&, items: const i64[:], page: const PrintSheet&, canvas: i64, bg: bool, strip_width: f64, strip_x: f64, page_bg: bool = true) {
+fn pdf_contents(es: Es&, c: u8[>..]&, images: PdfImages&, items: const i64[:], page: const PrintSheet&, canvas: i64, bg: bool, strip_width: f64, strip_x: f64, page_bg: bool = true, index: i64 = 0) {
     let w = page.w; let h = page.h; let ph = page.ph; let k = page.k;
     let ml = page.ml; let mt = page.mt; let mb = page.mb;
     let top = page.top;
-    let g = PdfPage { width: w, canvas: canvas, x: ml, y: ph - mt, k: k, top: top, bottom: top + h };
+    let g = PdfPage { index: index, width: w, canvas: canvas, x: ml, y: ph - mt, k: k, top: top, bottom: top + h };
     if es.root_box >= 0 { pdf_frame(es, c, images, page, canvas, bg, strip_width, strip_x, page_bg); }
     if es.tforms.len > 0 { pdf_origins(es, g); }
     if es.tforms.len > 0 || es.page_bands.len > 0 && es.root_box >= 0 && es.boxes[es.root_box].vertical_stack {
@@ -1811,11 +1786,11 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
         }
         if generated {
             c.append("q\n");
-            pdf_contents(es, c, images, sheets.items[sheets.at[i]..sheets.at[i + 1]], page, canvas, bg, strip_width, strip_x, false);
+            pdf_contents(es, c, images, sheets.items[sheets.at[i]..sheets.at[i + 1]], page, canvas, bg, strip_width, strip_x, false, i);
             c.append("Q\n");
             c.append(fg_margins[..]);
         } else {
-            pdf_contents(es, c, images, sheets.items[sheets.at[i]..sheets.at[i + 1]], page, canvas, bg, strip_width, strip_x, true);
+            pdf_contents(es, c, images, sheets.items[sheets.at[i]..sheets.at[i + 1]], page, canvas, bg, strip_width, strip_x, true, i);
         }
         strip_x += page.w;
         pdf_stream(es, o, at, c[..]);
