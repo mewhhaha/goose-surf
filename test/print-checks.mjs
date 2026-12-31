@@ -759,6 +759,407 @@ async function nestedKeeps(browser, engine) {
     [480,288,[[0,'ffffff'],[48,'008000'],[144,'800080'],[240,'ffffff']]],
     [480,288,[[0,'ffffff'],[48,'ffff00'],[96,'ffffff']]],
   ],engine+' oversized inner group');
+
+  // Issue #517: oversized kept IFC blocks break before themselves when
+  // preceded by flow on the current sheet, then split across fresh sheets.
+  const oversizedIfc = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    div {height:96px; width:96px; background:green}
+    p {margin:0; height:240px; width:96px; page-break-inside:avoid; background:blue}
+    p+p {background:purple}
+  </style><div></div><p>A</p><p>B</p>`;
+  assert.deepEqual((await render('oversized-ifc-block.html',oversizedIfc)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[96,'ffffff']],
+  ],engine+' oversized kept IFC block');
+
+  // Oversized kept float preceded by content breaks onto a fresh sheet, and
+  // kept floats inside IFC blocks move so earlier lines are not indented.
+  const oversizedFloat = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    div {height:96px; width:96px; background:green}
+    aside {float:left; width:96px; height:240px; page-break-inside:avoid; background:blue}
+  </style><div></div><aside></aside>`;
+  assert.deepEqual((await render('oversized-kept-float.html',oversizedFloat)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
+  ],engine+' oversized kept float');
+
+  const ifcFloat = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; font-size:0; print-color-adjust:exact}
+    header {height:120px; width:96px; background:green}
+    section {height:120px}
+    aside {float:left; width:40px; height:120px; page-break-inside:avoid; background:blue}
+    span {display:inline-block; width:24px; height:24px; background:purple}
+  </style><header></header><section><aside></aside><span></span></section>`;
+  const ifcFloatPages = await render('ifc-kept-float.html',ifcFloat);
+  assert.deepEqual(ifcFloatPages.map(s=>bands(s,56)[2]),[
+    [[0,'ffffff'],[48,'008000'],[168,'800080'],[192,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[168,'ffffff']],
+  ],engine+' kept float inside IFC container');
+
+  // First kept row group (thead/tbody/tfoot) with no top caption moves the
+  // whole table instead of leaving outer borders on sheet 1.
+  for (const tag of ['thead','tbody','tfoot']) {
+    const html = `<!doctype html><style>
+      @page {size:5in 3in; margin:0.5in;}
+      body {margin:0; print-color-adjust:exact}
+      header {height:96px; width:96px; background:green}
+      table {border-spacing:0; border:2px solid black}
+      td {padding:0}
+      ${tag} {page-break-inside:avoid}
+      div {width:96px; height:216px; background:blue}
+    </style><header></header><table><${tag}><tr><td><div></div></td></tr></${tag}></table>`;
+    assert.deepEqual((await render('rowgroup-'+tag+'.html',html)).map(s=>bands(s,100)[2]),[
+      [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+      [[0,'ffffff'],[48,'000000'],[50,'0000ff'],[240,'ffffff']],
+      [[0,'ffffff'],[48,'0000ff'],[74,'000000'],[76,'ffffff']],
+    ],engine+' first kept '+tag+' moves whole table');
+  }
+
+  // A forced break inside a kept row group limits avoidance to the rows before it.
+  const rowgroupForced = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    header {height:64px; width:96px; background:green}
+    table {border-spacing:0}
+    td {padding:0}
+    tbody {page-break-inside:avoid}
+    tr+tr {page-break-before:always}
+    .a {width:96px; height:64px; background:blue}
+    .b {width:96px; height:64px; background:purple}
+  </style><header></header><table><tbody><tr><td><div class="a"></div></td></tr><tr><td><div class="b"></div></td></tr></tbody></table>`;
+  assert.deepEqual((await render('rowgroup-forced-inside.html',rowgroupForced)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[112,'0000ff'],[176,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[112,'ffffff']],
+  ],engine+' kept row group with later forced row break');
+
+  // Forced row breaks propagate from the first row and execute inside a kept table.
+  const keptTableForced = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    header {height:96px; width:96px; background:green}
+    table {border-spacing:0; page-break-inside:avoid}
+    tr {page-break-before:always}
+    td {padding:0}
+    div {width:96px; height:32px}
+  </style><header></header><table>
+    <tr><td><div style="background:blue"></div></td></tr>
+    <tr><td><div style="background:purple"></div></td></tr>
+    <tr><td><div style="background:yellow"></div></td></tr>
+  </table>`;
+  assert.deepEqual((await render('kept-table-forced-rows.html',keptTableForced)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[80,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[80,'ffffff']],
+    [[0,'ffffff'],[48,'ffff00'],[80,'ffffff']],
+  ],engine+' kept table with forced row breaks');
+
+  // Oversized kept table with caption and oversized kept inline-table break onto sheet 2.
+  const keptTableCaption = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    header {height:64px; width:96px; background:green}
+    table {border-spacing:0; page-break-inside:avoid}
+    td {padding:0}
+    caption div {width:96px; height:96px; background:purple}
+    td div {width:96px; height:144px; background:blue}
+  </style><header></header><table><caption><div></div></caption><tr><td><div></div></td></tr></table>`;
+  assert.deepEqual((await render('kept-table-caption.html',keptTableCaption)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[112,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[144,'0000ff'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
+  ],engine+' oversized kept table with caption');
+
+  const keptInlineTable = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; font-size:0; print-color-adjust:exact}
+    header {height:96px; width:96px; background:green}
+    table {display:inline-table; border-spacing:0; page-break-inside:avoid}
+    td {padding:0}
+    .a {width:96px; height:192px; background:blue}
+    .b {width:96px; height:48px; background:purple}
+  </style><header></header><table><tr><td><div class="a"></div></td></tr><tr><td><div class="b"></div></td></tr></table>`;
+  assert.deepEqual((await render('kept-inline-table.html',keptInlineTable)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[96,'ffffff']],
+  ],engine+' oversized kept inline-table');
+
+  // Check visible paint and the following sibling, not just page counts.
+  const fragmentation = async (name,body,expected) => {
+    const html = `<!doctype html><style>
+      @page {size:5in 3in; margin:0.5in;}
+      body {margin:0; print-color-adjust:exact}
+      header {height:120px; background:green}
+      table {border-spacing:0} td {padding:0}
+      .b,.p,.y {width:96px; height:64px}
+      .b {background:blue} .p {background:purple} .y {background:yellow}
+      .keep {break-inside:avoid} .force {break-before:page}
+      aside {float:left} footer {clear:both}
+    </style>${body}`;
+    const pages = await render(name+'.html',html);
+    assert.deepEqual(pages.map(s=>bands(s,100)[2]),expected,engine+' '+name);
+  };
+  const b64 = stripe('0000ff',112), p64 = stripe('800080',112);
+  const lead = stripe('008000',168);
+  const pair = '<div class="b"></div><div class="p force"></div>';
+  await fragmentation('nested-forced-block',
+    `<section class="keep"><section class="keep">${pair}</section></section>`,[b64,p64]);
+  await fragmentation('nested-forced-cell',
+    `<table class="keep"><tr><td><section class="keep">${pair}</section></td></tr></table>`,[b64,p64]);
+  await fragmentation('forced-float-clearance',
+    `<header style="height:96px"></header><aside class="keep">${pair}</aside><footer class="y"></footer>`,[
+      [[0,'ffffff'],[48,'008000'],[144,'0000ff'],[208,'ffffff']],
+      [[0,'ffffff'],[48,'800080'],[112,'ffff00'],[176,'ffffff']],
+    ]);
+  await fragmentation('float-in-kept-wrapper',
+    '<header></header><section class="keep"><aside class="b keep" style="height:120px"></aside></section><footer class="p"></footer>',[
+      lead,[[0,'ffffff'],[48,'0000ff'],[168,'800080'],[232,'ffffff']],
+    ]);
+  await fragmentation('float-after-moved-block',
+    `<header></header><div class="y keep" style="height:96px"></div>
+    <aside class="b keep" style="height:144px"></aside><footer class="p"></footer>`,[
+      lead,stripe('ffff00',144),[[0,'ffffff'],[48,'0000ff'],[192,'800080'],[240,'ffffff']],stripe('800080',64),
+    ]);
+  await fragmentation('nested-oversized-float',
+    `<header style="height:96px"></header><section><aside class="b keep" style="height:240px"></aside></section>
+    <footer class="p"></footer>`,[
+      stripe('008000',144),blue,[[0,'ffffff'],[48,'0000ff'],[96,'800080'],[160,'ffffff']],
+    ]);
+  const bottom = '<caption class="y" style="caption-side:bottom"></caption>';
+  await fragmentation('forced-table-with-caption',
+    `<header></header><section class="keep"><table class="keep">${bottom}
+      <tr><td class="b"></td></tr><tr class="force"><td class="p"></td></tr>
+    </table></section>`,[
+      [[0,'ffffff'],[48,'008000'],[168,'0000ff'],[232,'ffffff']],
+      [[0,'ffffff'],[48,'800080'],[112,'ffff00'],[176,'ffffff']],
+    ]);
+  await fragmentation('break-before-bottom-caption',
+    `<table class="keep">${bottom}<tr style="break-after:page"><td class="b"></td></tr></table>`,
+    [b64,stripe('ffff00',112)]);
+  const head = '<thead><tr><td class="y" style="height:24px"></td></tr></thead>';
+  const foot = '<tfoot><tr><td style="background:red;height:24px"></td></tr></tfoot>';
+  const bodyRows = '<tbody class="keep"><tr><td class="b"></td></tr><tr><td class="p"></td></tr></tbody>';
+  const whole = [[0,'ffffff'],[48,'ffff00'],[72,'0000ff'],[136,'800080'],[200,'ff0000'],[224,'ffffff']];
+  await fragmentation('keep-header-and-body',
+    `<header style="height:64px"></header><table>${head}${bodyRows}${foot}</table>`,[stripe('008000',112),whole]);
+  await fragmentation('keep-between-repeated-bands',
+    `<table>${head}<tbody><tr><td class="p" style="height:96px"></td></tr></tbody>${bodyRows}${foot}</table>`,[
+      [[0,'ffffff'],[48,'ffff00'],[72,'800080'],[168,'ff0000'],[192,'ffffff']],whole,
+    ]);
+  await fragmentation('rowspan-stops-at-group',
+    `<header></header><table class="keep"><tbody></tbody></table>
+    <table style="border-collapse:collapse"><tbody></tbody><tbody class="keep">
+      <tr><td rowspan="4" class="y"></td><td class="b"></td></tr><tr><td class="p"></td></tr>
+    </tbody><tbody><tr><td class="b"></td></tr></tbody></table><footer class="p"></footer>`,[
+      lead,[[0,'ffffff'],[48,'ffff00'],[176,'0000ff'],[240,'ffffff']],p64,
+    ]);
+  await fragmentation('oversized-kept-spacing',
+    `<header style="height:96px"></header><table class="keep" style="border-spacing:4px">
+      <tbody class="keep"><tr class="keep"><td class="b" style="height:240px"></td></tr></tbody>
+    </table><footer class="p"></footer>`,[
+      stripe('008000',144),[[0,'ffffff'],[52,'0000ff'],[240,'ffffff']],
+      [[0,'ffffff'],[48,'0000ff'],[100,'ffffff'],[104,'800080'],[168,'ffffff']],
+    ]);
+  if (engine === 'goose') {
+    const page = await browser.newPage();
+    try {
+      await page.setContent('<table class="keep" style="break-inside:avoid"><tr><td style="height:216px"></td></tr></table>');
+      const session = await page.context().newCDPSession(page);
+      const pdf = options => session.send('Page.printToPDF',options);
+      await assert.rejects(pdf({paperHeight:0}),/invalid print dimensions/);
+      await assert.rejects(pdf({paperHeight:1,marginTop:0.5,marginBottom:0.5}),/content area is empty/);
+      assert((await pdf({})).data,'printing must recover after empty paper');
+    } finally { await page.close(); }
+
+    // WPT CSS2/pagination/float-page-break-inside-avoid-5..8-print-ref.html
+    // put page-break-before:always on floats; Chromium ignores break-before
+    // on floats (following CSS Break 3) and fails those four WPTs.
+    const forcedFloat = `<!doctype html><style>
+      @page {size:5in 3in; margin:0.5in;}
+      body {margin:0; print-color-adjust:exact}
+      div {height:96px; width:96px; background:green}
+      aside {float:left; width:96px; height:96px; page-break-before:always; background:blue}
+    </style><div></div><aside></aside>`;
+    assert.deepEqual((await render('forced-float-break.html',forcedFloat)).map(s=>bands(s,100)[2]),[
+      [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+      [[0,'ffffff'],[48,'0000ff'],[144,'ffffff']],
+    ],engine+' forced break-before on float');
+
+    // Chromium's PDF raster bleeds a scanline into the upper margin.
+    await fragmentation('negative-margin-after-forced-break',
+      '<header></header><div class="b keep force" style="margin-top:-32px;height:96px"></div><footer class="p"></footer>',[
+        [[0,'ffffff'],[48,'008000'],[168,'ffffff'],[208,'0000ff'],[240,'ffffff']],
+        [[0,'ffffff'],[48,'0000ff'],[112,'800080'],[176,'ffffff']],
+      ]);
+  }
+}
+
+// Issue #519: negative auto page margins, cloned borders around overflowing
+// monolithic children, and page-margin-safety with printer safePrintableInset.
+async function pageGeometry(browser, engine) {
+  const page = await browser.newPage();
+  const cdpPrint = async (name, html, { safePrintableInset, repeat = false } = {}) => {
+    await page.setContent(html);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const screen = repeat && await page.screenshot();
+    const session = await page.context().newCDPSession(page);
+    try {
+      const params = {
+        transferMode: 'ReturnAsBase64', printBackground: true, preferCSSPageSize: true,
+        paperWidth: 5, paperHeight: 3,
+        marginTop: 0.5, marginBottom: 0.5, marginLeft: 0.5, marginRight: 0.5,
+      };
+      if (safePrintableInset !== undefined) params.safePrintableInset = safePrintableInset;
+      const render = async label => {
+        const reply = await session.send('Page.printToPDF', params);
+        assert(reply.data && !reply.stream, 'Expected inline PDF data for ' + label);
+        await writeFile(join(out, label + '.pdf'), Buffer.from(reply.data, 'base64'));
+        return raster(label);
+      };
+      const sheets = await render(name);
+      if (repeat) {
+        assert(screen.equals(await page.screenshot()), name + ' changed screen pixels');
+        assertSamePages(sheets, await render(name + '-repeat'), name + ' repeated print');
+      }
+      return sheets;
+    } finally { await session.detach(); }
+  };
+  try {
+    // Negative auto page margins center an oversized page area on the sheet.
+    const negTest = await cdpPrint(engine + '-neg-auto', `<!doctype html><style>
+      @page { size: 300px; width: 340px; height: 340px; margin: auto; }
+      :root { print-color-adjust: exact; }
+      body { margin: 0; background: yellow; }
+      .box { width: 300px; height: 300px; border: 20px solid red; background: green; }
+    </style><div class="box">Green</div>`);
+    const negRef = await cdpPrint(engine + '-neg-auto-ref', `<!doctype html><style>
+      @page { size: 300px; margin: 0; }
+      :root { print-color-adjust: exact; }
+      body { margin: 0; background: green; }
+    </style><div>Green</div>`);
+    assert.equal(negTest.length, 1);
+    assert.deepEqual(bands(negTest[0], 150).slice(0, 2), [300, 300]);
+    assertSamePages(negRef, negTest, engine + ' negative auto page margins');
+
+    // Explicit and computed negative margins clip the page border at the sheet.
+    for (const margin of ['-20px', 'auto']) {
+      const clipped = await cdpPrint(engine + '-clip-' + margin, `<!doctype html><style>
+        @page { size: 300px; width: 300px; height: 300px; margin: ${margin};
+                border: 20px solid red; background: yellow; }
+        :root { print-color-adjust: exact; }
+        body { margin: 0; background: green; }
+      </style><div>Green</div>`);
+      assertSamePages(negRef, clipped, engine + ' clipped page border ' + margin);
+    }
+
+    // box-decoration-break:clone around a tall monolithic child followed by more content.
+    const monoTest = await cdpPrint(engine + '-mono-clone', `<!doctype html><style>
+      @page { size: 400px 300px; margin: 0; }
+      :root { print-color-adjust: exact; }
+      body { margin: 0; }
+    </style><div style="box-decoration-break:clone; height:1800px; border:solid black; border-width:10px 0; border-bottom-color:gray;">
+      <div style="contain:size; width:50%; box-sizing:border-box; border:solid hotpink; height:850px; background:yellow;"></div>
+      <div style="width:25%; height:300px; background:cyan;"></div>
+    </div>`);
+    const monoRef = await cdpPrint(engine + '-mono-clone-ref', `<!doctype html><style>
+      @page { size: 400px 300px; margin: 0; }
+      :root { print-color-adjust: exact; }
+      body { margin: 0; }
+      .b { border: solid black; border-width: 10px 0; border-bottom-color: gray; }
+    </style>
+    <div class="b"><div style="width:50%; box-sizing:border-box; border:solid hotpink; height:850px; background:yellow;"></div></div>
+    <div class="b"><div style="width:25%; height:10px; background:cyan;"></div></div>
+    <div class="b"><div style="width:25%; height:280px; background:cyan;"></div></div>
+    <div class="b"><div style="width:25%; height:10px; background:cyan;"></div><div style="height:270px;"></div></div>
+    <div class="b"><div style="height:280px;"></div></div>
+    <div class="b"><div style="height:100px;"></div></div>`);
+    assert.equal(monoTest.length, 7);
+    // Chromium 159 fails monolithic-overflow-032-print.tentative.html on sheet 7
+    // (closing border at y=130 instead of y=110) while matching sheets 1-6.
+    if (engine === 'goose') {
+      assertSamePages(monoRef, monoTest, engine + ' monolithic overflow clone');
+    } else {
+      assertSamePages(monoRef.slice(0, 6), monoTest.slice(0, 6), engine + ' monolithic overflow clone sheets 1-6');
+    }
+    // Sheet 3 must close Fragment 1 at y=260..270 and open Fragment 2 at y=270..300.
+    assert.deepEqual(bands(monoTest[2], 50), [400, 300, [
+      [0, 'ffff00'], [257, 'ff69b4'], [260, '808080'], [270, '000000'], [280, '00ffff'], [290, '808080'],
+    ]]);
+
+    // The continuation starts partway down a short left sheet. Its final
+    // 110px must end before the sibling, even after a screen repaint.
+    const mixed = await cdpPrint(engine + '-mono-mixed', `<!doctype html><style>
+      @page { size: 400px 300px; margin: 0; }
+      @page :left { size: 400px 240px; }
+      :root { print-color-adjust: exact; }
+      body { margin: 0; }
+    </style><div style="box-decoration-break:clone; border:solid black; border-width:10px 0; border-bottom-color:gray">
+      <div style="contain:size; height:850px; background:yellow"></div>
+      <div style="height:300px; background:cyan"></div>
+    </div><div style="height:10px; background:red"></div>`, { repeat: true });
+    assert.equal(mixed.length, 5);
+    assert.deepEqual(bands(mixed[3], 40), [400, 240, [
+      [0, 'ffff00'], [20, '808080'], [30, '000000'], [40, '00ffff'], [230, '808080'],
+    ]]);
+    assert.deepEqual(bands(mixed[4], 40), [400, 300, [
+      [0, '000000'], [10, '00ffff'], [120, '808080'], [130, 'ff0000'], [140, 'ffffff'],
+    ]]);
+
+    if (engine === 'goose') {
+      // page-margin-safety: add & clamp with CDP safePrintableInset (cm).
+      // A bare <meta name="safe-printable-inset"> without CDP safePrintableInset must not apply.
+      const addHtml = `<!doctype html><meta name="safe-printable-inset" content="1.27"><style>
+        @page { margin: 0; margin-top: 30px; margin-right: 30px; page-margin-safety: add; }
+        :root { print-color-adjust: exact; }
+        body { margin: 0; background: yellow; }
+      </style>`;
+      const unspoofed = await cdpPrint(engine + '-pms-unspoofed', addHtml);
+      assert.deepEqual(bands(unspoofed[0], 10), [480, 288, [[0, 'ffffff'], [30, 'ffff00']]]);
+      const added = await cdpPrint(engine + '-pms-add', addHtml, { safePrintableInset: 1.27 });
+      assert.deepEqual(bands(added[0], 47), [480, 288, [[0, 'ffffff']]]);
+      assert.deepEqual(bands(added[0], 48), [480, 288, [[0, 'ffffff'], [78, 'ffff00'], [240, 'ffffff']]]);
+      assert.deepEqual(bands(added[0], 401), [480, 288, [[0, 'ffffff'], [78, 'ffff00'], [240, 'ffffff']]]);
+      assert.deepEqual(bands(added[0], 402), [480, 288, [[0, 'ffffff']]]);
+
+      const clamped = await cdpPrint(engine + '-pms-clamp', `<!doctype html><style>
+        @page { margin: 0; margin-top: 70px; margin-right: 70px; page-margin-safety: clamp; }
+        :root { print-color-adjust: exact; }
+        body { margin: 0; background: yellow; }
+      </style>`, { safePrintableInset: 1.27 });
+      assert.deepEqual(bands(clamped[0], 48), [480, 288, [[0, 'ffffff'], [70, 'ffff00'], [240, 'ffffff']]]);
+      assert.deepEqual(bands(clamped[0], 409), [480, 288, [[0, 'ffffff'], [70, 'ffff00'], [240, 'ffffff']]]);
+      assert.deepEqual(bands(clamped[0], 410), [480, 288, [[0, 'ffffff']]]);
+
+      // Margin-box page-margin-safety (non-inherited, outer-edge only, auto-margin shift).
+      const pmsBoxes = await cdpPrint(engine + '-pms-boxes',
+        await readFile(join(root, 'css/css-page/tentative/safe-printable-inset-003-print.html'), 'utf8'),
+        { safePrintableInset: 0.635 });
+      const pmsBoxesRef = await cdpPrint(engine + '-pms-boxes-ref',
+        await readFile(join(root, 'css/css-page/tentative/safe-printable-inset-003-print-ref.html'), 'utf8'),
+        { safePrintableInset: 0.635 });
+      assert.equal(pmsBoxes.length, 1);
+      assertSamePages(pmsBoxesRef, pmsBoxes, engine + ' page-margin-safety margin boxes');
+
+      // Huge safePrintableInset falls back gracefully without error or hang.
+      const large = await cdpPrint(engine + '-pms-large', `<!doctype html><style>
+        @page { page-margin-safety: clamp; margin: 0; }
+        :root { print-color-adjust: exact; }
+        body { margin: 0; }
+      </style><div style="height:400px; background:green;"></div>`, { safePrintableInset: 100 });
+      assert.equal(large.length, 3);
+      assert.deepEqual(bands(large[0], 100), [480, 288, [[0, 'ffffff'], [48, '008000'], [240, 'ffffff']]]);
+    }
+    console.log(engine, 'page geometry, monolithic clone, and page-margin-safety passed');
+  } finally { await page.close(); }
 }
 
 async function check(browser, engine) {
@@ -767,6 +1168,7 @@ async function check(browser, engine) {
     if (engine === 'chromium') assert.equal(browser.version(), '159.0.8154.6');
     await fixedMargins(browser,engine);
     await generatedMargins(browser,engine);
+    await pageGeometry(browser,engine);
     await nestedKeeps(browser,engine);
     await pagedColumns(browser,engine);
     for (const [key,source] of Object.entries(fragments)) {

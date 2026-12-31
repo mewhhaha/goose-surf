@@ -7,6 +7,9 @@ import { answer, scriptHash } from './encoding.mjs';
 import { referrerPolicyOf } from './network.mjs';
 
 const CONTEXT = 1;
+// What a process may say about a worker that it wants. Whose it is and what
+// kind the host knows itself.
+export const workerWish = ({ id, url, text, name, module, credentials, csp }) => ({ id, url, text, name, module, credentials, csp });
 
 export class Worker {
   id = newId();
@@ -48,6 +51,8 @@ export class Worker {
   constructor(frame, { id, url, text, name, module, credentials = 'same-origin', service, shared, parent = null, csp, endpoints = '' }) {
     // Clients get both, and may end over anything else.
     if (typeof url !== 'string' || typeof (name ?? '') !== 'string') throw new TypeError('Not text');
+    const by = parent || frame;
+    if (/^https?:/i.test(url) && new URL(url).origin !== by.origin && !by.opaque && by.origin !== 'null') throw new TypeError('Not its own worker');
     this.#shared = shared;
     this.#service = service;
     this.#parent = parent;
@@ -76,7 +81,7 @@ export class Worker {
       page.browser.registerWorker(this);
       const host = parent || page;
       for (const [session, sub] of host.autoAttach) {
-        if (matchesTargetFilter(sub.filter, this.info.type)) page.browser.attach(this, sub.wait, session, true);
+        if (matchesTargetFilter(sub.filter, this.info.type)) page.browser.attach(this, sub.wait, session, true, sub.flat !== false);
       }
     }
     // Code that has no address of its own keeps the policies of who made it.
@@ -99,8 +104,13 @@ export class Worker {
   async #load(text, module, credentials) {
     if (typeof text !== 'string') {
       const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}) });
+      if (this.#closed) return;
       this.#tell({ type: 'timed', url: this.url, timed: r.timed });
-      if (r.error || r.status >= 400) { this.#tell({ type: 'error', plain: true }); return; }
+      if (r.error || r.status >= 400) {
+        this.#tell({ type: 'error', plain: true });
+        if (!this.#shared && !this.#service) this.close();
+        return;
+      }
       if (r.url) this.url = r.url;
       const header = name => r.headers.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
       this.policies = [...header('content-security-policy').map(text => ({text, report:false})), ...header('content-security-policy-report-only').map(text => ({text, report:true}))];
@@ -158,7 +168,7 @@ export class Worker {
     else if (m.post === 'ask') this.#ask(m.data);
     else if (/^socket/.test(m.post ?? '')) this.#sockets.post(this.#frame, m.post, m.data, (id, r) => { if (!this.#closed) this.#engine.fetched(id, r); });
     else if (m.post === 'cancel') this.#streams.get(m.data.id)?.control.abort();
-    else if (m.post === 'worker') this.workers.set(m.data.id, new Worker(this.#frame, { ...m.data, parent: this }));
+    else if (m.post === 'worker') this.workers.set(m.data.id, new Worker(this.#frame, { ...workerWish(m.data), parent: this }));
     else if (m.post === 'workerMessage') this.workers.get(m.data.id)?.message(m.data);
     else if (m.post === 'workerGone') { this.workers.get(m.data.id)?.close(); this.workers.delete(m.data.id); }
     else if (m.post === 'blobURL') this.context.blobURL(this.#engine,this.#origin,m.data,this.#originKey);
@@ -166,7 +176,10 @@ export class Worker {
     else if (m.post === 'broadcast') this.#frame.page.browser.broadcast(this, this.#engine, m.data);
     else if (m.post === 'workerPolicy') this.#tell({ type: 'policy', ...m.data });
     else if (m.post === 'workerError') { if (!this.#shared) this.#tell({ type: 'error', ...m.data }); } // nobody is told about a shared worker's
-    else if (m.post === 'workerFailed') this.#tell({ type: 'error', plain: true });
+    else if (m.post === 'workerFailed') {
+      this.#tell({ type: 'error', plain: true });
+      if (!this.#shared && !this.#service) this.close();
+    }
     else if (m.post === 'close') {
       // The guest drops future tasks at close(), but the current task can
       // still post a reply. Drain through its idle marker before killing it.
@@ -242,7 +255,11 @@ export class Worker {
     for (const entry of this.#streams.values()) if (!entry.keepalive) entry.control.abort();
     this.#sockets.drop();
     for (const id of [...this.sessions.keys()]) this.#frame.page.browser.detach(id);
-    if (!this.#service && !this.#shared) this.#frame.page.browser.unregisterWorker(this);
+    if (!this.#service && !this.#shared) {
+      const workers = (this.#parent || this.#frame).workers;
+      if (workers.get(this.#number) === this) workers.delete(this.#number);
+      this.#frame.page.browser.unregisterWorker(this);
+    }
   }
   async #hook(name, argument) {
     return JSON.parse((await this.#engine.call('Host.call', { name, argument })).json ?? 'null');
@@ -672,7 +689,7 @@ export class SharedWorkers {
         for (const [f,ids] of shared.documents) for (const i of ids) notify(f,i,event);
         if (event.plain) shared.worker.close();
       };
-      shared.worker = new Worker(source,{...data,shared:{closed,tell}});
+      shared.worker = new Worker(source,{...workerWish(data),shared:{closed,tell}});
     }
     clearTimeout(shared.timer);
     if (!shared.documents.size) shared.source.page = frame.page;

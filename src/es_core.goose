@@ -132,6 +132,7 @@ struct Obj {
     callable: bool = false,
     ctor: bool = false,
     indexed: bool = false, // named properties have entries in pmap
+    html_dda: bool = false, // [[IsHTMLDDA]] Annex B emulates-undefined slot
     first: i32 = -1,
     last: i32 = -1,
     count: i32 = 0,
@@ -1033,23 +1034,30 @@ struct PrintSheet {
 struct PrintSettings {
     width: f64 = 0.0, height: f64 = 0.0, scale: f64 = 1.0, prefer: bool = false,
     left: f64 = 0.0, right: f64 = 0.0, top: f64 = 0.0, bottom: f64 = 0.0,
+    safe_inset: f64 = 0.0,
     first_left: bool = false, invalid: bool = false, changed: bool = false,
 }
 // Information carried from break selection into the next layout pass.
-struct PageConstraint { width_delta: f64 = 0.0, has_floats: bool = false, clear_floats: bool = false, float_floor: f64 = -1.0 }
+struct PageConstraint {
+    width_delta: f64 = 0.0, has_floats: bool = false, clear_floats: bool = false,
+    float_floor: f64 = -1.0, float_growth: f64 = 0.0
+}
 struct PageBox {
     // End of preceding left floats, relative to this float's border top.
     left_exclusion_end: f64 = 0.0, float_owner: i64 = -1,
     fixed: bool = false, first_name: i64 = -1, last_name: i64 = -1,
     start: f64 = 0.0, end: f64 = 0.0, band: i64 = -1, group: i64 = -1,
     first_item: i64 = -1, next_item: i64 = -1, line: i64 = -1,
-    force_before: bool = false, force_after: bool = false
+    // Distance from the border top to the first forced break inside.
+    first_break: f64 = -1.0, force_before: bool = false, force_after: bool = false
 }
 struct PageBand {
     box: i64, clone: bool, sliced: bool = false,
     head: i64 = -1, foot: i64 = -1, before: f64 = 0.0, after: f64 = 0.0,
     // Source edge and sheet range for a continuous vertical block.
-    strip: f64 = 0.0, first_top: f64 = -1.0, last_top: f64 = -1.0
+    strip: f64 = 0.0, first_top: f64 = -1.0, last_top: f64 = -1.0,
+    // Source cut and document-space resume offset after a tall monolithic child.
+    resume_src: f64 = -1.0, resume_y: f64 = 0.0, resume_page: i64 = -1
 }
 struct FlexI { box: i64, strut: f64 = 0.0, base: f64, main: f64, cross: f64, lo: f64, hi: f64, grow: f64, shrink: f64, frozen: bool, column_group: bool = false, column_end: bool = false, column_line: f64 = 0.0, mm: f64, line: i64, order: f64 }
 struct LaneSlot { start: f64 = 0.0, end: f64, previous: i64 = -1, next: i64 = -1 }
@@ -1460,7 +1468,7 @@ root struct Es {
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0, gc_text_end: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
-    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
+    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_active_mark: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false, has_html_dda: bool = false,
     // Strings from here on, and the recycled IDs in text_given from
     // text_given_at on, can come from compiled code. See text_adopt.
     text_seen: i64 = 0, text_given: i64[>..] = [], text_given_at: i64 = 0,
@@ -2586,6 +2594,7 @@ root struct Es {
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
     jit_depth: i64 = 0,      // how many jit_exec run, one within the other
+    gen_depth: i64 = 0,      // how many generators run, one resumed within the other
     jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
     jit_ret_kept: u64[>..] = [],
     jit_pre_tmpls: i64 = 0,

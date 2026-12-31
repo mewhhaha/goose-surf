@@ -245,7 +245,7 @@ hasn't shared.
 
 On Linux the [Goose sandbox](../src/ks_sandbox.goose) prepares a Landlock
 filesystem ruleset in the factory. Each page child sets NoNewPrivs, applies
-the ruleset, then installs a 70-instruction seccomp BPF filter before reading
+the ruleset, then installs a 72-instruction seccomp BPF filter before reading
 commands. The filter limits system calls, blocks opening files for writing
 and rejects mappings that request write and execute permissions together.
 If installation fails, the engine exits with status 70. The

@@ -1335,13 +1335,16 @@ const tokens = (C, prop, attr, known) => Object.defineProperty(C.prototype, prop
 // --------------------------------------------------------------- Element
 const CACHE = $.symbol('cache');
 K.domCacheSym = CACHE;
-const cached = (el, key, make) => { const c = el[CACHE] || hide(el, CACHE, {}); return c[key] || (c[key] = make()); };
+const cached = (el, key, make) => { const c = el[CACHE] || hide(el, CACHE, {}); return c[key] ?? (c[key] = make()); };
+// CSS preprocessing changes NUL and lone surrogates. DOM lookups compare
+// the original code units, so use the literal comparison path for those.
+const needsLiteral = s => /[\0\ud800-\udfff]/u.test(s);
 const byTag = (root, qn) => {
   qn = str(qn);
   if (qn === '*') return cached(root, 'tag *', () => collection(() => $.query(root, '*', true)));
   const html = !isXML(docOf(root));
   return cached(root, (html ? 'tagH ' : 'tagX ') + qn, () => {
-    const low = lc(qn), simple = html && low === qn && !qn.includes(':') && qn !== '', sel = simple ? CSS.escape(qn) : '*';
+    const low = lc(qn), simple = html && low === qn && !qn.includes(':') && qn !== '' && !needsLiteral(qn), sel = simple ? CSSV.idText(qn) : '*';
     return collection(() => { const useSimple = simple && !K.xmlDocs && !treeState.prefixes; const l = $.query(root, useSimple ? sel : '*', true); if (useSimple) return l; return l.filter(e => qualified(e) === (html && $.ns(e) === 0 ? low : qn)); });
   });
 };
@@ -1359,9 +1362,21 @@ const byClass = (root, names) => {
   names = str(names);
   return cached(root, 'class ' + names, () => {
     const c = tokensOf(names);
+    if (needsLiteral(names)) return collection(() => {
+      const fold = quirky(root);
+      let wanted = c;
+      if (fold) wanted = c.map(lc);
+      return $.query(root, '*', true).filter(e => {
+        let value = $.attr(e, 'class') || '';
+        if (fold) value = lc(value);
+        const have = tokensOf(value);
+        return wanted.every(x => have.includes(x));
+      });
+    });
+    const selector = c.map(x => '.' + CSSV.idText(x)).join('');
     return collection(() => {
       if (!c.length) return [];
-      return $.query(root, c.map(x => '.' + CSS.escape(x)).join(''), true, quirky(root));
+      return $.query(root, selector, true, quirky(root));
     });
   });
 };

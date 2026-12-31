@@ -31,7 +31,7 @@ const wasmClass = (C, name) => {
   Object.defineProperty(C, 'prototype', { writable: false });
   hide(WebAssembly, name, C);
 };
-const wasmIs = (v, kind) => v !== null && (typeof v === 'object' || typeof v === 'function') && hasOwn(v, WASM) && v[WASM].kind === kind;
+const wasmIs = (v, kind) => v !== null && (typeof v === 'object' || typeof v === 'function') && !$.isProxy(v) && hasOwn(v, WASM) && v[WASM].kind === kind;
 const wasmOf = (v, kind) => { if (!wasmIs(v, kind)) throw new TypeError(`WebAssembly: Argument 0 must be a WebAssembly.${kind}`); return v[WASM]; };
 const wasmThis = (v, kind, what) => { if (!wasmIs(v, kind)) throw new TypeError(`WebAssembly.${kind}.${what}: Receiver is not a WebAssembly.${kind}`); return v[WASM].id; };
 // The objects there are for tables, memories, globals and tags, by number.
@@ -179,7 +179,7 @@ const compileModuleMeta = (l, what, options) => {
 CLONES.WasmModule = [v => pack($.wasmBytes($.wasmInfo(6, v[WASM].id, 0), $.wasmInfo(6, v[WASM].id, 1), G.ArrayBuffer.prototype)), s => { const a = unpack(s); return makeModule($.wasmModule(a.buffer, 0, a.length)); }];
 const KIND_NAMES = ['function', 'table', 'memory', 'global', 'tag'];
 const AbstractModuleSource = class AbstractModuleSource { constructor() { throw new TypeError('Illegal constructor'); } };
-Object.defineProperty(AbstractModuleSource.prototype, Symbol.toStringTag, { get: { toStringTag() { return wasmIs(this, 'Module') ? 'WebAssembly.Module' : undefined; } }.toStringTag, configurable: true });
+Object.defineProperty(AbstractModuleSource.prototype, Symbol.toStringTag, { get: Object.getOwnPropertyDescriptor({ get [Symbol.toStringTag]() { return wasmIs(this, 'Module') ? 'WebAssembly.Module' : undefined; } }, Symbol.toStringTag).get, enumerable: false, configurable: true });
 const Module = class Module extends AbstractModuleSource {
   constructor(bytes, compileOptions = undefined) {
     const l = moduleInput(bytes, compileOptions, 'WebAssembly.Module()');
@@ -548,12 +548,14 @@ const Suspending = class Suspending {
   }
 };
 wasmClass(Suspending, 'Suspending');
-const driveJSPI = r => {
+// A suspended call is only a number. What waits for it holds the function,
+// which keeps its instance and memory from being collected and reused.
+const driveJSPI = (r, fn) => {
   if (r[0] === 0) return Promise.resolve(r[1]);
   if (r[0] === 1) return Promise.reject(r[1]);
   return Promise.resolve(r[1]).then(
-    v => driveJSPI($.wasmCall(r[2], v, 2)),
-    e => driveJSPI($.wasmCall(r[2], e, 3)),
+    v => driveJSPI($.wasmCall(r[2], v, 2), fn),
+    e => driveJSPI($.wasmCall(r[2], e, 3), fn),
   );
 };
 const promising = {
@@ -563,7 +565,7 @@ const promising = {
     if (fid < 0) throw new TypeError('WebAssembly.promising(): Argument 0 must be a WebAssembly exported function');
     const info = $.wasmInfo(7, $.wasmInfo(8, fid), 0);
     const w = { promising(...args) {
-      try { return driveJSPI($.wasmCall(fid, args, 1)); } catch (e) { return Promise.reject(e); }
+      try { return driveJSPI($.wasmCall(fid, args, 1), fn); } catch (e) { return Promise.reject(e); }
     } }.promising;
     Object.defineProperty(w, 'length', { value: info[0], configurable: true });
     return w;
