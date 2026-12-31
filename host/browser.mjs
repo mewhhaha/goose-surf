@@ -47,23 +47,42 @@ class Ports {
 
 // A window keeps its tab order when the selection changes. Closing the
 // selected tab chooses its right-hand neighbor, or the last remaining tab.
+// Of the windows of a context, one has the focus.
 class Tabs {
   pages = [];
   active = null;
   minimized = false;
-  constructor(id) { this.id = id; }
+  focused = false;
+  #turn = 0;
+  static #turns = 0;
+  constructor(id, windows) { this.id = id; this.windows = windows; }
   add(page) {
     this.pages.push(page);
-    if (!page.background) this.activate(page);
+    if (!page.background) this.#show(page);
   }
-  activate(page) {
+  activate(page) { this.#show(page); this.focus(); return {}; }
+  #show(page) {
     this.minimized = false;
     if (page !== this.active) {
       this.active?.setBackground(true);
       this.active = page;
     }
     page.setBackground(false);
-    return {};
+  }
+  focus() {
+    this.#turn = ++Tabs.#turns;
+    for (const window of this.windows) if (window !== this) window.#focus(false);
+    this.#focus(true);
+  }
+  #focus(focused) {
+    if (this.focused === focused) return;
+    const set = () => { this.focused = focused; };
+    if (this.active) this.active.changeSight(set); else set();
+  }
+  // The window has closed: the one before it has the focus again.
+  close() {
+    this.windows.splice(this.windows.indexOf(this), 1);
+    if (this.focused && this.windows.length) this.windows.reduce((a, b) => b.#turn > a.#turn ? b : a).focus();
   }
   // Not even the active page of a minimized window is in sight.
   minimize(minimized) {
@@ -75,7 +94,7 @@ class Tabs {
     this.pages.splice(index, 1);
     if (this.active === page) {
       this.active = null;
-      if (this.pages.length) this.activate(this.pages[Math.min(index, this.pages.length-1)]);
+      if (this.pages.length) this.#show(this.pages[Math.min(index, this.pages.length-1)]);
     }
   }
 }
@@ -382,9 +401,11 @@ export class Browser {
   }
   #create(context, url, opening = {}) {
     const windows = context.windows;
-    const tabs = opening.tabs || windows[windows.length-1] || new Tabs(this.#nextWindow++);
+    const tabs = opening.tabs || !opening.newWindow && windows[windows.length-1] || new Tabs(this.#nextWindow++, windows);
     if (!tabs.pages.length) windows.push(tabs);
     const background = !!opening.background && tabs.pages.length > 0;
+    // One that opens behind another window has no focus.
+    if (!tabs.focused && !(opening.background && windows.some(w => w.focused))) tabs.focus();
     const page = new Page(this, context, { ...opening, tabs, background });
     const navigate = url && !(opening.popup ? isBlank(url) : url === 'about:blank');
     if (opening.opener && navigate) page.main.opening = true;
@@ -428,10 +449,7 @@ export class Browser {
     page.close();
     page.tabs.remove(page);
     page.context.services?.pageClosed(page);
-    if (!page.tabs.pages.length) {
-      const windows = page.context.windows;
-      windows.splice(windows.indexOf(page.tabs), 1);
-    }
+    if (!page.tabs.pages.length) page.tabs.close();
     for (const id of [...page.sessions.keys()]) this.detach(id);
     this.emit('Target.targetDestroyed', { targetId: page.id });
     return true;
@@ -953,7 +971,7 @@ export class Browser {
         return {};
       }
       case 'Target.createTarget': return { targetId: this.#create(this.#context(p.browserContextId), p.url, {
-        background:p.background, tabs:p.newWindow ? new Tabs(this.#nextWindow++) : undefined
+        background:p.background, newWindow:!!p.newWindow
       }).id };
       case 'Target.closeTarget': {
         const page = this.#page(p.targetId), close = () => ({ success: this.closePage(page) });

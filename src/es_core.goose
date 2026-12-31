@@ -1051,7 +1051,7 @@ struct PrintSheet {
 struct PrintSettings {
     width: f64 = 0.0, height: f64 = 0.0, scale: f64 = 1.0, prefer: bool = false,
     left: f64 = 0.0, right: f64 = 0.0, top: f64 = 0.0, bottom: f64 = 0.0,
-    safe_inset: f64 = 0.0,
+    safe_inset: f64 = 0.0, shrink: bool = false,
     first_left: bool = false, invalid: bool = false, changed: bool = false,
 }
 // Information carried from break selection into the next layout pass.

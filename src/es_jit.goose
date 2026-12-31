@@ -8362,7 +8362,7 @@ recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64,
         return val_pack(v), true;
     }
     var gl_slot: i64 = -1;
-    if es.global_lex.count > 0 && !is_pre {
+    if es.global_lex.count > 0 && (is_iso || !is_pre) {
         let gl = es.global_lex.get(lex_key(world, name));
         if gl { gl_slot = gl; }
     }
@@ -14946,7 +14946,7 @@ recursive fn jit_exec(
                     else { res = val_unpack(es.props[wp].v); }
                 } else {
                     let gl = es.global_lex.get(lex_key(cur_world, name));
-                    if gl && !prelude_runs(es) {
+                    if gl && sees_lex(es, cur_world) {
                         let u = es.env_vals[gl];
                         if u == PV_TDZ { ok = throw_tdz(es, name); } else { res = val_unpack(u); }
                     } else {

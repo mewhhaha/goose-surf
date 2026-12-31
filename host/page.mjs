@@ -200,10 +200,11 @@ export class Page {
   // Every focus-emulating client keeps the document visible. Chromium
   // applies the most recent focus setting to the whole page, however.
   get hidden() { return this.background && !this.#focusClients.size; }
-  get tabBlurred() { return this.background && !this.#emulatedFocus; }
-  setBackground(background) {
+  get tabBlurred() { return (this.background || !this.tabs.focused) && !this.#emulatedFocus; }
+  setBackground(background) { this.changeSight(() => { this.background = background; }); }
+  changeSight(change) {
     const hidden = this.hidden, blurred = this.tabBlurred;
-    this.background = background;
+    change();
     if (hidden !== this.hidden || blurred !== this.tabBlurred) this.#visibility(false);
   }
   #emulateFocus(session, enabled) {
@@ -1463,10 +1464,12 @@ export class Page {
   // Print descendants at their parent's print-media content-box size.
   // Assign resource names in postorder so forms can refer to their children
   // without rewriting streams or sending siblings' data to another frame.
-  async #printPDF(p) {
+  // Prints the page, or a frame of it by itself.
+  async #printPDF({ frameId, ...p }) {
+    const root = frameId ? this.#frameById(frameId) : this.main;
     const assets = [], alpha = new Set();
     const render = async (frame, paper) => {
-      const child = frame !== this.main;
+      const child = frame !== root;
       await frame.imagesLoaded(paper);
       if (!child && !frame.children.size) return frame.call('Page.printToPDF', paper);
       const placements = [];
@@ -1489,7 +1492,7 @@ export class Page {
       for (const a of result.alpha) alpha.add(a);
       return assets.length - 1;
     };
-    return render(this.main, p);
+    return render(root, p);
   }
 
   // Shows each frame's document in the frame element that holds it.

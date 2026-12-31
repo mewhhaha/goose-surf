@@ -6,7 +6,7 @@ import { WebDriverError } from '../errors.mjs';
 const CODES = new Set([
   'invalid argument', 'invalid selector', 'invalid session id', 'move target out of bounds', 'no such alert', 'no such client window',
   'no such element', 'no such frame', 'no such handle', 'no such history entry', 'no such intercept', 'no such network collector',
-  'no such network data', 'no such node', 'no such request', 'no such script', 'no such storage partition', 'no such user context',
+  'no such network data', 'no such node', 'no such request', 'no such screencast', 'no such script', 'no such storage partition', 'no such user context',
   'session not created', 'unable to capture screen', 'unable to close browser', 'unable to set cookie', 'unable to set file input',
   'unavailable network data', 'underspecified storage partition', 'unknown command', 'unknown error', 'unsupported operation',
 ]);

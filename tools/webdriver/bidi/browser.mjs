@@ -83,10 +83,17 @@ export class BrowserModule {
   }
 }
 
+// Of a manual proxy, the version of SOCKS and its host come together.
+const through = value => {
+  const { proxyType, socksProxy, socksVersion, proxyAutoconfigUrl } = proxy(value);
+  if (proxyType === 'manual' && (socksProxy === undefined) !== (socksVersion === undefined)) throw invalid('socksProxy and socksVersion come together');
+  if (proxyType === 'pac' && proxyAutoconfigUrl === undefined) throw invalid('proxyAutoconfigUrl is missing');
+  return value;
+};
 const states = one('fullscreen', 'maximized', 'minimized', 'normal');
 export default {
   'browser.close': { run: (bidi, params, connection, after) => { after(() => bidi.session.end()); } },
-  'browser.createUserContext': { params: { acceptInsecureCerts: maybe(boolean), proxy: maybe(proxy), unhandledPromptBehavior: maybe(promptHandlers) }, run: (bidi, params) => bidi.browser.create(params) },
+  'browser.createUserContext': { params: { acceptInsecureCerts: maybe(boolean), proxy: maybe(through), unhandledPromptBehavior: maybe(promptHandlers) }, run: (bidi, params) => bidi.browser.create(params) },
   'browser.getClientWindows': { run: bidi => bidi.browser.windows() },
   'browser.getUserContexts': { run: bidi => bidi.browser.list() },
   'browser.removeUserContext': { params: { userContext: string }, run: (bidi, params) => bidi.browser.remove(params) },

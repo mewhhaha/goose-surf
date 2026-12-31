@@ -51,6 +51,6 @@ export const printing = body => {
     paperWidth: measure(page.width, 'the width', 21.59, least - near) * CM, paperHeight: measure(page.height, 'the height', 27.94, least - near) * CM,
     marginTop: measure(margin.top, 'the top margin', 1) * CM, marginBottom: measure(margin.bottom, 'the bottom margin', 1) * CM,
     marginLeft: measure(margin.left, 'the left margin', 1) * CM, marginRight: measure(margin.right, 'the right margin', 1) * CM,
-    pageRanges: pageRanges(ranges),
+    pageRanges: pageRanges(ranges), shrinkToFit,
   };
 };

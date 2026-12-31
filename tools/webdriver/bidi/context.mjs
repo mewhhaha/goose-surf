@@ -2,8 +2,9 @@
 // the prompts that they open, and pictures of them.
 // https://w3c.github.io/webdriver-bidi/#module-browsingContext
 import { randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { printing, repack } from '../pictures.mjs';
-import { any, BidiError, boolean, fail, integer, invalid, list, maybe, nullable, number, object, one, places, string, unsigned, unsupported, variant } from './protocol.mjs';
+import { any, BidiError, boolean, fail, integer, invalid, isObject, list, maybe, nullable, number, object, one, places, string, unsigned, unsupported, variant } from './protocol.mjs';
 import { depths, plainly, remote, serialization } from './values.mjs';
 
 const ERROR_PAGE = 'chrome-error://chromewebdata/';
@@ -11,7 +12,11 @@ const ERROR_PAGE = 'chrome-error://chromewebdata/';
 // response has begun, in milliseconds.
 const SLOW = 250;
 // The most pixels that a picture may have on a side, and altogether.
+const LEAST = 1 / 72; // inches of a page that margins leave
 const SIDE = 32767, PIXELS = 2 ** 28;
+
+// Of the empty document in a new context nothing is told.
+const EMPTY = { committed: true, dom: true, loaded: true, quiet: true };
 
 // Finds nodes below the given ones. It runs where no script of the page does.
 const LOCATE = `(locator, most, ...roots) => {
@@ -20,8 +25,8 @@ const LOCATE = `(locator, most, ...roots) => {
     const list = [];
     for (const node of nodes) {
       if (node.nodeType === 9 || node.nodeType === 11) { list.push(...seek(node.children, depth)); continue; }
-      if (!(node instanceof HTMLElement)) continue;
-      const text = upper(node.innerText), wanted = upper(value);
+      // Only elements of HTML have an inner text.
+      const text = upper(node.innerText ?? node.textContent), wanted = upper(value);
       if (!text.includes(wanted)) continue;
       const within = node.children.length && depth !== 0 ? seek(node.children, depth === null ? null : depth - 1) : [];
       if (within.length) list.push(...within);
@@ -62,7 +67,12 @@ export class ContextModule {
     frame.told = true;
     this.bidi.emit('browsingContext.contextCreated', { ...this.info(frame, 0), url: 'about:blank' }, frame.tab);
   }
-  opened(tab) { for (const frame of tab.frames.values()) if (!frame.told) this.#created(frame); }
+  opened(tab) {
+    // Nobody went to the empty document that a page begins with.
+    const { main } = tab;
+    main.shown ??= { id: main.loader, url: main.url, frame: main, ...EMPTY };
+    for (const frame of tab.frames.values()) if (!frame.told) this.#created(frame);
+  }
   existing(tab) { for (const frame of tab.frames.values()) this.bidi.emit('browsingContext.contextCreated', this.info(frame, 0), tab); }
   // A frame goes with everything in it, which is told of once.
   removed(frame) {
@@ -110,7 +120,7 @@ export class ContextModule {
       // What is written into an empty document loads as any other does.
       case 'Page.documentOpened': {
         if (!frame) return;
-        if (frame.shown) frame.shown.quiet = null;
+        if (frame.shown) frame.shown.quiet = false;
         this.#updated(frame, p.frame.url);
         return;
       }
@@ -123,9 +133,8 @@ export class ContextModule {
       case 'Page.lifecycleEvent': {
         const how = { DOMContentLoaded: 'dom', load: 'loaded' }[p.name];
         if (!frame || !how) return;
-        // Nobody went to the empty document that a context begins with.
         const { shown } = frame;
-        if (!shown || shown.id !== p.loaderId || shown.quiet?.delete(how)) return;
+        if (!shown || shown.id !== p.loaderId || shown.quiet) return;
         shown[how] = true;
         this.#tell(how === 'dom' ? 'domContentLoaded' : 'load', frame, { ...shown, url: frame.url });
         break;
@@ -144,7 +153,7 @@ export class ContextModule {
     const navigation = pending?.id === loaderId ? pending : { id: loaderId, frame };
     this.#end(shown, 'aborted', navigation.page);
     if (navigation === pending) frame.pending = null;
-    else if (!shown && to === 'about:blank') navigation.quiet = new Set(['dom', 'loaded']);
+    else if (!shown && to === 'about:blank') Object.assign(navigation, EMPTY);
     frame.shown = navigation;
     if (navigation.ended) return;
     navigation.url = to;
@@ -263,6 +272,12 @@ export class ContextModule {
     if (background) this.bidi.browser.behind(tab); else this.bidi.browser.front(tab);
     return { context: tab.id, userContext: tab.userContext };
   }
+  // There is nothing that could record a page.
+  record({ context, destinationFolder }) {
+    this.bidi.top(context);
+    if (destinationFolder !== undefined && !statSync(destinationFolder, { throwIfNoEntry: false })?.isDirectory()) throw invalid(`${destinationFolder} is not a folder`);
+    throw unsupported('pages are not recorded');
+  }
   async close({ context, promptUnload }) {
     const tab = this.bidi.top(context);
     tab.stays = false;
@@ -333,8 +348,12 @@ export class ContextModule {
   }
   async print({ context, ...params }) {
     const frame = this.bidi.frame(context), how = printing(params);
-    if (frame.parent) throw unsupported('only a page can be printed');
-    try { return { data: (await frame.tab.send('Page.printToPDF', how)).data }; } catch (error) { throw unsupported(error.message); }
+    // A margin that nobody asked for gives way to those that somebody did.
+    for (const [side, other, whole] of [['Top', 'Bottom', 'Height'], ['Bottom', 'Top', 'Height'], ['Left', 'Right', 'Width'], ['Right', 'Left', 'Width']]) {
+      const size = how[`paper${how.landscape ? { Height: 'Width', Width: 'Height' }[whole] : whole}`];
+      if (isObject(params.margin) && params.margin[side.toLowerCase()] === undefined) how[`margin${side}`] = Math.max(0, Math.min(how[`margin${side}`], size - how[`margin${other}`] - LEAST));
+    }
+    try { return { data: (await frame.tab.send('Page.printToPDF', { ...how, ...frame.parent && { frameId: frame.id } })).data }; } catch (error) { throw unsupported(error.message); }
   }
 
   // ----------------------------------------------------------------- nodes
@@ -346,8 +365,9 @@ export class ContextModule {
     let said;
     if (type === 'context' || type === 'accessibility') {
       const nodes = type === 'context' ? [await this.#owner(frame, value.context)] : await this.#accessible(tab, realm, value, roots);
-      const objects = await Promise.all(nodes.slice(0, maxNodeCount).map(backendNodeId => tab.send('DOM.resolveNode', { backendNodeId, executionContextId: realm.context })));
-      said = await run('(...nodes) => nodes', objects.map(({ object: { objectId } }) => ({ objectId })));
+      const objects = await Promise.all(nodes.map(backendNodeId => tab.send('DOM.resolveNode', { backendNodeId, executionContextId: realm.context })));
+      // Text has a name as well, but only elements are looked for.
+      said = await run('(most, ...nodes) => nodes.filter(node => node.nodeType === 1).slice(0, most ?? undefined)', [{ value: maxNodeCount ?? null }, ...objects.map(({ object: { objectId } }) => ({ objectId }))]);
     } else {
       if (type === 'innerText' && !value) fail('invalid selector', 'the text is empty');
       said = await run(LOCATE, [{ value: locator }, { value: maxNodeCount ?? null }, ...roots]);
@@ -418,5 +438,13 @@ export default {
     params: { context: maybe(string), userContexts: places.userContexts, viewport: maybe(nullable(size)), devicePixelRatio: maybe(nullable(number(Number.MIN_VALUE))) },
     run: (bidi, params) => bidi.context.setViewport(params),
   },
+  'browsingContext.startScreencast': {
+    params: {
+      ...context, destinationFolder: maybe(string), mimeType: maybe(string), audio: maybe(boolean),
+      video: maybe(object({ width: maybe(unsigned), height: maybe(unsigned), frameRate: maybe(unsigned) })),
+    },
+    run: (bidi, params) => bidi.context.record(params),
+  },
+  'browsingContext.stopScreencast': { params: { screencast: string }, run: (bidi, { screencast }) => fail('no such screencast', `no screencast ${screencast}`) },
   'browsingContext.traverseHistory': { params: { ...context, delta: integer() }, run: (bidi, params) => bidi.context.traverse(params) },
 };

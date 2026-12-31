@@ -4188,7 +4188,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 let v, read = get(es, v_obj(world_iso(es, world)), name);
                 if read { push(es, v_str(typeof_atom(es, v))); } else { ok = false; }
             }
-            else if gl && !prelude_runs(es) {
+            else if gl && sees_lex(es, world) {
                 let v = val_unpack(es.env_vals[gl]);
                 if v.k == VK_TDZ { ok = throw_tdz(es, name); }
                 else { push(es, v_str(typeof_atom(es, v))); }
@@ -4561,7 +4561,7 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
         return true;
     }
     var gl_slot: i64 = -1;
-    if es.global_lex.count > 0 && !prelude_runs(es) {
+    if es.global_lex.count > 0 && sees_lex(es, world) {
         let gl = es.global_lex.get(lex_key(world, name));
         if gl { gl_slot = gl; }
     }

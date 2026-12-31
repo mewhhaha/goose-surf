@@ -1338,7 +1338,7 @@ recursive fn pdf_paper(es: Es&, p: Val) -> PrintSettings {
         right: param_num(es, p, "marginRight", 0.4) * 96.0,
         top: param_num(es, p, "marginTop", 0.4) * 96.0,
         bottom: param_num(es, p, "marginBottom", 0.4) * 96.0,
-        safe_inset: safe_inset };
+        safe_inset: safe_inset, shrink: param_true(es, p, "shrinkToFit") };
 }
 
 // Discover images before the synchronous PDF pass, using the same print
@@ -2482,7 +2482,13 @@ recursive fn pdf_capture(es: Es&, id: i64, job: Val, settings: PrintSettings, ra
         let entries = if keys.k == VK_OBJ { keys } else { param(es, job, "placements") };
         pdf_children(es, entries, keys.k == VK_OBJ, images);
     }
-    let pages = pdf_layout(es, child, bg);
+    var pages = pdf_layout(es, child, bg);
+    // What is wider than the page is printed smaller, by half at most.
+    if settings.shrink && !child && !es.page_settings.invalid && es.doc_w > es.vw + 0.5 {
+        es.page_settings.scale = settings.scale * max(0.5, es.vw / es.doc_w);
+        es.page_min_h = 0.0;
+        pages = pdf_layout(es, child, bg);
+    }
     if es.page_settings.invalid {
         reply_error(es, id, "invalid print parameters: content area is empty");
     } else if keys.k == VK_OBJ {

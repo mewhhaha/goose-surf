@@ -33,6 +33,8 @@ export const promptHandlers = value => {
   }
   return value;
 };
+// A host with a port or without.
+const address = value => { const m = typeof value === 'string' && /^(?:\[[\da-f:.]+\]|[^\s/:?#@[\]]+)(?::(\d{1,5}))?$/i.exec(value); return !!m && !(m[1] > 65535); };
 export const proxy = value => {
   if (!isObject(value)) throw invalid('proxy is not an object');
   const { proxyType, ...rest } = value;
@@ -41,7 +43,7 @@ export const proxy = value => {
     if (key === 'proxyAutoconfigUrl' ? typeof it !== 'string' || !URL.canParse(it)
       : key === 'noProxy' ? !Array.isArray(it) || !it.every(v => typeof v === 'string')
       : key === 'socksVersion' ? !Number.isInteger(it) || it < 0 || it > 255
-      : !/^(ftpProxy|httpProxy|sslProxy|socksProxy)$/.test(key) || typeof it !== 'string') throw invalid(`proxy ${key} is not valid`);
+      : !/^(ftpProxy|httpProxy|sslProxy|socksProxy)$/.test(key) || !address(it)) throw invalid(`proxy ${key} is not valid`);
   }
   return value;
 };
