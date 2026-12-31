@@ -393,14 +393,15 @@ class UnifiedAllNineTypes(unittest.TestCase):
         path.write_bytes(raw)
         return path, sha256(raw).hexdigest()
 
-    def build_manifest(self):
+    def build_manifest(self, refs=None):
         items = {'support': {'img.png': ['0'*40, []]}}
         for url in self.urls['testharness']:
             source = url.split('?')[0][1:]
             leaf = items.setdefault('testharness', {}).setdefault(source, [self.blobs[url]])
             leaf.append([None if url == '/' + source else url[1:], {}])
         for url in self.urls['reftest']:
-            items.setdefault('reftest', {})[url[1:]] = [self.blobs[url], [None, [['/ref.html', '==']], {}]]
+            links = (refs or {}).get(url, [['/ref.html', '==']])
+            items.setdefault('reftest', {})[url[1:]] = [self.blobs[url], [None, links, {}]]
         for url in self.urls['crashtest']:
             items.setdefault('crashtest', {})[url[1:]] = [self.blobs[url], [None, {}]]
         print_meta = {
@@ -472,6 +473,16 @@ class UnifiedAllNineTypes(unittest.TestCase):
                 '/css/css-display/ref-fail.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'reftest [== 0px]', 'pass': 0, 'failed': []},
             },
         }
+        for host, rows in results_by_host.items():
+            origin = 'http://' + plan['setup']['hosts'][host]['origin'] + ':8000'
+            for url, row in rows.items():
+                if url in self.urls['reftest']:
+                    diff = 10 * int(row['actual'] == 'FAIL')
+                    row['reftest'] = dict(nested=False, comparisons=[{
+                        'from': origin + url, 'to': origin + '/ref.html', 'rel': 'match', 'depth': 1,
+                        'match': not diff, 'diffPixels': diff, 'totalPixels': 100, 'worstDelta': diff,
+                        'fuzzy': None, 'refCached': False, 'reason': row['reason'],
+                    }])
         chosen_shards = []
         hosts_out = {}
         builds = {}
@@ -1199,6 +1210,75 @@ class UnifiedAllNineTypes(unittest.TestCase):
         self.save('foreign-receipts.json', dict(version=1, pin=PIN, tree='c'*40, run=SNAPSHOT['run'], rows=[]))
         self.cli('--receipts', 'foreign-receipts.json', '--snapshot', 'snapshot.json',
                  '--test262', str(t_ok), out='mx4', error='mixed trees or runs')
+
+    def test_nested_reftest_evidence_pair_and_v2_replay(self):
+        # Verify Surf --pair receipts carrying nested reftest link comparisons and
+        # cycle-rejected ERROR outcomes ingest into v2 receipts and replay identically.
+        self.urls['reftest'].append('/mid.html')
+        self.blobs['/mid.html'] = 'a' * 40
+        self.build_manifest({'/css/css-display/ref-ok.html': [['/mid.html', '==']],
+                             '/mid.html': [['/notref.html', '!=']],
+                             '/css/css-display/ref-fail.html': [['/css/css-display/ref-fail.html', '==']]})
+        pair_res = {
+            '/css/css-display/ref-ok.html': {
+                'actual': 'PASS', 'theirs': 'UNLISTED', 'pass': 0, 'failed': [],
+                'reason': 'reftest [mismatch] [d1 match] byte-equal; [d2 mismatch] diff=67',
+                'reftest': {
+                    'rel': 'mismatch', 'href': 'http://web-platform.test:8000/notref.html',
+                    'nested': True, 'fuzzy': None, 'diffPixels': 67, 'totalPixels': 480000,
+                    'worstDelta': 255, 'refCached': False,
+                    'comparisons': [
+                        {'from': 'http://web-platform.test:8000/css/css-display/ref-ok.html',
+                         'to': 'http://web-platform.test:8000/mid.html', 'rel': 'match',
+                         'depth': 1, 'match': True, 'diffPixels': 0, 'worstDelta': 0},
+                        {'from': 'http://web-platform.test:8000/mid.html',
+                         'to': 'http://web-platform.test:8000/notref.html', 'rel': 'mismatch',
+                         'depth': 2, 'match': True, 'diffPixels': 67, 'worstDelta': 255},
+                    ],
+                },
+            },
+            '/css/css-display/ref-fail.html': {
+                'actual': 'ERROR', 'theirs': 'UNLISTED', 'pass': 0, 'failed': [],
+                'reason': 'reftest [cycle] reftest cycle detected',
+                'reftest': {
+                    'rel': 'match', 'href': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                    'nested': True, 'fuzzy': None, 'diffPixels': 0, 'totalPixels': 0,
+                    'worstDelta': 0, 'refCached': False,
+                    'comparisons': [
+                        {'from': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                         'to': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                         'rel': 'match', 'depth': 1, 'cycle': True, 'error': 'reftest cycle detected'},
+                    ],
+                },
+            },
+        }
+        row = pair_res['/css/css-display/ref-ok.html']
+        for link in row['reftest']['comparisons']:
+            link.update(totalPixels=480000, fuzzy=None, refCached=False, reason='compared')
+        p_res, _ = self.save('nested-node.json', pair_res)
+        p_sum, _ = self.save('nested-node-summary.json', summary(
+            total=2, actual={'PASS': 1, 'ERROR': 1},
+            coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
+        ))
+        out1 = self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum), out='nested-v2')
+        rec = json.loads((out1 / 'receipts.json').read_bytes())
+        self.assertEqual(rec['version'], 2)
+        self.assertEqual(rec['commit'], SNAPSHOT['commit'])
+        self.assertEqual(
+            {r['url']: r['status'] for r in rec['rows']},
+            {'/css/css-display/ref-ok.html': 'pass', '/css/css-display/ref-fail.html': 'harness_error'},
+        )
+        row['reftest']['comparisons'].pop()
+        self.save('nested-node.json', pair_res)
+        self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum),
+                 out='truncated', error='missing reftest link evidence')
+        del row['reftest']
+        self.save('nested-node.json', pair_res)
+        self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum),
+                 out='absent', error='missing reftest link evidence')
+        out2 = self.cli('--receipts', str(out1 / 'receipts.json'), out='nested-v2-replay')
+        for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((out1 / name).read_bytes(), (out2 / name).read_bytes())
 
 
 if __name__ == '__main__':

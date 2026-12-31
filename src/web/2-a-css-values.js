@@ -15,11 +15,16 @@ const RE_HASH_ASCII = /[-\w]+/iy;
 const RE_ID = /(?:--|-?(?:[a-z_\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{10ffff}]|\\[^\n\r\f]))(?:[-\w\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{10ffff}]|\\[^\n\r\f])*/iyu;
 const RE_HASH = /(?:[-\w\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{10ffff}]|\\[^\n\r\f])+/iyu;
 const RE_ID_CH = /[-\w\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{10ffff}]/yu;
+// Selectors keep all non-ASCII >= U+0080 (matching Chromium/Firefox and WPT
+// ParentNode-querySelector-escapes.html), while declarations keep the CSS Syntax 3 table.
+const RE_SEL_ID = /(?:--|-?(?:[a-z_\x80-\uffff\u{10000}-\u{10ffff}]|\\[^\n\r\f]))(?:[-\w\x80-\uffff\u{10000}-\u{10ffff}]|\\[^\n\r\f])*/iyu;
+const RE_SEL_HASH = /(?:[-\w\x80-\uffff\u{10000}-\u{10ffff}]|\\[^\n\r\f])+/iyu;
+const RE_SEL_ID_CH = /[-\w\x80-\uffff\u{10000}-\u{10ffff}]/yu;
 const at = (re, text, p) => { re.lastIndex = p; const m = re.exec(text); return m ? m[0] : ''; };
 const escChar = h => { const n = parseInt(h, 16); return n === 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff) ? '�' : String.fromCodePoint(n); };
 // An identifier may hold escapes: its extent, and what it says.
-const ident = (text, p, re) => {
-  const fast = re === RE_ID ? RE_ID_ASCII : re === RE_HASH ? RE_HASH_ASCII : null;
+const ident = (text, p, re, idCh = RE_ID_CH) => {
+  const fast = re === RE_ID || re === RE_SEL_ID ? RE_ID_ASCII : re === RE_HASH || re === RE_SEL_HASH ? RE_HASH_ASCII : null;
   if (fast) {
     const fm = at(fast, text, p);
     if (fm) {
@@ -36,7 +41,7 @@ const ident = (text, p, re) => {
       const x = /^\\(?:([\da-f]{1,6})(?:\r\n|[ \t\n\r\f])?|([^]))/iu.exec(text.slice(q, q + 10));
       if (!x || /[\n\r\f]/.test(x[2] || '')) break;
       q += x[0].length; o += x[1] ? escChar(x[1]) : x[2];
-    } else { const ch = at(RE_ID_CH, text, q); if (ch) { o += ch; q += ch.length; } else break; }
+    } else { const ch = at(idCh, text, q); if (ch) { o += ch; q += ch.length; } else break; }
   }
   return [o, q];
 };
@@ -53,8 +58,9 @@ const joinsName = (left, right) => {
   return ident(left, slash, RE_HASH)[1] === left.length;
 };
 const CLOSE = { '(': ')', '[': ']', '{': '}' };
-const tokenize = (text, comments) => {
+const tokenize = (text, comments, selector = false) => {
   if (/[\0\ud800-\udfff]/.test(text)) text = text.replace(/\0/g, '\ufffd').toWellFormed();
+  const reId = selector ? RE_SEL_ID : RE_ID, reHash = selector ? RE_SEL_HASH : RE_HASH, reIdCh = selector ? RE_SEL_ID_CH : RE_ID_CH;
   let p = 0, count = 0;
   const n = text.length;
   const read = close => {
@@ -106,17 +112,17 @@ const tokenize = (text, comments) => {
       }
       return { t: 's', v: o };
     }
-    if (c === '#') { const [v, q] = ident(text, p + 1, RE_HASH); if (q > p + 1) { const id = at(RE_ID, text, p + 1) !== ''; p = q; return { t: 'h', v, id }; } p++; return { t: 'c', v: '#' }; }
+    if (c === '#') { const [v, q] = ident(text, p + 1, reHash, reIdCh); if (q > p + 1) { const id = at(reId, text, p + 1) !== ''; p = q; return { t: 'h', v, id }; } p++; return { t: 'c', v: '#' }; }
     const num = /[-+.\d]/.test(c) ? at(RE_NUM, text, p) : '';
     if (num) {
       p += num.length;
       const v = +num;
       if (text[p] === '%') { p++; return { t: 'p', n: v, sg: /^[+-]/.test(num) }; }
-      const [u, q] = ident(text, p, RE_ID);
+      const [u, q] = ident(text, p, reId, reIdCh);
       if (q > p) { p = q; return { t: 'd', n: v, u: low(u), int: /^[+-]?\d+$/.test(num), sg: /^[+-]/.test(num) }; }
       return { t: 'n', n: v, int: /^[+-]?\d+$/.test(num), sg: /^[+-]/.test(num) };
     }
-    const [v, q] = ident(text, p, RE_ID);
+    const [v, q] = ident(text, p, reId, reIdCh);
     if (q > p && !(v === '-' && q === p + 1)) {
       p = q;
       const l = low(v);
@@ -148,7 +154,7 @@ const tokenize = (text, comments) => {
       const a = read(')');
       return { t: 'f', v, l, a };
     }
-    if (c === '@') { const [k, e] = ident(text, p + 1, RE_ID); if (e > p + 1) { p = e; return { t: '@', v: k, l: low(k) }; } }
+    if (c === '@') { const [k, e] = ident(text, p + 1, reId, reIdCh); if (e > p + 1) { p = e; return { t: '@', v: k, l: low(k) }; } }
     if (c === '<' && text.startsWith('<!--', p)) { p += 4; return { t: 'c', v: '<!--' }; }
     p++;
     if (CLOSE[c]) { const a = read(CLOSE[c]); return { t: c, a }; }
@@ -172,7 +178,15 @@ const strText = s => {
   let o = '"'; for (const c of s) o += c === '"' || c === '\\' ? '\\' + c : c === '\0' ? '�' : (c < ' ' || c === '\x7f') ? '\\' + c.charCodeAt(0).toString(16) + ' ' : c;
   return o + '"';
 };
-const idText = s => (/^(?:--|-?[a-zA-Z_])[-\w]*$/.test(s) ? s : G.CSS.escape(s));
+// CSS.escape leaves non-ASCII characters alone. Escape gaps in the
+// identifier grammar when the result will be parsed again as CSS.
+const idText = s => {
+  if (/^(?:--|-?[a-zA-Z_])[-\w]*$/.test(s)) return s;
+  return G.CSS.escape(s).replace(/[^\x00-\x7f]/gu, c => {
+    if (at(RE_ID_CH, c, 0)) return c;
+    return '\\' + c.codePointAt(0).toString(16) + ' ';
+  });
+};
 const urlText = s => `url(${strText(s)})`;
 // Joins printed pieces: one space between, none before a comma.
 const join = ps => {

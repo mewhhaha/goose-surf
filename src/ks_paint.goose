@@ -4350,11 +4350,11 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
         let l, r = deco_insets(es, st, owner, fi, last, hi - lo, turn);
         var x0 = deco_device(es, x + lo + l, turn);
         var x1 = deco_device(es, x + hi - r, turn);
-        // Snap explicit RTL insets like the corresponding clipping edges.
-        // Leave the untouched sides and un-inset glyph geometry alone.
-        if turn == 0 && owner >= 0 && (l != 0.0 || r != 0.0) && is_rtl(es, owner) {
-            if l != 0.0 { x0 = r0(x0); }
-            if r != 0.0 { x1 = r0(x1); }
+        // Snap horizontal decoration endpoints to device pixels like fill_rect
+        // and overflow: clip so inset and clipped references share one edge rule.
+        if turn == 0 {
+            x0 = r0(x0);
+            x1 = r0(x1);
         }
         if x1 <= x0 { return; }
         var pattern_origin = x0;
@@ -4376,8 +4376,8 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
         }
         if owner >= 0 && turn == 0 {
             let a, b = decoration_space_edges(es, fi, last, x);
-            if a >= 0.0 { x0 = max(x0, a); }
-            if b >= 0.0 { x1 = min(x1, b); }
+            if a >= 0.0 { x0 = max(x0, r0(a)); }
+            if b >= 0.0 { x1 = min(x1, r0(b)); }
             if x1 <= x0 { return; }
         }
         var spaces: f64[>..] = [];
@@ -4402,15 +4402,15 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
                     if prev >= 0 && pf == shown { pen += pair_px(es, shown, prev, glyph, text_size); }
                     // Close the preceding space at the actual next glyph origin.
                     if gap_end >= 0 {
-                        spaces[gap_end] = max(spaces[gap_end - 1], dev_x(es, pen));
+                        spaces[gap_end] = max(spaces[gap_end - 1], r0(dev_x(es, pen)));
                         gap_end = -1;
                     }
                     let to = if i == g.n { left + g.w } else { pen + adv_px(es, shown, glyph, ch, text_size) + letter_gap(es, g.s as i64, g.s + i - used, g.s + i, g.s + g.n, spacing) };
                     let space = decoration_spacer(ch) || ch == 9 || ch == 0x202F;
                     if space || i == g.n && k == last && spacing > 0.0 {
                         let from = if space { pen - spacing } else { to - spacing };
-                        let a = dev_x(es, from);
-                        let b = dev_x(es, to);
+                        let a = r0(dev_x(es, from));
+                        let b = r0(dev_x(es, to));
                         if b > a {
                             let n = spaces.len;
                             if n >= 2 && spaces[n - 1] >= a { spaces[n - 1] = max(spaces[n - 1], b); }
