@@ -37,7 +37,7 @@ export class Connection {
       this.send({ type: 'success', id, result: result ?? {} });
     } catch (error) {
       const known = told(error);
-      if (known.error === 'unknown error') this.driver.log?.(error);
+      if (known.error === 'unknown error' && !(error instanceof BidiError)) this.driver.log?.(error);
       this.send({ type: 'error', id, ...known });
     }
     await after?.();
