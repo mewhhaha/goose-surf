@@ -235,24 +235,30 @@ adds(G.Math, {
 
 // -- Atomics. Keep memory and waits local until a dedicated worker
 // message actually crosses the engine boundary.
-K.canShare = () => K.crossOriginIsolated && G.crossOriginIsolated && K.mediaCluster &&
+K.canShare = () => !!K.crossOriginIsolated && !!K.mediaCluster &&
   !K.inServiceWorker && !K.inSharedWorker;
 (() => {
-  const { Int32Array, BigInt64Array, RangeError } = G, Atomics = {};
+  const { BigInt: BigIntFn, RangeError } = G, Atomics = {};
+  const { trunc, max, min } = Math;
+  const { isSafeInteger, isFinite: isFiniteNum, MAX_SAFE_INTEGER } = Number;
   const at = (a, i) => {
     const kind = $.typedInfo(a, 0);
-    if (kind < 0 || kind > 5 && kind !== 9 && kind !== 10) throw new TypeError('Expected an integer typed array');
-    const k = Math.trunc(+i) || 0;
+    if (kind < 0 || (kind > 5 && kind !== 9 && kind !== 10) || $.typedInfo(a, 5))
+      throw new TypeError('Expected an integer typed array');
+    const k = trunc(+i) || 0;
     if (k < 0 || k >= $.typedInfo(a, 3)) throw new RangeError('Invalid atomic access index');
     return k;
   };
   const value = (a, v) => {
-    if ($.typedInfo(a, 0) >= 9) return G.BigInt(v);
-    return Math.trunc(Number(v)) || 0;
+    if ($.typedInfo(a, 0) >= 9) return BigIntFn(v);
+    return trunc(Number(v)) || 0;
   };
+  const toIntElem = (kind, x) => (kind >= 9 ? x : kind === 4 ? x >>> 0 : x | 0);
   // Retry a conditional write on contention. Coerce user arguments only
   // once, before reading the old value.
   const update = (a, k, f) => {
+    if ($.typedInfo(a, 5) || k >= $.typedInfo(a, 3))
+      throw new TypeError('Cannot perform atomic operation on a detached or out-of-bounds buffer');
     const buffer = $.typedInfo(a, 1);
     const id = $.bufferInfo(buffer, 5);
     if (!id) {
@@ -264,18 +270,19 @@ K.canShare = () => K.crossOriginIsolated && G.crossOriginIsolated && K.mediaClus
     const size = KINDS[kind][1];
     const offset = $.typedInfo(a, 2) + k * size;
     const tmp = $.buffer(size, ArrayBuffer.prototype);
-    const word = $.typed(kind, tmp, 0, 1, Object.prototype);
+    const word = $.typed(kind, tmp, 0, 1, null);
     for (;;) {
       const was = a[k];
       word[0] = f(was);
       const expected = $.latin1(buffer, offset, size);
-      const value = $.latin1(tmp, 0, size);
-      const done = K.ask('shared', {op:'exchange', id, offset, size, expected, value});
+      const next = $.latin1(tmp, 0, size);
+      const done = K.ask('shared', {op:'exchange', id, offset, size, expected, value:next});
+      if (done === true) $.unlatin1(next, buffer, offset);
       if (done !== false) return was;
     }
   };
   const change = f => (a, i, v) => {
-    const k = at(a, i), x = value(a, v);
+    const k = at(a, i), kind = $.typedInfo(a, 0), x = toIntElem(kind, value(a, v));
     return update(a, k, was => f(was, x));
   };
   for (const [k, f] of [['add', (x, y) => x + y], ['sub', (x, y) => x - y], ['and', (x, y) => x & y], ['or', (x, y) => x | y], ['xor', (x, y) => x ^ y], ['exchange', (x, y) => y]]) { const g = change(f); hide(Atomics, k, { [k](a, i, v) { return g(a, i, v); } }[k]); }
@@ -287,16 +294,17 @@ K.canShare = () => K.crossOriginIsolated && G.crossOriginIsolated && K.mediaClus
     if ((kind !== 5 && kind !== 9) || $.typedInfo(a, 5)) throw new TypeError('Expected an Int32Array or BigInt64Array');
     const buffer = $.typedInfo(a, 1);
     if (!notify && !$.bufferInfo(buffer, 1)) throw new TypeError('Atomics.wait requires a SharedArrayBuffer');
-    const length = $.typedInfo(a, 3), k = Math.trunc(+i) || 0;
+    const length = $.typedInfo(a, 3), k = trunc(+i) || 0;
     if (k < 0 || k >= length) throw new RangeError('Invalid atomic access index');
     const size = kind === 5 ? 4 : 8;
     return {buffer, k, size, byteOff: $.typedInfo(a, 2) + k * size};
   };
-  const waitTimeout = t => { const n = +t; return n !== n ? Infinity : Math.max(0, n); };
+  const waitTimeout = t => { const n = +t; return n !== n ? Infinity : max(0, n); };
   const waitValue = (size, v) => {
     if (size === 4) return v | 0;
-    const word = new BigInt64Array(1);
-    word[0] = v;
+    const tmp = $.buffer(8, ArrayBuffer.prototype);
+    const word = $.typed(9, tmp, 0, 1, null);
+    word[0] = BigIntFn(v);
     return word[0];
   };
   const pending = new Map();
@@ -306,15 +314,18 @@ K.canShare = () => K.crossOriginIsolated && G.crossOriginIsolated && K.mediaClus
     pending.delete(ticket);
     if (resolve) resolve(result);
   };
-  K.shareBuffer = (buffer, child) => {
+  K.shareBuffer = (buffer, child, need) => {
     // Growable and Wasm-owned regions cannot use a fixed backing store.
     if (!K.canShare() || $.bufferInfo(buffer, 2) >= 0 || $.bufferInfo(buffer, 3)) return;
     const id = $.bufferInfo(buffer, 5);
     if (id) return K.ask('shared', {op:'share', id, child});
     const n = $.bufferLength(buffer);
     if (n > 16 * 1024 * 1024) return;
-    const handle = K.ask('shared', {op:'share', child, value:$.latin1(buffer, 0, n)});
-    if (!Number.isSafeInteger(handle)) return;
+    const req = {op:'share', child, value:$.latin1(buffer, 0, n)};
+    if (need) { req.needBytes = need.needBytes; req.needStores = need.needStores; }
+    const handle = K.ask('shared', req);
+    if (handle === 'closed') return 'closed';
+    if (!isSafeInteger(handle)) return;
     $.bufferMark(buffer, -1, 2, handle);
     // No recipient has the handle yet. Move existing waiters in FIFO
     // order without re-testing the original value or restarting deadlines.
@@ -322,55 +333,61 @@ K.canShare = () => K.crossOriginIsolated && G.crossOriginIsolated && K.mediaClus
     if (queues) {
       waiters.delete(root);
       for (const [offset, queue] of queues) for (const w of queue) {
-        if (w.timer !== null) G.clearTimeout(w.timer);
-        const timeout = Math.max(0, w.deadline - K.now());
+        if (w.timer !== null) clearTimeout(w.timer);
+        const timeout = isFiniteNum(w.deadline) ? max(0, w.deadline - K.now()) : null;
         const ticket = ++nextTicket;
         const expected = $.latin1(buffer, offset, w.size);
         const result = K.ask('shared', {op:'wait', id:handle, offset, size:w.size, expected, timeout, ticket});
         if (result === 'waiting') pending.set(ticket, w.resolve);
-        else w.resolve(result);
+        else w.resolve(result === 'ok' || result === 'not-equal' ? result : 'timed-out');
       }
     }
     return handle;
   };
   const remoteWait = (id, offset, size, exp, timeout, async) => {
-    let word;
-    if (size === 4) word = new Int32Array(1);
-    else word = new BigInt64Array(1);
+    const tmp = $.buffer(size, ArrayBuffer.prototype);
+    const word = $.typed(size === 4 ? 5 : 9, tmp, 0, 1, null);
     word[0] = exp;
-    const expected = $.latin1($.typedInfo(word, 1), 0, size);
-    const ticket = async && ++nextTicket;
-    const result = K.ask('shared', {op:'wait', id, offset, size, expected, timeout, ticket});
+    const expected = $.latin1(tmp, 0, size);
+    const ticket = async ? ++nextTicket : false;
+    const result = K.ask('shared', {op:'wait', id, offset, size, expected, timeout: timeout === Infinity ? null : timeout, ticket});
+    if (result === null) throw new RangeError('Atomics wait could not be registered');
     if (!async) return result;
     if (result !== 'waiting') return {async:false, value:result};
     return {async:true, value:new Promise(resolve => pending.set(ticket, resolve))};
   };
   adds(Atomics, {
     compareExchange(a, i, was, v) {
-      const k = at(a, i), word = new (intrinsicView(a))(1);
-      word[0] = value(a, was);
-      const x = value(a, v), expected = word[0];
-      return update(a, k, old => {
-        if (old === expected) return x;
-        return old;
-      });
+      const k = at(a, i), kind = $.typedInfo(a, 0);
+      const tmp = $.buffer(KINDS[kind][1], ArrayBuffer.prototype);
+      const word = $.typed(kind, tmp, 0, 1, null);
+      word[0] = toIntElem(kind, value(a, was));
+      const expected = word[0];
+      const x = toIntElem(kind, value(a, v));
+      return update(a, k, old => (old === expected ? x : old));
     },
-    isLockFree(n) { return [1, 2, 4, 8].includes(Math.trunc(Number(n))); },
+    isLockFree(n) { const s = trunc(Number(n)); return s === 1 || s === 2 || s === 4 || s === 8; },
     load(a, i) { return a[at(a, i)]; },
-    store(a, i, v) { const k = at(a, i), x = value(a, v); a[k] = x; return x; },
+    store(a, i, v) {
+      const k = at(a, i), kind = $.typedInfo(a, 0), x = value(a, v);
+      if ($.typedInfo(a, 5) || k >= $.typedInfo(a, 3))
+        throw new TypeError('Cannot perform atomic operation on a detached or out-of-bounds buffer');
+      a[k] = toIntElem(kind, x);
+      return x;
+    },
     notify(a, i, count = Infinity) {
       const {buffer, byteOff, size} = waitLocation(a, i, true);
-      const c = Math.max(0, Math.trunc(+count) || 0);
+      const c = max(0, trunc(+count) || 0);
       if (!$.bufferInfo(buffer, 1) || c <= 0) return 0;
       const id = $.bufferInfo(buffer, 5);
-      if (id) return K.ask('shared', {op:'notify', id, offset:byteOff, size, count:Math.min(c, Number.MAX_SAFE_INTEGER)});
+      if (id) return K.ask('shared', {op:'notify', id, offset:byteOff, size, count:min(c, MAX_SAFE_INTEGER)});
       const byByte = waiters.get($.bufferInfo(buffer, 4));
       const q = byByte?.get(byteOff);
       if (!q || !q.length) return 0;
       let woken = 0;
       while (woken < c && q.length) {
         const w = q.shift();
-        if (w.timer !== null) G.clearTimeout(w.timer);
+        if (w.timer !== null) clearTimeout(w.timer);
         w.resolve('ok');
         woken++;
       }
@@ -404,8 +421,8 @@ K.canShare = () => K.crossOriginIsolated && G.crossOriginIsolated && K.mediaClus
       let entry;
       const valuePromise = new Promise(resolve => {
         entry = { resolve, timer: null, size, deadline: K.now() + t };
-        if (Number.isFinite(t)) {
-          entry.timer = G.setTimeout(() => {
+        if (isFiniteNum(t)) {
+          entry.timer = setTimeout(() => {
             const idx = q.indexOf(entry);
             if (idx >= 0) {
               q.splice(idx, 1);

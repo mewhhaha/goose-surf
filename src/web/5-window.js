@@ -535,7 +535,7 @@ const otherWindow = (id, url, w) => {
     length: { get: () => K.remoteLength(id), configurable: true },
     postMessage: { value(message, options) {
       const [target, transfer] = postArgs(arguments);
-      const payload = { data: wire(serialize(message, transfer, "'postMessage' on 'Window'")), origin: K.originHere(), targetOrigin: target };
+      const payload = { data: wire(serialize(message, transfer, "'postMessage' on 'Window'", false, false, false)), origin: K.originHere(), targetOrigin: target };
       if (payload.origin === 'null') payload.opaqueId = K.comparisonOrigin().key;
       const sender = inside && K.nestedSender(id, $.incumbent());
       const send = () => sender ? sender.messageParent(payload) : tell('message', payload);
@@ -3646,4 +3646,4 @@ K.start = (url, html, o) => {
   $.parseOpen(document, false, standards);
 };
 // Asks the host for something and waits for the answer.
-K.ask = (what, o) => JSON.parse($.dialog('sync', JSON.stringify({ what, ...o }), '') || '{"error":"net::ERR_FAILED"}');
+K.ask = (what, o) => JSON.parse($.dialog('sync', JSON.stringify({ __proto__: null, what, ...o }), '') || '{"error":"net::ERR_FAILED"}');

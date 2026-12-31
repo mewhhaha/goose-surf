@@ -97,6 +97,8 @@ export class Frame {
   serviceWorker = undefined;
   controller = undefined;
   crossOriginIsolated = false;
+  sharedMemory = null;
+  closedSharedWorkers = null;
   allowAttr = undefined;
   allowFullscreenAttr = undefined;
   ancestors = undefined;
@@ -334,6 +336,11 @@ export class Frame {
       this.page.context.cacheStorage.release(engine);
       this.page.context.opfs.release(engine);
       if (this._closed || engine !== this.engine) return;
+      for (const w of this.workers.values()) w.close();
+      this.workers.clear();
+      this.sharedMemory?.release(this);
+      this.sharedMemory = null;
+      this.closedSharedWorkers = null;
       this.engine = null;
       this.page.crashed(this);
     };
@@ -421,6 +428,7 @@ export class Frame {
     this.workers.clear();
     this.sharedMemory?.release(this);
     this.sharedMemory = null;
+    this.closedSharedWorkers = null;
     for (const c of [...this.children.values()]) this.#remove(c, reason);
   }
   // Would this document or one in it hear that it goes away?
@@ -751,7 +759,7 @@ export class Frame {
     const { engine } = this;
     if (o.what === 'shared') {
       if (this.sharedMemory) return this.sharedMemory.answer(this, null, o);
-      return engine?.answerDialog(true, 'null');
+      return o.op === 'bytes' ? engine?.answerDialog(false, '') : engine?.answerDialog(true, 'null');
     }
     if (o.what === 'siblingOwner') {
       // Only a live sibling may be queried. No attributes, documents or
@@ -1560,8 +1568,14 @@ export class Frame {
       if (!clusters.has(this.origin)) clusters.set(this.origin, originAgentCluster);
       originAgentCluster = crossOriginIsolated || clusters.get(this.origin);
     }
-    if (crossOriginIsolated && this.origin !== 'null') this.sharedMemory = new SharedMemory();
     this.#start(lazy);
+    if (crossOriginIsolated && this.origin !== 'null') {
+      const peer = this.engine instanceof Seat
+        ? (this.#localRoot ? this.parent.parent : this.main ? this.page.openerFrame : this.parent)
+        : null;
+      this.sharedMemory = peer?.sharedMemory && peer.origin === this.origin &&
+        peer.engine?.owner === this.engine.owner ? peer.sharedMemory : new SharedMemory();
+    }
     this.toolsAllowed = this.#evalToolsAllowed(permPolicy);
     this.#fullscreenHeaders = permPolicy;
     this.fullscreenAllowed = this.#evalFullscreenAllowed();

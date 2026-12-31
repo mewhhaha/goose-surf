@@ -16,6 +16,8 @@ export class Worker {
   sessions = new Map(); // sessionId -> Set of enabled domains
   parents = new Map(); // sessionId -> session of the page or parent worker that it hangs off
   workers = new Map(); // nested worker number -> Worker
+  sharedMemory = null;
+  closedSharedWorkers = null;
   autoAttach = new Map(); // worker session -> pause new nested workers
   #frame;
   #parent = null;
@@ -194,7 +196,7 @@ export class Worker {
   async #answer(o) {
     if (o.what === 'shared') {
       if (this.sharedMemory) return this.sharedMemory.answer(this, this.#parent || this.#frame, o);
-      return this.#engine.answerDialog(true, 'null');
+      return o.op === 'bytes' ? this.#engine.answerDialog(false, '') : this.#engine.answerDialog(true, 'null');
     }
     if (o.what === 'atomicsWait') {
       // A local-only buffer cannot be notified by another agent.
@@ -242,8 +244,15 @@ export class Worker {
     if (this.#closed) return;
     this.#closed = true;
     clearTimeout(this.#waitTimer);
-    this.sharedMemory?.release(this);
-    this.sharedMemory = null;
+    if (this.sharedMemory) {
+      const creator = this.#parent || this.#frame;
+      const closed = creator.closedSharedWorkers ??= new Set();
+      if (closed.size >= 4096) closed.delete(closed.values().next().value);
+      closed.add(this.#number);
+      this.sharedMemory.release(this);
+      this.sharedMemory = null;
+    }
+    this.closedSharedWorkers = null;
     if (this.#paused) this.#resumeDebugger();
     for (const child of [...this.workers.values()]) child.close();
     this.workers.clear();

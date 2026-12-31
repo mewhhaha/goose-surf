@@ -1094,6 +1094,7 @@ const workerScript = (u, what) => {
   return { url, text: null, gone: false };
 };
 const WORKER_ID = $.symbol('worker id');
+const WORKER_OPAQUE = $.symbol('worker opaque');
 const workerId = worker => {
   if (!_hasOwn.call(worker, WORKER_ID)) throw new TypeError('Illegal invocation');
   return worker[WORKER_ID];
@@ -1105,20 +1106,22 @@ class Worker extends EventTarget {
     if (K.typesNeeded) u = K.compliant('TrustedScriptURL', u, 'Worker constructor');
     const options = workerOptions(o, 'Worker'), { url, text, gone } = workerScript(u, 'Worker'), id = ++workerSeq;
     hide(this, WORKER_ID, id);
+    hide(this, WORKER_OPAQUE, url.startsWith('data:'));
     workers.set(id, this);
     hide(this, '_from', K.now());
     if (gone || policies.length && !mayLoad('worker', url)) { refuseWorker(this, id); return; }
-    $.post('worker', JSON.stringify({ id, url, text, ...options, ...(policies.length ? { csp: K.policyList() } : {}) }));
+    $.post('worker', JSON.stringify({ __proto__: null, id, url, text, ...options, ...(policies.length ? { csp: K.policyList() } : {}) }));
   }
   postMessage(message, options = undefined) {
     const id = workerId(this);
     need(1, arguments, "'postMessage' on 'Worker'");
-    const [head, bytes] = workerRecord(message, options, id);
-    if (workers.has(id)) $.post('workerMessage', JSON.stringify({ id, ...head }), bytes);
+    const live = workers.has(id);
+    const [head, bytes] = workerRecord(message, options, id, live, this[WORKER_OPAQUE]);
+    if (live && head) $.post('workerMessage', JSON.stringify({ __proto__: null, id, ...head }), bytes);
   }
   terminate() {
     const id = workerId(this);
-    if (workers.delete(id)) $.post('workerGone', JSON.stringify({ id }));
+    if (workers.delete(id)) $.post('workerGone', JSON.stringify({ __proto__: null, id }));
   }
 }
 onHandlers(Worker.prototype, ['message', 'messageerror', 'error']);
@@ -1148,7 +1151,7 @@ K.workerEvent = (m, bytes) => {
   if (!w) return;
   if (m.type === 'policy') mayLoad('worker', m.url, null, { asked: m.asked });
   else if (m.type === 'timed') { if (w._from !== undefined) K.recordResource('other', m.url, w._from, m); } // a shared worker isn't the page's
-  else if (m.type === 'message') deliver(w, receivedRecord(m, bytes));
+  else if (m.type === 'message') deliver(w, receivedRecord(m, bytes), {}, false, null, true);
   else if (m.plain) fire(w, new Event('error', { cancelable: true }));
   else if (fire(w, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }))) fire(G, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }));
 };
@@ -1323,7 +1326,7 @@ K.enterWorker = o => {
     onHandlers(G, ['message', 'messageerror']);
     for (const key of ['requestAnimationFrame', 'cancelAnimationFrame'])
       Object.defineProperty(G, key, { enumerable: true });
-    own('postMessage', function postMessage(message, options = undefined) { checkGlobal(this); need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); const [head, bytes] = workerRecord(message, options); $.post('workerSays', JSON.stringify(head), bytes); }, true);
+    own('postMessage', function postMessage(message, options = undefined) { checkGlobal(this); need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); const live = !K.workerClosing; const [head, bytes] = workerRecord(message, options, undefined, live, false); if (live && head) $.post('workerSays', JSON.stringify({ __proto__: null, ...head }), bytes); }, true);
     own('close', function close() { checkGlobal(this); K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
   }
   const importScripts = { importScripts(...list) {
@@ -1363,7 +1366,7 @@ K.workerMessage = (m, bytes) => {
       const event = new MessageEvent('connect',{ports,source:ports[0],origin:G.origin,data:''});
       hide(event, MESSAGE_ORIGIN, K.comparisonOrigin());
       fire(G, event);
-    } else deliver(G,receivedRecord(m, bytes));
+    } else deliver(G, receivedRecord(m, bytes), {}, false, null, true);
   }
 };
 const listening = () => { const l = unheard; unheard = null; l.forEach(([m, bytes]) => setTimeout(() => K.workerMessage(m, bytes), 0)); };

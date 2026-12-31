@@ -70,6 +70,7 @@ const plainly = work => {
   return made;
 };
 
+const isSafeInt = Number.isSafeInteger;
 // A record of a value that deserialize() makes copies of: every object is an
 // entry of one list, so that cycles and shared references survive. `transfer`
 // are the objects that move along instead of being copied. With `packs`, plain
@@ -103,12 +104,63 @@ const serialize = (value, transfer = [], what = '', forStorage = false, packs = 
   }
   const bytes = packs && !alone && !(away && moving.some(([, kind]) => kind !== 'Y')) ? plainly(prototypes => $.packPlain(value, prototypes, away ? [] : moving.map(([t]) => t), away ? undefined : texts)) : undefined;
   const root = bytes ? undefined : recorder(list, seen, forStorage)(value), ports = [];
-  // Check the worker route before detaching anything in the transfer list.
-  if (share) for (const e of list) {
-    if (e?.[0] !== 'H') continue;
-    const id = share(e[1]);
-    if (!Number.isSafeInteger(id)) notCloned('A SharedArrayBuffer could not be cloned.');
-    e[1] = id;
+  // Validate all transferables and shared buffers before allocating in the
+  // broker or detaching anything in the transfer list.
+  for (let i = 0; i < moving.length; i++) {
+    const [t, kind] = moving[i];
+    if (kind === 'Y') {
+      if ($.bufferInfo(t, 0)) notCloned('An ArrayBuffer is detached and could not be cloned.');
+    } else if (kind === 'P') {
+      const state = t[PORT];
+      if (state.obj !== t || state.closed) notCloned('Port is already neutered and could not be transferred.');
+    } else if (kind === 'MH') {
+      const { port, used } = t[HANDLE];
+      if (used) notCloned(`MediaSourceHandle at index ${i} has been used as srcObject of media element already, and cannot be transferred.`);
+      if (!port) notCloned(`MediaSourceHandle at index ${i} is detached and cannot be transferred.`);
+    } else if (kind === 'C') {
+      const c = t[CV];
+      if (c.detached) notCloned('An OffscreenCanvas is detached and could not be transferred.');
+      if (c.context) fail('InvalidStateError', 'An OffscreenCanvas with a rendering context could not be transferred.');
+    } else if (kind === 'Z') {
+      if (isA(t, 'readable')) { if (readableLocked(t)) notCloned('Cannot transfer a locked stream'); }
+      else if (isA(t, 'writable')) { if (writableLocked(t)) notCloned('Cannot transfer a locked stream'); }
+      else if (readableLocked(t.readable) || writableLocked(t.writable)) notCloned('Cannot transfer a locked stream');
+    }
+  }
+  let closedWorker = false;
+  if (share === false || (away && !share)) {
+    for (const e of list) if (e?.[0] === 'H') notCloned('A SharedArrayBuffer could not be cloned.');
+  } else if (share) {
+    const newRoots = new Set();
+    let needBytes = 0;
+    for (const e of list) {
+      if (e?.[0] !== 'H') continue;
+      const b = e[1];
+      if (!K.canShare() || $.bufferInfo(b, 2) >= 0 || $.bufferInfo(b, 3))
+        notCloned('A SharedArrayBuffer could not be cloned.');
+      if (!$.bufferInfo(b, 5)) {
+        const bRoot = $.bufferInfo(b, 4);
+        if (!newRoots.has(bRoot)) {
+          newRoots.add(bRoot);
+          needBytes += $.bufferLength(b);
+          if (needBytes > 16 * 1024 * 1024 || newRoots.size > 4096)
+            notCloned('A SharedArrayBuffer could not be cloned.');
+        }
+      }
+    }
+    if (typeof share === 'function') {
+      let needStores = newRoots.size;
+      for (const e of list) {
+        if (e?.[0] !== 'H') continue;
+        const b = e[1];
+        const isNew = !$.bufferInfo(b, 5);
+        const id = share(b, isNew ? { needBytes, needStores } : undefined);
+        if (id === 'closed') { closedWorker = true; break; }
+        if (!isSafeInt(id)) notCloned('A SharedArrayBuffer could not be cloned.');
+        if (isNew) { needBytes -= $.bufferLength(b); needStores--; }
+        e[1] = id;
+      }
+    }
   }
   moving.forEach(([t, kind], i) => {
     if (kind === 'Y') {
@@ -137,7 +189,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false, packs = 
       list[i] = ['C', ...sendCanvas(t, c)];
     } else list[i] = moveStream(t);
   });
-  return { root, list, ports, bytes, texts };
+  return { root, list, ports, bytes, texts, closed: closedWorker };
 };
 // What adds a value and all that it holds to the list, and gives what stands for it.
 const recorder = (list, seen, forStorage) => {
@@ -196,7 +248,7 @@ const recorder = (list, seen, forStorage) => {
       }
       case CLS.buffer: {
         if ($.bufferInfo(v, 1)) {
-          if (!K.crossOriginIsolated || !G.crossOriginIsolated || forStorage)
+          if (!K.crossOriginIsolated || forStorage)
             notCloned('A SharedArrayBuffer could not be cloned.');
           put(['H', v, K.mediaCluster]);
           return;
@@ -206,8 +258,9 @@ const recorder = (list, seen, forStorage) => {
         return;
       }
       case CLS.view: {
-        const e = put(['T', Object.prototype.toString.call(v).slice(8, -1), null, v.byteOffset, $.typedInfo(v, 6) ? null : v.length]);
         if ($.typedInfo(v, 5)) notCloned('An ArrayBuffer is detached and could not be cloned.');
+        const kind = $.typedInfo(v, 0);
+        const e = put(['T', KINDS[kind][0], null, $.typedInfo(v, 2), $.typedInfo(v, 6) ? null : $.typedInfo(v, 3)]);
         e[2] = ref($.typedInfo(v, 1));
         return;
       }
@@ -230,7 +283,7 @@ const recorder = (list, seen, forStorage) => {
 };
 const mapEntries = Map.prototype.entries, setValues = Set.prototype.values;
 // A record's value, with the ports that came with it.
-const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false) => {
+const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false, allowShared = false) => {
   if (bytes && !list.length && !ports.length) return { value: $.unpackPlain(bytes, [], texts), ports: [] };
   const made = [];
   const val = r => {
@@ -274,13 +327,13 @@ const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false) =
         return made[at] = CLONES[e[1]][1](e[2]);
       case 'Y': return made[at] = copyBuffers ? cloneBuffer(e[1]) : e[1];
       case 'H': {
-        if (!K.crossOriginIsolated || !G.crossOriginIsolated || K.mediaCluster !== e[2])
+        if (!K.crossOriginIsolated || K.mediaCluster !== e[2])
           notCloned('Shared memory belongs to another agent cluster.');
         if (isBuffer(e[1], true)) return made[at] = $.move(e[1], SharedArrayBuffer.prototype);
-        if (!K.canShare() || !Number.isSafeInteger(e[1])) notCloned('Invalid shared buffer.');
+        if (!allowShared || !K.canShare() || !isSafeInt(e[1])) notCloned('Invalid shared buffer.');
         const bytes = K.ask('shared', {op:'open', id:e[1]});
         if (typeof bytes !== 'string') notCloned('Unknown shared buffer.');
-        const b = new SharedArrayBuffer(bytes.length);
+        const b = $.buffer(bytes.length, SharedArrayBuffer.prototype);
         $.unlatin1(bytes, b);
         $.bufferMark(b, -1, 2, e[1]);
         return made[at] = b;
@@ -334,9 +387,11 @@ const transferOf = (o, metadata) => {
   if (metadata && o.includeUserActivation) metadata.activation = activationSnapshot();
   return transferList(o.transfer);
 };
-const workerRecord = (message, options, child) => {
+const workerRecord = (message, options, child, live = true, opaque = false) => {
   const metadata = {}, transfer = transferOf(options, metadata);
-  const record = serialize(message, transfer, "'postMessage' on 'Worker'", false, !metadata.activation && 'away', b => K.shareBuffer(b, child));
+  const share = opaque ? false : live ? (b, need) => K.shareBuffer(b, child, need) : 'dry';
+  const record = serialize(message, transfer, "'postMessage' on 'Worker'", false, !metadata.activation && 'away', share);
+  if (!live || record.closed) return [null, null];
   record.activation = metadata.activation;
   return sentRecord(record);
 };
@@ -391,7 +446,7 @@ const textEntry = e => {
 // Sends what belongs to an entry along, on its own way.
 const shipEntry = e => {
   switch (e[0]) {
-    case 'H': if (Number.isSafeInteger(e[1])) return e; notCloned('A SharedArrayBuffer could not be cloned.');
+    case 'H': if (isSafeInt(e[1])) return e; notCloned('A SharedArrayBuffer could not be cloned.');
     case 'P': case 'MH': return [e[0], ship(e[1])];
     case 'C': return e[3] ? ['C', e[1], e[2], ship(e[3]), ...e.slice(4)] : e;
     case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? ship(x) : x))];
@@ -423,10 +478,10 @@ const landed = ([root, list, ports, activation]) => ({ root, ports, activation, 
   }
 }) });
 // A message's event, at `target`; `messageerror` when its data cannot be read.
-const deliver = (target, record, init = {}, copyBuffers = false, sender = null) => {
+const deliver = (target, record, init = {}, copyBuffers = false, sender = null, allowShared = false) => {
   const activation = record.activation ? navMade(UserActivation, record.activation) : null;
   let m;
-  try { m = deserialize(record, copyBuffers); } catch {}
+  try { m = deserialize(record, copyBuffers, allowShared); } catch {}
   let ev;
   if (m) {
     ev = messageEvent('message', m.value, init.origin, '', init.source, Object.freeze(m.ports), activation);
@@ -494,7 +549,7 @@ const sendTo = (port, message, transfer, activation) => {
   const target = state.other ? sharedPorts().get(state.other) : null;
   // a port sent through itself is lost, and its channel with it
   const doomed = target && transfer.some(t => t[PORT] === target);
-  const record = serialize(message, transfer, "'postMessage' on 'MessagePort'", false, target ? true : !activation && 'away');
+  const record = serialize(message, transfer, "'postMessage' on 'MessagePort'", false, target ? true : !activation && 'away', target ? null : false);
   if (doomed || !state.other) return;
   if (activation) record.activation = activation;
   if (target) toPort(target, record);

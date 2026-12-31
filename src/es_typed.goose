@@ -918,6 +918,7 @@ fn bytes_from_units(text: const u16[:], dst: u8[:], how: i64, strict: bool, part
 }
 fn bytes_to_text(es: Es&, view: i64, how: i64, bare: bool) -> Val, bool {
     let from, n, _, _ = typed_span(es, view);
+    if n > 0 { shared_access(es, es.objs[view].b, from, n, false); }
     let src = es.bytes[from..from + n];
     let u0 = es.units.len;
     if how == BYTES_HEX {
@@ -1047,6 +1048,7 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
             room = n;
         } else { bytes_grow_zero(es, room); }
         let read, wrote, ok = bytes_from_units(es.units[text.start..text.start + text.len], es.bytes[at..at + room], how, a2.n == 1.0, a2.n == 2.0);
+        if into && wrote > 0 { shared_access(es, es.objs[a3.r].b, at, wrote, true); }
         let out = array_new(es);
         el_push(es, out, v_int(read));
         el_push(es, out, v_int(wrote));
@@ -1110,7 +1112,16 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         es.objs[o].c = x.c;
         es.objs[o].d = x.d;
         if (buffer_flags(es, a0.r) & BF_SHARED) != 0 {
-            es.objs[o].pv = val_pack(v_obj(shared_root(es, a0.r)));
+            let root = shared_root(es, a0.r);
+            es.objs[o].pv = val_pack(v_obj(root));
+            if (buffer_flags(es, a0.r) & BF_KEEP) != 0 {
+                for v in es.w_shared_views {
+                    if v.buffer == root {
+                        es.w_shared_views.push(WSharedView { memory: v.memory, buffer: o });
+                        break;
+                    }
+                }
+            }
             return v_obj(o), true;
         }
         es.objs[a0.r].d = max(0, x.d) | BF_DETACHED;
