@@ -2445,7 +2445,33 @@ fn cdp_fonts(es: Es&, id: i64, n: i64) {
     reply_close(es);
 }
 
+// What was used of the document's sheets since it was last asked: the node each
+// belongs to and the name of the place (cov_places).
+fn cdp_used_rules(es: Es&, id: i64) {
+    layout_update(es);
+    reply_open(es, id);
+    out(es, "{\"used\":[");
+    var rest: i64[>..] = [];
+    var some = false;
+    for i in cov_used {
+        let x = cov_places[i];
+        if x.owner >= es.nodes.len || es.nodes[x.owner].kind == 0 { continue; }
+        if node_realm(es, x.owner) != es.realm { rest.push(i); continue; }
+        if some { out(es, ","); }
+        some = true;
+        let u0 = es.units.len;
+        for k in x.len { es.units.push(cov_names[x.at + k]); }
+        let name = str_from_tail(es, u0);
+        out(es, "["); out_int(es, backend_id(es, x.owner)); out(es, ","); out_q(es, name); out(es, "]");
+    }
+    cov_used.clear();
+    cov_used.append(rest[..]);
+    out(es, "]}");
+    reply_close(es);
+}
 recursive fn cdp_dom(es: Es&, id: i64, m: i64, p: Val) -> bool {
+    if str_eq_ascii(es, m, "CSS.trackUsedRules") { cov_track(es, param_true(es, p, "enabled"), param_num(es, p, "run", 0.0) as! i64); reply_empty(es, id); return true; }
+    if str_eq_ascii(es, m, "CSS.takeUsedRules") { cdp_used_rules(es, id); return true; }
     if str_eq_ascii(es, m, "CSS.getEnvironmentVariables") {
         reply_open(es, id);
         out(es, "{\"environmentVariables\":{");

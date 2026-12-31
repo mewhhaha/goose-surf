@@ -26,7 +26,7 @@ guess = (root / 'guess-encoding.mjs').read_text()
 parts.append(re.sub(r'^import .*$', '', guess, flags=re.M).replace('export ', ''))
 encoding = (root / 'encoding.mjs').read_text()
 parts.append(encoding[encoding.index('const NAMES'):encoding.index('// ------')].replace('export ', ''))
-for name in ['duration', 'cookies', 'indexeddb', 'cache-store', 'storage-state', 'url-filter', 'network', 'socket', 'engine', 'worker', 'service-worker', 'policy', 'frame', 'history', 'style-updates', 'scene', 'dom-inspector', 'page', 'jsshell', 'browser']:
+for name in ['duration', 'cookies', 'indexeddb', 'cache-store', 'storage-state', 'url-filter', 'network', 'socket', 'engine', 'worker', 'service-worker', 'policy', 'frame', 'history', 'style-updates', 'coverage-css', 'scene', 'dom-inspector', 'page', 'jsshell', 'browser']:
     text = (root / f'{name}.mjs').read_text()
     exports = re.findall(r'^export (?:class |const |\{ )(\w+)', text, re.M)
     text = re.sub(r'^(?:import .*|export \{ .*?\};)$', '', text, flags=re.M)

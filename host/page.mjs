@@ -3,6 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { DomInspector, highlightPaths, highlightQuads, highlightSingleQuad } from './dom-inspector.mjs';
 import { StyleUpdates } from './style-updates.mjs';
+import { CssCoverage } from './coverage-css.mjs';
 import { SceneRecorder } from './scene.mjs';
 import { Frame } from './frame.mjs';
 import { TabHistory } from './history.mjs';
@@ -87,6 +88,7 @@ export class Page {
   #highlights = new Map();
   #styleUpdates = new Map();
   #styleClients = new Set();
+  #cssCoverage = new CssCoverage(() => this.main.tree());
   #sheets = new Map();
   #debuggers = new Set();
   #compiling = new Map();
@@ -671,23 +673,26 @@ export class Page {
   }
   styleUpdate(frame,data) { this.#styleUpdates.get(data.session)?.changed(frame,data); }
   watchStyles(frame) {
+    this.#cssCoverage.watch(frame);
     if (this.#styleClients.size && frame.base) return frame.hook('watchStyles',true).catch(() => {});
   }
-  sheetEvent(frame,{event,id,header}) {
+  sheetEvent(frame,{event,id,header,text}) {
     if (!this.#styleClients.size) return;
     const styleSheetId = 'style-sheet-' + frame.base + '-' + id;
     if (event === 'Added') {
       if (header.ownerNode) header.ownerNode += frame.number * NODE_STEP;
       Object.assign(header,{frameId:frame.id,styleSheetId});
-      this.#sheets.set(styleSheetId,{frame,id,header});
+      this.#sheets.set(styleSheetId,{frame,id,header,text});
       this.emit('CSS','CSS.styleSheetAdded',{header});
     } else if (this.#sheets.has(styleSheetId)) {
       if (event === 'Removed') this.#sheets.delete(styleSheetId);
+      else this.#sheets.get(styleSheetId).text = undefined;
       this.emit('CSS','CSS.styleSheet'+event,{styleSheetId});
     }
   }
   #stopStyles(sessionId) {
     this.#styleUpdates.get(sessionId)?.stop(false);
+    this.#cssCoverage.drop(sessionId);
     if (!this.#styleClients.delete(sessionId) || this.#styleClients.size) return;
     this.#sheets.clear();
     for (const f of this.main.tree()) if (f.base) f.hook('watchStyles',false).catch(() => {});
@@ -949,6 +954,7 @@ export class Page {
     }
     for (const agent of this.#domInspectors.values()) agent.forget(frame);
     for (const state of this.#styleUpdates.values()) state.forget(frame);
+    this.#cssCoverage.forget(frame);
     this.#forgetDiagnostics(e => e.params.executionContextId === frame.base);
     for (const [styleSheetId,entry] of this.#sheets) if (entry.frame === frame) {
       this.#sheets.delete(styleSheetId);
@@ -2028,11 +2034,16 @@ export class Page {
         if (name === 'trackComputedStyleUpdates') return state.track(p.propertiesToTrack);
         return state.select(p.nodeId ? this.#frameOf(p) : null, p.nodeId);
       }
+      case 'CSS.startRuleUsageTracking': return this.#cssCoverage.start(sessionId);
+      case 'CSS.takeCoverageDelta': return this.#cssCoverage.take(sessionId);
+      case 'CSS.stopRuleUsageTracking': return this.#cssCoverage.stop(sessionId);
       case 'CSS.getStyleSheetText': {
         if (!this.#styleClients.has(sessionId)) throw new Error('CSS agent is not enabled');
         const entry = this.#sheets.get(p.styleSheetId);
-        const text = entry && await entry.frame.hook('styleText',entry.id);
-        if (text == null) throw new Error('No style sheet with given id found');
+        // The document may be gone before it can be asked.
+        const text = entry && (entry.text ?? await entry.frame.hook('styleText',entry.id));
+        // A client that hears of a new document first would take it for one of its sheets.
+        if (text == null || this.#sheets.get(p.styleSheetId) !== entry) throw new Error('No style sheet with given id found');
         return {text};
       }
       case 'CSS.setStyleSheetText': {

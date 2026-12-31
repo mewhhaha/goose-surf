@@ -845,6 +845,7 @@ const forHost = {
     inspectSheets.watch(enabled);
     if (!enabled) styleObservers.clear();
   },
+  usedRules(names) { return inspectSheets.used(names); },
   styleText(id) { return inspectSheets.text(id); },
   watchScripts(enabled) { watchingScripts = enabled; return enabled ? recentScripts : []; },
   composition: K.composition,
