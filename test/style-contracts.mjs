@@ -445,9 +445,12 @@ export const outlineCursorCalcSize = async ({ page, reference }, base) => {
     const unexpected = [];
     for (const [property, fallback, values] of [
       ['outline', '7px dotted green', ['calc(20%) solid red', 'calc(2) solid red', 'fit-content(2px) solid red', 'inherit solid']],
-      ['outline-width', '7px', ['calc(1px + 10%)', 'calc(3deg)', 'fit-content(2px)']],
-      ['outline-offset', '7px', ['calc(20%)', 'calc(1px + 10%)', 'calc(1deg)']],
-      ['cursor', 'pointer', ['url(a), wait, help', 'url(a) calc(x) 1, help', 'url(a), url(b) 1, help']],
+      ['outline-color', 'green', ['red,', 'red / 2']],
+      ['outline-width', '7px', ['5px / 4', 'calc(1px + 10%)', 'calc(3deg)', 'fit-content(2px)']],
+      ['outline-offset', '7px', ['inset,', '-5px,', 'calc(20%)', 'calc(1px + 10%)', 'calc(1deg)']],
+      ['cursor', 'pointer', ['url(a), wait, help', 'url(a) calc(x) 1, help', 'url(a), url(b) 1, help',
+        'url("x" integrity(foo)), help', 'url("x" cross-origin(bogus)), help',
+        'url("x" referrer-policy(origin) referrer-policy(origin)), help']],
     ]) {
       probe.setAttribute('style', property + ':' + fallback);
       const before = getComputedStyle(probe).getPropertyValue(property);

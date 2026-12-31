@@ -6,12 +6,13 @@ export async function cssSizing(page, reference) {
   const result = await page.evaluate(reference => {
     const box = document.querySelector('div');
     const invalid = ['bogus, size', 'auto,', 'any, size', '10bogus, size', 'auto, 10bogus',
-      'auto, size * x', 'auto, size * alpha', 'auto, size+ 10px', 'any, sign(size) * 1px'];
+      '10px, clamp(10px, none, 20px)', 'auto, size * x', 'auto, size * alpha', 'auto, size+ 10px', 'any, sign(size) * 1px'];
     // Chromium 1259 accepts trailing arguments. The grammar requires two.
     if (!reference) invalid.push('auto, size, 10px');
     const failures = [];
-    for (const args of invalid) {
-      const value = 'calc-size(' + args + ')';
+    const badWidths = invalid.map(args => 'calc-size(' + args + ')');
+    badWidths.push('calc-size(auto, size),', 'calc-size(50px, size) / 2');
+    for (const value of badWidths) {
       box.setAttribute('style', 'width:11px;width:' + value);
       if (CSS.supports('width', value) || box.offsetWidth !== 11) failures.push(value);
     }
@@ -26,7 +27,7 @@ export async function cssSizing(page, reference) {
         failures.push(p);
     }
     const widths = ['auto, size + 10px', 'stretch, size + 2px', 'any, 22px', '100px, calc(size / 2)',
-      'calc-size(50%, size - 10px), size / 2',
+      'calc-size(50%, size - 10px), size / 2', '10px, size /**/+/**/ 10px',
       'calc(10px + 50%), clamp(20px, min(size, 80px), max(100px, size))'].map(args => {
       box.setAttribute('style', 'width:calc-size(' + args + ')');
       return box.offsetWidth;
@@ -38,5 +39,5 @@ export async function cssSizing(page, reference) {
     animation.cancel();
     return {failures, widths, midpoint};
   }, reference);
-  assert.deepEqual(result, {failures: [], widths: [310, 302, 22, 50, 70, 80], midpoint: 225});
+  assert.deepEqual(result, {failures: [], widths: [310, 302, 22, 50, 70, 20, 80], midpoint: 225});
 }

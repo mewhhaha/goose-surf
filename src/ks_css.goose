@@ -649,6 +649,19 @@ recursive fn css_math_type_unit(es: Es&, i: i64, end: i64, depth: i64, scope: i6
     }
     return css_math_type(es, t, depth, scope), i + 1;
 }
+// A comment can separate whitespace from a binary + or -, but does
+// not by itself count as the required whitespace.
+fn css_math_space(es: const Es&, start: i64, end: i64) -> bool {
+    var i = start;
+    while i < end {
+        if is_css_space(es.units[i]) { return true; }
+        if i + 1 >= end || es.units[i] != '/' || es.units[i + 1] != '*' { return false; }
+        i += 2;
+        while i + 1 < end && !(es.units[i] == '*' && es.units[i + 1] == '/') { i += 1; }
+        i += 2;
+    }
+    return false;
+}
 recursive fn css_math_type_sum(es: Es&, lo: i64, end: i64, depth: i64, scope: i64) -> i64, i64 {
     if depth > 100 { return MT_ANY, end; }
     var i = lo;
@@ -669,7 +682,9 @@ recursive fn css_math_type_sum(es: Es&, lo: i64, end: i64, depth: i64, scope: i6
         if i >= end || es.vt[i].t != VT_CHAR || (es.vt[i].s != '+' && es.vt[i].s != '-') { return sum, i; }
         if scope != MATH_GENERAL {
             let op = es.vt[i];
-            if op.lo == 0 || op.hi >= es.units.len || !is_css_space(es.units[op.lo - 1]) || !is_css_space(es.units[op.hi]) { return MT_BAD, end; }
+            let prev = es.vt[i - 1];
+            let after = if prev.t == VT_FUNC { prev.hi + 1 } else { prev.hi };
+            if i + 1 >= end || !css_math_space(es, after, op.lo) || !css_math_space(es, op.hi, es.vt[i + 1].lo) { return MT_BAD, end; }
         }
         i += 1;
     }
@@ -711,7 +726,7 @@ recursive fn css_math_type(es: Es&, t: VTok, depth: i64, scope: i64 = MATH_GENER
     var n: i64 = 0;
     var all = MT_ANY;
     loop {
-        if f == 4 && i < end && es.vt[i].t == VT_IDENT && str_eq_ascii(es, es.vt[i].s, "none") { i += 1; }
+        if f == 4 && n != 1 && i < end && es.vt[i].t == VT_IDENT && str_eq_ascii(es, es.vt[i].s, "none") { i += 1; }
         else {
             let v, k = css_math_type_sum(es, i, end, depth + 1, scope);
             all = css_math_same(all, v);
@@ -1746,6 +1761,8 @@ fn css_view_box_ok(es: Es&, t: VTok) -> bool {
 }
 fn css_longhand(es: Es&, id: i64, m: i64, n: i64, lo: i64, hi: i64, imp: bool) {
     let t = es.vt[m];
+    if n != 1 && (id >= X_OUTLINE_WIDTH && id <= X_OUTLINE_COLOR || id == X_OUTLINE_OFFSET ||
+                  id >= X_WIDTH && id <= X_MAX_HEIGHT || id == X_FLEX_BASIS) { return; }
     if id == X_FONT_FAMILY && !(n == 1 && css_wide(es, t)) && !css_families_ok(es, m, m + n) { return; }
     if id == X_MARGIN_TRIM && n == 2 {
         let u = es.vt[m + 1];
@@ -2504,6 +2521,20 @@ fn css_valid_set(es: Es&, t: VTok) -> bool {
     return ok;
 }
 const CSS_CURSOR_WORDS = "auto default none context-menu help pointer progress wait cell crosshair text vertical-text alias copy move no-drop not-allowed e-resize n-resize ne-resize nw-resize s-resize se-resize sw-resize w-resize ew-resize ns-resize nesw-resize nwse-resize col-resize row-resize all-scroll zoom-in zoom-out grab grabbing -webkit-grab -webkit-grabbing -webkit-zoom-in -webkit-zoom-out";
+// Match parseUrlFn in the CSSOM parser, including modifier arguments.
+fn css_url_modifier(es: Es&, t: VTok) -> i64 {
+    if t.t != VT_FUNC { return 0; }
+    let m = es.vt.len;
+    css_tokens(es, t.lo, t.hi);
+    if es.vt.len != m + 1 { es.vt.resize(m); return 0; }
+    let arg = es.vt[m];
+    es.vt.resize(m);
+    if str_eq_ascii(es, t.s, "integrity") && arg.t == VT_STR { return 1; }
+    if arg.t != VT_IDENT { return 0; }
+    if str_eq_ascii(es, t.s, "cross-origin") && word_of(es, arg.s, "anonymous use-credentials") { return 2; }
+    if str_eq_ascii(es, t.s, "referrer-policy") && word_of(es, arg.s, "no-referrer no-referrer-when-downgrade same-origin origin strict-origin origin-when-cross-origin strict-origin-when-cross-origin unsafe-url") { return 4; }
+    return 0;
+}
 fn css_is_cursor_url(es: Es&, t: VTok) -> bool {
     if t.t != VT_FUNC { return false; }
     if str_eq_ascii(es, t.s, "src") {
@@ -2522,11 +2553,11 @@ fn css_is_cursor_url(es: Es&, t: VTok) -> bool {
         let end = es.vt.len;
         var ok = end > m && es.vt[m].t == VT_STR;
         if ok {
+            var seen: i64 = 0;
             for k in m + 1..end {
-                let u = es.vt[k];
-                if u.t != VT_FUNC || (!str_eq_ascii(es, u.s, "cross-origin") && !str_eq_ascii(es, u.s, "integrity") && !str_eq_ascii(es, u.s, "referrer-policy")) {
-                    ok = false; break;
-                }
+                let bit = css_url_modifier(es, es.vt[k]);
+                if bit == 0 || (seen & bit) != 0 { ok = false; break; }
+                seen |= bit;
             }
         }
         es.vt.resize(m);
