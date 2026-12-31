@@ -335,6 +335,7 @@ fn truthy(es: const Es&, v: Val) -> bool {
         VK_NUM => !(v.n == 0.0 || v.n != v.n),
         VK_STR => es.strs[v.r].len > 0,
         VK_BIG => !big_zero(es, v.r),
+        VK_OBJ => !es.objs[v.r].html_dda,
         _ => true,
     }
 }
@@ -348,7 +349,7 @@ fn typeof_atom(es: Es&, v: Val) -> i64 {
         VK_STR => A_STRING,
         VK_SYM => A_SYMBOL,
         VK_BIG => A_BIGINT,
-        VK_OBJ => { if es.objs[v.r].callable { A_FUNCTION } else { A_OBJECT } },
+        VK_OBJ => { if es.objs[v.r].html_dda { A_UNDEFINED } else if es.objs[v.r].callable { A_FUNCTION } else { A_OBJECT } },
         _ => A_UNDEFINED,
     }
 }
@@ -660,6 +661,8 @@ fn scan_loop(es: Es&, env: i64, top: i64, operand: i64, body: i64, exit: i64, ke
 recursive fn loose_eq(es: Es&, a: Val, b: Val) -> bool, bool {
     if a.k == b.k { return strict_eq(es, a, b), true; }
     if is_nullish(a) && is_nullish(b) { return true, true; }
+    if a.k == VK_OBJ && es.objs[a.r].html_dda && is_nullish(b) { return true, true; }
+    if b.k == VK_OBJ && es.objs[b.r].html_dda && is_nullish(a) { return true, true; }
     if (a.k == VK_NUM && b.k == VK_STR) {
         return a.n == units_to_num(str_units(es, b.r)), true;
     }
@@ -1998,6 +2001,7 @@ const GEN_START: i64 = 0;
 const GEN_YIELD: i64 = 1;
 const GEN_RUNNING: i64 = 2;
 const GEN_DONE: i64 = 3;
+const GEN_DELEGATE: i64 = 4; // suspended at synchronous yield*
 
 // Save the top frame (index fi) as a suspended record.
 fn suspend_frame(es: Es&, susp: i64) {
@@ -2136,7 +2140,10 @@ recursive fn gen_resume(es: Es&, sid: i64, mode: i64, v: Val) -> i64 {
     es.susp[sid].state = GEN_RUNNING;
     let fi = es.fp - 1;
     es.frames[fi].gen = sid;
-    if state == GEN_YIELD || mode != 0 {
+    if state == GEN_DELEGATE {
+        push(es, v);
+        push(es, v_int(mode));
+    } else if state == GEN_YIELD || mode != 0 {
         if mode == 0 { push(es, v); }
         else if mode == 1 {
             es.exc = v;
@@ -2894,6 +2901,48 @@ recursive fn builtin_iter_step(es: Es&, it: i64) -> Val, bool, bool {
     return v_undef(), true, true;
 }
 
+// A sync yield* forwards all three completion kinds. Only next is cached.
+// Keep the received value rooted across method lookup and the result rooted
+// across getters. For a non-final result the caller receives the object itself.
+recursive fn delegate_step(es: Es&, sid: i64) -> bool, bool {
+    let mode = pop(es).n as! i64;
+    let base = es.sp - 3;
+    let it = es.stack[base];
+    let input = es.stack[base + 2];
+    var method = es.stack[base + 1];
+    if mode != 0 {
+        let m, found = get(es, it, if mode == 1 { A_THROW } else { A_RETURN });
+        if !found { return false, false; }
+        if is_nullish(m) {
+            if mode == 1 {
+                if iter_close(es, it) { throw_type(es, "The iterator does not provide a throw method"); }
+            } else {
+                es.susp[sid].ret = input;
+                es.exc = Val { k: VK_RETSIG, r: sid as i32, n: 0.0 };
+            }
+            return false, false;
+        }
+        method = m;
+    }
+    let result, called = call1(es, method, it, input);
+    if !called { return false, false; }
+    if result.k != VK_OBJ { return false, throw_type(es, "Iterator result is not an object"); }
+    es.stack[base + 2] = result;
+    let done, checked = get(es, result, A_DONE);
+    if !checked { return false, false; }
+    if !truthy(es, done) { return true, true; }
+    let value, read = get(es, result, A_VALUE);
+    if !read { return false, false; }
+    es.sp = base;
+    if mode == 2 {
+        es.susp[sid].ret = value;
+        es.exc = Val { k: VK_RETSIG, r: sid as i32, n: 0.0 };
+        return false, false;
+    }
+    push(es, value);
+    return false, true;
+}
+
 // Step an iterator record: value, done, ok.
 recursive fn iter_step(es: Es&, it: Val, nx: Val) -> Val, bool, bool {
     if nx.k == VK_OBJ && it.k == VK_OBJ {
@@ -2921,12 +2970,18 @@ recursive fn iter_step(es: Es&, it: Val, nx: Val) -> Val, bool, bool {
             if st == 1 { es.sp = base; return v_undef(), true, false; }
             let v = pop(es);
             es.sp = base;
-            if st == 2 { return v, false, true; }
+            if st == 2 {
+                if es.susp[es.objs[it.r].a].state == GEN_DELEGATE { return iter_result_step(es, v); }
+                return v, false, true;
+            }
             return v_undef(), true, true;
         }
     }
     let r, ok = call0(es, nx, it);
     if !ok { return v_undef(), true, false; }
+    return iter_result_step(es, r);
+}
+recursive fn iter_result_step(es: Es&, r: Val) -> Val, bool, bool {
     if r.k != VK_OBJ { throw_type(es, "Iterator result is not an object"); return v_undef(), true, false; }
     let d, ok2 = get(es, r, A_DONE);
     if !ok2 { return v_undef(), true, false; }
@@ -3313,7 +3368,8 @@ fn pv_truthy(es: const Es&, u: u64) -> bool {
     if u < PV_TAG { let n = f64_from(u); return !(n == 0.0 || n != n); }
     let k = ((u >> 32) & 0xFFFF) as! i32;
     if k == VK_BOOL { return (u as! u32) != 0; }
-    if k == VK_OBJ || k == VK_SYM { return true; }
+    if k == VK_OBJ { return !es.objs[(u as! u32) as! i32].html_dda; }
+    if k == VK_SYM { return true; }
     if k == VK_STR { return es.strs[(u as! u32) as! i32].len > 0; }
     if k == VK_BIG { return !big_zero(es, (u as! u32) as! i32); }
     return false;
@@ -4831,6 +4887,9 @@ fn exec_return_val(es: Es&, v_in: Val, fi: i64, env: i64) -> bool, bool {
 recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
     es.debug_escape = 0;
     let before = heap_mark(es);
+    let prev_gc_mark = es.gc_active_mark;
+    es.gc_active_mark = before;
+    defer { es.gc_active_mark = prev_gc_mark; }
     var limit: i64 = 0;      // the heap's weight at which to collect, 0 when not known yet
     var turns = LOOP_TURNS;  // back edges to go before memory is looked at and compiled code asked to take a loop over
     var turns_left: i64 = 0; // the rest of them, when memory has to be looked at before
@@ -4882,9 +4941,24 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
         }
         var ok = true;
         if op >= OP_COLD_BASE {
-            let npc, cok = exec_cold_op(es, op, fi, pc, env, code_base);
-            pc = npc;
-            ok = cok;
+            if op == OP_DELEGATE_YIELD && !es.susp[es.frames[fi].gen].async_gen {
+                let sid = es.frames[fi].gen;
+                es.frames[fi].pc = op_pc;
+                es.frames[fi].env = env;
+                let yielded, stepped = delegate_step(es, sid);
+                if yielded {
+                    let result = pop(es);
+                    suspend_frame(es, sid);
+                    es.susp[sid].state = GEN_DELEGATE;
+                    push(es, result);
+                    return 2;
+                }
+                ok = stepped;
+            } else {
+                let npc, cok = exec_cold_op(es, op, fi, pc, env, code_base);
+                pc = npc;
+                ok = cok;
+            }
             if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns_left += turns; turns = 0; }
         } else {
         match op {
@@ -5924,7 +5998,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                                         let rv = es.stack[es.sp];
                                         let tr = if rv.k == VK_BOOL { rv.r != 0 }
                                             else if rv.k == VK_NUM { !(rv.n == 0.0 || rv.n != rv.n) }
-                                            else if rv.k == VK_OBJ { true }
+                                            else if rv.k == VK_OBJ { !es.objs[rv.r].html_dda }
                                             else if rv.k == VK_UNDEF || rv.k == VK_NULL { false }
                                             else { truthy(es, rv) };
                                         if tr { pc += 2; } else { pc = code_base + tw; }
@@ -6067,7 +6141,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let v = pop(es);
                 let tr = if v.k == VK_BOOL { v.r != 0 }
                     else if v.k == VK_NUM { !(v.n == 0.0 || v.n != v.n) }
-                    else if v.k == VK_OBJ { true }
+                    else if v.k == VK_OBJ { !es.objs[v.r].html_dda }
                     else if v.k == VK_UNDEF || v.k == VK_NULL { false }
                     else { truthy(es, v) };
                 if !tr {

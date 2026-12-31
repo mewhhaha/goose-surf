@@ -860,6 +860,14 @@ inline fn pack_u64_8(src: const u8[:], start: i64, n: i64) -> u64 {
     for k in n { w = w | ((src[start + k] as u64) << (k * 8)); }
     return w;
 }
+// Use the same Unicode tables as regular expression group names.
+var identifier_starts: i64[>..] = [];
+var identifier_parts: i64[>..] = [];
+fn escaped_identifier_char(cp: i64, first: bool) -> bool {
+    if cp < 128 { return cp != 92 && (id_start(cp) || (!first && id_part(cp))); }
+    if first { return unicode_member(identifier_starts, "ID_Start", cp); }
+    return cp == 0x200C || cp == 0x200D || unicode_member(identifier_parts, "ID_Continue", cp);
+}
 fn lex_ident_at(p: Ps&, es: Es&, start: i64, q_in: i64) {
     let base = p.base;
     let slen = p.src_len;
@@ -977,6 +985,10 @@ fn lex_ident_at(p: Ps&, es: Es&, start: i64, q_in: i64) {
                     p.pos += 2;
                     let cp = lex_unicode_escape(p, src);
                     if cp < 0 { ps_error(p, "Invalid Unicode escape sequence"); return; }
+                    if !escaped_identifier_char(cp, p.ub.len == 0) {
+                        ps_error(p, "Invalid Unicode escape sequence");
+                        return;
+                    }
                     push_cp(p.ub, cp);
                     escaped = true;
                     continue;
@@ -1582,6 +1594,7 @@ recursive fn next(p: Ps&, es: Es&) {
         p.pos += 1;
         if p.pos < slen && id_start(es.src[base + p.pos]) {
             lex_ident(p, es);
+            if p.err { return; }
             // The spelling, including #, names a binding in the class scope.
             p.ub.clear();
             p.ub.push('#' as u16);
@@ -2222,6 +2235,12 @@ recursive fn parse_binary(p: Ps&, es: Es&, min_prec: i64) -> i64 {
         next(p, es);
         let right = if op == P_STARSTAR { parse_binary(p, es, prec - 1) } else { parse_binary(p, es, prec) };
         if op == P_OROR || op == P_ANDAND || op == P_QQ {
+            // Parentheses produce N_PAREN, so only adjacent logical nodes
+            // can mix coalescing with && or || without grouping.
+            if !p.err && ((p.nodes[left].k == N_LOGICAL && (p.nodes[left].a == P_QQ) != (op == P_QQ)) ||
+                          (p.nodes[right].k == N_LOGICAL && (p.nodes[right].a == P_QQ) != (op == P_QQ))) {
+                ps_error(p, "Cannot mix ?? with && or || without parentheses");
+            }
             left = node3(p, N_LOGICAL, pos, op, left, right);
         } else {
             left = node3(p, N_BINARY, pos, op, left, right);

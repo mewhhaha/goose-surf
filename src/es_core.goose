@@ -132,6 +132,7 @@ struct Obj {
     callable: bool = false,
     ctor: bool = false,
     indexed: bool = false, // named properties have entries in pmap
+    html_dda: bool = false, // [[IsHTMLDDA]] Annex B emulates-undefined slot
     first: i32 = -1,
     last: i32 = -1,
     count: i32 = 0,
@@ -1037,14 +1038,18 @@ struct PrintSettings {
     first_left: bool = false, invalid: bool = false, changed: bool = false,
 }
 // Information carried from break selection into the next layout pass.
-struct PageConstraint { width_delta: f64 = 0.0, has_floats: bool = false, clear_floats: bool = false, float_floor: f64 = -1.0 }
+struct PageConstraint {
+    width_delta: f64 = 0.0, has_floats: bool = false, clear_floats: bool = false,
+    float_floor: f64 = -1.0, float_growth: f64 = 0.0
+}
 struct PageBox {
     // End of preceding left floats, relative to this float's border top.
     left_exclusion_end: f64 = 0.0, float_owner: i64 = -1,
     fixed: bool = false, first_name: i64 = -1, last_name: i64 = -1,
     start: f64 = 0.0, end: f64 = 0.0, band: i64 = -1, group: i64 = -1,
     first_item: i64 = -1, next_item: i64 = -1, line: i64 = -1,
-    force_before: bool = false, force_after: bool = false
+    // Distance from the border top to the first forced break inside.
+    first_break: f64 = -1.0, force_before: bool = false, force_after: bool = false
 }
 struct PageBand {
     box: i64, clone: bool, sliced: bool = false,
@@ -1463,7 +1468,7 @@ root struct Es {
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0, gc_text_end: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
-    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
+    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_active_mark: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false, has_html_dda: bool = false,
     // Strings from here on, and the recycled IDs in text_given from
     // text_given_at on, can come from compiled code. See text_adopt.
     text_seen: i64 = 0, text_given: i64[>..] = [], text_given_at: i64 = 0,
