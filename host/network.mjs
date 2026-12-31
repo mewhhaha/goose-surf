@@ -35,6 +35,7 @@ const errorText = (e, beforeHeaders = false) => {
   if (code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') return 'net::ERR_CONNECTION_TIMED_OUT';
   if (code === 'ERR_TLS_CERT_ALTNAME_INVALID') return 'net::ERR_CERT_COMMON_NAME_INVALID';
   if (code === 'CERT_HAS_EXPIRED' || code === 'CERT_NOT_YET_VALID') return 'net::ERR_CERT_DATE_INVALID';
+  if (code === 'ERR_TUNNEL') return 'net::ERR_TUNNEL_CONNECTION_FAILED';
   if (/^ERR_SSL_/.test(String(code))) return 'net::ERR_SSL_PROTOCOL_ERROR';
   if (/CERT|SIGNED|SSL|TLS|UNABLE_TO_VERIFY/.test(String(code))) return 'net::ERR_CERT_AUTHORITY_INVALID';
   if (e?.name === 'AbortError') return 'net::ERR_ABORTED';
