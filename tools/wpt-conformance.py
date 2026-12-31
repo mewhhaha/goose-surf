@@ -384,7 +384,7 @@ def build(manifest):
     del inventory
     plan, files = planner['generate'](manifest, 'all', 5,
                                       historical_setup=HISTORICAL_SHARD_SETUP, defer_nested=True, defer_routing=True,
-                                      defer_https=True)
+                                      defer_https=True, defer_sites=True)
     cases = {c['url']: c for c in plan['cases']}
     require(len(cases) == len(plan['cases']) == 133634 and all(
         u in groups[c['type']] for u, c in cases.items()), 'planner and ledger differ')

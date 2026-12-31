@@ -14,6 +14,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixtureAuthority } from './fixture-ca.mjs';
+import { HOST, NAMES, proxyRules, subdomainOf } from './wpt-sites.mjs';
 import { buildIds, detectCoverage, verifySuiteManifest, writeTsv } from './manifest.mjs';
 
 const wpt = process.env.WPT_SRC ?? join(homedir(), '.cache/kitesurf-wpt/src');
@@ -24,18 +25,29 @@ const nativeHost = process.env.KS_HOST || null;
 // The native broker accepts both loopback names. Subdomains still have
 // the same restrictions as in the default run.
 const loopbackSites = process.env.WPT_LOOPBACK_SITES === '1';
-const wptHost = process.env.WPT_HOST ?? (loopbackSites ? 'localhost' : nativeHost ? '127.0.0.1' : 'web-platform.test');
+// The third gives the native host WPT's own names, as the Node host has them,
+// for fixtures that need a subdomain or a proxy. It lists each origin.
+const nativeNames = process.env.WPT_NATIVE_NAMES === '1';
+const wptHost = process.env.WPT_HOST ?? (loopbackSites ? 'localhost' : nativeHost && !nativeNames ? '127.0.0.1' : HOST);
 if (loopbackSites && (!nativeHost || wptHost !== 'localhost'))
   throw new Error('WPT_LOOPBACK_SITES requires KS_HOST and WPT_HOST=localhost or unset');
+if (nativeNames && (!nativeHost || loopbackSites || wptHost !== HOST))
+  throw new Error(`WPT_NATIVE_NAMES requires KS_HOST, no WPT_LOOPBACK_SITES and WPT_HOST=${HOST} or unset`);
 // The native host cannot skip certificate checks. This opt-in signs the
 // loopback names with an authority made for one run and limits the host to
 // the exact origins below. Without it native runs leave .https. files out.
 const nativeHttps = process.env.WPT_NATIVE_HTTPS === '1';
 if (nativeHttps && !loopbackSites) throw new Error('WPT_NATIVE_HTTPS requires WPT_LOOPBACK_SITES=1');
+const certified = nativeHttps || nativeNames;
 const ports = { http: [8000, 8001], https: [8443, 8444], ws: [8002], wss: [8445] };
-const fixtureOrigins = ['localhost', '127.0.0.1'].flatMap(name => [
+const fixtureOrigins = (nativeNames ? NAMES : ['localhost', '127.0.0.1']).flatMap(name => [
   ...[...ports.http, ...ports.ws].map(port => `http://${name}:${port}`),
   ...[...ports.https, ...ports.wss].map(port => `https://${name}:${port}`)]);
+// The PAC file that all tests of this run declare. tools/wpt-shards.py knows
+// from the manifest which do. A proxy has its hosts to itself.
+const proxy = process.env.WPT_PAC ? proxyRules(wpt, process.env.WPT_PAC) : null;
+if (proxy && nativeHost && !nativeNames) throw new Error('WPT_PAC requires WPT_NATIVE_NAMES=1 on the native host');
+if (proxy && nativeHost && !fixtureOrigins.includes(proxy.proxy)) fixtureOrigins.push(proxy.proxy);
 const secure = t => t.includes('.https.');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const here = name => fileURLToPath(new URL(name, import.meta.url));
@@ -46,6 +58,7 @@ const flag = name => process.argv.includes(name);
 const experimental = flag('--chromium-experimental');
 if (experimental && flag('--chromium')) throw new Error('Choose a single Chromium configuration');
 const reference = experimental || flag('--chromium');
+if (reference && proxy) throw new Error('Chromium runs do not take WPT_PAC');
 if (reference && (nativeHost || !process.env.CHROMIUM || !process.env.RESULTS))
   throw new Error('For Chromium runs set CHROMIUM and a separate RESULTS file and unset KS_HOST');
 const sample = +(process.env.SAMPLE ?? 1), lanes = +(process.env.WORKERS ?? 10);
@@ -60,6 +73,7 @@ const tests = (process.env.TESTS ? json(process.env.TESTS) : upstreamTests)
   .filter(t => !words.length || words.some(w => (w.startsWith('/') ? t.startsWith(w) : t.includes(w))))
   .filter(t => !flag('--passing') || required(t))
   .filter((t, i) => i % sample === 0);
+if (nativeHost && !nativeNames && tests.some(subdomainOf)) throw new Error('Tests on a subdomain require WPT_NATIVE_NAMES=1 on the native host');
 const VALID_MANIFEST_TYPES = new Set(['testharness', 'reftest', 'crashtest', 'print-reftest']);
 const explicitTestType = process.env.WPT_TEST_TYPE || null;
 const explicitTestTypesPath = process.env.WPT_TEST_TYPES || null;
@@ -217,7 +231,7 @@ let authority;
 // Create the authority key in memory and give the WPT server only its own key.
 function certify() {
   authority = fixtureAuthority();
-  const { cert, key } = authority.issue({ dns: ['localhost'], ips: ['127.0.0.1'] });
+  const { cert, key } = authority.issue(nativeNames ? { dns: NAMES, ips: [] } : { dns: ['localhost'], ips: ['127.0.0.1'] });
   const paths = { host_key_path: join(out, 'server.key'), host_cert_path: join(out, 'server.pem'), ca_cert_path: authorityPath };
   writeFileSync(authorityPath, authority.pem);
   writeFileSync(paths.host_cert_path, cert);
@@ -244,8 +258,12 @@ async function batch(base, list, concurrency) {
     writeFileSync(typesFile, JSON.stringify(batchTypes));
     typeArgs.push('--test-types', typesFile);
   }
-  const trust = nativeHttps && protocol === 'https'
+  // Fresh hosts for each batch: nothing of a proxy or an authority outlives it,
+  // and none comes in from outside.
+  const { KS_FIXTURE_ORIGINS, KS_FIXTURE_CA, KS_FIXTURE_PROXY, ...env } = process.env;
+  const trust = nativeNames || (nativeHttps && protocol === 'https')
     ? { KS_FIXTURE_CA: authorityPath, KS_FIXTURE_ORIGINS: fixtureOrigins.join(',') } : {};
+  if (proxy) trust.KS_FIXTURE_PROXY = proxy.rules.join(',');
   const hosts = [], browsers = [], endpoints = [];
   try {
     for (let i = 0; i < Math.min(concurrency, list.length); i++) {
@@ -262,10 +280,11 @@ async function batch(base, list, concurrency) {
         continue;
       }
       const cmd = nativeHost || process.execPath;
-      const hostArgs = nativeHost ? ['--port', '0'] : ['--import', here('./wpt-hosts.mjs'), here('../host/ks-serve.mjs'), '--port', '0'];
+      const hostArgs = nativeHost ? ['--port', '0'] : ['--import', here('./wpt-hosts.mjs'), ...(proxy ? ['--import', here('./wpt-proxy.mjs')] : []),
+        here('../host/ks-serve.mjs'), '--port', '0'];
       const host = spawn(cmd, hostArgs, {
         stdio: ['ignore', 'pipe', flag('--verbose') ? 'inherit' : 'ignore'],
-        env: { ...process.env, KS_TOUCH: '1', NODE_TLS_REJECT_UNAUTHORIZED: '0', NODE_NO_WARNINGS: '1', ...trust },
+        env: { ...env, KS_TOUCH: '1', NODE_TLS_REJECT_UNAUTHORIZED: '0', NODE_NO_WARNINGS: '1', ...trust },
       });
       hosts.push(host);
       const [line] = await Promise.race([
@@ -300,9 +319,13 @@ async function batch(base, list, concurrency) {
   }
 }
 
+async function runProtocol(protocol, port, list) {
+  await runBase(`${protocol}://www.${wptHost}:${port}`, list.filter(subdomainOf));
+  await runBase(`${protocol}://${wptHost}:${port}`, list.filter(test => !subdomainOf(test)));
+}
 // Dedicated worker tests run two engines at once. On small CI runners,
 // let the page drain worker messages without competing with other tests.
-async function runProtocol(base, list) {
+async function runBase(base, list) {
   if (!flag('--serial-workers')) return batch(base, list, lanes);
   const worker = path => path.includes('.worker.');
   await batch(base, list.filter(worker), 1);
@@ -314,22 +337,22 @@ let server;
 try {
   const up = () => fetch('http://127.0.0.1:8000/resources/testharness.js').then(r => r.ok, () => false);
   const secureUp = () => new Promise(done => get({
-    host: '127.0.0.1', port: ports.https[0], path: '/resources/testharness.js', ca: authority.pem, agent: false,
+    host: '127.0.0.1', servername: wptHost, port: ports.https[0], path: '/resources/testharness.js', ca: authority.pem, agent: false,
   }, res => { res.resume(); done(res.statusCode === 200); }).on('error', () => done(false)));
   const running = await up();
-  if (running && loopbackSites) throw new Error('WPT_LOOPBACK_SITES needs its own WPT server on port 8000');
+  if (running && (loopbackSites || nativeNames)) throw new Error('This run needs its own WPT server on port 8000');
   if (!running) {
     const sites = loopbackSites ? { browser_host: wptHost, alternate_hosts: { alt: '127.0.0.1' } } : {};
-    writeFileSync(join(out, 'config.json'), JSON.stringify({ ...sites, ...(nativeHttps ? certify() : {}), check_subdomains: false, server_host: '127.0.0.1', bind_address: true, ports }));
+    writeFileSync(join(out, 'config.json'), JSON.stringify({ ...sites, ...(certified ? certify() : {}), check_subdomains: false, server_host: '127.0.0.1', bind_address: true, ports }));
     server = spawn('python3', ['wpt', 'serve', '--config', join(out, 'config.json'), '--no-h2'], { cwd: wpt, stdio: 'ignore', detached: true });
     for (let i = 0; i < 300 && !(await up()); i++) await delay(200);
-    if (nativeHttps) {
+    if (certified) {
       for (let i = 0; i < 300 && !(await secureUp()); i++) await delay(200);
       if (!(await secureUp())) throw new Error('WPT server did not start with the fixture certificate');
     }
   }
-  await runProtocol(`http://${wptHost}:8000`, spread.filter(t => !secure(t)));
-  if (!nativeHost || nativeHttps) await runProtocol(`https://${wptHost}:8443`, spread.filter(secure));
+  await runProtocol('http', 8000, spread.filter(t => !secure(t)));
+  if (!nativeHost || certified) await runProtocol('https', 8443, spread.filter(secure));
 } finally {
   try {
     if (server && server.exitCode === null && server.signalCode === null) {
@@ -369,7 +392,7 @@ for (const r of rows) {
   } else r.actual === 'PASS' ? extra++ : neither++;
 }
 const upstreamMisses = missing.length - (unlisted - unlistedPass);
-const skippedHttps = nativeHost && !nativeHttps ? spread.filter(secure) : [];
+const skippedHttps = nativeHost && !certified ? spread.filter(secure) : [];
 const expectedRan = skippedHttps.length ? spread.filter(t => !secure(t)) : spread;
 const coverage = detectCoverage(expectedRan, seenIds);
 missing.sort();
@@ -397,11 +420,12 @@ if (process.env.SUMMARY) {
     ...(explicitTestType ? { testType: explicitTestType } : {}),
     wptHost,
     ...(loopbackSites ? { alternateHost: '127.0.0.1' } : {}),
-    ...(nativeHttps && spread.some(secure) ? { fixtureOrigins } : {}),
+    ...(nativeNames || (nativeHttps && spread.some(secure)) ? { fixtureOrigins } : {}),
+    ...(proxy ? { proxy } : {}),
     ...(nativeHost ? {
       nativeLimitations: {
         skippedHttpsCount: skippedHttps.length,
-        unavailableRouting: ['wpt-hosts.mjs DNS override for *.web-platform.test', 'self-signed HTTPS bypass'],
+        unavailableRouting: [...(nativeNames ? [] : ['wpt-hosts.mjs DNS override for *.web-platform.test']), 'self-signed HTTPS bypass'],
         loadingPolicyPreserved: true,
       },
     } : {}),

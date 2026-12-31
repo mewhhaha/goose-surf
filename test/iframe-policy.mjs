@@ -380,3 +380,13 @@ test('matching document.domain does not expose a foreign listener target or chan
   });
   assert.deepEqual(result, [[true, far, true], Array(3).fill('SecurityError')]);
 });
+
+test('an opaque response is kept from a page only when it says something', async t => {
+  const types = ['text/html', 'text/plain', 'application/json'], bodies = ['', ' \n', '<html>x', '{"a":1}'];
+  for (const [i, type] of types.entries()) for (const [j, body] of bodies.entries()) files.set(`/orb-${i}-${j}`, [body, { 'content-type':type }]);
+  files.set('/orb-nosniff', ['', { 'x-content-type-options':'nosniff' }]);
+  const page = await open(t, '');
+  const ask = path => page.evaluate(url => fetch(url, { mode:'no-cors' }).then(r => r.type, () => 'blocked'), far + path);
+  for (const i of types.keys()) for (const j of bodies.keys()) assert.equal(await ask(`/orb-${i}-${j}`), j < 2 ? 'opaque' : 'blocked', `${types[i]} ${bodies[j]}`);
+  assert.equal(await ask('/orb-nosniff'), 'blocked');
+});

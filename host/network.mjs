@@ -1650,7 +1650,6 @@ const hasMediaMagic = b => {
 // A prefix that is neither recognizable data nor a complete script is
 // inconclusive (null). Only true permits use of the response bytes.
 const orbAllowsSniffedBody = (bytes, contentType, hint) => {
-  if (!bytes.length) return false;
   if (hasMediaMagic(bytes)) return true;
   const enc = sniffBom(bytes) ?? inHeader(contentType) ?? hint;
   let text;
@@ -1661,7 +1660,7 @@ const orbAllowsSniffedBody = (bytes, contentType, hint) => {
     if (text.includes('\ufffd')) text = bytes.toString('latin1');
   }
   const trimmed = text.replace(/^\ufeff/, '').trim();
-  if (!trimmed) return false;
+  if (!trimmed) return true; // an empty script, and nothing to keep from the page
   if (/^<(?:!doctype|html|head|script|iframe|h1|div|font|table|a|style|title|b|body|br|p|!--|\?xml)\b/i.test(trimmed)) return false;
   try { JSON.parse(trimmed); return false; } catch {}
   try { new Function(text); return true; } catch {

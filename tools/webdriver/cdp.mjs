@@ -71,7 +71,7 @@ export const fixtureOrigins = list => list.map(text => {
 
 export async function launchHost({ native = false, program, engine, assets, origins = [], certificates, environment = process.env } = {}) {
   const env = { ...environment, KS_TOUCH: environment.KS_TOUCH ?? '1' };
-  for (const name of ['NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'KS_FIXTURE_ORIGINS', 'KS_FIXTURE_CA', 'KS_WEBDRIVER_ORIGINS']) delete env[name];
+  for (const name of ['NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'KS_FIXTURE_ORIGINS', 'KS_FIXTURE_CA', 'KS_FIXTURE_PROXY', 'KS_WEBDRIVER_ORIGINS']) delete env[name];
   const args = [];
   if (native) {
     // The native host enforces the origins itself, and has them in full.

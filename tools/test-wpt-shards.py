@@ -33,7 +33,7 @@ class Shards(unittest.TestCase):
         self.root = Path(tmp.name)
         # Exercise the unmodified CLI against a tiny, independently pinned
         # inventory without adding a production override for the digest.
-        for name in ('tools/wpt-shards.py', 'test/scorecard-manifest.json', 'test/wpt-suite.mjs'):
+        for name in ('tools/wpt-shards.py', 'test/scorecard-manifest.json', 'test/wpt-suite.mjs', 'test/wpt-sites.json'):
             (self.root / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
         self.cases = [
@@ -117,7 +117,7 @@ class Shards(unittest.TestCase):
         self.inputs()
         self.cli()
         plan = json.loads((self.root / 'out/plan.json').read_bytes())
-        self.assertEqual(plan['version'], 4)
+        self.assertEqual(plan['version'], 5)
         row = next(c for c in plan['cases'] if c['url'] == self.urls[3])
         self.assertTrue(row['nested'])
         self.assertEqual(row['metadata'], [[[target, '==']], {'timeout': 'long'}])
@@ -707,6 +707,7 @@ class ScheduledResumableShards(unittest.TestCase):
             'tools/aam_wpt.py',
             'test/scorecard-manifest.json',
             'test/wpt-suite.mjs',
+            'test/wpt-sites.json',
         ):
             (self.root / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
