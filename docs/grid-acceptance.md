@@ -148,6 +148,86 @@ The initial workflow selected the extra Grid URLs before the original
 311-case count check and stopped there. The expanded selection now
 runs after that check.
 
+## Intrinsic track sizing, content baselines and orthogonal subgrids
+
+[Issue #491](https://github.com/mewhhaha/goose-surf/issues/491) audited
+the nine pinned Grid URLs (`#206` IDs 1–9 in [wpt-206.tsv](wpt-206.tsv))
+against WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817` on Goose Node,
+Goose native and Chromium headless shell 1259 (`160.0.8195.19`) with
+`ONCE=1 VERIFY_MANIFEST=1`.
+
+### What changed after review
+
+The [geometry and paint tests](../test/grid-content-baseline.mjs) cover 16
+hand-calculated layouts, 36 comparisons against explicit padding and 12
+independent controls on both hosts. The comparisons use transparent inline
+markers so a black marker cannot conceal a missing content-box background.
+They check every rectangle and every RGB channel.
+
+- **Padding and limits.** [CSS Align §9.3](https://www.w3.org/TR/css-align-3/#baseline-align)
+  adds padding for content alignment. Resolve the authored edges afresh on
+  each pass and include that padding before applying size limits or an
+  aspect ratio. A 20px marker with two 1px borders and a 30px adjustment
+  occupies 52px even with a 23px content-box maximum. The reviewed build
+  incorrectly shrank it to 32px. A definite 82px border box can absorb
+  the same adjustment without growing its track to 112px.
+- **Percentage edges.** After sizing the tracks, resolve percentage
+  padding and margins against the actual span, including the insets of
+  intervening subgrids. Keep this adjustment out of intrinsic sizing.
+  A cyclic percentage width still uses the
+  [Grid fallback](https://www.w3.org/TR/css-grid-1/#alignment).
+- **Overflow and auto margins.** An auto margin can absorb free space
+  until the item overflows. If overflow moves the participating edge
+  away from the alignment edge, skip the adjustment. Check both the
+  original box and the box with the proposed padding, as required by
+  [CSS Align §5.4](https://www.w3.org/TR/css-align-3/#baseline-align-content).
+- **Nested writing modes.** Each subgrid takes track positions from its
+  parent. Baseline offsets come from the ancestor that owns the tracks.
+  Compose the axis changes separately from RTL line numbering. When a
+  horizontal subgrid sits inside a vertical grid, pair a projected line
+  with the descendant's physical width. Check whether a line exists
+  before reversing it, since overflow can put a real line below zero.
+
+### First-attempt WPT #206 IDs 1–9 audit
+
+After merging main `c08a5ff5`, Surf `f14a86ee` reproduced the results from
+`fcd548db` and `4ddb735c` on all 14 URLs. The [first-attempt receipts](wpt-ledger-491.json)
+use Kitesurf `7c050cb21480ae52cc9a811806bcdf9bc76f69be` and the pinned
+WPT manifest. Both hosts completed all URLs without retries or lost contexts.
+All nine pinned URLs retain strict `FAIL` on Goose Node, Goose native
+and Chromium 1259 with zero expectation-only edits, while all five
+adjacent Grid controls (`grid-gutters-and-flex-content-001.html` 8/8,
+`grid-baseline-001.html` byte-equal and
+`grid-abspos-staticpos-align-self-safe-outer-cb-001..003.tentative.html`
+byte-equal) pass on both Goose hosts (Chromium 1259 passes 4/5 and fails
+`grid-gutters-and-flex-content-001.html` 6/8).
+
+| ID | Pinned WPT URL | Node | Native | Chromium 1259 | Verified discrepancy |
+|---:|---|---:|---:|---:|---|
+| 1 | `/css/css-grid/abspos/grid-abspos-staticpos-align-self-safe-001.html` | FAIL (1,386 px) | FAIL (1,386 px) | FAIL (1,386 px) | Obsolete 2019 safe-overflow reference. Goose and Chromium match 8/8 boxes (0 px across engines). |
+| 2 | `/css/css-grid/alignment/grid-baseline-justify-001.html` | FAIL (200 px) | FAIL (200 px) | FAIL (13,810 px) | Test `.self > div` rule leaks onto abspos `.ref4` (`30 px` vs ref `96 px` in all engines). Both grid sections match 0 px. |
+| 3 | `/css/css-grid/alignment/grid-item-content-baseline-001.html` | FAIL (2,604 px) | FAIL (2,604 px) | FAIL (69,797 px) | Six hard-coded padding calculations count the margin on the wrong side in rows 5–6. |
+| 4 | `/css/css-grid/alignment/grid-item-content-baseline-002.html` | FAIL (1,360 px) | FAIL (1,360 px) | FAIL (21,544 px) | Same six padding errors in the vertical-rl reference grids. |
+| 5 | `/css/css-grid/alignment/grid-item-content-baseline-003.html` | FAIL (2,016 px) | FAIL (2,016 px) | FAIL (69,066 px) | Same six padding errors in the vertical-rl reference grids (`content-box`). |
+| 6 | `/css/css-grid/alignment/grid-item-content-baseline-004.html` | FAIL (2,476 px) | FAIL (2,476 px) | FAIL (71,463 px) | Same six padding errors in the vertical-rl reference grids. |
+| 7 | `/css/css-grid/alignment/grid-item-mixed-baseline-001.html` | FAIL (1,584 px) | FAIL (1,584 px) | FAIL (17,050 px) | Three orthogonal row-6 spans use `align-self: self-start/self-end` in test vs `baseline/last baseline` in ref. |
+| 8 | `/css/css-grid/parsing/grid-content-sized-columns-resolution.html` | FAIL (37/42) | FAIL (37/42) | FAIL (37/42) | Five outdated 2015 expectations. Goose, Chromium and Firefox agree identically on all 42/42 computed track strings. |
+| 9 | `/css/css-grid/subgrid/subgrid-item-with-margin-left-auto.html` | FAIL (420 px) | FAIL (420 px) | FAIL (638 px) | Caption text mismatch (`and no red.`). The 100 × 100 green square matches 0 px. |
+
+Separate in-memory reference diagnostics produced zero differing pixels
+on both Surf hosts for all eight pairs. For example, the first vertical-rl
+baseline uses the right margin. Subtracting a 3px left margin from the
+8px ascent difference incorrectly leaves 5px of padding. The
+[original calculations](issue-review.md#vertical-margins-in-the-four-grid-baseline-references) explain
+the four vertical references. For ID 7, Firefox 1586 matched all 146
+test rectangles. For ID 8, both Surf hosts, Chromium and Firefox returned
+the same 42 track strings. These diagnostics do not change WPT results.
+
+The separate 89-URL [Grid regression selection](grid-alignment.tsv) passed
+`tools/check-grid.py` on the merged build. Each Surf host passed 45/53
+alignment cases and 35/36 track controls. Its nine failures were exactly
+IDs 1–9 above. Chromium 159 passed 49/89 in that selection.
+
 ## Reproduction
 
 Use the [pinned WPT setup](../ROADMAP.md#animation-checks) and a browser
@@ -160,12 +240,17 @@ checks="gridDeclarations gridInterpolation gridCapabilities gridTrackFontUnits g
 lanes="gridLaneReversal gridLaneOpenings gridLaneDistances"
 KS_HOST= node test/playwright-features.mjs $checks $lanes
 KS_HOST=out/ks-serve node test/playwright-features.mjs $checks $lanes
+# The track-size fixtures use DejaVu Sans Mono for the monospace family.
+for suite in grid-content-baseline grid-placement grid-named-lines grid-track-sizes; do
+  KS_HOST= node "test/$suite.mjs"
+  KS_HOST=out/ks-serve node "test/$suite.mjs"
+done
 node test/playwright-features.mjs --chromium $checks
 node test/playwright-features.mjs --chromium-experimental gridCapabilities $lanes
 node test/grid-references.mjs --check-grid --node
 KS_HOST=out/ks-serve node test/grid-references.mjs --check-grid
-for suite in grid-baselines grid grid-fractions grid-ratios; do
-  node "test-engine-$suite.mjs" examples/node_modules/playwright-core "$CHROMIUM"
+for suite in grid-baselines grid grid-area grid-fractions grid-ratios subgrid; do
+  node "test-engine-$suite.mjs" "$KITESURF_TEST_DEPS/node_modules/playwright-core" "$CHROMIUM"
 done
 ```
 

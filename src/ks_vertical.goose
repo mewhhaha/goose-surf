@@ -742,7 +742,7 @@ fn shares_borders(es: const Es&, b: i64) -> bool { return is_cell(es, b) && s_kw
 // and the borders that cells share. Turn those edges to the axes of b.
 fn turn_edges(es: Es&, b: i64, e: BoxEdges, back: bool, up: bool, cross: bool) {
     let k = es.boxes[b].edges;
-    if k < 0 || !pct_edges(es, es.boxes[b].st) && !shares_borders(es, b) { return; }
+    if k < 0 || b != es.pad_shim_box && !pct_edges(es, es.boxes[b].st) && !shares_borders(es, b) { return; }
     var t = es.b_edges[k];
     if cross {
         t.pt = if up { e.pr } else { e.pl }; t.pb = if up { e.pl } else { e.pr };
@@ -764,7 +764,7 @@ fn turn_edges(es: Es&, b: i64, e: BoxEdges, back: bool, up: bool, cross: bool) {
 // The box's own line baselines are perpendicular to the lines of the
 // containing flow. A grid can use them to align items within a column.
 // With `size_only` the box itself need not be laid out afterwards.
-recursive fn orthogonal_metrics(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, size_only: bool = false) -> f64, f64, f64 {
+recursive fn orthogonal_metrics(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, size_only: bool = false, logical: bool = false) -> f64, f64, f64 {
     let x = es.boxes[b];
     let xsux = lb_sux(es, x); let xsuy = lb_suy(es, x);
     let xmt = lb_mt(es, x); let xmr = lb_mr(es, x); let xmb = lb_mb(es, x); let xml = lb_ml(es, x);
@@ -789,7 +789,7 @@ recursive fn orthogonal_metrics(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, siz
             if same_turn(m, memo) && (size_only || at == newest) {
                 if x.pct { es.pct_miss += 1; }
                 if !size_only { turn_restore(es, b, m); }
-                return m.natural, m.first, m.last;
+                return turn_lines(m.natural, m.first, m.last, !logical && (if cross { up } else { back }));
             }
             at = m.prev as i64;
             tries += 1;
@@ -856,12 +856,8 @@ recursive fn orthogonal_metrics(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, siz
         let room = natural - lb_cont(es, es.boxes[b]) - vedge(es, b);
         if room > 0.0 && (va == W_MIDDLE || va == W_BOTTOM) { shift_inside(es, b, if va == W_MIDDLE { room / 2.0 } else { room }); }
     }
-    var first = bx_b0(es, b);
-    var last = bx_b1(es, b);
-    if (!cross && back) || (cross && up) {
-        if first >= 0.0 { first = natural - first; }
-        if last >= 0.0 { last = natural - last; }
-    }
+    let first = bx_b0(es, b);
+    let last = bx_b1(es, b);
     axis_leave(es, back, mark);
     if cross {
         // Only the containing box participates in its parent's flow. Leave
@@ -870,14 +866,7 @@ recursive fn orthogonal_metrics(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, siz
         let sw = lb_sw(es, y); let sh = lb_sh(es, y);
         es.boxes[b].w = y.h; es.boxes[b].h = y.w;
         bx_set_sw(es, b, sh); bx_set_sh(es, b, sw);
-        if y.edges >= 0 {
-            var oe = edges;
-            if b == es.pad_shim_box && (es.pad_shim_top != 0.0 || es.pad_shim_bot != 0.0) {
-                if up { oe.pr += es.pad_shim_top; oe.pl += es.pad_shim_bot; }
-                else { oe.pl += es.pad_shim_top; oe.pr += es.pad_shim_bot; }
-            }
-            es.b_edges[y.edges] = oe;
-        }
+        if y.edges >= 0 { es.b_edges[y.edges] = edges; }
     } else { axis_close_subtree(es, b, 0.0, 0.0, back, up); }
     // Outer dimensions, margins and the inline baseline are physical again.
     es.boxes[b].x = x.x; es.boxes[b].y = x.y;
@@ -904,7 +893,13 @@ recursive fn orthogonal_metrics(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, siz
         es.turn_last[b] = es.turn_memos.len as i32;
         es.turn_memos.push(TurnMemo { prev: prev, known: 255 });
     }
-    return natural, first, last;
+    return turn_lines(natural, first, last, !logical && (if cross { up } else { back }));
+}
+// Cache logical baselines. An overflowing line can be negative after
+// reversal, so Grid must test for a missing baseline before reversing.
+fn turn_lines(size: f64, first: f64, last: f64, reverse: bool) -> f64, f64, f64 {
+    if !reverse { return size, first, last; }
+    return size, if first < 0.0 { first } else { size - first }, if last < 0.0 { last } else { size - last };
 }
 // Can what a layout of b comes to be used again? Not where more than its
 // container's lengths have a say in it.

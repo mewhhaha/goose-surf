@@ -4942,7 +4942,11 @@ recursive fn lay_new(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, bfc: bool) {
     }
     es.ruby_clearance = room;
     let cpar = es.boxes[b].parent;
-    if cpar >= 0 && es.boxes[cpar].kind == BX_ROW || content_limited(es, b) { bx_set_cont(es, b, content); }
+    if cpar >= 0 && es.boxes[cpar].kind == BX_ROW || content_limited(es, b) ||
+        cpar >= 0 && es.boxes[cpar].kind == BX_GRID && kind == BX_BLOCK && !anon &&
+        (s_kw(es, st, X_ALIGN_CONTENT) == W_BASELINE || s_kw(es, st, X_ALIGN_CONTENT) == W_LAST_BASELINE) {
+        bx_set_cont(es, b, content);
+    }
     if !anon && bh < 0.0 && bh != MEASURE_CONTENT {
         let vh = sv(es, st, X_HEIGHT);
         if h < 0.0 && vh.k == CV_SIZE && vh.b >= 0.0 {

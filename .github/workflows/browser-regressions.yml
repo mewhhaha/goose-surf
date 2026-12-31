@@ -1981,6 +1981,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/grid-track-sizes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/grid-track-sizes.mjs
+      - &grid_content_baseline
+        name: Check Grid content-baseline shims, orthogonal subgrids and controls on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/grid-content-baseline.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/grid-content-baseline.mjs
       - &style_writes
         name: Check inline style writes, computed names and sheet scans on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3538,6 +3546,7 @@ jobs:
       - *grid_placement
       - *grid_named_lines
       - *grid_track_sizes
+      - *grid_content_baseline
       - *gradients
       - *paper
       - *unshown_styles

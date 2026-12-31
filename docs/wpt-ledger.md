@@ -141,6 +141,16 @@ IDs 66, 72 and 73 retain all 416 failures on each Surf host.
 - **Four list state queries** expect false after converting a selection from the outer item into a nested list. The pinned `editing/include/implementation.js` returns true for all four resulting trees, as does Surf. Eight pre-command checks expect true for the same selected content. For the two cases with trailing text the whole trees match. In the other two, the unselected `baz` item is in a separate list after conversion. Chromium passes the four post-command checks and fails all eight pre-command checks.
 - **Two initial CSS state queries** expect false after the runner has explicitly enabled `styleWithCSS`. Chromium also fails both. See [#501](https://github.com/mewhhaha/goose-surf/issues/501).
 
+## Issue #491 · Grid first attempts
+
+On Surf `f14a86ee2091708e9825189fc43e870f71919d52`, the [Grid audit](grid-acceptance.md#intrinsic-track-sizing-content-baselines-and-orthogonal-subgrids)
+recorded the same results on Node and native. All five adjacent controls passed.
+All nine #206 URLs failed, including eight reference mismatches and one
+track-sizing test with 37/42 passing assertions. The [28 receipts](wpt-ledger-491.json)
+cover only this selection. Replay with `--receipts docs/wpt-ledger-491.json`
+in a fresh output directory to keep the 133,620 unrun URLs per host separate
+from the historical sample.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
