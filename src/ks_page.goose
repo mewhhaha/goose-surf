@@ -336,7 +336,7 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     let a2 = arg(es, ab, argc, 2);
     match id {
         1608 => {
-            if a0.k == VK_NUM { es.realms[realm_now(es)].debug_mask = (a0.n as! i32) & 15; }
+            if a0.k == VK_NUM { debug_mask_set(es, realm_now(es), a0.n as! i32); }
             return v_undef(), true;
         },
         1607 => {
@@ -531,6 +531,144 @@ fn page_natives(es: Es&, o: i64) {
     web_fn(es, o, "debugMask", 1608);
     web_fn(es, o, "inspectedValue", 1601);
     web_fn(es, o, "previewRemote", 1602);
+}
+
+// ------------------------------------------------------------------ coverage
+recursive fn cov_measured(es: const Es&, but: i64) -> bool {
+    for i in es.realms.len { if i != but && !es.realms[i].retired && (es.realms[i].debug_mask & COVER_MASK) != 0 { return true; } }
+    return false;
+}
+recursive fn debug_mask_set(es: Es&, r: i64, mask: i32) {
+    let was = es.realms[r].debug_mask;
+    es.realms[r].debug_mask = mask & 31;
+    if (mask & COVER_MASK) == 0 { if es.cov_on && !cov_measured(es, -1) { cov_end(es); } return; }
+    if !es.cov_on {
+        es.cov_on = true;
+        es.free_frames = 0;
+        // A breakpoint that is nowhere keeps all code in the interpreter, and scripts where they are.
+        es.debug_bps.insert(-1, OP_NOP);
+    }
+    if (was & COVER_MASK) == 0 { cov_register(es, r); }
+}
+// A new document: nobody can ask for the one before.
+recursive fn cov_leave(es: Es&, r: i64) {
+    es.realms[r].debug_mask = es.realms[r].debug_mask & 15;
+    if es.cov_on && !cov_measured(es, r) { cov_end(es); }
+}
+recursive fn cov_end(es: Es&) {
+    for at in es.cov_at {
+        if es.debug_bps.contains(at) { es.debug_bps.insert(at, OP_NOP); } else { es.code[at] = OP_NOP as u16; }
+        es.code[at + 1] = OP_NOP as u16;
+    }
+    for t in es.cov_of.len { if es.cov_of[t] >= 0 && es.tmpl_tier[t] == -1 { es.tmpl_tier[t] = 0; } }
+    es.cov_at = []; es.cov_of = []; es.cov_fns = []; es.cov_slots = []; es.cov_text = [];
+    es.cov_around = dictionary<i64, i64> {};
+    es.cov_inits = dictionary<i64, i64> {};
+    es.debug_bps.remove(-1);
+    es.cov_on = false;
+    es.free_frames = MAX_JS_FRAMES;
+}
+// Of code that is there already only the calls can be counted.
+recursive fn cov_register(es: Es&, r: i64) {
+    for i in es.cov_fns.len { if es.cov_fns[i].realm == r {
+        es.cov_fns[i].count = 0;
+        es.cov_fns[i].parts = false;
+        es.cov_fns[i].slots = -1;
+    } }
+    es.cov_of.resize(max(es.cov_of.len, es.tmpls.len), -1);
+    for t in es.quiet_tmpls..es.tmpls.len {
+        let x = es.tmpls[t];
+        if es.cov_of[t] >= 0 || x.world != world_make(r, 0) || x.src_end <= x.src_start { continue; }
+        // A constructor has the place of its class, and one field is not a function to V8.
+        if (x.flags & TF_CTOR) != 0 || ((x.flags & TF_METHOD) != 0 && x.name < 0 && es.src[x.src_start] != '[') { continue; }
+        es.cov_of[t] = es.cov_fns.len as i32;
+        es.tmpl_tier[t] = -1;
+        es.cov_fns.push(CovFn { tmpl: t, start: x.src_start, end: x.src_end, realm: r });
+    }
+}
+// {counts: [{id, url, fns: [[name, start, end, count, has counters and ran, [start, end, count, ...]], ...]}]}
+// of each script with code that ran, and counts from zero again. Offsets are UTF-16.
+recursive fn cdp_take_counts(es: Es&, id: i64) {
+    var ran = dictionary<i64, bool> {};
+    for f in es.cov_fns {
+        if f.realm != es.realm { continue; }
+        var some = f.count != 0;
+        var s = f.slots;
+        while s >= 0 && !some { some = es.cov_slots[s].count != 0; s = es.cov_slots[s].prev; }
+        if some { ran.insert(src_index_at(es, f.start), true); }
+    }
+    reply_open(es, id);
+    out(es, "{\"counts\":[");
+    var file: i64 = -1;
+    var before: i64 = 0; // what is not a part of the script as the debugger knows it
+    var all: i64 = 0;
+    var units: i32[>..] = []; // before each byte of the script, if it isn't ASCII
+    var first = true;
+    for i in es.cov_fns.len {
+        let f = es.cov_fns[i];
+        if f.realm != es.realm { continue; }
+        let k = src_index_at(es, f.start);
+        if k < 0 || !ran.contains(k) { continue; }
+        let start: i64 = es.srcs[k].start;
+        if k != file {
+            if file >= 0 { out(es, "]},"); }
+            file = k;
+            first = true;
+            if es.srcs[k].script_id == 0 { es.debug_dyn_seq += 1; es.srcs[k].script_id = es.debug_dyn_seq; }
+            out(es, "{\"id\":"); out_int(es, es.srcs[k].script_id);
+            out(es, ",\"url\":"); out_q(es, es.srcs[k].url);
+            out(es, ",\"fns\":[");
+            units.clear();
+            let around = dict_or(es.cov_around, k, 0);
+            before = around >> 8;
+            all = es.srcs[k].end - start - before - (around & 255);
+            let text = es.src[start + before..start + before + all];
+            var plain = true;
+            for b in text { if b >= 0x80 { plain = false; break; } }
+            if !plain {
+                var n: i32 = 0;
+                for b in text { units.push(n); if b < 0x80 || b >= 0xC0 { n += if b >= 0xF0 { 2 } else { 1 }; } }
+                units.push(n);
+            }
+        }
+        if !first { out(es, ","); }
+        first = false;
+        out(es, "[");
+        out_bytes_q(es, cov_fn_name(es, f)[..]);
+        out(es, ","); cov_out_place(es, units, min(max(f.start - start - before, 0), all));
+        out(es, ","); cov_out_place(es, units, min(max(f.end - start - before, 0), all));
+        out(es, ","); out_int(es, f.count);
+        out(es, if f.parts && f.ran { ",1,[" } else { ",0,[" });
+        var s = f.slots;
+        while s >= 0 {
+            let x = es.cov_slots[s];
+            cov_out_place(es, units, min(max(x.start - start - before, 0), all));
+            out(es, ",");
+            if x.end < 0 { out(es, "-1"); } else { cov_out_place(es, units, min(max(x.end - start - before, 0), all)); }
+            out(es, ","); out_int(es, x.count);
+            es.cov_slots[s].count = 0;
+            s = x.prev;
+            if s >= 0 { out(es, ","); }
+        }
+        out(es, "]]");
+        es.cov_fns[i].count = 0;
+    }
+    if file >= 0 { out(es, "]}"); }
+    out(es, "]}");
+    reply_close(es);
+}
+fn cov_out_place(es: Es&, units: const i32[>..]&, at: i64) { out_int(es, if units.len == 0 { at } else { units[at] as i64 }); }
+fn cov_fn_name(es: const Es&, f: CovFn) -> u8[>..] {
+    var b: u8[>..] = [];
+    if f.kind == COV_FIELDS { b.append("<instance_members_initializer>"); return b; }
+    if f.kind == COV_STATICS { b.append("<static_initializer>"); return b; }
+    let t = es.tmpls[f.tmpl];
+    if t.name >= 0 && es.strs[t.name].len > 0 {
+        if (t.flags & TF_GETTER) != 0 { b.append("get "); }
+        if (t.flags & TF_SETTER) != 0 { b.append("set "); }
+        str_utf8(es, t.name, b);
+    } else if f.hint >= 0 { b.append(es.cov_text[f.hint..f.hint + f.hint_len]); }
+    return b;
 }
 
 fn host_script_event(es: Es&, file: i64, world: i64, failed: bool) {
@@ -1802,12 +1940,17 @@ recursive fn call_arg(es: Es&, a: Val) -> Val, bool {
     if param_str(es, a, "objectId") >= 0 { let v, ok = handle_of(es, a); return v, ok; }
     return param(es, a, "value"), true;
 }
-fn compile_str_from(es: Es&, start: i64, end: i64, unique: bool) -> i64 {
+fn compile_str_from(es: Es&, start: i64, end: i64, before: i64, after: i64, unique: bool) -> i64 {
     es.src_line = 1;
     es.compile_world = es.world;
     let file = es.srcs.len;
+    es.cov_quiet = es.debug_script == 0;
     let t = if unique || es.debug_script > 0 { compile_source(es, start, end, false) } else { compile_repeated(es, start, end) };
-    if es.srcs.len > file { es.srcs[file].script_id = es.debug_script; }
+    es.cov_quiet = false;
+    if es.srcs.len > file {
+        es.srcs[file].script_id = es.debug_script;
+        if es.cov_on && es.debug_script != 0 { es.cov_around.insert(file, (before << 8) | after); }
+    }
     // Announce a valid expression before any code can pause or log. A
     // persistent script is announced separately after compilation.
     if t >= 0 && !unique && es.debug_script > 0 {
@@ -1825,14 +1968,14 @@ fn compile_str(es: Es&, sid: i64, pre: const u8[:], post: const u8[:], unique: b
     let su = es.strs[sid];
     units_to_utf8(es.src, es.units[su.start..su.start + su.len]);
     es.src.append(post);
-    return compile_str_from(es, start, es.src.len, unique);
+    return compile_str_from(es, start, es.src.len, pre.len, post.len, unique);
 }
 fn compile_raw_utf8(es: Es&, raw: const u8[:], pre: const u8[:], post: const u8[:], unique: bool) -> i64 {
     let start = es.src.len;
     es.src.append(pre);
     es.src.append(raw);
     es.src.append(post);
-    return compile_str_from(es, start, es.src.len, unique);
+    return compile_str_from(es, start, es.src.len, pre.len, post.len, unique);
 }
 // An ordinary script entered directly by the command dispatcher can
 // give control back at loop boundaries. Do not pause a nested native
@@ -2445,7 +2588,33 @@ fn cdp_fonts(es: Es&, id: i64, n: i64) {
     reply_close(es);
 }
 
+// What was used of the document's sheets since it was last asked: the node each
+// belongs to and the name of the place (cov_places).
+fn cdp_used_rules(es: Es&, id: i64) {
+    layout_update(es);
+    reply_open(es, id);
+    out(es, "{\"used\":[");
+    var rest: i64[>..] = [];
+    var some = false;
+    for i in cov_used {
+        let x = cov_places[i];
+        if x.owner >= es.nodes.len || es.nodes[x.owner].kind == 0 { continue; }
+        if node_realm(es, x.owner) != es.realm { rest.push(i); continue; }
+        if some { out(es, ","); }
+        some = true;
+        let u0 = es.units.len;
+        for k in x.len { es.units.push(cov_names[x.at + k]); }
+        let name = str_from_tail(es, u0);
+        out(es, "["); out_int(es, backend_id(es, x.owner)); out(es, ","); out_q(es, name); out(es, "]");
+    }
+    cov_used.clear();
+    cov_used.append(rest[..]);
+    out(es, "]}");
+    reply_close(es);
+}
 recursive fn cdp_dom(es: Es&, id: i64, m: i64, p: Val) -> bool {
+    if str_eq_ascii(es, m, "CSS.trackUsedRules") { cov_track(es, param_true(es, p, "enabled"), param_num(es, p, "run", 0.0) as! i64); reply_empty(es, id); return true; }
+    if str_eq_ascii(es, m, "CSS.takeUsedRules") { cdp_used_rules(es, id); return true; }
     if str_eq_ascii(es, m, "CSS.getEnvironmentVariables") {
         reply_open(es, id);
         out(es, "{\"environmentVariables\":{");
@@ -2863,6 +3032,7 @@ recursive fn cdp_call(es: Es&, id: i64, m: i64, p: Val) {
         return;
     }
     let st = es.strs[m];
+    if str_eq_ascii(es, m, "Profiler.takeCounts") { cdp_take_counts(es, id); return; }
     if st.len > 9 && str_starts_ascii(es, m, "Debugger.") { if cdp_debug_call(es, id, m, p, false) { return; } }
     if st.len > 4 && (str_starts_ascii(es, m, "DOM.") || str_starts_ascii(es, m, "CSS.")) { if cdp_dom(es, id, m, p) { return; } }
     if st.len > 7 && str_ends_ascii(es, m, ".enable") || str_ends_ascii(es, m, ".disable") { reply_empty(es, id); return; }

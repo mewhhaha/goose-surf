@@ -3542,6 +3542,149 @@ fn css_text_key(es: Es&, text: i64) -> i64 {
     es.have_quirks_css = true;
     return text | (1 << 31);
 }
+// Rule usage, while a controller asks for it (host/coverage-css.mjs). A place is
+// a style rule, or an at-rule with declarations of its own, in one version of a
+// sheet. Its name is the text before its brace, after those of the blocks it is
+// in: a sheet that scripts change gets new places, but keeps the names.
+struct CovPlace { owner: i64, at: i64, len: i64, used: bool = false }
+var cov_on: bool = false;
+var cov_run: i64 = 0; // the number of the controllers' last start
+var cov_places: CovPlace[>..] = [];
+var cov_names: u16[>..] = [];
+var cov_rules: i64[>..] = []; // the place of each of es.rules, or -1
+var cov_used: i64[>..] = []; // places not told yet
+var cov_in: i64 = -1; // the place being read
+var cov_head: bool = false; // is it a style rule whose body comes next?
+var cov_hidden: bool = false; // did rules match where nothing is shown?
+// Reads every sheet again, with or without places, and styles everything.
+// Several documents and controllers can share an engine: only a later start, or
+// the end of the last one, counts.
+fn cov_track(es: Es&, on: bool, run: i64) {
+    if if on { run <= cov_run } else { run != cov_run || !cov_on } { return; }
+    cov_run = run;
+    cov_on = on;
+    cov_places.clear();
+    cov_names.clear();
+    cov_used.clear();
+    cov_rules.clear();
+    cov_rules.resize(es.rules.len, -1);
+    cov_in = -1;
+    cov_head = false;
+    cov_hidden = false;
+    es.sheet_limit = -1;
+    es.sd_full = true;
+    es.dom_ver += 1;
+}
+// Forgets the places of sheets that are read again, but not what was used.
+fn cov_recycle(es: Es&) {
+    cov_rules.resize(min(cov_rules.len, es.rules.len));
+    var places: CovPlace[>..] = [];
+    var names: u16[>..] = [];
+    var seen = dictionary<i64, i64> {};
+    for i in cov_used {
+        let x = cov_places[i];
+        var key = x.owner;
+        for k in x.len { key = (key * 1000003 + cov_names[x.at + k] as i64) & 0xFFFFFFFFFFF; }
+        let was = dict_or(seen, key, -1);
+        if was >= 0 && places[was].owner == x.owner && places[was].len == x.len {
+            var same = true;
+            for k in x.len { if names[places[was].at + k] != cov_names[x.at + k] { same = false; break; } }
+            if same { continue; }
+        }
+        seen.insert(key, places.len);
+        places.push(CovPlace { owner: x.owner, at: names.len, len: x.len, used: true });
+        for k in x.len { names.push(cov_names[x.at + k]); }
+    }
+    cov_places.clear(); cov_places.append(places[..]);
+    cov_names.clear(); cov_names.append(names[..]);
+    cov_used.clear();
+    for i in places.len { cov_used.push(i); }
+}
+// The rule that starts at p has its brace at b. Returns the place it is in.
+fn cov_enter(es: Es&, p: i64, b: i64, head: bool) -> i64 {
+    let was = cov_in;
+    if es.cur_sheet_owner < 0 { return was; }
+    let at = cov_names.len;
+    if was >= 0 {
+        let up = cov_places[was];
+        for k in up.len { let u = cov_names[up.at + k]; cov_names.push(u); }
+        cov_names.push(1);
+    }
+    var e = b;
+    while e > p && is_css_space(es.units[e - 1] as i64) { e -= 1; }
+    for k in p..e { cov_names.push(es.units[k]); }
+    cov_places.push(CovPlace { owner: es.cur_sheet_owner, at: at, len: cov_names.len - at });
+    cov_in = cov_places.len - 1;
+    cov_head = head;
+    return was;
+}
+fn cov_note(es: const Es&) {
+    let place = if es.cur_sheet_owner < 0 { -1 } else { cov_in };
+    while cov_rules.len < es.rules.len { cov_rules.push(place); }
+}
+// The rules in es.mlist are for n, or its part pe.
+fn cov_mark(es: Es&, n: i64, pe: i64) {
+    if es.mlist.len == 0 || es.part_ask { return; }
+    if pe == W_BEFORE || pe == W_AFTER {
+        var shown = false;
+        for i in es.mlist { if rule_has_content(es, es.rules[es.act[i].rule], pe_a_content_atom, pe_a_all_atom) { shown = true; break; } }
+        if !shown { return; }
+    }
+    let own = es.nodes[n].style as i64;
+    if pe >= 0 && own >= 0 && (str_eq_ascii(es, pe, "first-line") || str_eq_ascii(es, pe, "first-letter")) && s_kw(es, own, X_DISPLAY) == W_INLINE { return; }
+    if pe == A_PLACEHOLDER && !attr_has(es, n, A_PLACEHOLDER) { return; }
+    let hidden = cov_unseen(es, n, pe);
+    for i in es.mlist { cov_use(es.act[i].rule, hidden); }
+}
+fn cov_use(rule: i64, hidden: bool) {
+    let place = if rule < cov_rules.len { cov_rules[rule] } else { -1 };
+    if place < 0 || cov_places[place].used { return; }
+    if hidden { cov_hidden = true; return; }
+    cov_places[place].used = true;
+    cov_used.push(place);
+}
+// Is n, or for a part of it what it is in, not to be shown? What isn't gets a
+// style here, but none in Chromium, where its rules then aren't used.
+fn cov_unseen(es: const Es&, n: i64, pe: i64) -> bool {
+    var at = if pe >= 0 { n } else { flat_up(es, n) };
+    if at < 0 || es.nodes[at].style < 0 { return false; }
+    var st = es.nodes[at].style as i64;
+    while st >= 0 {
+        if s_kw(es, st, X_DISPLAY) == W_NONE || s_kw(es, st, X_CONTENT_VISIBILITY) == W_HIDDEN { return true; }
+        st = es.styles[st].parent;
+    }
+    return false;
+}
+var cov_parts_of: i64 = -1; // the index of rules that cov_parts is for
+var cov_parts: i64[>..] = [];
+// Parts whose rules are only looked up here once they are drawn.
+fn cov_look(es: Es&, n: i64) {
+    if cov_parts_of != rule_idx_gen as! i64 {
+        cov_parts_of = rule_idx_gen as! i64;
+        cov_parts.clear();
+        for x in es.act {
+            let pe = es.rules[x.rule].pe as i64;
+            if x.origin == 0 || pe < 0 { continue; }
+            if !(pe == A_PLACEHOLDER || str_eq_ascii(es, pe, "selection") || str_eq_ascii(es, pe, "target-text") || str_eq_ascii(es, pe, "search-text") ||
+                 str_eq_ascii(es, pe, "spelling-error") || str_eq_ascii(es, pe, "grammar-error") || str_eq_ascii(es, pe, "first-letter") ||
+                 str_eq_ascii(es, pe, "highlight") || es.units[es.strs[pe].start] as i64 == ':' || str_eq_ascii(es, pe, "-webkit-scrollbar")) { continue; }
+            var known = false;
+            for k in cov_parts { if k == pe { known = true; } }
+            if !known { cov_parts.push(pe); }
+        }
+    }
+    let st = es.nodes[n].style as i64;
+    for pe in cov_parts {
+        if str_eq_ascii(es, pe, "-webkit-scrollbar") && es.nodes[n].name != A_BODY {
+            let x = s_kw(es, st, X_OVERFLOW_X);
+            let y = s_kw(es, st, X_OVERFLOW_Y);
+            if x != W_AUTO && x != W_SCROLL && y != W_AUTO && y != W_SCROLL { continue; }
+        }
+        es.mlist.clear(); es.mkeys.clear(); es.mroots.clear(); es.mhosts.clear();
+        css_match_part(es, n, pe);
+    }
+    es.mlist.clear(); es.mkeys.clear(); es.mroots.clear(); es.mhosts.clear();
+}
 // Parse the sheet text once; returns a sheet index.
 fn css_sheet(es: Es&, text: i64, owner: i64) -> i64 {
     // Identical sheets normally share rules. Each anonymous layer must
@@ -3551,7 +3694,7 @@ fn css_sheet(es: Es&, text: i64, owner: i64) -> i64 {
     let base_opt = es.sheet_base.get(owner);
     let has_base = !!base_opt;
     let base_id = if base_opt { base_opt } else { -1 };
-    if has_base {
+    if has_base || cov_on {
         let own = es.sheet_by_str.get(local);
         if own { return own; }
     } else {
@@ -3586,6 +3729,7 @@ fn css_sheet(es: Es&, text: i64, owner: i64) -> i64 {
     es.cur_sheet_owner = owner;
     es.cur_sheet_text = text;
     css_rules(es, st.start, st.start + st.len, -1, -1, -1);
+    if cov_on { cov_note(es); }
     es.cur_sheet_start = prev_start;
     es.cur_sheet_base = prev_base;
     es.cur_sheet_owner = prev_owner;
@@ -3596,7 +3740,7 @@ fn css_sheet(es: Es&, text: i64, owner: i64) -> i64 {
     for i in fonts..es.css_fonts.len { es.css_fonts[i].offset -= st.start; }
     es.sheets.push(CssSheet { fonts: fonts, nfonts: es.css_fonts.len - fonts, first: first, n: es.rules.len - first, uses: uses, nuses: es.layer_uses.len - uses, named: named, nnamed: es.named_rules.len - named, regs: regs0, nregs: es.css_regs.len - regs0, funcs: funcs0, nfuncs: es.css_funcs.len - funcs0, fparams: fparams0, nfparams: es.css_fparams.len - fparams0, vt_rule: es.vt_rules_read != vt_rules0 });
     let id = es.sheets.len - 1;
-    if has_base {
+    if has_base || cov_on {
         es.sheet_by_str.insert(local, id);
         return id;
     }
@@ -3688,7 +3832,9 @@ recursive fn css_rules(es: Es&, lo: i64, hi: i64, media: i64, layer: i64, parent
         es.sel_ns_open = false;
         if css_like_custom(es, p, b) { p = e + 1; continue; }
         let sel = traced_atom(es, es.units[p..b]);
+        let was = if cov_on { cov_enter(es, p, b, true) } else { -1 };
         css_style_rule(es, sel, b + 1, e, media, layer, -1);
+        if cov_on { cov_in = was; }
         p = e + 1;
     }
 }
@@ -3746,6 +3892,15 @@ recursive fn css_at_rule(es: Es&, p0: i64, hi: i64, media: i64, layer: i64, pare
     }
     let e = css_scan(es, b + 1, hi, '}', -1, -1);
     es.sel_ns_open = false;
+    let was_in = if cov_on { cov_enter(es, p0, b, false) } else { -1 };
+    css_at_block(es, name, p0, sp, b, e, media, layer, parent);
+    if cov_on { cov_in = was_in; }
+    return e + 1;
+}
+// The at-rule `name` with a block in es.units[b + 1..e], read up to its name.
+recursive fn css_at_block(es: Es&, name: i64, p0: i64, sp0: SelP, b: i64, e: i64, media: i64, layer: i64, parent: i64) {
+    var sp = sp0;
+    let is_layer = str_eq_ascii(es, name, "layer");
     if str_eq_ascii(es, name, "media") {
         let q0 = css_skip(es, sp.pos, b);
         var q = css_text(es, q0, b);
@@ -3831,7 +3986,7 @@ recursive fn css_at_rule(es: Es&, p0: i64, hi: i64, media: i64, layer: i64, pare
         } else if str_eq_ascii(es, name, "container") {
             let was = es.css_cont;
             let q = css_skip(es, sp.pos, b);
-            if !cq_fits(es, q, b) { return e + 1; }
+            if !cq_fits(es, q, b) { return; }
             let text = css_text(es, q, b);
             es.conts.push(CssCont { text: text, up: was });
             es.css_cont = es.conts.len - 1;
@@ -3881,7 +4036,6 @@ recursive fn css_at_rule(es: Es&, p0: i64, hi: i64, media: i64, layer: i64, pare
             }
         }
     }
-    return e + 1;
 }
 // Is a string a syntax a custom property can have?
 fn css_syntax_ok(es: Es&, s: i64) -> bool {
@@ -4060,12 +4214,15 @@ fn css_rule_ready(es: Es&, ri: i64) {
 recursive fn css_style_rule(es: Es&, sel0: i64, lo: i64, hi: i64, media: i64, layer: i64, parent: i64) {
     var sel = sel0;
     if parent >= 0 { sel = css_nest(es, sel0, parent); }
+    // A rule that declares nothing counts too, once it is asked which are used.
+    let bare = cov_on && cov_head;
+    cov_head = false;
     var l: i64 = -2;
     if es.ua_quirks >= 0 && es.cur_sheet_text >= 0 &&
         !(es.sheet_sources.count > 0 && es.cur_sheet_owner >= 0 && es.sheet_sources.contains(es.cur_sheet_owner << 32)) {
         let can_defer, has_colon = css_body_can_defer(es, lo, hi);
         if can_defer {
-            if !has_colon { return; }
+            if !has_colon && !bare { return; }
             l = sel_compile(es, sel);
             if l < 0 { return; }
             var has_pe = false;
@@ -4088,17 +4245,19 @@ recursive fn css_style_rule(es: Es&, sel0: i64, lo: i64, hi: i64, media: i64, la
                     let c = es.sel[l + 1 + i];
                     es.rules.push(CssRule { sel: c, spec: es.sel[c], pe: es.sel[c + 1], d0: ld0, dn: 0, media: media as i32, layer: layer as i32, cont: es.css_cont as i32, scope: es.css_scope as i32 });
                 }
+                if cov_on { cov_note(es); }
                 return;
             }
         }
     }
     // Declarations and nested rules, in the order they are written.
     var p = lo;
+    var first = true;
     loop {
         let d0 = es.decls.len;
         p = css_decl_list_ex(es, p, hi, true, false);
         let dn = es.decls.len - d0;
-        if dn > 0 {
+        if dn > 0 || bare && first {
             if l == -2 { l = sel_compile(es, sel); }
             if l >= 0 {
                 for i in es.sel[l] {
@@ -4106,13 +4265,17 @@ recursive fn css_style_rule(es: Es&, sel0: i64, lo: i64, hi: i64, media: i64, la
                     es.rules.push(CssRule { sel: c, spec: es.sel[c], pe: es.sel[c + 1], d0: d0 as i32, dn: dn as i32, media: media as i32, layer: layer as i32, cont: es.css_cont as i32, scope: es.css_scope as i32 });
                 }
             }
+            if cov_on { cov_note(es); }
         }
+        first = false;
         if p < 0 { break; }
         if es.units[p] as i64 == '@' { p = css_at_rule(es, p, hi, media, layer, sel); continue; }
         let b = css_scan(es, p, hi, '{', ';', -1);
         let e = css_scan(es, b + 1, hi, '}', -1, -1);
         let s = traced_atom(es, es.units[p..b]);
+        let was = if cov_on { cov_enter(es, p, b, true) } else { -1 };
         css_style_rule(es, s, b + 1, e, media, layer, sel);
+        if cov_on { cov_in = was; }
         p = e + 1;
     }
 }
@@ -5367,6 +5530,7 @@ fn discard_author_sheets(es: Es&) {
     es.sheet_by_str.clear();
     es.sheet_units = 0;
     es.rules.resize(ua.first + ua.n);
+    if cov_on { cov_recycle(es); }
     es.lazy_decls.clear();
     es.starting_rules.clear();
     es.layer_uses.resize(ua.uses + ua.nuses);
@@ -5631,7 +5795,7 @@ fn style_sheets(es: Es&) {
     es.layout_struct_dirty = true;
     es.sd_full = true;
     if es.ua_sheet < 0 || es.root_st < 0 || es.rule_stale || es.cq_again || es.cq_used || es.any_parts || es.cvd_on ||
-       es.vts.len > 0 || es.forced_pseudo.count > 0 || sheets_full(es) { return; }
+       es.vts.len > 0 || es.forced_pseudo.count > 0 || cov_on || sheets_full(es) { return; }
     var act: ActRule[>..] = []; act.append(es.act[..]);
     var named: i64[>..] = []; named.append(es.named_use[..]);
     var named_roots: i64[>..] = []; named_roots.append(es.named_roots[..]);
@@ -5714,6 +5878,7 @@ fn style_all(es: Es&) {
     // for what the changed rules concern.
     if !es.sd_full && (es.has_due.len > 0 || es.has_due_all) { has_ask_again(es); }
     if es.sheets_dirty { style_sheets(es); }
+    if cov_hidden { cov_hidden = false; es.sd_full = true; }
     if es.doc_quirks && !es.sd_full && tables_beside_body(es) { es.sd_full = true; }
     // Image IDs stay stable for outstanding callbacks. Periodically
     // rediscover URLs in a full cascade, including pseudo elements and
@@ -5868,7 +6033,7 @@ fn style_all(es: Es&) {
     let sh_base = !sweep_images && !tag_rf_over && !cls_rf_over &&
         es.hover_end == -1 && es.pressed_end == -1 && es.forced_pseudo.count == 0 &&
         !es.pseudo_motion && !es.cq_used && es.funcs.count == 0 &&
-        es.ua_sheet >= 0 && es.act.len > 0 && !es.any_parts && !es.cvd_on;
+        es.ua_sheet >= 0 && es.act.len > 0 && !es.any_parts && !es.cvd_on && !cov_on;
     el_sh_active = sh_base;
     el_sh_mode = if sh_base { 2 } else { 0 };
     psig_next = 2;
@@ -9600,7 +9765,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
                 if ar.root >= 0 && (ar.root != root || ar.root == host) { continue; }
                 let r = es.rules[ar.rule];
                 if has_starting && es.starting_rules.contains(ar.rule) {
-                    if !es.include_starting { continue; }
+                    if !es.include_starting { if cov_on { cov_use(ar.rule, cov_unseen(es, n, pe)); } continue; }
                     es.matched_starting = true;
                 }
                 let layer = if r.layer < 0 { 4000 } else { css_layer_at(es, r.layer) };
@@ -9677,7 +9842,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
                 if !cq_holds(es, n, r.cont, pe >= 0, pe >= 0 && es.part_owner >= 0 && beside_scroller(es, pe)) { continue; }
             }
             if es.starting_rules.count > 0 && es.starting_rules.contains(ar.rule) {
-                if !es.include_starting { continue; }
+                if !es.include_starting { if cov_on { cov_use(ar.rule, cov_unseen(es, n, pe)); } continue; }
                 es.matched_starting = true;
             }
             var layer = if r.layer < 0 { 4000 } else { css_layer_at(es, r.layer) };
@@ -9714,6 +9879,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             es.mhosts[k] = mhost;
         }
     }
+    if cov_on { cov_mark(es, n, pe); }
 }
 fn style_element(es: Es&, n: i64) {
     let pn = flat_up(es, n);
@@ -9903,6 +10069,7 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
     }
     if es.ua_sheet >= 0 && es.act.len > 0 && es.nodes[n].ns != NS_VT {
         if es.rule_stale { css_index(es); }
+        if cov_on { cov_look(es, n); }
         let nm = es.nodes[n].name;
         var b: i64 = -1;
         if pe_before_mask != 0 && (pe_before_tag < 0 || nm == pe_before_tag) &&
