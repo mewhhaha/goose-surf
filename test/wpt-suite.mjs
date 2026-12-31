@@ -66,7 +66,9 @@ function loadManifestTypeMap(manifestPath, wanted) {
     if (Array.isArray(node)) {
       for (const variant of node.slice(1)) {
         const url = variant && variant[0] ? '/' + variant[0] : prefix;
-        if (wantedSet.has(url)) found[url] = kind;
+        if (!wantedSet.has(url)) continue;
+        if (url in found) throw new Error('WPT_MANIFEST ambiguous test URL: ' + url);
+        found[url] = kind;
       }
       return;
     }
@@ -320,6 +322,7 @@ for (const r of rows) {
   actualCounts[r.actual] = (actualCounts[r.actual] ?? 0) + 1;
   results[id] = { actual: r.actual, theirs: theirs(id), reason, pass: (r.subtests ?? []).length - failed.length, failed: failed.map(s => [s.name, s.status, s.message]) };
   if (r.reftest) results[id].reftest = r.reftest;
+  if (r.counts && Object.keys(r.counts).length) results[id].counts = r.counts;
   if (id === fontIdl && r.fontScripts) results[id].fontScripts = r.fontScripts;
   const g = (groups[id.split('/').slice(1, id.startsWith('/css/') || id.startsWith('/html/') || id.startsWith('/dom/') ? 3 : 2).join('/')] ??= [0, 0]);
   if (required(id)) {

@@ -96,13 +96,12 @@ python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --r
 ```
 
 The current version-3 size-five plan has SHA-256
-`f9753a2e723cad4bd46ce6e839748e5415adc82c51736271c96eea97008cde62`
-(superseding the `#477` plan
-`ab1897cbcebc77ecbb051524ec0ba502b550489518e4f826accd4c5edb1db555` and the
-frozen `#203` version-2 snapshot plan
-`767d3a0d0c043b0840ff136accb34e9fe8f1dbf9c68ef20eb16990e4a9361072` once
-`#478` replaced filename-only crash and print-media heuristics with
-authoritative v9 manifest-type routing). Two generations matched byte for
+`d6755f822b241b5d7ce2053c81bd3af2e366affb47e470c130cbc328aa6dcb29`.
+The original #478 plan (`f9753a2e…`) has identical shard membership and
+deferrals. The digest includes the runner and scorecard hashes, which
+changed with the crash and harness checks. Only historical #203 replay
+uses the frozen routing deferrals and version-2 plan (`767d3a0d…`).
+Two generations matched byte for
 byte. Each host had zero gaps and zero duplicate variants across its shards
 and deferrals. Node has 15,110 shards covering 71,565 candidates and native
 has 13,412 covering 64,307 (unblocking 42 Node / 39 native crash-routing
@@ -139,11 +138,12 @@ The Node host uses `host/ks-serve.mjs` and `web-platform.test`. Native uses
 select, proxy and subdomain setups, JS shell tests and `print-reftest` PDF
 comparisons (handled separately by `test/print-wpt.mjs`). Nested reference
 chains are traversed directly and rejected as `ERROR` when cyclic or
-incomplete, retaining per-link comparison evidence. Crashtests verify
-genuine document completion (`readyState === "complete"`, `test-wait` /
-`reftest-wait` clearing with `TestRendered`, and `Emulation.setEmulatedMedia`
-+ `Page.printToPDF` for `-print` crashtests) separately from timeouts and
-browser crashes.
+incomplete, retaining per-link comparison evidence. A harness with no
+assertions reports `ERROR`. Crashtests wait for document and font readiness,
+two animation frames and removal of `test-wait` and `reftest-wait`.
+A `-print` crashtest must also enter print media, render two frames,
+produce a PDF, return to screen media and render two more frames.
+The runner distinguishes deadlines, navigation errors and renderer crashes.
 
 `run.json` binds the requested shards and builds to the plan. Each shard
 directory holds the runner log, exit code, raw protocol report, per-URL
@@ -273,6 +273,9 @@ python3 -B tools/wpt-shards.py progress out/MANIFEST.json all out/shards --size 
 ```
 
 ### Scheduled workflow (`.github/workflows/wpt-shards-scheduled.yml`)
+
+The workflow still pins the #477 plan (`ab1897cb…`). Until that pin is
+updated separately, its plan verification will stop scheduled execution.
 
 The workflow runs on `schedule` (every 6 hours) and `workflow_dispatch`
 with configurable `host`, `start_shard`, `shard_count`, `batch_index`,

@@ -24,10 +24,10 @@ const MINI_TESTHARNESS = `(() => {
   function finish() {
     if (finished) return;
     finished = true;
-    const harness = { status: 0, message: null };
+    const harness = { status: window.harnessError || 0, message: null };
     for (const cb of callbacks) cb(tests, harness);
   }
-  globalThis.add_completion_callback = (cb) => { callbacks.push(cb); if (finished) cb(tests, { status: 0, message: null }); };
+  globalThis.add_completion_callback = (cb) => { callbacks.push(cb); if (finished) cb(tests, { status: window.harnessError || 0, message: null }); };
   globalThis.setup = () => {};
   globalThis.test = (fn, name) => {
     try { fn(); tests.push({ name, status: 0, message: null }); }
@@ -60,6 +60,24 @@ const fixtures = {
     type: 'text/html',
     body: `<!doctype html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
       <script>test(() => { if (1 + 1 !== 2) throw new Error('math'); }, 'real assertion');</script>`,
+  },
+  '/empty-crash.html': {
+    type: 'text/html',
+    body: '<!doctype html><script src="/resources/testharness.js"></script>',
+  },
+  '/error-crash.html': {
+    type: 'text/html',
+    body: `<!doctype html><script src="/resources/testharness.js"></script>
+      <script>window.harnessError = 1; test(() => {}, 'passed before harness error');</script>`,
+  },
+  '/server-error.html': { status: 503, type: 'text/html', body: 'unavailable' },
+  '/no-suffix.html': {
+    type: 'text/html',
+    body: `<!doctype html><html class="reftest-wait"><script>
+      document.documentElement.addEventListener('TestRendered', () => {
+        document.documentElement.classList.remove('reftest-wait');
+      });
+    </script></html>`,
   },
   // 3. Non-HTML SVG and XML crashtests (previously misclassified as testharness and timed out!).
   '/svg/animations/animated-classname-crash.svg': {
@@ -136,8 +154,12 @@ const testTypeMap = {
   '/crashtests/missing-404.html': 'crashtest',
   '/css/css-page/crashtests/match-media-print.html': 'crashtest',
   '/css/css-page/crashtests/root-remove-print.html': 'crashtest',
-  '/css/printing/screen-only-orientation.html': 'reftest',
   '/css/print/print-only-check-print.html': 'print-reftest',
+  '/css/printing/screen-only-orientation.html': 'reftest',
+  '/empty-crash.html': 'testharness',
+  '/error-crash.html': 'testharness',
+  '/server-error.html': 'crashtest',
+  '/no-suffix.html': 'crashtest',
 };
 const tests = Object.keys(testTypeMap);
 
@@ -153,7 +175,7 @@ const server = createServer((req, res) => {
     res.writeHead(404, { 'Content-Type': 'text/html' }).end('<h1>404</h1>');
     return;
   }
-  res.writeHead(200, { 'Content-Type': entry.type }).end(entry.body);
+  res.writeHead(entry.status ?? 200, { 'Content-Type': entry.type }).end(entry.body);
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -250,6 +272,12 @@ try {
   assert.equal(byTest['/css/print/print-only-check-print.html'].actual, 'PASS');
   assert.equal(byTest['/css/print/print-only-check-print.html'].manifestType, 'print-reftest');
   assert.equal(byTest['/css/print/print-only-check-print.html'].reftest.media, 'print');
+
+  assert.equal(byTest['/empty-crash.html'].actual, 'ERROR');
+  assert.equal(byTest['/error-crash.html'].actual, 'ERROR');
+  assert.equal(byTest['/server-error.html'].actual, 'ERROR');
+  assert.match(byTest['/server-error.html'].reason, /HTTP 503/);
+  assert.equal(byTest['/no-suffix.html'].actual, 'PASS');
 
   const label = nativeHost ? 'native' : 'Node';
   console.log(`WPT manifest-type routing live browser checks passed (${tests.length}/${tests.length}) on ${label}`);

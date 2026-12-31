@@ -673,10 +673,7 @@ class Evidence:
                 actual = res['actual']
                 require(actual in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP'),
                         f'unknown shard status: {actual}')
-                if url in self.references:
-                    shards['check_reftest'](url, res, self.references, shards['HOSTS'][host]['origin'])
-                elif self.cases[url]['type'] == 'crashtest':
-                    shards['check_crashtest'](url, res)
+                shards['check_shard_result'](url, res, self.cases[url]['type'], self.references, host)
                 self.add(url, host, snapshot['runAttempt'], 1, SURF[actual])
         require(not remaining, f'unknown shard names: {sorted(remaining)}')
 

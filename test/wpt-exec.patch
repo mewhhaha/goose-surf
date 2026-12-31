@@ -248,7 +248,14 @@
        globalThis.__ks_wpt_result = {
 +        initialPath,
          harness: {
-@@ -473,31 +641,25 @@ function withDeadline(label, ms, work) {
+@@ -441,5 +609,3 @@ function classifyResult(harnessStatus, subtests, counts) {
+   }
+-  if (subtests.length === 0) {
+-    return "PASS";
+-  }
++  if (subtests.length === 0) return "ERROR";
+   return subtests.every((s) => s.status === "PASS") ? "PASS" : "FAIL";
+@@ -473,31 +639,25 @@ function withDeadline(label, ms, work) {
 
 -// This executor follows only the first reference link; nested reftest chains are not traversed.
 -async function detectReftest(page) {
@@ -300,13 +307,13 @@
      };
 -  })()`);
  }
-@@ -505,2 +667,5 @@ async function detectReftest(page) {
+@@ -505,2 +665,5 @@ async function detectReftest(page) {
  async function waitForReftestReady(page, deadline) {
 +  // Match WPT's test-wait.js. Some tests start their mutation only once
 +  // the harness reports the initial render. Signal once per navigation.
 +  let first = true;
    while (Date.now() < deadline) {
-@@ -508,7 +673,31 @@ async function waitForReftestReady(page, deadline) {
+@@ -508,7 +671,31 @@ async function waitForReftestReady(page, deadline) {
      try {
 -      waiting = await page.evaluate(`document.documentElement.classList.contains("reftest-wait")`);
 -    } catch {
@@ -342,7 +349,7 @@
 -    if (!waiting) return true;
 +    if (waiting === false) return true;
      await new Promise((r) => setTimeout(r, REFTEST_READY_POLL_INTERVAL_MS));
-@@ -518,38 +707,93 @@ async function waitForReftestReady(page, deadline) {
+@@ -518,38 +705,93 @@ async function waitForReftestReady(page, deadline) {
 
 -function parseFuzzy(spec) {
 -  if (!spec) return { maxDiff: 0, maxPixels: 0 };
@@ -399,16 +406,8 @@
 +      else throw new Error(`unknown fuzzy property: ${key}`);
 +      if (named.has(canonical)) throw new Error(`duplicate fuzzy property: ${key}`);
 +      named.set(canonical, parseFuzzyRange(val));
-     }
--    // WPT fuzzy ranges use their upper bound as the accepted tolerance.
--    const upper = (() => {
--      const range = val.split("-");
--      return parseInt(range[range.length - 1], 10) || 0;
--    })();
--    if (/^maxDifference$/i.test(key)) maxDiff = upper;
--    else if (/^totalPixels$/i.test(key)) maxPixels = upper;
-   }
--  return { maxDiff, maxPixels };
++    }
++  }
 +  const take = (name) => {
 +    if (named.has(name)) {
 +      const v = named.get(name);
@@ -459,20 +458,28 @@
 +        throw new Error(`duplicate fuzzy declaration for reference: ${link.href}`);
 +      }
 +      byHref.set(link.href, { ...parsed, target: link.href });
-+    }
-+  }
+     }
+-    // WPT fuzzy ranges use their upper bound as the accepted tolerance.
+-    const upper = (() => {
+-      const range = val.split("-");
+-      return parseInt(range[range.length - 1], 10) || 0;
+-    })();
+-    if (/^maxDifference$/i.test(key)) maxDiff = upper;
+-    else if (/^totalPixels$/i.test(key)) maxPixels = upper;
+   }
+-  return { maxDiff, maxPixels };
 +  return { defaultRule, byHref };
 +}
 +
 +function resolveFuzzyForRef(fuzzyRules, href) {
 +  return fuzzyRules.byHref.get(href) ?? fuzzyRules.defaultRule ?? null;
  }
-@@ -561,3 +805,3 @@ async function captureScreenshotPng(page, _timeoutMs) {
+@@ -561,3 +803,3 @@ async function captureScreenshotPng(page, _timeoutMs) {
 
 -// Raster quantization needs a one-level floor even when the WPT tolerance is zero.
 +// Raster quantization needs a one-level floor when no WPT fuzzy tolerance is declared.
  const MAX_DIFF_FLOOR = 1;
-@@ -565,8 +809,24 @@ const MAX_DIFF_FLOOR = 1;
+@@ -565,8 +807,24 @@ const MAX_DIFF_FLOOR = 1;
  function comparePngs(testPng, refPng, fuzzy, isMismatch) {
 +  const hasFuzzy = fuzzy !== null && fuzzy !== undefined;
    if (testPng.equals(refPng)) {
@@ -499,31 +506,31 @@
 +      worstDelta: 0,
 +      reason,
      };
-@@ -582,2 +842,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -582,2 +840,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
        totalPixels: 0,
 +      worstDelta: -1,
        reason: `png decode failed: ${e.message}`,
-@@ -590,2 +851,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -590,2 +849,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
        totalPixels: 0,
 +      worstDelta: -1,
        reason: `size mismatch: test=${testImg.width}x${testImg.height} ref=${refImg.width}x${refImg.height}`,
-@@ -595,3 +857,2 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -595,3 +855,2 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    const totalPixels = width * height;
 -  const maxDiff = Math.max(fuzzy.maxDiff, MAX_DIFF_FLOOR);
    const diffData = Buffer.alloc(width * height * 4);
-@@ -601,3 +862,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -601,3 +860,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    let worstDelta = 0;
 -  // WPT counts a pixel when any RGBA channel exceeds maxDifference; it does not use YIQ distance.
 +  // WPT counts a pixel when any RGBA channel differs; without a fuzzy
 +  // declaration, retain the one-level raster quantization floor.
 +  const threshold = hasFuzzy ? 0 : MAX_DIFF_FLOOR;
    for (let i = 0; i < a.length; i += 4) {
-@@ -609,3 +872,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -609,3 +870,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
      if (delta > worstDelta) worstDelta = delta;
 -    if (delta > maxDiff) {
 +    if (delta > threshold) {
        diffPixels++;
-@@ -620,8 +883,21 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -620,8 +881,21 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    }
 -  const matchPx = isMismatch ? diffPixels > 0 : diffPixels <= fuzzy.maxPixels;
 -  const floored = maxDiff !== fuzzy.maxDiff ? `, floor=${MAX_DIFF_FLOOR}` : "";
@@ -549,11 +556,11 @@
 -    `${isMismatch ? " [mismatch]" : ""}`;
 +    `${fuzzyDesc}${isMismatch ? " [mismatch]" : ""}`;
    return {
-@@ -630,2 +906,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -630,2 +904,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
      totalPixels,
 +    worstDelta,
      width,
-@@ -639,11 +916,104 @@ const refShotCache = new Map();
+@@ -639,11 +914,104 @@ const refShotCache = new Map();
  let refShotHits = 0;
 +const MAX_REFTEST_CHAIN_DEPTH = 32;
 +
@@ -664,7 +671,7 @@
 +    return { actual: "ERROR", reason: "reftest left its original path", subtests: [] };
 +  }
    lap("refWaitMs");
-@@ -657,14 +1027,41 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -657,14 +1025,41 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
 
 -  const renderRef = async () => {
 +  const renderRef = async (href) => {
@@ -714,7 +721,7 @@
 +      throw { actual: "ERROR", reason: `ref metadata read failed (${href}): ${e.message}`, subtests: [] };
 +    }
      lap("refWaitMs");
-@@ -674,27 +1071,147 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -674,27 +1069,147 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
      } catch (e) {
 -      throw { actual: "ERROR", reason: `ref screenshot failed: ${e.message}`, subtests: [] };
 +      throw { actual: "ERROR", reason: `ref screenshot failed (${href}): ${e.message}`, subtests: [] };
@@ -882,7 +889,7 @@
 -  if (!cmp.match && argv.saveDiff && cmp.diffData) {
 +  if (verdict.status === "FAIL" && argv.saveDiff && lastEval?.cmp?.diffData) {
      try {
-@@ -702,6 +1219,6 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -702,6 +1217,6 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
        const safe = testInfo.testPath.replace(/^\//, "").replace(/[\/]/g, "_");
 -      writeFileSync(resolve(argv.saveDiff, `${safe}.test.png`), testPng);
 -      writeFileSync(resolve(argv.saveDiff, `${safe}.ref.png`), refPng);
@@ -893,7 +900,7 @@
 +      const diffPng = new PNG({ width: lastEval.cmp.width, height: lastEval.cmp.height });
 +      lastEval.cmp.diffData.copy(diffPng.data);
        const out = PNG.sync.write(diffPng);
-@@ -710,5 +1227,19 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -710,5 +1225,19 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
    }
 +
 +  const formatEntry = (c) => {
@@ -915,7 +922,7 @@
 +    actual: verdict.status,
 +    reason,
      subtests: [],
-@@ -716,8 +1247,12 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -716,8 +1245,12 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
      reftest: {
 -      rel: testInfo.rel,
 -      href: testInfo.href,
@@ -933,10 +940,15 @@
 +      nested,
 +      comparisons,
      },
-@@ -726,17 +1261,234 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -726,17 +1259,126 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
 
 -async function runCrashTest(page, testPath, deadline) {
 -  const probe = `(() => {
+-    const de = document.documentElement;
+-    return { waiting: !!de && de.classList.contains("test-wait"),
+-             path: location.pathname };
+-  })()`;
+-  const testUrlPath = new URL(`${WPT_BASE}${testPath}`).pathname;
 +function isTimeoutError(err) {
 +  if (!err) return false;
 +  const name = String(err.name ?? "");
@@ -947,7 +959,7 @@
 +function isCrashError(err) {
 +  if (!err) return false;
 +  const msg = String(err.message ?? err);
-+  return /target closed|session closed|connection closed|protocol error|target crashed|page crashed|browser has disconnected|socket hang up/i.test(msg);
++  return /target closed|session closed|connection closed|target crashed|renderer crashed|page crashed|browser has disconnected|socket hang up/i.test(msg);
 +}
 +
 +function isContextDestroyedError(err) {
@@ -955,194 +967,71 @@
 +  return /Execution context was destroyed|Cannot find context with specified id/.test(msg);
 +}
 +
-+async function exercisePrintCrashTest(page, deadline) {
-+  const runBounded = async (label, work) => {
++function failureStatus(error) {
++  if (isTimeoutError(error)) return "TIMEOUT";
++  if (isCrashError(error)) return "CRASH";
++  return "ERROR";
++}
++
++async function exercisePrintCrashTest(page, deadline, session, setMedia) {
++  // Use the navigation session. Its owner restores screen media even on failure.
++  const paint = () => page.evaluate(() =>
++    new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
++  let phase;
++  async function step(label, work) {
++    phase = label;
 +    const remaining = deadline - Date.now();
-+    if (remaining <= 0) {
-+      return { kind: "deadline", label, ms: 0 };
++    if (remaining > 0) {
++      const result = await withDeadline(label, remaining, work);
++      if (result.kind === "err") throw result.err;
++      if (result.kind === "ok") return result.value;
 +    }
-+    return await withDeadline(label, remaining, work);
-+  };
-+
-+  let session = null;
++    throw new Error("timed out");
++  }
 +  try {
-+    const sessRes = await runBounded("print-session", () => page.target().createCDPSession());
-+    if (sessRes.kind === "deadline") {
-+      return { actual: "TIMEOUT", reason: "crashtest: print phase timed out", subtests: [], source: "crashtest" };
-+    }
-+    if (sessRes.kind === "err") {
-+      return {
-+        actual: isTimeoutError(sessRes.err) ? "TIMEOUT" : "CRASH",
-+        reason: `crashtest: print session failed: ${sessRes.err?.message || sessRes.err}`,
-+        subtests: [],
-+        source: "crashtest",
-+      };
-+    }
-+    session = sessRes.value;
-+
-+    // Transition screen -> print so matchMedia("print") listeners fire and relayout.
-+    const mediaOn = await runBounded("print-media-on", () =>
-+      session.send("Emulation.setEmulatedMedia", { media: "print" }),
-+    );
-+    if (mediaOn.kind === "deadline") {
-+      return { actual: "TIMEOUT", reason: "crashtest: print media emulation timed out", subtests: [], source: "crashtest" };
-+    }
-+    if (mediaOn.kind === "err") {
-+      return {
-+        actual: isTimeoutError(mediaOn.err) ? "TIMEOUT" : isCrashError(mediaOn.err) ? "CRASH" : "ERROR",
-+        reason: `crashtest: print media emulation failed: ${mediaOn.err?.message || mediaOn.err}`,
-+        subtests: [],
-+        source: "crashtest",
-+      };
-+    }
-+
-+    const paintPrint = await runBounded("print-paint", () =>
-+      page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))),
-+    );
-+    if (paintPrint.kind === "deadline") {
-+      return { actual: "TIMEOUT", reason: "crashtest: print relayout timed out", subtests: [], source: "crashtest" };
-+    }
-+    if (paintPrint.kind === "err") {
-+      return {
-+        actual: isTimeoutError(paintPrint.err) ? "TIMEOUT" : "CRASH",
-+        reason: `crashtest: page unreachable during print relayout: ${paintPrint.err?.message || paintPrint.err}`,
-+        subtests: [],
-+        source: "crashtest",
-+      };
-+    }
-+
-+    const pdfRes = await runBounded("print-to-pdf", () =>
-+      session.send("Page.printToPDF", WPT_PRINT_PAPER),
-+    );
-+    if (pdfRes.kind === "deadline") {
-+      return { actual: "TIMEOUT", reason: "crashtest: Page.printToPDF timed out", subtests: [], source: "crashtest" };
-+    }
-+    if (pdfRes.kind === "err") {
-+      if (isTimeoutError(pdfRes.err)) {
-+        return { actual: "TIMEOUT", reason: "crashtest: Page.printToPDF timed out", subtests: [], source: "crashtest" };
-+      }
-+      let alive = true;
-+      try {
-+        await page.evaluate("1");
-+      } catch {
-+        alive = false;
-+      }
-+      return {
-+        actual: !alive || isCrashError(pdfRes.err) ? "CRASH" : "ERROR",
-+        reason: `crashtest: Page.printToPDF failed: ${pdfRes.err?.message || pdfRes.err}`,
-+        subtests: [],
-+        source: "crashtest",
-+      };
-+    }
-+    if (!pdfRes.value || typeof pdfRes.value.data !== "string" || pdfRes.value.data.length === 0) {
-+      return {
-+        actual: "ERROR",
-+        reason: "crashtest: Page.printToPDF returned empty PDF",
-+        subtests: [],
-+        source: "crashtest",
-+      };
-+    }
-+
-+    // Transition print -> screen and verify the document remains responsive.
-+    const mediaOff = await runBounded("print-media-off", () =>
-+      session.send("Emulation.setEmulatedMedia", { media: "" }),
-+    );
-+    if (mediaOff.kind === "deadline") {
-+      return { actual: "TIMEOUT", reason: "crashtest: print media restore timed out", subtests: [], source: "crashtest" };
-+    }
-+    if (mediaOff.kind === "err") {
-+      return {
-+        actual: isTimeoutError(mediaOff.err) ? "TIMEOUT" : isCrashError(mediaOff.err) ? "CRASH" : "ERROR",
-+        reason: `crashtest: print media restore failed: ${mediaOff.err?.message || mediaOff.err}`,
-+        subtests: [],
-+        source: "crashtest",
-+      };
-+    }
-+
-+    const postCheck = await runBounded("print-post-check", () =>
-+      page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))),
-+    );
-+    if (postCheck.kind === "deadline") {
-+      return { actual: "TIMEOUT", reason: "crashtest: post-print relayout timed out", subtests: [], source: "crashtest" };
-+    }
-+    if (postCheck.kind === "err") {
-+      return {
-+        actual: isTimeoutError(postCheck.err) ? "TIMEOUT" : "CRASH",
-+        reason: `crashtest: page unreachable after printing: ${postCheck.err?.message || postCheck.err}`,
-+        subtests: [],
-+        source: "crashtest",
-+      };
-+    }
-+
++    await step("print media emulation", () => setMedia("print"));
++    await step("print relayout", paint);
++    const pdf = await step("Page.printToPDF", () => session.send("Page.printToPDF", WPT_PRINT_PAPER));
++    if (typeof pdf?.data !== "string" || !pdf.data.trim()) throw new Error("empty PDF");
++    const header = Buffer.from(pdf.data.slice(0, 8), "base64");
++    if (header.toString("ascii", 0, 5) !== "%PDF-") throw new Error("invalid PDF header");
++    await step("print media restore", () => setMedia(""));
++    await step("post-print relayout", paint);
 +    return {
-+      actual: "PASS",
-+      reason: "crashtest: loaded and printed without crashing",
-+      subtests: [],
-+      source: "crashtest",
++      actual: "PASS", reason: "crashtest: loaded and printed without crashing",
++      subtests: [], source: "crashtest",
 +    };
-+  } finally {
-+    if (session) {
-+      try {
-+        await session.send("Emulation.setEmulatedMedia", { media: "" });
-+      } catch {}
-+      try {
-+        await session.detach();
-+      } catch {}
++  } catch (error) {
++    let actual = failureStatus(error);
++    if (phase === "Page.printToPDF" && actual === "ERROR") {
++      const probe = await withDeadline("print liveness", Math.max(0, deadline - Date.now()), () => page.evaluate("1"));
++      if (probe.kind === "deadline") actual = "TIMEOUT";
++      if (probe.kind === "err") actual = failureStatus(probe.err);
 +    }
++    return {
++      actual, reason: `crashtest: ${phase} failed: ${error.message || error}`,
++      subtests: [], source: "crashtest",
++    };
 +  }
 +}
 +
 +async function runCrashTest(page, testPath, deadline, options = {}) {
-+  const opts = typeof options === "function" ? { departed: options } : options;
-+  const departed = opts.departed ?? (() => false);
-+  const printMedia = Boolean(opts.printMedia);
-+  const bridge = opts.bridge ?? null;
++  const { departed = () => false, printMedia, bridge, session, setMedia } = options;
 +  const expectedUrl = new URL(`${WPT_BASE}${testPath}`);
-+  const testUrlPath = expectedUrl.pathname;
-+  const expectedOrigin = opts.expectedOrigin ?? expectedUrl.origin;
-+
 +  const probeFn = async (dispatchRendered) => {
-+    const ready = document.readyState;
-     const de = document.documentElement;
--    return { waiting: !!de && de.classList.contains("test-wait"),
--             path: location.pathname };
--  })()`;
--  const testUrlPath = new URL(`${WPT_BASE}${testPath}`).pathname;
-+    const hasTestWait = !!de && !!de.classList && de.classList.contains("test-wait");
-+    const hasReftestWait = !!de && !!de.classList && de.classList.contains("reftest-wait");
-+    const state = {
-+      ready,
-+      waiting: hasTestWait || hasReftestWait,
-+      waitClass: hasTestWait ? "test-wait" : hasReftestWait ? "reftest-wait" : null,
-+      origin: location.origin,
-+      path: location.pathname,
-+      url: location.href,
-+      settled: false,
-+      dispatched: false,
-+    };
-+    if (ready !== "complete") return state;
-+    if (document.fonts && document.fonts.ready) {
-+      try { await document.fonts.ready; } catch {}
++    if (document.readyState === "complete") {
++      await document.fonts?.ready;
++      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 +    }
-+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 +    const root = document.documentElement;
-+    const stillTestWait = !!root && !!root.classList && root.classList.contains("test-wait");
-+    const stillReftestWait = !!root && !!root.classList && root.classList.contains("reftest-wait");
-+    state.waiting = stillTestWait || stillReftestWait;
-+    state.waitClass = stillTestWait ? "test-wait" : stillReftestWait ? "reftest-wait" : null;
-+    state.ready = document.readyState;
-+    state.url = location.href;
-+    state.path = location.pathname;
-+    state.origin = location.origin;
-+    if (state.waiting) {
-+      if (dispatchRendered && root) {
-+        root.dispatchEvent(new Event("TestRendered", { bubbles: true }));
-+        state.dispatched = true;
-+      }
-+      return state;
-+    }
-+    if (state.ready === "complete") {
-+      state.settled = true;
++    const ready = document.readyState;
++    const waitClass = ["test-wait", "reftest-wait"].find(name => root?.classList?.contains(name));
++    const state = { ready, url: location.href, waiting: !!waitClass, waitClass, settled: false };
++    if (ready !== "complete") return state;
++    if (!waitClass) state.settled = true;
++    else if (dispatchRendered) {
++      root.dispatchEvent(new Event("TestRendered", { bubbles: true }));
++      state.dispatched = true;
 +    }
 +    return state;
 +  };
@@ -1173,39 +1062,38 @@
 +      if (isTimeoutError(evalRes.err)) {
 +        break;
 +      }
-       return {
-         actual: "CRASH",
--        reason: `page unreachable: ${e.message}`,
-+        reason: `crashtest: page unreachable: ${evalRes.err?.message || evalRes.err}`,
-         subtests: [],
-@@ -745,3 +1497,20 @@ async function runCrashTest(page, testPath, deadline) {
-     }
--    if (last && last.path === testUrlPath && !last.waiting) {
-+    last = evalRes.value;
-+    if (last?.dispatched) dispatchedTestRendered = true;
-+    if (last?.waiting) sawWaiting = true;
-+    if (departed() && last?.url === "about:blank" && last.ready === "complete" && !last.waiting) {
-+      if (printMedia) {
-+        return await exercisePrintCrashTest(page, deadline);
-+      }
 +      return {
-+        actual: "PASS",
-+        reason: "crashtest: test document finished before navigation, replacement responsive",
++        actual: failureStatus(evalRes.err),
++        reason: `crashtest: page unreachable: ${evalRes.err?.message || evalRes.err}`,
 +        subtests: [],
 +        source: "crashtest",
 +      };
 +    }
-+    if (last && last.origin === expectedOrigin && last.path === testUrlPath && last.settled) {
++    last = evalRes.value;
++    if (last?.dispatched) dispatchedTestRendered = true;
++    if (last?.waiting) sawWaiting = true;
++    if (!printMedia && departed() && last?.url === "about:blank" && last.settled) {
+       return {
+-        actual: "CRASH",
+-        reason: `page unreachable: ${e.message}`,
++        actual: "PASS",
++        reason: "crashtest: test document finished before navigation, replacement responsive",
+         subtests: [],
+@@ -745,3 +1387,6 @@ async function runCrashTest(page, testPath, deadline) {
+     }
+-    if (last && last.path === testUrlPath && !last.waiting) {
++    if (last?.url === expectedUrl.href && last.settled) {
 +      if (printMedia) {
-+        return await exercisePrintCrashTest(page, deadline);
++        return await exercisePrintCrashTest(page, deadline, session, setMedia);
 +      }
        return {
-@@ -753,9 +1522,16 @@ async function runCrashTest(page, testPath, deadline) {
+@@ -753,9 +1398,17 @@ async function runCrashTest(page, testPath, deadline) {
      }
 -    await sleep(CRASHTEST_POLL_INTERVAL_MS);
-+    try {
-+      await bridge?.drain();
-+    } catch {}
++    if (bridge) {
++      const drained = await withDeadline("crashtest-driver", Math.max(0, deadline - Date.now()), () => bridge.drain());
++      if (drained.kind === "deadline") break;
++    }
 +    const waitMs = Math.min(CRASHTEST_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
 +    if (waitMs > 0) await sleep(waitMs);
    }
@@ -1221,17 +1109,18 @@
 +        ? `crashtest: document never finished loading (readyState=${last.ready})`
 +        : "crashtest: navigate never settled",
      subtests: [],
-@@ -777,3 +1553,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -777,3 +1430,9 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    };
 -  const withProf = (r) => (prof ? { ...r, profile: prof } : r);
 +  const routing = classifyTest(testPath);
 +  const withProf = (r) => ({
++    ...(routing.isCrashTest && { source: "crashtest" }),
 +    ...r,
 +    ...(routing.manifestType ? { manifestType: routing.manifestType } : {}),
 +    ...(prof ? { profile: prof } : {}),
 +  });
    if (expected === "TIMEOUT" && argv.skipExpectedTimeouts && !FORCE_RUN.has(testPath)) {
-@@ -801,8 +1582,3 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -801,8 +1460,3 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 -  const wantsPrintMedia =
 -    /-print(?:-ref)?(?:\.tentative)?\.html$/.test(testPath) ||
@@ -1241,7 +1130,7 @@
 -    /-crash(?:\.[\w-]+)*\.x?html?$/.test(testPath) || testPath.includes("/crashtests/");
 +  const { wantsPrintMedia, isCrashTest, isPrintCrashTest } = routing;
 
-@@ -822,3 +1598,40 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -822,18 +1476,87 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    page.on("pageerror", onPageError);
 +  const marker = isCrashTest ? crypto.randomUUID() : null;
 +  let departed = false, original = null;
@@ -1280,22 +1169,37 @@
 +  };
 +  page.on("popup", onPopup);
    let outcome;
-+  let mediaSession = null;
++  let mediaSession;
++  let finished = false;
++  let printing = false;
++  let crashed;
++  let cleanupFailure;
++  const onCrash = error => { crashed = error; };
++  page.on("error", onCrash);
++  async function setMedia(media) {
++    if (media === "print") printing = true;
++    await mediaSession.send("Emulation.setEmulatedMedia", { media });
++    if (media === "") printing = false;
++  }
    try {
-@@ -826,8 +1639,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
-       try {
+     outcome = await withDeadline("test", HARD_DEADLINE_MS, async () => {
+-      try {
 -        const session = await page.target().createCDPSession();
 -        // Apply print media before navigation so its rules affect the first render.
 -        await session.send("Emulation.setEmulatedMedia", {
-+        mediaSession = await page.target().createCDPSession();
-+        // Keep the CDP session attached across navigation and reference loads so
-+        // session-scoped Emulation.setEmulatedMedia overrides persist until finally.
-+        await mediaSession.send("Emulation.setEmulatedMedia", {
-           media: wantsPrintMedia ? "print" : "",
-         });
+-          media: wantsPrintMedia ? "print" : "",
+-        });
 -        await session.detach();
-       } catch {}
-@@ -835,5 +1648,26 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+-      } catch {}
++      // A late attachment still needs detaching after the hard deadline.
++      const session = await page.target().createCDPSession();
++      if (finished) return session.detach();
++      mediaSession = session;
++      let initialMedia = "";
++      if (wantsPrintMedia) initialMedia = "print";
++      await setMedia(initialMedia);
++      if (finished) return;
+       lap("mediaMs");
        try {
 -        bridge?.reset();
 +        await bridge?.reset();
@@ -1324,7 +1228,7 @@
 +      });
 +      if (hook) await page.removeScriptToEvaluateOnNewDocument(hook.identifier);
        lap("gotoMs");
-@@ -849,3 +1683,38 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -849,3 +1572,39 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        if (isCrashTest) {
 -        const crashTestResult = await runCrashTest(page, testPath, t0 + timeoutMs);
 +        if (!navigated && isTimeoutError(navError)) {
@@ -1345,7 +1249,7 @@
 +            reason: "crashtest: navigation failed HTTP " + response.status(),
 +          } };
 +        }
-+        if (!navigated && !departed) {
++        if (!navigated || (!response && !departed)) {
 +          let alive = true;
 +          try {
 +            await page.evaluate("1");
@@ -1361,10 +1265,11 @@
 +          departed: () => navigated && departed,
 +          printMedia: isPrintCrashTest,
 +          bridge,
-+          expectedOrigin: expectedUrl.origin,
++          session: mediaSession,
++          setMedia,
 +        });
          lap("crashPollMs");
-@@ -855,9 +1724,45 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -855,9 +1614,45 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        let reftest = null;
 -      try {
 -        reftest = await detectReftest(page);
@@ -1415,7 +1320,12 @@
          reftest.testPath = testPath;
 -        reftest.href = referenceUrlForVariant(reftest.href, testPath);
          reftest.media = wantsPrintMedia ? "print" : "";
-@@ -882,4 +1787,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -867,2 +1662,4 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+
++      // A failed navigation can leave the preceding variant's harness in the page.
++      if (navError) throw navError;
+       const scrapeDeadline = t0 + timeoutMs;
+@@ -882,4 +1679,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
            lap("pathCheckMs");
 -          // Reused pages may retain an old #log; reject readable pathname mismatches only.
 -          if (livePath && livePath !== testUrlPath) {
@@ -1423,23 +1333,56 @@
 +          // installed on this test's original path can attest to that.
 +          if (livePath && livePath !== testUrlPath && scraped.value.initialPath !== testUrlPath) {
            } else {
-@@ -902,2 +1808,15 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -902,2 +1700,17 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    } finally {
++    finished = true;
 +    if (mediaSession) {
-+      try {
-+        await mediaSession.send("Emulation.setEmulatedMedia", { media: "" });
-+      } catch {}
-+      try {
-+        await mediaSession.detach();
-+      } catch {}
-+      mediaSession = null;
++      // Bound cleanup as well. A failed reset must never leave a reusable print page.
++      const remaining = () => Math.max(0, t0 + HARD_DEADLINE_MS - Date.now());
++      let reset;
++      if (printing) reset = await withDeadline("media reset", remaining(), () => setMedia(""));
++      const detach = await withDeadline("media detach", remaining(), async () => mediaSession.detach());
++      if (reset && reset.kind !== "ok") cleanupFailure = reset;
++      if (detach.kind !== "ok") cleanupFailure = detach;
 +    }
++    page.off("error", onCrash);
 +    page.off("popup", onPopup);
 +    for (const [popup, click] of popups) popup.off("load", click);
 +    popups.clear();
 +    page.off("console", onConsole);
      page.off("pageerror", onPageError);
-@@ -969,2 +1888,13 @@ async function main() {
+@@ -905,2 +1718,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+
++  if (crashed) {
++    return withProf({ actual: "CRASH", reason: String(crashed.message || crashed), subtests: [] });
++  }
+   if (outcome.kind === "deadline") {
+@@ -912,5 +1728,13 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+   }
++  if (cleanupFailure) {
++    let actual = "TIMEOUT";
++    if (cleanupFailure.err) actual = failureStatus(cleanupFailure.err);
++    return withProf({
++      actual, recyclePage: true, subtests: [],
++      reason: "media cleanup failed: " + (cleanupFailure.err?.message ?? "timed out"),
++    });
++  }
+   if (outcome.kind === "err") {
+     return withProf({
+-      actual: "CRASH",
++      actual: failureStatus(outcome.err),
+       reason: String((outcome.err && outcome.err.message) || outcome.err),
+@@ -947,5 +1771,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+
++  let reason = null;
++  if (harnessStatus === "OK" && !subtests.length && !Object.keys(counts ?? {}).length)
++    reason = "testharness completed without assertions";
+   return withProf({
+     actual: classifyResult(harnessStatus, subtests, counts),
+-    reason: null,
++    reason,
+     source,
+@@ -969,2 +1796,13 @@ async function main() {
    }
 +  if (MANIFEST_TYPES.byPath) {
 +    const missingTypes = filtered.filter((t) => !MANIFEST_TYPES.byPath.has(t));
@@ -1453,13 +1396,18 @@
 +    }
 +  }
 
-@@ -1261,2 +2191,5 @@ async function main() {
+@@ -1261,2 +2099,5 @@ async function main() {
          unexpected,
 +        ...(r.source ? { source: r.source } : {}),
 +        ...(r.manifestType ? { manifestType: r.manifestType } : {}),
 +        ...(r.reftest ? { reftest: r.reftest } : {}),
          ...(r.profile ? { profile: r.profile } : {}),
-@@ -1481,2 +2414,5 @@ async function main() {
+@@ -1269,3 +2110,3 @@ async function main() {
+
+-      if ((r.actual === "TIMEOUT" || r.actual === "CRASH") && !r.synthetic) {
++      if ((r.recyclePage || r.actual === "TIMEOUT" || r.actual === "CRASH") && !r.synthetic) {
+         const alive = await probeKitesurf(engine, 2000);
+@@ -1481,2 +2322,5 @@ async function main() {
                originalActual: old.actual,
 +              ...(r.source ? { source: r.source } : {}),
 +              ...(r.manifestType ? { manifestType: r.manifestType } : {}),

@@ -520,12 +520,13 @@ export async function checkReferences(dir, upstream) {
   assert.equal(classifyTest('/css/css-break/abspos-in-clipped-overflow-print.html', null).wantsPrintMedia, true);
 
   // 2. Genuine crash completion vs timeouts (hung test-wait / reftest-wait / loading), HTTP errors, and CRASH.
-  const makeCrashPage = ({ states = [], evalError = null, cdpCalls = [], pdfResult = { data: 'JVBERi0xLjQK' }, pdfError = null } = {}) => {
+  const makeCrashPage = ({ states = [], evalError = null, cdpCalls = [], pdfResult = { data: 'JVBERi0xLjQK' }, pdfError = null, mediaError = null } = {}) => {
     let idx = 0;
     let dispatched = 0;
     const session = {
       async send(method, params) {
         cdpCalls.push([method, params]);
+        if (method === 'Emulation.setEmulatedMedia' && mediaError) throw mediaError;
         if (method === 'Page.printToPDF') {
           if (pdfError) throw pdfError;
           return pdfResult;
@@ -536,6 +537,10 @@ export async function checkReferences(dir, upstream) {
     };
     return {
       get dispatched() { return dispatched; },
+      on() {}, off() {},
+      async evaluateOnNewDocument() { return { identifier: '1' }; },
+      async removeScriptToEvaluateOnNewDocument() {},
+      async goto() { return { status: () => 200 }; },
       target: () => ({ createCDPSession: async () => session }),
       async evaluate(fn, arg) {
         if (evalError) {
@@ -543,7 +548,10 @@ export async function checkReferences(dir, upstream) {
           if (err) throw err;
         }
         if (typeof fn === 'string') return 1;
-        if (fn.length === 0) return true; // rAF wait inside exercisePrintCrashTest
+        if (fn.length === 0) {
+          cdpCalls.push(['paint']);
+          return true;
+        }
         const state = states[Math.min(idx++, states.length - 1)];
         const out = { ...state, settled: false, dispatched: false };
         if (out.ready !== 'complete') return out;
@@ -617,48 +625,73 @@ export async function checkReferences(dir, upstream) {
     assert.equal(res.actual, 'CRASH');
     assert.match(res.reason, /page unreachable/);
   }
-  // Print-media crashtest exercises screen -> print -> printToPDF -> screen sequence.
+  // A stale variant or an about:blank replacement cannot satisfy a print test.
   {
-    const cdpCalls = [];
-    const p = makeCrashPage({
-      states: [{ ready: 'complete', waiting: false, waitClass: null, origin: 'http://web-platform.test:8000', path: '/css/css-page/crashtests/negative-margin-print.html', url: 'http://web-platform.test:8000/css/css-page/crashtests/negative-margin-print.html' }],
-      cdpCalls,
-    });
-    const res = await runCrashTest(p, '/css/css-page/crashtests/negative-margin-print.html', Date.now() + 2000, { printMedia: true });
-    assert.equal(res.actual, 'PASS');
-    assert.match(res.reason, /^crashtest: loaded and printed without crashing$/);
-    assert.deepEqual(cdpCalls.map(([m, arg]) => [m, arg?.media ?? null]).slice(0, 4), [
-      ['Emulation.setEmulatedMedia', 'print'],
-      ['Page.printToPDF', null],
-      ['Emulation.setEmulatedMedia', ''],
-      ['Emulation.setEmulatedMedia', ''],
-    ]);
+    const p = makeCrashPage({ states: [{ ready: 'complete', url: 'http://web-platform.test:8000/a.html?old' }] });
+    const res = await runCrashTest(p, '/a.html?new', Date.now() + 100);
+    assert.equal(res.actual, 'TIMEOUT');
+    const blank = makeCrashPage({ states: [{ ready: 'complete', url: 'about:blank' }] });
+    const replaced = await runCrashTest(blank, '/a-print.html', Date.now() + 100,
+      { departed: () => true, printMedia: true });
+    assert.equal(replaced.actual, 'TIMEOUT');
   }
-  // Print-media crashtest crashing inside Page.printToPDF -> CRASH (and still restores media in finally).
-  {
-    const cdpCalls = [];
-    const p = makeCrashPage({
-      states: [{ ready: 'complete', waiting: false, waitClass: null, origin: 'http://web-platform.test:8000', path: '/css/css-page/crashtests/negative-margin-print.html', url: 'http://web-platform.test:8000/css/css-page/crashtests/negative-margin-print.html' }],
-      cdpCalls,
-      pdfError: new Error('Target closed'),
-    });
-    const res = await runCrashTest(p, '/css/css-page/crashtests/negative-margin-print.html', Date.now() + 2000, { printMedia: true });
-    assert.equal(res.actual, 'CRASH');
-    assert.equal(cdpCalls.some(([m, arg]) => m === 'Emulation.setEmulatedMedia' && arg?.media === ''), true);
-  }
-  // Print-media crashtest returning empty PDF -> ERROR.
-  {
-    const p = makeCrashPage({
-      states: [{ ready: 'complete', waiting: false, waitClass: null, origin: 'http://web-platform.test:8000', path: '/css/css-page/crashtests/negative-margin-print.html', url: 'http://web-platform.test:8000/css/css-page/crashtests/negative-margin-print.html' }],
-      pdfResult: { data: '' },
-    });
-    const res = await runCrashTest(p, '/css/css-page/crashtests/negative-margin-print.html', Date.now() + 2000, { printMedia: true });
-    assert.equal(res.actual, 'ERROR');
-    assert.match(res.reason, /empty PDF/);
-  }
-
-  // 3. runOne honors explicit manifest types (testharness in /crashtests/, screen reftest in /css/printing/, crashtest HTTP 404 & goto timeout).
   try {
+    setManifestTypes({ defaultType: 'crashtest', byPath: null });
+    const printPath = '/css/css-page/crashtests/negative-margin-print.html';
+    const states = [{ ready: 'complete', url: 'http://web-platform.test:8000' + printPath }];
+    for (const [options, expected, message] of [
+      [{}, 'PASS', /loaded and printed without crashing/],
+      [{ pdfError: new Error('Target closed') }, 'CRASH', /Target closed/],
+      [{ pdfError: new Error('Protocol error (Page.printToPDF): Printing failed') }, 'ERROR', /Printing failed/],
+      [{ pdfResult: { data: '' } }, 'ERROR', /empty PDF/],
+      [{ pdfResult: { data: '   ' } }, 'ERROR', /empty PDF/],
+      [{ pdfResult: { data: 'YmFk' } }, 'ERROR', /invalid PDF header/],
+      [{ pdfError: new Error('timed out') }, 'TIMEOUT', /timed out/],
+    ]) {
+      const cdpCalls = [];
+      const page = makeCrashPage({ states, cdpCalls, ...options });
+      const result = await runOne(page, printPath, 'PASS', 2000, null, null);
+      assert.equal(result.actual, expected);
+      assert.match(result.reason, message);
+      const sequence = ['', 'print', 'paint', 'Page.printToPDF', ''];
+      if (expected === 'PASS') sequence.push('paint');
+      sequence.push('detach');
+      assert.deepEqual(cdpCalls.map(([method, params]) => params?.media ?? method), sequence);
+    }
+    {
+      const cdpCalls = [];
+      const page = makeCrashPage({ states, cdpCalls, mediaError: new Error('media unavailable') });
+      assert.equal((await runOne(page, printPath, 'PASS', 2000)).actual, 'ERROR');
+      assert.deepEqual(cdpCalls.map(([method]) => method), ['Emulation.setEmulatedMedia', 'detach']);
+    }
+
+    {
+      const page = makeCrashPage({ states });
+      let detached = false;
+      let resets = 0;
+      const session = await page.target().createCDPSession();
+      const send = session.send;
+      session.send = async (method, params) => {
+        if (params.media === '' && ++resets > 1) throw new Error('restore failed');
+        return send(method, params);
+      };
+      session.detach = async () => { detached = true; };
+      const result = await runOne(page, printPath, 'PASS', 2000);
+      assert.equal(result.actual, 'ERROR');
+      assert.equal(result.recyclePage, true);
+      assert(detached);
+    }
+    {
+      const page = makeCrashPage({ states });
+      let notifyCrash;
+      page.on = (event, fn) => { if (event === 'error') notifyCrash = fn; };
+      page.goto = async () => {
+        notifyCrash(new Error('Page crashed!'));
+        return { status: () => 200 };
+      };
+      assert.equal((await runOne(page, printPath, 'PASS', 2000)).actual, 'CRASH');
+    }
+
     const makeRunOnePage = ({ gotoResult, gotoError, scraped, mediaLog = [], reftestInfo = null, refPngs = {} }) => {
       let currentUrl = 'about:blank';
       const session = {
@@ -666,7 +699,7 @@ export async function checkReferences(dir, upstream) {
           if (method === 'Emulation.setEmulatedMedia') mediaLog.push(params.media);
           return {};
         },
-        async detach() {},
+        async detach() { mediaLog.push('detach'); },
       };
       return {
         on() {},
@@ -712,7 +745,7 @@ export async function checkReferences(dir, upstream) {
       assert.equal(r.actual, 'FAIL');
       assert.equal(r.manifestType, 'testharness');
       assert.equal(r.subtests.length, 1);
-      assert.deepEqual(mediaLog, ['', '']);
+      assert.deepEqual(mediaLog, ['', 'detach']);
     }
 
     // Reftest under /css/printing/ -> MUST emulate screen media (""), NOT "print"!
@@ -737,7 +770,7 @@ export async function checkReferences(dir, upstream) {
       assert.equal(r.actual, 'PASS');
       assert.equal(r.manifestType, 'reftest');
       assert.equal(r.reftest.media, '');
-      assert.deepEqual(mediaLog, ['', '']);
+      assert.deepEqual(mediaLog, ['', 'detach']);
     }
 
     // Print-reftest -> MUST keep "print" active during goto/reftest and restore "" in finally!
@@ -762,7 +795,7 @@ export async function checkReferences(dir, upstream) {
       assert.equal(r.actual, 'PASS');
       assert.equal(r.manifestType, 'print-reftest');
       assert.equal(r.reftest.media, 'print');
-      assert.deepEqual(mediaLog, ['print', '']);
+      assert.deepEqual(mediaLog, ['print', '', 'detach']);
     }
 
     // Crashtest HTTP 404 -> ERROR (never PASS!), goto TimeoutError -> TIMEOUT, goto Target closed -> CRASH.

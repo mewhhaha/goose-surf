@@ -465,7 +465,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
                 '/dom/conflict.html': {'actual': 'FAIL', 'theirs': 'PASS', 'reason': 'diff', 'pass': 0, 'failed': []},
                 '/css/css-display/ref-ok.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'reftest [== 0px]', 'pass': 0, 'failed': []},
                 '/css/css-display/ref-fail.html': {'actual': 'FAIL', 'theirs': 'PASS', 'reason': 'reftest [== 10px]', 'pass': 0, 'failed': []},
-                '/css/css-display/no-crash.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'crashtest: ok', 'pass': 0, 'failed': []},
+                '/css/css-display/no-crash.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'crashtest: loaded without crashing', 'pass': 0, 'failed': []},
                 '/css/css-display/do-crash.html': {'actual': 'CRASH', 'theirs': 'PASS', 'reason': 'crashtest: crash', 'pass': 0, 'failed': []},
             },
             'native': {
@@ -478,7 +478,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
             for url, row in rows.items():
                 if url in self.urls['reftest']:
                     diff = 10 * int(row['actual'] == 'FAIL')
-                    row['reftest'] = dict(nested=False, comparisons=[{
+                    row['reftest'] = dict(media='', nested=False, comparisons=[{
                         'from': origin + url, 'to': origin + '/ref.html', 'rel': 'match', 'depth': 1,
                         'match': not diff, 'diffPixels': diff, 'totalPixels': 100, 'worstDelta': diff,
                         'fuzzy': None, 'refCached': False, 'reason': row['reason'],
@@ -1280,6 +1280,26 @@ class UnifiedAllNineTypes(unittest.TestCase):
         for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
             self.assertEqual((out1 / name).read_bytes(), (out2 / name).read_bytes())
 
+    def test_compact_shard_cannot_substitute_crash_or_print_results(self):
+        _, report = self.make_shards_plan_and_report()
+        for url, change, error in [
+            ('/dom/conflict.html', {'actual': 'PASS', 'reason': 'crashtest: loaded without crashing'}, 'misrouted'),
+            ('/dom/conflict.html', {'actual': 'PASS'}, 'harness assertions'),
+            ('/css/css-display/ref-ok.html', {'media': 'print'}, 'non-screen media'),
+            ('/css/css-display/no-crash.html', {'reason': 'crashtest: navigation failed HTTP 503'}, 'missing crashtest'),
+        ]:
+            rows = json.loads(json.dumps(report['hosts']['node']['results']))
+            if 'media' in change:
+                rows[url]['reftest'].update(change)
+            else:
+                rows[url].update(change)
+            mod = runpy.run_path(str(self.root / 'tools/wpt-shards.py'))
+            plan, _ = mod['generate'](self.root / 'manifest.json', 'all', 2)
+            bad = mod['build_report'](plan, report['run'], {'node': rows, 'native': report['hosts']['native']['results']})
+            path, _ = self.save('bad-routing.json', bad)
+            self.cli('--snapshot', 'snapshot.json', '--shards', str(path), '--shards-plan', 'plan',
+                     out='bad-routing', error=error)
+
     def test_crashtest_shard_print_media_and_timeout_guards(self):
         self.urls['crashtest'].append('/css/css-page/crashtests/negative-margin-print.html')
         self.blobs['/css/css-page/crashtests/negative-margin-print.html'] = 'f' * 40
@@ -1315,7 +1335,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
                  out='crash-b1', error='missing print-media crashtest')
         bad2, _ = self.save('crash-bad2.json', make_report('PASS', 'crashtest: test-wait never cleared'))
         self.cli('--snapshot', 'snapshot.json', '--shards', str(bad2), '--shards-plan', str(plan_dir),
-                 out='crash-b2', error='timeout masquerading')
+                 out='crash-b2', error='missing print-media crashtest')
 
 
 if __name__ == '__main__':
