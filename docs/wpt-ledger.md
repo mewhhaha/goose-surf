@@ -234,12 +234,17 @@ runs have identical `coverage.jsonl` (SHA-256
 ## Issue #507 · Formatting across editing commands
 
 For [#507](https://github.com/mewhhaha/goose-surf/issues/507), the [20 version 2 receipts](wpt-ledger-507.json)
-record build [`637b5137`](https://github.com/mewhhaha/goose-surf/commit/637b51378b648f80c94e6655ef5abd0fba0e2f7d)
+record review build [`701d4d01`](https://github.com/mewhhaha/goose-surf/commit/701d4d01e5b7e0cdf53d2f009a0936423a9a2a88)
 against the same WPT pin as baseline `2fec51cc`. Both hosts ran each exact
 `/editing/run/multitest.html` variant once with a 31-second deadline, two workers,
 no retries and no lost contexts. All ten URLs still fail on each host.
 Node and native returned identical results, with 13 newly passing assertions
 and no lost passes. Chromium 159.0.8154.6 was unchanged.
+
+The review build includes main through `ee7d9f63`. Both result files match
+the [original run](https://github.com/mewhhaha/goose-surf/blob/c8efd231ac9ee8eb2d606ad876d1a0f2b697d930/docs/wpt-ledger-507.json)
+on `637b5137` byte for byte. The loaded editing asset has SHA-256
+`27ac1ab552eb16ff7ff8cbb7cc1a4b17da12b28688345e5b5b3f2d5a2e5d1f1c`.
 
 | #206 | Query | Assertions | Node and native passes each, before → after | Chromium passes | List values | Paragraphs | Other CSS markup |
 |---:|---|---:|---:|---:|---:|---:|---:|
@@ -256,14 +261,15 @@ and no lost passes. Chromium 159.0.8154.6 was unchanged.
 | **Total** | | **10,092** | **9,813 → 9,826** | **8,925** | **96** | **24** | **146** |
 
 The last three columns partition all 266 remaining Surf misses. Chromium fails
-the same assertions by name. The 96 list value checks expect empty strings
+the same assertions by name. Only 114 failure messages match exactly.
+The 96 list value checks expect empty strings
 where Surf and Chromium return boolean strings, as in [#500](https://github.com/mewhhaha/goose-surf/issues/500).
 The 24 paragraph checks expect `p` without changing the default separator from
 `div`. The other 146 expect legacy wrappers even though the runner enables
 `styleWithCSS`.
 
 Separate diagnostic runs replayed all 628 sequences and queried formatting
-after each step. The pinned `editing/include/implementation.js` running in
+after each of the 1,690 commands. The pinned `editing/include/implementation.js` running in
 Chromium produced Surf's normalized markup for 163 of the 170 markup misses.
 The seven exceptions followed `insertHTML`, where the reference script inserted
 the next character before the fragment. Surf inserted it after the fragment
