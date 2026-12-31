@@ -259,8 +259,7 @@ const recorder = (list, seen, forStorage) => {
       }
       case CLS.view: {
         if ($.typedInfo(v, 5)) notCloned('An ArrayBuffer is detached and could not be cloned.');
-        const kind = $.typedInfo(v, 0);
-        const e = put(['T', KINDS[kind][0], null, $.typedInfo(v, 2), $.typedInfo(v, 6) ? null : $.typedInfo(v, 3)]);
+        const e = put(['T', KINDS[$.typedInfo(v, 0)][0], null, $.typedInfo(v, 2), $.typedInfo(v, 6) ? null : $.typedInfo(v, 3)]);
         e[2] = ref($.typedInfo(v, 1));
         return;
       }
@@ -313,11 +312,12 @@ const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false, a
       case 'FL': {
         if (!Array.isArray(e[1])) notCloned('Not a file list.');
         made[at] = null;
-        const items = e[1].map(r => {
-          const f = val(r);
+        const items = [];
+        for (let i = 0; i < e[1].length; i++) {
+          const f = val(e[1][i]);
           if (!isWebFile(f)) notCloned('Not a file.');
-          return f;
-        });
+          items.push(f);
+        }
         return made[at] = fileList(items);
       }
       case 'B': return made[at] = CLONES.ImageBitmap[1]([e[1], e[2], e[3]]);
@@ -325,7 +325,10 @@ const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false, a
       case 'X':
         if (!CLONES[e[1]]) notCloned('Interface unavailable in this realm.');
         return made[at] = CLONES[e[1]][1](e[2]);
-      case 'Y': return made[at] = copyBuffers ? cloneBuffer(e[1]) : e[1];
+      case 'Y':
+        // Even a single recipient needs a buffer from its own realm.
+        if (copyBuffers || _getProto(e[1]) !== ArrayBuffer.prototype) return made[at] = cloneBuffer(e[1]);
+        return made[at] = e[1];
       case 'H': {
         if (!K.crossOriginIsolated || K.mediaCluster !== e[2])
           notCloned('Shared memory belongs to another agent cluster.');
@@ -352,8 +355,14 @@ const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false, a
       case 'Z': return made[at] = landStream(e);
     }
   };
-  const there = ports.map(entry);
-  return { value: bytes ? $.unpackPlain(bytes, list.map((_, at) => entry(at)), texts) : val(root), ports: there };
+  const there = [];
+  for (let i = 0; i < ports.length; i++) there.push(entry(ports[i]));
+  let moved;
+  if (bytes) {
+    moved = [];
+    for (let at = 0; at < list.length; at++) moved.push(entry(at));
+  }
+  return { value: bytes ? $.unpackPlain(bytes, moved, texts) : val(root), ports: there };
 };
 const structuredClone = (value, o) => {
   const transfer = transferList(o && asObject(o, "Failed to execute 'structuredClone' on 'Window'").transfer), moves = transfer.length > 0;
@@ -606,49 +615,63 @@ tag(MessageChannel, 'MessageChannel');
 // Broadcast channels: those of this process hear each other directly in
 // creation order, others of the same origin through the host.
 const sharedCasts = () => treeState.casts ??= [];
-const CAST_NAME = treeState.castName ??= $.symbol('broadcast channel name');
-const castName = channel => {
-  if (!_hasOwn.call(channel, CAST_NAME)) throw new TypeError('Illegal invocation');
-  return channel[CAST_NAME];
+const CAST = $.symbol('broadcast channel');
+const castOf = channel => {
+  if (typeof channel !== 'object' || channel === null || !_hasOwn.call(channel, CAST)) throw new TypeError('Illegal invocation');
+  return channel[CAST];
 };
 class BroadcastChannel extends EventTarget {
   constructor(name) {
     need(1, arguments, "construct 'BroadcastChannel'");
     super();
-    hide(this, CAST_NAME, usv(str(name)));
-    hide(this, '_owner', K);
-    // A page that goes away may still tell others, on their own queues.
-    hide(this, '_queue', f => queueTask(f));
-    hide(this, '_deliver', (record, origin, copyBuffers) => { if (!K.left) deliver(this, record, { origin }, copyBuffers, K.comparisonOrigin()); });
+    const state = {
+      name: str(name),
+      owner: K,
+      closed: false,
+      // A page that goes away may still tell others, on their own queues.
+      queue: f => queueTask(f),
+      deliver: (record, origin, copyBuffers) => {
+        if (!state.closed && !K.left) deliver(this, record, { origin }, copyBuffers, K.comparisonOrigin());
+      },
+    };
+    hide(this, CAST, state);
     if (!K.left) sharedCasts().push(this);
   }
-  get name() { return castName(this); }
+  get name() { return castOf(this).name; }
   postMessage(message) {
-    const name = castName(this);
+    const state = castOf(this);
     need(1, arguments, "'postMessage' on 'BroadcastChannel'");
-    if (this._owner?.left || this._owner?.workerClosing) return;
-    const list = sharedCasts();
-    if (!list.includes(this)) fail('InvalidStateError', "Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed");
+    if (state.closed) fail('InvalidStateError', "Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed");
+    if (state.owner.left || state.owner.workerClosing) return;
     const record = serialize(message, [], "'postMessage' on 'BroadcastChannel'");
-    hearCast(name, record, this);
+    if (state.closed || state.owner.left || state.owner.workerClosing) return;
+    hearCast(state.name, record, this);
     let head, bytes;
     try { [head, bytes] = sentRecord(record); } catch { return; }
-    $.post('broadcast', JSON.stringify({ name, ...head }), bytes);
+    $.post('broadcast', JSON.stringify({ name: state.name, ...head }), bytes);
   }
-  close() { castName(this); const list = sharedCasts(), i = list.indexOf(this); if (i >= 0) list.splice(i, 1); }
+  close() {
+    const state = castOf(this);
+    state.closed = true;
+    const list = sharedCasts(), i = list.indexOf(this);
+    if (i >= 0) list.splice(i, 1);
+  }
 }
 const hearCast = (name, record, from) => {
   const list = sharedCasts(), origin = K.originHere();
-  const targets = list.filter(c => c !== from && c[CAST_NAME] === name);
+  const targets = list.filter(c => c !== from && c[CAST].name === name);
   // Each recipient gets its own ArrayBuffers. Within a single graph,
   // deserialize still reuses the buffer for every view and alias.
   const copyBuffers = targets.length > 1;
-  for (const c of targets) c._queue(() => { if (list.includes(c)) c._deliver(record, origin, copyBuffers); });
+  for (const c of targets) {
+    const state = c[CAST];
+    state.queue(() => { if (!state.closed && list.includes(c)) state.deliver(record, origin, copyBuffers); });
+  }
 };
 K.dropCasts = () => {
   if (!treeState.casts) return;
   const list = treeState.casts;
-  for (let i = list.length - 1; i >= 0; i--) if (list[i]._owner === K) list.splice(i, 1);
+  for (let i = list.length - 1; i >= 0; i--) if (list[i][CAST].owner === K) list.splice(i, 1);
 };
 K.broadcast = (m, bytes) => hearCast(m.name, receivedRecord(m, bytes), null);
 // The documents that share a process are of one origin.

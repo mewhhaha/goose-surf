@@ -1812,7 +1812,7 @@ jobs:
           checks+=(debuggerScriptIdentity asyncStacks isolatedWorlds)
           checks+=(inspectorViewport nodeTraces domHighlight styleSources styleTracking)
           checks+=(wasmJsApi wasmModules wasmValidation wasmCalls wasmExceptions)
-          checks+=(messageOwnership channelDelivery messageNavigation workerAtomics workerBurst transferredPortRealms postedMessages detachedMessages)
+          checks+=(messageOwnership channelDelivery channelRealms channelNames messageNavigation workerAtomics workerBurst transferredPortRealms postedMessages detachedMessages)
           for host in node native chromium; do
             export KS_HOST=
             args=()
@@ -2127,7 +2127,7 @@ jobs:
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           set -o pipefail
-          checks=(listenerIncumbent collectionReceivers emptyHtmlContext templateChunkAdoption shadowSelectionSnapshot replacementValidation editingBoundarySelection textRangeArguments nestedListState singleLineReplacement)
+          checks=(listenerIncumbent nestedListenerIncumbent opaqueXmlFrame collectionReceivers emptyHtmlContext templateChunkAdoption shadowSelectionSnapshot replacementValidation editingBoundarySelection textRangeArguments nestedListState singleLineReplacement)
           checks+=(nestedActivation nestedEventGlobals eventTimeAndHandlers shadowEventActivation shadowBoundaryRetargetAndActivation pseudoTargets clicks)
           checks+=(parsedDocuments parsedNamespaces templateInstructions writtenPages)
           checks+=(namespaceCollections namespaceReceivers adoptedTagQueries slottedTextChanges detachedObservations collapsedRanges)
@@ -2685,6 +2685,27 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-gaps.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-gaps.mjs
+      - &compiled_callbacks
+        name: Check callbacks of array methods in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-callbacks.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-callbacks.mjs
+      - &compiled_type_checks
+        name: Check type checks in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-type-checks.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-type-checks.mjs
+      - &compiled_small_arrays
+        name: Check closures and small arrays in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-small-arrays.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-small-arrays.mjs
       - &compiled_elements
         name: Check typed arrays and strings in compiled loops on both hosts
         env:
@@ -3529,6 +3550,9 @@ jobs:
       - *compiled_builtins
       - *compiled_bits
       - *compiled_gaps
+      - *compiled_callbacks
+      - *compiled_type_checks
+      - *compiled_small_arrays
       - *compiled_elements
       - *compiled_dom_calls
       - *forms

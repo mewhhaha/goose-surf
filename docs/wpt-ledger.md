@@ -24,6 +24,10 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Issue #495 · Frame globals and opaque XML
+
+[First attempts](wpt-ledger-495.json) on [`b1cf4d59`](https://github.com/mewhhaha/goose-surf/commit/b1cf4d59c75102e666b53f92251a39a3dfc25304) retain one TIMEOUT (#206 ID 34) and three FAIL (40, 174–175) on each Surf host. Chromium 1259 passed 34 and 174–175. All three denied the opaque XML document read in 40. The [four-URL analysis](wpt-495.md) separates the #95/#486 gates from the two fixed same-origin channel defects. The 31-second runs had no retries. The other 133,630 URLs per host are unrun in this snapshot.
+
 ## Issue #508 · HTML/DOM IDL first attempts
 
 The [initial run](wpt-ledger-508.json) on [`23b2a25c`](https://github.com/mewhhaha/goose-surf/commit/23b2a25cc9c8bc1772547e010cd002616ac8a02b)

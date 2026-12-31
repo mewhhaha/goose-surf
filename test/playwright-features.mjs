@@ -24,7 +24,7 @@ import {
   browserCapabilities, contractModules, debuggerSessionBreakpoints, inspectorDetachedSubtree,
   liveNavigationTiming, mediaCapabilityReporting, moduleAttributeOrder, moduleGraphOrder, navigationPage, webglBufferTransfer,
 } from './browser-contracts.mjs';
-import { messageOwnership, channelDelivery, messageNavigation } from './messaging-contracts.mjs';
+import { messageOwnership, channelDelivery, messageNavigation, channelRealms, channelNames } from './messaging-contracts.mjs';
 import { webCryptoGlobals, webCryptoProviders, cryptoWorker } from './webcrypto-contracts.mjs';
 import { wasmJsApi, wasmWorker } from './wasm-contracts.mjs';
 import { emphasisMarks } from './emphasis-marks.mjs';
@@ -8790,6 +8790,8 @@ T.sharedWorkers = async ({page,context}) => {
 };
 T.messageOwnership = fixture => messageOwnership(fixture, base);
 T.channelDelivery = fixture => channelDelivery(fixture, base);
+T.channelRealms = fixture => channelRealms(fixture, base);
+T.channelNames = fixture => channelNames(fixture, base);
 T.messageNavigation = fixture => messageNavigation(fixture, base);
 T.workerBurst = async ({page}) => {
   await page.goto(base + '/local-worker/');
