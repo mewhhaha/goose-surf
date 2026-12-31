@@ -1034,6 +1034,7 @@ struct PrintSheet {
 struct PrintSettings {
     width: f64 = 0.0, height: f64 = 0.0, scale: f64 = 1.0, prefer: bool = false,
     left: f64 = 0.0, right: f64 = 0.0, top: f64 = 0.0, bottom: f64 = 0.0,
+    safe_inset: f64 = 0.0,
     first_left: bool = false, invalid: bool = false, changed: bool = false,
 }
 // Information carried from break selection into the next layout pass.
@@ -1054,7 +1055,9 @@ struct PageBand {
     box: i64, clone: bool, sliced: bool = false,
     head: i64 = -1, foot: i64 = -1, before: f64 = 0.0, after: f64 = 0.0,
     // Source edge and sheet range for a continuous vertical block.
-    strip: f64 = 0.0, first_top: f64 = -1.0, last_top: f64 = -1.0
+    strip: f64 = 0.0, first_top: f64 = -1.0, last_top: f64 = -1.0,
+    // Source cut and document-space resume offset after a tall monolithic child.
+    resume_src: f64 = -1.0, resume_y: f64 = 0.0, resume_page: i64 = -1
 }
 struct FlexI { box: i64, strut: f64 = 0.0, base: f64, main: f64, cross: f64, lo: f64, hi: f64, grow: f64, shrink: f64, frozen: bool, column_group: bool = false, column_end: bool = false, column_line: f64 = 0.0, mm: f64, line: i64, order: f64 }
 struct LaneSlot { start: f64 = 0.0, end: f64, previous: i64 = -1, next: i64 = -1 }

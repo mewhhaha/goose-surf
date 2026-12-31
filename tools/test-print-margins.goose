@@ -2,6 +2,8 @@
 import ks_engine;
 import ks_page_margins;
 
+fn near(a: f64, b: f64) -> bool { return abs_f(a - b) < 0.01; }
+
 fn activate(es: Es&, lines: const u8[:][:], root: i64) {
     var source: u8[>..] = [];
     for line in lines { source.append(line); }
@@ -358,6 +360,91 @@ export fn check_geometry(length: i32) -> i32 {
             es.ltext.len != mark.ltext || es.slices.len != mark.slices || es.axis_styles.len != 0 ||
             es.cx_st != mark.cx_st || es.cx_lh != mark.cx_lh || es.cx_flow != mark.cx_flow ||
             es.keep_taint != mark.keep_taint || es.quote_at != mark.quote_at || es.root_st != st { return 51; }
+    }
+    // Negative auto page margins center an oversized page area inside the sheet.
+    es.named_use.clear();
+    es.named_roots.clear();
+    es.page_sheets.clear();
+    es.page_settings = PrintSettings { width: 480.0, height: 288.0, scale: 1.0, prefer: true,
+        left: 48.0, right: 48.0, top: 48.0, bottom: 48.0 };
+    activate(es, ["@page { size: 300px; width: 340px; height: 340px; margin: auto; }"][..], doc);
+    let neg = pdf_sheet(es, -1, 0, 0.0);
+    if !near(neg.pw, 225.0) || !near(neg.ph, 225.0) || !near(neg.w, 340.0) || !near(neg.h, 340.0) ||
+        !near(neg.ml, -15.0) || !near(neg.mt, -15.0) || !near(neg.mb, -15.0) { return 52; }
+    // page-margin-safety: add / clamp on @page and margin boxes with safePrintableInset = 24px (0.635cm).
+    es.named_use.clear();
+    es.named_roots.clear();
+    es.page_sheets.clear();
+    es.page_settings = PrintSettings { width: 480.0, height: 288.0, scale: 1.0, prefer: true,
+        left: 48.0, right: 48.0, top: 48.0, bottom: 48.0, safe_inset: 24.0 };
+    activate(es, [
+        "@page { size: 400px 250px; margin: 30px; border: 1px solid; page-margin-safety: add;",
+        "@top-left { page-margin-safety: add; content: ''; }",
+        "@top-center { page-margin-safety: add; margin-top: 10px; content: ''; }",
+        "@top-right { page-margin-safety: clamp; margin-top: 10px; content: ''; }",
+        "@bottom-left { content: ''; }",
+        "@bottom-center { page-margin-safety: clamp; margin-bottom: 30px; content: ''; }",
+        "@bottom-right { page-margin-safety: clamp; margin: auto; height: 20px; content: ''; }",
+        "@left-top { page-margin-safety: clamp; margin: auto; width: 10px; content: ''; }",
+        "@left-middle { page-margin-safety: clamp; margin: auto; width: 30px; content: ''; }",
+        "@left-bottom { page-margin-safety: clamp; margin: auto; width: 40px; content: ''; }",
+        "@top-right-corner { page-margin-safety: add; margin-top: 10px; margin-right: 10px; content: ''; }",
+        "@bottom-right-corner { page-margin-safety: clamp; content: ''; }",
+        "@bottom-left-corner { page-margin-safety: clamp; content: ''; margin: auto; width: 10px; height: 10px; } }"
+    ][..], doc);
+    pdf_margin_rules(es, margins);
+    let safe_sheet = pdf_sheet(es, -1, 0, 0.0);
+    if !near(safe_sheet.pw, 300.0) || !near(safe_sheet.ph, 187.5) ||
+        !near(safe_sheet.w, 290.0) || !near(safe_sheet.h, 140.0) { return 53; }
+    if !pdf_margin_layout(es, margins, safe_sheet, 0, boxes) { return 54; }
+    if !near(boxes[1].y, 24.0) || !near(boxes[1].h, 30.0) ||
+        !near(boxes[2].y, 34.0) || !near(boxes[2].h, 20.0) ||
+        !near(boxes[3].y, 24.0) || !near(boxes[3].h, 30.0) { return 55; }
+    if !near(boxes[11].y, 196.0) || !near(boxes[11].h, 54.0) ||
+        !near(boxes[10].y, 196.0) || !near(boxes[10].h, 24.0) ||
+        !near(boxes[9].y, 206.0) || !near(boxes[9].h, 20.0) { return 56; }
+    if !near(boxes[15].x, 24.0) || !near(boxes[15].w, 10.0) ||
+        !near(boxes[14].x, 24.0) || !near(boxes[14].w, 30.0) ||
+        !near(boxes[13].x, 14.0) || !near(boxes[13].w, 40.0) { return 57; }
+    if !bounds(boxes[4], 346.0, 34.0, 20.0, 20.0) ||
+        !bounds(boxes[8], 346.0, 196.0, 30.0, 30.0) ||
+        !bounds(boxes[12], 24.0, 216.0, 10.0, 10.0) { return 58; }
+    // Huge safe_inset falls back cleanly to default paper and margins.
+    es.named_use.clear();
+    es.named_roots.clear();
+    es.page_settings.safe_inset = 100.0 * 96.0 / 2.54;
+    activate(es, ["@page { page-margin-safety: clamp; margin: 0; }"][..], doc);
+    let fallback = pdf_sheet(es, -1, 0, 0.0);
+    if !near(fallback.w, 384.0) || !near(fallback.h, 192.0) || es.page_settings.invalid { return 59; }
+    // A definite content area must not turn a huge inset into a poster.
+    activate(es, ["@page { size: 300px; width: 200px; height: 200px; margin: auto; page-margin-safety: add; }"][..], doc);
+    let huge = pdf_sheet(es, -1, 0, 0.0);
+    if !near(huge.pw, 360.0) || !near(huge.ph, 216.0) || !near(huge.h, 192.0) { return 60; }
+
+    es.named_use.clear();
+    es.named_roots.clear();
+    es.page_settings.safe_inset = 24.0;
+    activate(es, [
+        "@page { margin: 40px; page-margin-safety: AdD; page-margin-safety: clamp none !important;",
+        "@top-left { content: ''; page-margin-safety: inherit; }",
+        "@top-center { content: ''; page-margin-safety: add; page-margin-safety: unset; }",
+        "@top-right { content: ''; page-margin-safety: CLAMP !important; page-margin-safety: add() !important; page-margin-safety: none; } }",
+        "@page :left { page-margin-safety: inherit; }"
+    ][..], doc);
+    pdf_margin_rules(es, margins);
+    let right_page = pdf_sheet(es, -1, 0, 0.0);
+    let left_page = pdf_sheet(es, -1, 1, right_page.h);
+    if !near(right_page.mt, 48.0) || !near(left_page.mt, 30.0) { return 61; }
+    if !pdf_margin_layout(es, margins, right_page, 0, boxes) ||
+        !near(boxes[1].y, 24.0) || !near(boxes[2].y, 0.0) || !near(boxes[3].y, 24.0) { return 62; }
+    if !pdf_margin_layout(es, margins, left_page, 1, boxes) || !near(boxes[1].y, 0.0) { return 63; }
+    // A positive page area can still produce a zero or negative sheet.
+    for margin in ["-50px", "-60px"] {
+        es.named_use.clear();
+        es.named_roots.clear();
+        activate(es, ["@page { width: 100px; height: 100px; margin: ", margin, "; }"][..], doc);
+        let collapsed = pdf_sheet(es, -1, 0, 0.0);
+        if !near(collapsed.pw, 360.0) || !near(collapsed.ph, 216.0) || collapsed.k <= 0.0 { return 64; }
     }
     return 0;
 }
