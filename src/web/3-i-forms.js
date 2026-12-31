@@ -610,8 +610,14 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
     const d = new Date(x);
     setInputValue(this, t === 'month' ? WRITE.month((d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : WRITE[t](x));
   },
-  get files() { if (this.type !== 'file') return null; const f = this[FILES] || hide(this, FILES, []); return fileList(f); },
-  set files(v) { if (this.type !== 'file' || v === null) return; if (!(v instanceof FileList)) throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'."); hide(this, FILES, v); syncControl(this); },
+  get files() { checkInputReceiver(this); if (this.type !== 'file') return null; const f = this[FILES] || hide(this, FILES, []); return fileList(f); },
+  set files(v) {
+    checkInputReceiver(this);
+    if (v !== null && v !== undefined && !isFileList(v)) throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
+    if (this.type !== 'file' || v === null || v === undefined) return;
+    hide(this, FILES, v);
+    syncControl(this);
+  },
   get list() { const t = this.type; if (['hidden', 'password', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'].includes(t)) return null; const id = $.attr(this, 'list'), d = id ? $.byId($.root(this), id) : null; return resolveRefTarget(d, isDatalistEl); },
   get width() { return this.type === 'image' ? imgBoxDim(this, true) : 0; }, set width(v) { v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
   get height() { return this.type === 'image' ? imgBoxDim(this, false) : 0; }, set height(v) { v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
@@ -619,12 +625,22 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
   stepUp(n = 1) { stepBy(this, toLong(n), 'stepUp'); }, stepDown(n = 1) { stepBy(this, -toLong(n), 'stepDown'); }, showPicker() { const t = this.type; checkPicker(this, t !== 'file' && t !== 'color', $.attr(this, 'readonly') !== null && WITH_READONLY.has(t)); },
 });
 // A list of files; the same one while the files are.
-const fileLists = new WeakSet();
-const fileList = f => { if (f instanceof FileList) return f; if (f[ELEMENT]) return f[ELEMENT]; const l = $.list(f, FileList.prototype); fileLists.add(l); Reflect.defineProperty(f, ELEMENT, { value: l, configurable: true }); return l; };
+// FileList instances can cross same-origin frames, so brand them with a
+// shared private symbol like Blob and File.
+const FILE_LIST = $.symbol('file list');
+const isFileList = v => v !== null && typeof v === 'object' && !$.isProxy(v) && _hasOwn.call(v, FILE_LIST);
+const fileList = f => {
+  if (isFileList(f)) return f;
+  if (f[ELEMENT]) return f[ELEMENT];
+  const l = $.list(f, FileList.prototype);
+  hide(l, FILE_LIST, true);
+  Reflect.defineProperty(f, ELEMENT, { value: l, configurable: true });
+  return l;
+};
 class FileList {
   constructor() { illegal(); }
-  get length() { if (!fileLists.has(this)) throw new TypeError('Illegal invocation'); return $.count(this); }
-  item(i) { if (!fileLists.has(this)) throw new TypeError('Illegal invocation'); need(1, arguments, "'item' on 'FileList'"); return this[toULong(i)] || null; }
+  get length() { if (!isFileList(this)) throw new TypeError('Illegal invocation'); return $.count(this); }
+  item(i) { if (!isFileList(this)) throw new TypeError('Illegal invocation'); need(1, arguments, "'item' on 'FileList'"); return this[toULong(i)] || null; }
 }
 hide(FileList.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
 tag(FileList, 'FileList');

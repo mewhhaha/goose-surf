@@ -161,9 +161,9 @@ const recorder = (list, seen, forStorage) => {
       put(['X', as, CLONES[as][0](v)]);
       return;
     }
-    if (fileLists.has(v)) {
+    if (isFileList(v)) {
       const e = put(['FL', []]);
-      for (let i = 0; i < v.length; i++) e[1].push(ref(v[i]));
+      for (let i = 0, n = $.count(v); i < n; i++) e[1].push(ref(v[i]));
       return;
     }
     const cls = $.classOf(v);
@@ -244,7 +244,7 @@ const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false) =
         if (e[4]) Object.defineProperty(o, 'cause', { value: val(e[5]), writable: true, enumerable: false, configurable: true });
         return o;
       }
-      case 'FL': { const arr = []; o = made[at] = fileList(arr); for (const f of e[1]) arr.push(val(f)); return o; }
+      case 'FL': return made[at] = fileList(e[1].map(val));
       case 'B': return made[at] = CLONES.ImageBitmap[1]([e[1], e[2], e[3]]);
       case 'C': return made[at] = landCanvas(e);
       case 'X':

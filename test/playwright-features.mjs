@@ -7565,6 +7565,89 @@ T.forms = async ({ page }) => {
   await page.getByRole('button', { name: 'Send' }).click();
   await page.waitForURL('**/echo');
   assert.equal(await page.textContent('#o'), 'POST application/x-www-form-urlencoded\nname=Ada+L+%26+co%21&age=42&ok=on&r=b&s=3&t=line+one%0D%0Aline+two');
+
+  // Cross-frame FileList assignment into a blob application/xml iframe (#514):
+  // matches /html/rendering/widgets/file-type-label-update-crash.https.html over HTTP.
+  await page.goto(base + '/');
+  const xmlFile = await page.evaluate(() => new Promise((resolve, reject) => {
+    const errors = [];
+    window.addEventListener('error', e => errors.push(e.message));
+    document.documentElement.classList.add('test-wait');
+    const xml = `<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>child</title></head>
+<body><div contenteditable="true">edit</div>
+<input type="file" id="file" style="width:200px"/></body></html>`;
+    const frame = document.createElement('iframe');
+    const blobUrl = URL.createObjectURL(new Blob([xml], { type: 'application/xml' }));
+    frame.onload = async () => {
+      try {
+        const doc = frame.contentDocument, cw = frame.contentWindow;
+        if (doc.contentType !== 'application/xml') return resolve({ contentType: doc.contentType });
+        const input = doc.getElementById('file');
+        const rect = input.getBoundingClientRect();
+        const dt = new DataTransfer();
+        const file = new File(['test'], 'a-long-file-name-for-middle-cropping.txt');
+        dt.items.add(file);
+        const parentFiles = dt.files;
+        frame.style.display = 'none';
+        input.files = parentFiles;
+        document.documentElement.classList.remove('test-wait');
+        const throwsChildType = fn => { try { fn(); return false; } catch (e) { return e instanceof cw.TypeError; } };
+        const crossLen = Object.getOwnPropertyDescriptor(cw.FileList.prototype, 'length').get.call(parentFiles);
+        const crossItem = cw.FileList.prototype.item.call(parentFiles, 0)?.name;
+        const cloned = cw.structuredClone(parentFiles);
+        const clonedText = await cloned.item(0).text();
+        const textInput = doc.createElementNS('http://www.w3.org/1999/xhtml', 'input');
+        const protoFail = throwsChildType(() => { input.files = Object.create(cw.FileList.prototype); });
+        const proxyFail = throwsChildType(() => { input.files = new Proxy(parentFiles, {}); });
+        const arrayFail = throwsChildType(() => { input.files = []; });
+        const textTypeFail = throwsChildType(() => { textInput.files = {}; });
+        const proxyLenFail = throwsChildType(() => Object.getOwnPropertyDescriptor(cw.FileList.prototype, 'length').get.call(new Proxy(parentFiles, {})));
+        input.files = null;
+        const afterNull = input.files === parentFiles && input.files.length === 1;
+        input.files = undefined;
+        const afterUndef = input.files === parentFiles && input.files.length === 1;
+        URL.revokeObjectURL(blobUrl);
+        resolve({
+          errors,
+          contentType: doc.contentType,
+          waiting: document.documentElement.classList.contains('test-wait'),
+          hasBox: rect.width > 0 && rect.height > 0,
+          sameList: input.files === parentFiles,
+          len: input.files.length,
+          name: input.files[0]?.name,
+          value: input.value,
+          crossLen,
+          crossItem,
+          clonedOk: cloned instanceof cw.FileList && cloned.length === 1 && cloned[0]?.name === file.name && clonedText === 'test',
+          ownSymbols: Object.getOwnPropertySymbols(parentFiles).length,
+          rejects: [protoFail, proxyFail, arrayFail, textTypeFail, proxyLenFail],
+          afterNull,
+          afterUndef,
+        });
+      } catch (e) { reject(e); }
+    };
+    frame.src = blobUrl;
+    document.body.append(frame);
+  }));
+  assert.deepEqual(xmlFile, {
+    errors: [],
+    contentType: 'application/xml',
+    waiting: false,
+    hasBox: true,
+    sameList: true,
+    len: 1,
+    name: 'a-long-file-name-for-middle-cropping.txt',
+    value: 'C:\\fakepath\\a-long-file-name-for-middle-cropping.txt',
+    crossLen: 1,
+    crossItem: 'a-long-file-name-for-middle-cropping.txt',
+    clonedOk: true,
+    ownSymbols: 0,
+    rejects: [true, true, true, true, true],
+    afterNull: true,
+    afterUndef: true,
+  });
 };
 T.keyboard = async ({ page }) => {
   await page.setContent('<input id=i value="hello world"><textarea id=t></textarea><script>window.k=[];addEventListener("keydown",e=>k.push(e.key+(e.ctrlKey?"^":"")))</script>');
