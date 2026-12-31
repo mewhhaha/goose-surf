@@ -186,7 +186,7 @@ const inMeta = (text, partial) => {
   return partial && head ? undefined : null;
 };
 const inXML = bytes => { const m = /^<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)/.exec(bytes.toString('latin1', 0, 256)); const name = m && encodingOf(m[1]); return name?.startsWith('UTF-16') ? 'UTF-8' : name; };
-const inCSS = bytes => { const m = /^@charset "([^"]*)";/.exec(bytes.toString('latin1', 0, 1024)); const name = m && encodingOf(m[1]); return name?.startsWith('UTF-16') ? 'UTF-8' : name; };
+export const inCSS = bytes => { const m = /^@charset "([^"]*)";/.exec(bytes.toString('latin1', 0, 1024)); const name = m && encodingOf(m[1]); return name?.startsWith('UTF-16') ? 'UTF-8' : name; };
 export const streamDecoder = name => {
   if (name === 'replacement' || name === 'x-user-defined') return null;
   try { return decoderFor(name) ?? new TextDecoder(name); } catch { return null; }
