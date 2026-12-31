@@ -27,6 +27,10 @@ K.watchViolations = config => {
   $.violationLimits(config);
 };
 $.hooks(K);
+// What a controller set, see host/emulation.mjs. The watchers are called with the new settings and
+// those before, when a document starts and at each change.
+K.emulationWatchers = [];
+K.emulated = {};
 K.sandbox = null; // what the sandbox the document is in allows
 K.disableScripts = value => { K.scriptsDisabled = value; };
 K.may = what => !(what === 'scripts' && K.scriptsDisabled) && (!K.sandbox || K.sandbox.includes('allow-' + what));

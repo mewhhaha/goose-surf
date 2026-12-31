@@ -415,6 +415,19 @@ adds(G.Math, {
     if (!r || r.error !== undefined) throw new (r && r.name === 'RangeError' ? RangeError : TypeError)(r ? r.error : 'Intl is not available');
     return r.value;
   };
+  // Date works in the controller's time zone, which the engine keeps for the whole process. A popup
+  // can start before its own settings are there, so a document that starts without a zone changes nothing.
+  let ownZone = 'UTC';
+  K.emulationWatchers.push((now, before) => {
+    const zone = now.timezone;
+    if (zone === before.timezone) return;
+    ownZone = zone && $.dateZone(zone);
+    if (ownZone) return;
+    const table = zone ? ask({ cls: 'Intl', method: 'zoneTable', args: [zone] }) : { id: 'UTC' };
+    ownZone = table.id;
+    if (ownZone === 'UTC') $.dateZone();
+    else $.dateZone(zone, ownZone, table.spans, table.standard, table.summer);
+  });
   // Invalid language tags must throw before we read the next locale
   // or touch the options bag. Cache only the resulting strings.
   const languageTags = new Map(), zones = new Set(['UTC']);
@@ -685,7 +698,7 @@ adds(G.Math, {
     if (half !== undefined) out.hour12 = !!half;
     choice('hourCycle', ['h11','h12','h23','h24']);
     const zone = o.timeZone;
-    const tz = zone === undefined ? 'UTC' : str(zone);
+    const tz = zone === undefined ? ownZone : str(zone);
     if (/^[+-]/.test(tz)) {
       const m = /^([+-])([01]\d|2[0-3])(?::?([0-5]\d))?$/.exec(tz);
       if (!m) invalid('timeZone');

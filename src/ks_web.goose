@@ -678,6 +678,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "collatorSort", 1615);
     web_fn(es, o, "cssNumber", 1616);
     web_fn(es, o, "numberMap", 1617);
+    web_fn(es, o, "dateZone", 1793);
     web_fn(es, o, "wipe", 1510);
     web_fn(es, o, "realmGone", 1511);
     web_fn(es, o, "addFont", 1520);
@@ -3140,6 +3141,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id >= 2401 && id <= 2408 { return native_audio(es, id, ab, argc); }
     if id == 2409 || id == 2410 { return native_film(es, id, ab, argc); }
     if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
+    if id == 1793 { return set_date_zone(es, ab, argc), true; }
     // Fast early dispatch for hot pure read-only DOM/host primitives that
     // neither retain untracked strings nor depend on es.shown (about_document).
     match id {

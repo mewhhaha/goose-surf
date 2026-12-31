@@ -3427,9 +3427,6 @@ const seal = () => {
   K.cookieSet = () => fail('SecurityError', "Failed to set the 'cookie' property on 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag.");
 };
 // The host calls start(url, html, options) to commit a document.
-// Called with the new settings and those before, when a document starts and at each change.
-K.emulationWatchers = [];
-K.emulated = {};
 K.start = (url, html, o) => {
   K.navigating = false;
   if (o.initialWindow && K.initialBlank) {
