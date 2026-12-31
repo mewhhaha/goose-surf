@@ -398,6 +398,18 @@ async function edgeCasesAndBounds() {
   await next(wc);
   await new Promise(r => setTimeout(r, 100));
   const closedErr = error(() => wc.postMessage(sab));
+  // Calling self.postMessage(sab) in the same turn after self.close() must still deliver.
+  const wAfter = start(`
+    const c = new MessageChannel();
+    c.port1.onmessage = () => postMessage('unexpected');
+    const b = new SharedArrayBuffer(8);
+    new Int32Array(b)[0] = 314;
+    self.close();
+    c.port2.postMessage('blocked');
+    self.postMessage({tag:'after-close', b});
+  `);
+  const afterClose = await next(wAfter);
+  const afterCloseVal = afterClose.tag === 'after-close' ? new Int32Array(afterClose.b)[0] : -1;
   const {port1, port2} = new MessageChannel();
   const wp = start('onmessage = e => { const p = e.data; p.onmessage = ev => postMessage(ev.data); }');
   wp.postMessage(port2, [port2]);
@@ -412,7 +424,7 @@ async function edgeCasesAndBounds() {
   wb.terminate();
   const afterBlockedTerm = Atomics.notify(new Int32Array(bBlock), 0);
   return [detachedErrs, afterInf, after1e20, storedInf === Infinity, storedVal, notifyEdge,
-    termErr ?? null, closedErr ?? null, portErr, keep.byteLength, afterBlockedTerm];
+    termErr ?? null, closedErr ?? null, afterCloseVal, portErr, keep.byteLength, afterBlockedTerm];
 }
 
 async function budgetAndAtomicity() {
@@ -470,7 +482,7 @@ try {
   assert.deepEqual(await page.evaluate(edgeCasesAndBounds), [
     ['TypeError', 'TypeError', 'TypeError', 'TypeError'], 5, true, true, 0,
     [0, 0, 0, {async:false, value:'timed-out'}, {async:false, value:'timed-out'}],
-    null, null, 'DataCloneError', 8, 0,
+    null, null, 314, 'DataCloneError', 8, 0,
   ]);
   console.log('ok iframe sharing, engine fast paths, Wasm clones, pollution resilience and Atomics edge cases');
   await page.reload();

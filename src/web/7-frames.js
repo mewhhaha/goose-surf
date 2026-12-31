@@ -1326,7 +1326,7 @@ K.enterWorker = o => {
     onHandlers(G, ['message', 'messageerror']);
     for (const key of ['requestAnimationFrame', 'cancelAnimationFrame'])
       Object.defineProperty(G, key, { enumerable: true });
-    own('postMessage', function postMessage(message, options = undefined) { checkGlobal(this); need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); const live = !K.workerClosing; const [head, bytes] = workerRecord(message, options, undefined, live, false); if (live && head) $.post('workerSays', JSON.stringify({ __proto__: null, ...head }), bytes); }, true);
+    own('postMessage', function postMessage(message, options = undefined) { checkGlobal(this); need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); const [head, bytes] = workerRecord(message, options); if (head) $.post('workerSays', JSON.stringify({ __proto__: null, ...head }), bytes); }, true);
     own('close', function close() { checkGlobal(this); K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
   }
   const importScripts = { importScripts(...list) {
