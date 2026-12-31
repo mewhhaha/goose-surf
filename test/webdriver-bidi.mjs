@@ -124,6 +124,78 @@ class Client {
   heard(method, test = () => true) { return until(() => this.events.find(e => e.method === method && test(e.params))?.params, `no ${method}: ${JSON.stringify(this.events).slice(0, 2000)}`); }
 }
 
+// --------------------------------- one session that both protocols work with
+const together = async ({ port, classic }) => {
+  const ELEMENT = 'element-6066-11e4-a52e-4f735466cecf', SHADOW = 'shadow-6066-11e4-a52e-4f735466cecf';
+  const WINDOW = 'window-fcc6-11e5-b4f8-330a88ab9d7f', FRAME = 'frame-075b-4da1-b6ba-e579c2d3230a';
+  const { value: shared } = await classic('POST', '/session', { capabilities: { alwaysMatch: { webSocketUrl: true, unhandledPromptBehavior: 'dismiss' } } });
+  const both = await Client.open(shared.capabilities.webSocketUrl);
+  const ask = async (method, path, body) => {
+    const { status, value } = await classic(method, `/session/${shared.sessionId}/${path}`, body);
+    assert.equal(status, 200, `${method} ${path}: ${JSON.stringify(value)}`);
+    return value;
+  };
+  const refuses = async (error, method, path, body) => assert.equal((await classic(method, `/session/${shared.sessionId}/${path}`, body)).value.error, error, `${method} ${path}`);
+  const execute = (script, ...args) => ask('POST', 'execute/sync', { script, args });
+  const top = await ask('GET', 'window'), typeOf = async sharedId => (await both.ok('script.callFunction', { functionDeclaration: 'node => node.nodeType', target: { context: top }, arguments: [{ sharedId }], awaitPromise: false })).result.value;
+  const see = async expression => (await both.ok('script.evaluate', { expression, target: { context: top }, awaitPromise: false, serializationOptions: { maxDomDepth: 1 } })).result;
+
+  // A node has one name, whoever found it.
+  await ask('POST', 'url', { url: `${origin}/one` });
+  const here = (await ask('POST', 'element', { using: 'css selector', value: '#here' }))[ELEMENT], { sharedId: same } = await see('here');
+  assert.equal(here, same);
+  assert.equal(await typeOf(here), 1);
+  assert.equal(await ask('GET', `element/${same}/text`), 'one');
+  const [owner] = await ask('POST', 'elements', { using: 'css selector', value: '#host' }), inside = (await ask('GET', `element/${owner[ELEMENT]}/shadow`))[SHADOW];
+  assert.equal(inside, (await see('host')).value.shadowRoot.sharedId, 'a closed shadow root has two names');
+  assert.equal(await typeOf(inside), 11);
+  assert.equal(await execute('return arguments[0].firstChild.localName', { [SHADOW]: inside }), 'b');
+  // It is only taken for what it is.
+  const { value: { children: [{ sharedId: words }] } } = await see('here'), { sharedId: loose } = await see('document.createDocumentFragment()');
+  await refuses('no such element', 'GET', `element/${words}/text`);
+  await refuses('no such shadow root', 'POST', `shadow/${loose}/element`, { using: 'css selector', value: '*' });
+  await refuses('no such element', 'GET', `element/${same}0/text`.replace('f.', 'g.'));
+  assert.deepEqual(await execute('return [arguments[0], { again: arguments[0], first: document.querySelector("p") }, window]', { [ELEMENT]: same }),
+    [{ [ELEMENT]: here }, { again: { [ELEMENT]: here }, first: { [ELEMENT]: here } }, { [WINDOW]: top }]);
+  // Nor after it has gone from the page.
+  await see('here.remove()');
+  await refuses('stale element reference', 'GET', `element/${same}/text`);
+  await ask('POST', 'url', { url: `${origin}/framed` });
+  await refuses('stale element reference', 'GET', `element/${same}/text`);
+  await both.no('no such node', 'script.callFunction', { functionDeclaration: 'node => node', target: { context: top }, arguments: [{ sharedId: here }], awaitPromise: false });
+  // Windows and frames are contexts. An element belongs to one of them.
+  const { contexts: [{ children: [{ context: child }] }] } = await both.ok('browsingContext.getTree');
+  assert.deepEqual(await execute('return { all: [frames[0], self], page: frames[0].parent }'), { all: [{ [FRAME]: child }, { [WINDOW]: top }], page: { [WINDOW]: top } });
+  assert.equal(await execute('return arguments[0].document.title', { [FRAME]: child }), 'Two');
+  const { nodes: [{ sharedId: low }] } = await both.ok('browsingContext.locateNodes', { context: child, locator: { type: 'css', value: '#low' } });
+  await refuses('no such element', 'GET', `element/${low}/text`);
+  await ask('POST', 'frame', { id: { [ELEMENT]: (await see('document.querySelector("iframe")')).sharedId } });
+  assert.equal(await ask('GET', `element/${low}/text`), 'low');
+  await ask('POST', 'frame', { id: null });
+  // Classic leaves a page that would rather stay, but not without telling.
+  await both.ok('session.subscribe', { events: ['browsingContext.userPromptOpened', 'browsingContext.userPromptClosed'] });
+  await ask('POST', 'url', { url: `${origin}/stay` });
+  await ask('POST', `element/${(await see('document.querySelector("button")')).sharedId}/click`, {});
+  await ask('POST', 'url', { url: `${origin}/two` });
+  assert.deepEqual(both.events.map(({ params }) => [params.type, params.handler ?? params.accepted]), [['beforeunload', 'accept'], ['beforeunload', true]]);
+  await refuses('no such alert', 'GET', 'alert/text');
+  // Either can end the session for both, and leaves nothing to the next one.
+  await both.ok('storage.setCookie', { cookie: { name: 'left', value: { type: 'string', value: '1' }, domain: '127.0.0.1' } });
+  assert.equal((await ask('GET', 'cookie/left')).value, '1');
+  await ask('POST', 'window/new', { type: 'tab' });
+  await both.ok('session.end');
+  await both.closed;
+  await refuses('invalid session id', 'GET', 'url');
+  assert.equal(await knock(port, `/session/${shared.sessionId}`), 400);
+  await until(async () => (await classic('GET', '/status')).value.ready, 'the session did not end');
+  const { value: plain } = await classic('POST', '/session', { capabilities: {} });
+  assert(!('webSocketUrl' in plain.capabilities));
+  assert.equal(await knock(port, `/session/${plain.sessionId}`), 400, 'a session without BiDi took a WebSocket');
+  await classic('POST', `/session/${plain.sessionId}/url`, { url: `${origin}/two` });
+  assert.deepEqual([(await classic('GET', `/session/${plain.sessionId}/cookie`)).value, (await classic('GET', `/session/${plain.sessionId}/window/handles`)).value.length], [[], 1]);
+  assert.equal((await classic('DELETE', `/session/${plain.sessionId}`)).status, 200);
+};
+
 // ------------------------------- without an authority, there is no HTTPS there
 // Nor does one that the environment names reach the host.
 {
@@ -173,7 +245,7 @@ try {
   await until(async () => (await classic('GET', '/status')).value.ready, 'the session did not end');
 
   // ----------------------------- one of Classic's, which both protocols drive
-  const { value: { sessionId, capabilities: { webSocketUrl } } } = await classic('POST', '/session', { capabilities: { alwaysMatch: { webSocketUrl: true, unhandledPromptBehavior: 'ignore' } } });
+  const { value: { sessionId, capabilities: { webSocketUrl } } } = await classic('POST', '/session', { capabilities: { alwaysMatch: { webSocketUrl: true, unhandledPromptBehavior: { default: 'ignore' } } } });
   assert.equal(webSocketUrl, `ws://127.0.0.1:${port}/session/${sessionId}`);
   const client = await Client.open(webSocketUrl), ok = client.ok.bind(client), no = client.no.bind(client);
   const { contexts: [{ context, url, userContext, clientWindow }] } = await ok('browsingContext.getTree');
@@ -414,6 +486,7 @@ try {
   await next.ok('browser.close');
   await next.closed;
   await until(async () => (await classic('GET', '/status')).value.ready, 'the session did not end');
+  await together({ port, classic });
   assert.equal(forbidden, 0);
   console.log(`webdriver bidi: passed on the ${native ? 'native' : 'Node'} host`);
 } finally {
