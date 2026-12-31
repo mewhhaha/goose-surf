@@ -1673,7 +1673,7 @@ export class Frame {
         initialWindow:!this.rewritten && (this.main ? wasInitial && this._doc === 2 : this._doc === 1) && !this.object && this.engine instanceof Seat &&
           this.origin !== 'null' && this.origin === (this.main ? page.popup?.origin : this.parent.origin),
         tabHistory:true, histLen:page.tabHistory.steps.length, histIndex:page.tabHistory.at, session,
-        sandbox: this.sandbox, cookies: this.opaque ? [] : page.context.cookies.forScript(this.site),
+        sandbox: this.sandbox, cookies: this.opaque ? [] : page.context.cookies.forScript(this.site, () => page.context.storageSite(page)),
         hostIDB: !this.opaque && this.origin !== 'null',
         localStorage: this.opaque ? [] : [...(page.context.localStorage.get(this.origin) ?? [])],
         sessionStorage: this.opaque ? [] : [...(page.sessionStorage.get(this.origin) ?? [])],

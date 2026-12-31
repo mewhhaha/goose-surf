@@ -7,6 +7,7 @@ import input from './input.mjs';
 import network from './network.mjs';
 import { any, list, maybe, string } from './protocol.mjs';
 import script from './script.mjs';
+import storage from './storage.mjs';
 
 const names = { events: list(string, 1), contexts: maybe(list(string, 1)), userContexts: maybe(list(string, 1)) };
 const session = {
@@ -16,5 +17,5 @@ const session = {
   'session.subscribe': { params: names, run: (bidi, params) => bidi.subscribe(params) },
   'session.unsubscribe': { params: { events: maybe(list(string, 1)), subscriptions: maybe(list(string, 1)) }, run: (bidi, params) => bidi.unsubscribe(params) },
 };
-const all = new Map(Object.entries({ ...session, ...browser, ...context, ...emulation, ...input, ...network, ...script }));
+const all = new Map(Object.entries({ ...session, ...browser, ...context, ...emulation, ...input, ...network, ...script, ...storage }));
 export const command = name => all.get(name);

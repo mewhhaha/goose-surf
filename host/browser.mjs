@@ -7,7 +7,7 @@ import { requestFilter } from './url-filter.mjs';
 import { fixtureStores } from './storage-state.mjs';
 import { CacheStore, OpfsStore } from './cache-store.mjs';
 import { IndexedDatabases } from './indexeddb.mjs';
-import { CookieJar, site } from './cookies.mjs';
+import { CookieJar, partitionOf } from './cookies.mjs';
 import { HttpCache, Logins } from './network.mjs';
 import { Page, USER_AGENT } from './page.mjs';
 import { runJsShell } from './jsshell.mjs';
@@ -106,7 +106,7 @@ class Context {
   indexedDB = new IndexedDatabases();
   cacheStorage = new CacheStore();
   opfs = new OpfsStore();
-  storageSite(page, url = page.main.site) { return new URL(url).protocol + site(url); }
+  storageSite(page, url = page.main.site) { return partitionOf(url); }
   httpCache = new HttpCache();
   logins = new Logins();
   localStorage = new Map(); // origin -> items

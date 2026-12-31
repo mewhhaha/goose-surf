@@ -1,6 +1,6 @@
 // Page-initiated HTTP: redirects, cookies, interception, CDP Network events.
 import { textOf, extractMime, isNoSniff, shaBase64, sniffBom, decodeAs, inHeader, inCSS } from './encoding.mjs';
-import { site } from './cookies.mjs';
+import { partitionOf, site } from './cookies.mjs';
 import { bytesOf } from './common.mjs';
 import { transportFetch } from './raw-http.mjs';
 
@@ -1772,6 +1772,7 @@ class FastControl {
   onErr(e) { this.net._onFastErr(this, e); }
 }
 
+const topSite = (page, frame) => frame.storageSite ?? page.context.storageSite(page);
 export class PageNetwork {
   _page;
   _ctx;
@@ -1988,7 +1989,7 @@ export class PageNetwork {
         const bare = target.href;
         if (this.cacheDisabled && cache === 'default') cache = 'reload';
         const cookies = !script && kind !== 'cspreport' && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || !tainted));
-        const cookie = !cookies || page.context.cookies.empty ? '' : page.context.cookies.header(target.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(method));
+        const cookie = !cookies || page.context.cookies.empty ? '' : page.context.cookies.header(target.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(method), () => kind === 'document' && frame.main ? partitionOf(target.href) : topSite(page, frame));
         const signs = cookies && isHttp;
         let given = signs && !page.context.logins.empty ? page.context.logins.near(target) : null;
         const own = signs && !(script && tainted) ? login : null;
@@ -2154,7 +2155,7 @@ export class PageNetwork {
               // Always refresh cookies from the browser cookie store on continue.
               const finalUrl = request.url === hop ? target : new URL(request.url);
               const sendCookies = !script && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || (!tainted && finalUrl.origin === origin)));
-              const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(request.method));
+              const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(request.method), () => kind === 'document' && frame.main ? partitionOf(finalUrl.href) : topSite(page, frame));
               request.headers = request.headers.filter(([k]) => k.toLowerCase() !== 'cookie');
               if (freshCookie) request.headers.push(['cookie', freshCookie]);
             }
@@ -2649,7 +2650,7 @@ export class PageNetwork {
           part({ more:true, status:last.status, statusText:last.statusText,
             headers:kind === 'eventsource' ? response.headers : last.headers, url:hop,
             redirected:last.redirected, crossed, hops, cors:last.cors, opaque:last.opaque,
-            cookies:page.context.cookies.forScript(frame.site) });
+            cookies:page.context.cookies.forScript(frame.site, () => topSite(page, frame)) });
           if (stream && first?.length) part({ more:true, raw:'chunk', buffer:stream === 'buffer' || undefined, _rawBytes:first });
         };
         if (!bufferBeforeStream && !orbPending) beginResponse(bytes);
@@ -4277,7 +4278,7 @@ export class PageNetwork {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { end: true, timed: r.timed };
     }
-    const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, crossed: r.crossed, hops, cors: r.cors, muted: r.muted, body: '', cookies: this._page.context.cookies.empty ? EMPTY_COOKIES : this._page.context.cookies.forScript(frame.site) };
+    const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, crossed: r.crossed, hops, cors: r.cors, muted: r.muted, body: '', cookies: this._page.context.cookies.empty ? EMPTY_COOKIES : this._page.context.cookies.forScript(frame.site, () => topSite(this._page, frame)) };
     if (r.opaque) {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { opaque: true, hops, timed: r.timed };

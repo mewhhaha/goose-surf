@@ -9,6 +9,7 @@ import { InputModule } from './input.mjs';
 import { LogModule } from './log.mjs';
 import { NetworkModule } from './network.mjs';
 import { ScriptModule } from './script.mjs';
+import { StorageModule } from './storage.mjs';
 
 export const EVENTS = {
   browsingContext: ['contextCreated', 'contextDestroyed', 'domContentLoaded', 'downloadEnd', 'downloadWillBegin', 'fragmentNavigated', 'historyUpdated',
@@ -44,6 +45,7 @@ export class Bidi {
     this.log = new LogModule(this);
     this.network = new NetworkModule(this);
     this.script = new ScriptModule(this);
+    this.storage = new StorageModule(this);
     this.modules = [this.browser, this.script, this.context, this.network, this.log, this.input, this.emulation];
   }
 

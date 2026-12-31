@@ -429,7 +429,7 @@ export class Page {
     }
   }
   infoChanged() { if (this.browser.hasDiscover && this.main && this.browser.page(this.id)) this.browser.emit('Target.targetInfoChanged', { targetInfo: this.info }); }
-  cookiesChanged(from) { for (const f of this.main.tree()) if (f !== from && !f.opaque && /^https?:/.test(f.site)) f.engine?.fetched(-1, { cookies: this.context.cookies.forScript(f.site) }); }
+  cookiesChanged(from) { for (const f of this.main.tree()) if (f !== from && !f.opaque && /^https?:/.test(f.site)) f.engine?.fetched(-1, { cookies: this.context.cookies.forScript(f.site, () => this.context.storageSite(this)) }); }
   // ------------------------------------------------------------ frames
   adopt(frame) { this.#frames.set(this.#nextFrame, frame); return this.#nextFrame++; }
   frameByNumber(n) { return this.#frames.get(n); }
@@ -2469,7 +2469,7 @@ export class Page {
       case 'Network.emulateNetworkConditions': this.#setOffline(!!p.offline); return {};
       case 'Network.emulateNetworkConditionsByRule': this.#setOffline(!!p.offline); return {};
       case 'Network.getResponseBody': return this.network.body(sessionId, p.requestId);
-      case 'Network.getCookies': return { cookies: this.context.cookies.list(p.urls ?? [this.url]) };
+      case 'Network.getCookies': return { cookies: this.context.cookies.list(p.urls ?? [this.url], () => this.context.storageSite(this)) };
       case 'Network.getAllCookies': return { cookies: this.context.cookies.list() };
       case 'Network.setCookie': { const success = this.context.cookies.setParam(p); this.browser.cookiesChanged(this.context); return { success }; }
       case 'Network.setCookies': return this.browser.setCookies(this.context, p.cookies);

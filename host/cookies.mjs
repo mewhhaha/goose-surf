@@ -29,6 +29,8 @@ const cookieDate = text => {
   // -1 stands for no date, so all that has long gone by is 0.
   return date.getUTCDate() === day ? Math.max(0, date.getTime() / 1000) : null;
 };
+// The key of what is stored under a top-level site: its scheme and domain.
+export const partitionOf = href => new URL(href).protocol + site(href);
 const isSecure = url => url.protocol === 'https:' || url.hostname === 'localhost' || url.hostname === '127.0.0.1';
 
 export class CookieJar {
@@ -43,7 +45,7 @@ export class CookieJar {
   }
 
   #put(cookie) {
-    this.#cookies = this.#cookies.filter(c => !(c.name === cookie.name && c.domain === cookie.domain && c.path === cookie.path));
+    this.#cookies = this.#cookies.filter(c => !(c.name === cookie.name && c.domain === cookie.domain && c.path === cookie.path && c.partition === cookie.partition));
     if (cookie.expires === -1 || cookie.expires > Date.now() / 1000) this.#cookies.push(cookie);
     this.empty = this.#cookies.length === 0;
   }
@@ -89,43 +91,50 @@ export class CookieJar {
     try { url = p.url ? new URL(p.url) : null; } catch { return false; }
     const domain = p.domain || url?.hostname;
     if (!p.name && !p.value || !domain) return false;
+    // One with a partition is only for pages of the top-level site named in it.
+    const top = p.partitionKey?.topLevelSite;
+    if (top !== undefined && !/^https?:/.test(top)) return false;
     this.#put({
       name: p.name, value: String(p.value), domain: domain.replace(/^\./, ''), hostOnly: !p.domain || !p.domain.startsWith('.') && !url,
       path: p.path || (url ? defaultPath(url.pathname) : '/'), expires: p.expires === undefined || p.expires < 0 ? -1 : p.expires,
-      httpOnly: !!p.httpOnly, secure: p.secure ?? url?.protocol === 'https:', sameSite: p.sameSite,
+      httpOnly: !!p.httpOnly, secure: p.secure ?? url?.protocol === 'https:', sameSite: p.sameSite, ...top && { partition: partitionOf(top) },
     });
     return true;
   }
 
-  #for(href) {
+  // `partition` tells the key of the page that asks, when one is needed.
+  #for(href, partition) {
     const url = new URL(href);
-    return this.#live().filter(c => domainMatches(url.hostname, c) && pathMatches(url.pathname, c) && (!c.secure || isSecure(url)))
+    let top;
+    return this.#live().filter(c => (!c.partition || c.partition === (top ??= partition?.())) && domainMatches(url.hostname, c) && pathMatches(url.pathname, c) && (!c.secure || isSecure(url)))
       .sort((a, b) => b.path.length - a.path.length);
   }
   // The Cookie header of a request made from `fromSite` (a URL, or null for a user's own navigation).
-  header(href, from = null, topLevel = false) {
+  header(href, from = null, topLevel = false, partition) {
     if (this.#cookies.length === 0) return '';
     const same = from === null || site(href) === site(from);
-    return this.#for(href).filter(c => same || c.sameSite === 'None' || (topLevel && c.sameSite !== 'Strict')).map(c => (c.name ? `${c.name}=${c.value}` : c.value)).join('; ');
+    return this.#for(href, partition).filter(c => same || c.sameSite === 'None' || (topLevel && c.sameSite !== 'Strict')).map(c => (c.name ? `${c.name}=${c.value}` : c.value)).join('; ');
   }
   // [name, value] pairs that scripts on the page may read.
-  forScript(href) {
+  forScript(href, partition) {
     if (this.#cookies.length === 0 || !/^https?:/.test(href)) return [];
-    return this.#for(href).filter(c => !c.httpOnly).map(c => [c.name, c.value]);
+    return this.#for(href, partition).filter(c => !c.httpOnly).map(c => [c.name, c.value]);
   }
 
-  list(urls = null) {
-    const all = urls ? [...new Set(urls.filter(u => /^https?:/.test(u)).flatMap(u => this.#for(u)))] : this.#live();
+  list(urls = null, partition) {
+    const all = urls ? [...new Set(urls.filter(u => /^https?:/.test(u)).flatMap(u => this.#for(u, partition)))] : this.#live();
     return all.map(c => ({
       name: c.name, value: c.value, domain: c.hostOnly ? c.domain : '.' + c.domain, path: c.path, expires: c.expires,
       size: c.name.length + c.value.length, httpOnly: c.httpOnly, secure: c.secure, session: c.expires === -1, ...(c.sameSite ? { sameSite: c.sameSite } : {}),
       priority: 'Medium', sourceScheme: c.secure ? 'Secure' : 'NonSecure', sourcePort: -1,
+      ...c.partition && { partitionKey: { topLevelSite: c.partition.replace(':', '://'), hasCrossSiteAncestor: false } },
     }));
   }
 
-  remove({ name, url, domain, path }) {
+  remove({ name, url, domain, path, partitionKey }) {
+    const partition = partitionKey && partitionOf(partitionKey.topLevelSite);
     const host = domain ? domain.replace(/^\./, '') : url ? new URL(url).hostname : null;
-    this.#cookies = this.#cookies.filter(c => !(c.name === name && (!host || c.domain === host || host.endsWith('.' + c.domain)) && (!path || c.path === path)));
+    this.#cookies = this.#cookies.filter(c => !(c.name === name && (!host || c.domain === host || host.endsWith('.' + c.domain)) && (!path || c.path === path) && (!partitionKey || c.partition === partition)));
     this.empty = this.#cookies.length === 0;
   }
   clearOrigin(origin) {

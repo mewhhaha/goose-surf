@@ -59,6 +59,15 @@ export const variant = (key, shapes) => (value, name) => {
   if (typeof value[key] !== 'string' || !Object.hasOwn(shapes, value[key])) wrong(`${name}.${key}`, `one of ${Object.keys(shapes).join(', ')}`);
   return { [key]: value[key], ...object(shapes[value[key]])(value, name) };
 };
+// Text, or what base64 stands for, as bytes.
+const base64 = (value, name) => /^(?:[A-Za-z\d+/]{4})*(?:[A-Za-z\d+/]{2}==|[A-Za-z\d+/]{3}=)?$/.test(string(value, name)) ? value : wrong(name, 'base64');
+const bytesValue = variant('type', { string: { value: string }, base64: { value: base64 } });
+export const bytes = (value, name) => { const { type, value: text } = bytesValue(value, name); return Buffer.from(text, type === 'string' ? 'utf8' : 'base64'); };
+// And bytes as text if they are that.
+export const said = bytes => {
+  const text = bytes.toString();
+  return Buffer.from(text).equals(bytes) ? { type: 'string', value: text } : { type: 'base64', value: bytes.toString('base64') };
+};
 // The contexts or user contexts that a command is for: one of them at most.
 export const places = { contexts: maybe(list(string, 1)), userContexts: maybe(list(string, 1)) };
 export const either = params => {
