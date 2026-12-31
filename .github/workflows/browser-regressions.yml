@@ -1810,7 +1810,7 @@ jobs:
           checks+=(debuggerScriptIdentity asyncStacks isolatedWorlds)
           checks+=(inspectorViewport nodeTraces domHighlight styleSources styleTracking)
           checks+=(wasmJsApi wasmModules wasmValidation wasmCalls wasmExceptions)
-          checks+=(messageOwnership channelDelivery messageNavigation workerAtomics workerBurst transferredPortRealms postedMessages detachedMessages)
+          checks+=(messageOwnership channelDelivery channelRealms channelNames messageNavigation workerAtomics workerBurst transferredPortRealms postedMessages detachedMessages)
           for host in node native chromium; do
             export KS_HOST=
             args=()
@@ -2125,7 +2125,7 @@ jobs:
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           set -o pipefail
-          checks=(listenerIncumbent collectionReceivers emptyHtmlContext templateChunkAdoption shadowSelectionSnapshot replacementValidation editingBoundarySelection textRangeArguments nestedListState singleLineReplacement)
+          checks=(listenerIncumbent nestedListenerIncumbent opaqueXmlFrame collectionReceivers emptyHtmlContext templateChunkAdoption shadowSelectionSnapshot replacementValidation editingBoundarySelection textRangeArguments nestedListState singleLineReplacement)
           checks+=(nestedActivation nestedEventGlobals eventTimeAndHandlers shadowEventActivation shadowBoundaryRetargetAndActivation pseudoTargets clicks)
           checks+=(parsedDocuments parsedNamespaces templateInstructions writtenPages)
           checks+=(namespaceCollections namespaceReceivers adoptedTagQueries slottedTextChanges detachedObservations collapsedRanges)

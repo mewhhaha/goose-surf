@@ -357,3 +357,26 @@ test('top navigation permission does not permit remote sibling navigation', asyn
   assert.equal(page.frames()[1].url(), near + '/child');
   assert.ok(!requests.includes('/forbidden'));
 });
+
+test('matching document.domain does not expose a foreign listener target or channel factory', async t => {
+  files.set('/incumbent', [`<script>
+    document.domain = document.domain;
+    window.createBroadcastChannel = name => new BroadcastChannel(name);
+    onmessage = () => parent.postMessage(document.domain, '*');
+  </script>`]);
+  const page = await open(t, `<script>document.domain = document.domain</script>
+    <iframe src="${far}/incumbent"></iframe>`);
+  const result = await page.evaluate(async () => {
+    const child = frames[0];
+    const reply = new Promise(resolve => {
+      onmessage = e => resolve([e.source === child, e.origin, e.data === document.domain]);
+    });
+    child.postMessage('ping', '*');
+    const denied = [];
+    for (const key of ['document', 'createBroadcastChannel', 'BroadcastChannel']) {
+      try { void child[key]; } catch (e) { denied.push(e.name); }
+    }
+    return [await reply, denied];
+  });
+  assert.deepEqual(result, [[true, far, true], Array(3).fill('SecurityError')]);
+});
