@@ -522,7 +522,7 @@ function editCommandMethod(command, range, callback) {
         globalRange = range;
     } else if (executionStackDepth == 0) {
         globalRange = null;
-        globalRange = getActiveRange();
+        globalRange = getActiveRange(command);
     }
 
     executionStackDepth++;
@@ -563,9 +563,9 @@ function myExecCommand(command, showUi, value, range, byKey) {
             return false;
         }
 
-        // A Range orders its boundaries, but inline formatting should leave
+        // A Range orders its boundaries, but formatting should leave
         // the focus at the same end of a backwards selection.
-        var backward = (command == "removeformat" || commands[command].inlineCommandActivatedValues
+        var backward = (isListCommand(command) || command == "removeformat" || commands[command].inlineCommandActivatedValues
             || commands[command].standardInlineValueCommand) && getSelection().direction == "backward";
 
         // "Take the action for command, passing value to the instructions as an
@@ -1232,7 +1232,7 @@ function isCollapsedBlockProp(node) {
 // active range meets the requirements that selection boundary points are
 // supposed to meet, i.e., that the nodes are both Text or Element nodes that
 // descend from a Document.
-function getActiveRange() {
+function getActiveRange(command) {
     var ret;
     if (globalRange) {
         ret = globalRange;
@@ -1240,6 +1240,12 @@ function getActiveRange() {
         ret = getSelection().getRangeAt(0);
     } else {
         return null;
+    }
+    // A comment has no rendered text. Use its parent boundary for list
+    // commands without changing the selection during a state query.
+    if (isListCommand(command) && !ret.collapsed && ret.endContainer.nodeType == Node.COMMENT_NODE) {
+        ret = ret.cloneRange();
+        ret.setEndBefore(ret.endContainer);
     }
     var start = ret.startContainer, end = ret.endContainer;
     if ((start.nodeType != Node.TEXT_NODE && start.nodeType != Node.ELEMENT_NODE)
@@ -4317,35 +4323,98 @@ function listTargets(newRange) {
     });
 }
 
-// A selection ending at the start of the next paragraph has no content
-// in that paragraph. Stop at its outer edge before extending to lines.
+function isListCommand(command) {
+    return command == "insertorderedlist" || command == "insertunorderedlist";
+}
+
+// A caret between two list items belongs to the line that follows it.
+function itemAfterCaret(range) {
+    var list = range.startContainer;
+    if (!range.collapsed || !isHtmlElement(list, ["ol", "ul"])) return null;
+    var next = skipListPadding(list.childNodes[range.startOffset]);
+    if (isHtmlElement(next, "li") && isEditable(next) && isHtmlElement(next.previousElementSibling, "li")) {
+        return next;
+    }
+    return null;
+}
+
+// Comments, collapsed whitespace and empty inline wrappers don't put a
+// selection into the next line. A break or a protected box still counts.
+function listPadding(node) {
+    if (!isEditable(node) || isHtmlElement(node, "br")) return false;
+    return isWhitespaceNode(node) || isInvisible(node);
+}
+
+function skipListPadding(node) {
+    while (listPadding(node)) node = node.nextSibling;
+    return node;
+}
+
+// Follow the leading inline boundary up to its block. For a nested list
+// the same boundary may also be the start of the entire sublist.
+function rangeEndAtStartOf(range, el) {
+    if (range.collapsed || !isAncestorContainer(el, range.endContainer)
+    || isAncestorContainer(el, range.startContainer)) return false;
+    var end = range.endContainer;
+    if (range.endOffset) {
+        if (end.nodeType != Node.ELEMENT_NODE) return false;
+        for (var i = 0; i < range.endOffset; i++) {
+            if (!listPadding(end.childNodes[i])) return false;
+        }
+    }
+    while (end != el) {
+        if (!isEditable(end) || !(isInlineNode(end) || isHtmlElement(end, ["li", "ol", "ul"]))) return false;
+        for (var prev = end.previousSibling; prev; prev = prev.previousSibling) {
+            if (!listPadding(prev)) return false;
+        }
+        end = end.parentNode;
+    }
+    return true;
+}
+
+function rangeEntersNode(range, node) {
+    return range.intersectsNode(node) && !rangeEndAtStartOf(range, node);
+}
+
+function endsTrailingList(range, parentItem) {
+    var end = range.endContainer;
+    if (range.endOffset != getNodeLength(end)) return false;
+    while (end && !skipListPadding(end.nextSibling)) {
+        if (end == parentItem) return true;
+        end = end.parentNode;
+    }
+    return false;
+}
+
 function listRange(range) {
     var extended = blockExtend(range);
-    if (!range.collapsed && !range.endOffset) {
+    if (!range.collapsed) {
         var end = range.endContainer;
-        while (end && !end.previousSibling && isInlineNode(end) && isEditable(end)) end = end.parentNode;
-        if (isHtmlElement(end, ["div", "p"]) && isEditable(end) && isBlockNode(end)
-        && !isAncestorContainer(end, range.startContainer)) extended.setEndBefore(end);
+        while (end && isInlineNode(end) && isEditable(end)) end = end.parentNode;
+        if (isHtmlElement(end, ["div", "p", "li"]) && isEditable(end)
+        && rangeEndAtStartOf(range, end)) extended.setEndBefore(end);
     }
     return extended;
 }
 
 function getSelectionListState(forToggle) {
     // "If the active range is null, return "none"."
-    if (!getActiveRange()) {
-        return "none";
-    }
+    var range = getActiveRange();
+    if (!range) return "none";
 
-    // A caret in a leaf item takes its state from the nearest list,
-    // even when a containing block would also be fully selected.
-    if (getActiveRange().collapsed) {
-        var item = listItemAt(getActiveRange().startContainer);
-        if (item && isHtmlElement(item.parentNode, ["ol", "ul"]) && !item.querySelector("ol, ul")) {
-            return item.parentNode.localName;
+    // A collapsed caret inside a list item takes its state from that item's
+    // list without letting an unselected child sublist hide it. Stop before
+    // crossing an enclosing ol or ul.
+    if (range.collapsed) {
+        var node = itemAfterCaret(range) || range.startContainer;
+        while (isEditable(node) && !isHtmlElement(node, ["li", "ol", "ul"])) {
+            node = node.parentNode;
+        }
+        if (isHtmlElement(node, "li") && isHtmlElement(node.parentNode, ["ol", "ul"])) {
+            return node.parentNode.localName;
         }
     }
 
-    var range = getActiveRange();
     // Row boundaries select the cells themselves. Formatting each cell's
     // contents does not put the selected row in a list.
     if (!forToggle && isHtmlElement(range.startContainer, "tr")
@@ -4407,12 +4476,23 @@ function getSelectionListState(forToggle) {
     // child of a ul, return "mixed"."
     if (hasOl && hasUl) {
         // An unselected sublist of the other type prevents a uniform
-        // list state, but does not make the selection indeterminate.
-        var range = getActiveRange();
+        // list state for a same-item range without making it indeterminate.
+        // If the selection enters only sublists of the item's own type, keep
+        // that list state instead of counting untouched sibling sublists.
         var item = listItemAt(range.startContainer);
-        if (item && item == listItemAt(range.endContainer) && isHtmlElement(item.parentNode, ["ol", "ul"])) {
-            // A second click still toggles the containing list off.
-            return forToggle ? item.parentNode.localName : "none";
+        if (item && isHtmlElement(item.parentNode, ["ol", "ul"])) {
+            var endItem = listItemAt(range.endContainer);
+            if (item == endItem && (range.collapsed || !isHtmlElement(range.endContainer, ["ol", "ul"]))) {
+                // A second click still toggles the containing list off.
+                return forToggle ? item.parentNode.localName : "none";
+            }
+            if (isAncestorContainer(item, range.endContainer)) {
+                var otherTag = item.parentNode.localName == "ol" ? "ul" : "ol";
+                var enteredOther = [].some.call(item.querySelectorAll(otherTag), function(sub) {
+                    return isEditable(sub) && rangeEntersNode(range, sub);
+                });
+                if (!enteredOther) return item.parentNode.localName;
+            }
         }
         return "mixed";
     }
@@ -6418,6 +6498,12 @@ function toggleLists(tagName) {
     var mode = getSelectionListState(true) == tagName ? "disable" : "enable";
 
     var range = getActiveRange();
+    var following = itemAfterCaret(range);
+    if (following) {
+        getSelection().collapse(following, 0);
+        range = getSelection().getRangeAt(0);
+        globalRange = range;
+    }
     tagName = tagName.toUpperCase();
 
     // "Let other tag name be "ol" if tag name is "ul", and "ul" if tag name is
@@ -6481,11 +6567,18 @@ function toggleLists(tagName) {
         && isEditable(parentItem.parentNode) && isAncestorContainer(parentItem, range.endContainer)
         && parentItem.querySelector("ol, ul");
     var newRange;
-    if (keepChildren) {
+    if (!keepChildren) {
+        items.forEach(function(item) {
+            // Switching a nested caret's list must not lift its ancestors'
+            // sublists or split an untouched item at the far boundary.
+            if (mode == "enable" && range.collapsed && item != parentItem) return;
+            if (!rangeEndAtStartOf(range, item)) normalizeSublists(item);
+        });
+    }
+    if (keepChildren || following) {
         newRange = document.createRange();
         newRange.selectNode(parentItem);
     } else {
-        items.forEach(normalizeSublists);
         newRange = listRange(range);
     }
 
@@ -6510,27 +6603,44 @@ function toggleLists(tagName) {
         getAllContainedNodes(newRange, function(node) {
             return isEditable(node)
                 && isHtmlElement(node, otherTagName)
-                && (!keepChildren || range.intersectsNode(node));
+                && (!keepChildren || rangeEntersNode(range, node));
         }).forEach(function(list) {
             // A selection entering a sublist may stop partway through it.
             // Convert only the leading items reached by the selection.
             if (keepChildren && isAncestorContainer(list, range.endContainer)) {
                 var prefix = [];
-                for (var child = list.firstChild; child && range.intersectsNode(child); child = child.nextSibling) {
+                for (var child = list.firstChild; child && rangeEntersNode(range, child); child = child.nextSibling) {
                     prefix.push(child);
                 }
-                if (!prefix.length) return;
-                // Chromium converts the final item in place once every
-                // preceding item has moved to the new list.
-                if (!child) prefix.pop();
-                if (prefix.length) {
-                    var values = recordValues(prefix);
-                    var converted = list.ownerDocument.createElement(tagName);
-                    list.parentNode.insertBefore(converted, list);
-                    for (var i = 0; i < prefix.length; i++) movePreservingRanges(prefix[i], converted, -1);
-                    restoreValues(values);
+                // Reaching the final item is not enough. If the selection
+                // stops mid-line, Chromium converts that item in place.
+                child = skipListPadding(child);
+                if (child || !endsTrailingList(range, parentItem)) {
+                    if (!child) prefix.pop();
+                    // Leave protected items on the unconverted side of a split.
+                    while (prefix.length && (!isEditable(prefix[prefix.length - 1])
+                    || listPadding(prefix[prefix.length - 1]))) prefix.pop();
+                    if (prefix.length) {
+                        var values = recordValues(prefix);
+                        var converted = list.ownerDocument.createElement(tagName);
+                        // Keep the original ID on the remainder only.
+                        for (var attr of list.attributes) {
+                            if (attr.name != "id") converted.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+                        }
+                        list.parentNode.insertBefore(converted, list);
+                        for (var i = 0; i < prefix.length; i++) movePreservingRanges(prefix[i], converted, -1);
+                        restoreValues(values);
+                    }
+                    if (!child) setTagName(list, tagName);
+                    return;
                 }
-                if (!child) setTagName(list, tagName);
+            }
+            // Joining unlike wrappers would drop attributes or spread the
+            // neighbour's formatting to the newly converted items.
+            if (keepChildren && (list.attributes.length
+            || (isHtmlElement(list.previousSibling, tagName) && list.previousSibling.attributes.length)
+            || (isHtmlElement(list.nextSibling, tagName) && list.nextSibling.attributes.length))) {
+                setTagName(list, tagName);
                 return;
             }
             // "If list's previousSibling or nextSibling is an editable HTML
@@ -6559,6 +6669,17 @@ function toggleLists(tagName) {
                 setTagName(list, tagName);
             }
         });
+    }
+
+    // Splitting out the only item would leave a list containing just
+    // indentation or comments. Rename its wrapper unless it needs joining.
+    if (keepChildren) {
+        var outer = parentItem.parentNode;
+        if (skipListPadding(outer.firstChild) == parentItem && !skipListPadding(parentItem.nextSibling)
+        && !isHtmlElement(outer.previousSibling, tagName) && !isHtmlElement(outer.nextSibling, tagName)) {
+            setTagName(outer, tagName);
+            return;
+        }
     }
 
     // "Let node list be a list of nodes, initially empty."
