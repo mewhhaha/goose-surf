@@ -12305,7 +12305,7 @@ fn jit_serve_op(es: Es&, ctx: JCallCtx&, w: u64) -> bool {
             return getter >= 0 && jit_serve_func(es, ctx, getter, ou, 0, 0, ((w >> 8) & 255) as! i64) == JIT_SERVED_DONE;
         }
         if op == 59 { es.jit_regs[ra] = v; ctx.jpc += 1; }
-        else if op == 60 { ctx.jpc = if jit_truthy_u(es, v) { ctx.jpc + 1 } else { aux }; }
+        else if op == 60 { ctx.jpc = if leaf_truthy_u(es, v) { ctx.jpc + 1 } else { aux }; }
         else {
             let want = es.jit_consts[es.jit_ic[es.jit_fns[ctx.fn_id].ic_len].off + c];
             ctx.jpc = if jit_seq_u(es, v, want) { ctx.jpc + 1 } else { aux };
@@ -12499,6 +12499,8 @@ recursive fn jit_run_served(es: Es&, ctx: JCallCtx&, limit: i64&, before: HeapMa
             let how = jit_serve_call(es, ctx, w, limit, before, outer);
             if how != JIT_SERVED_DONE { return es.jit_fp - base_jfp, top, PV_UNDEF, how; }
         }
+        // What was served can have made document.all, which jit_run_call takes for an ordinary object.
+        if es.has_html_dda { return es.jit_fp - base_jfp, ctx.rbase + es.jit_fns[ctx.fn_id].nregs, PV_UNDEF, JIT_SERVED_STALE; }
         if ctx.world != ctx.init_world {
             let key, iso, this_u, ok = jit_switch_world(ctx, ctx.world);
             if !ok { return ctx.init_cfp, ctx.rbase + es.jit_fns[ctx.fn_id].nregs, PV_UNDEF, JIT_SERVED_STALE; }
