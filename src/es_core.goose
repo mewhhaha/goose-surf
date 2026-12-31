@@ -1036,14 +1036,18 @@ struct PrintSettings {
     first_left: bool = false, invalid: bool = false, changed: bool = false,
 }
 // Information carried from break selection into the next layout pass.
-struct PageConstraint { width_delta: f64 = 0.0, has_floats: bool = false, clear_floats: bool = false, float_floor: f64 = -1.0 }
+struct PageConstraint {
+    width_delta: f64 = 0.0, has_floats: bool = false, clear_floats: bool = false,
+    float_floor: f64 = -1.0, float_growth: f64 = 0.0
+}
 struct PageBox {
     // End of preceding left floats, relative to this float's border top.
     left_exclusion_end: f64 = 0.0, float_owner: i64 = -1,
     fixed: bool = false, first_name: i64 = -1, last_name: i64 = -1,
     start: f64 = 0.0, end: f64 = 0.0, band: i64 = -1, group: i64 = -1,
     first_item: i64 = -1, next_item: i64 = -1, line: i64 = -1,
-    force_before: bool = false, force_after: bool = false
+    // Distance from the border top to the first forced break inside.
+    first_break: f64 = -1.0, force_before: bool = false, force_after: bool = false
 }
 struct PageBand {
     box: i64, clone: bool, sliced: bool = false,

@@ -903,6 +903,101 @@ async function nestedKeeps(browser, engine) {
     [[0,'ffffff'],[48,'0000ff'],[240,'ffffff']],
     [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
   ],engine+' oversized kept inline-table');
+
+  // Check visible paint and the following sibling, not just page counts.
+  const fragmentation = async (name,body,expected) => {
+    const html = `<!doctype html><style>
+      @page {size:5in 3in; margin:0.5in;}
+      body {margin:0; print-color-adjust:exact}
+      header {height:120px; background:green}
+      table {border-spacing:0} td {padding:0}
+      .b,.p,.y {width:96px; height:64px}
+      .b {background:blue} .p {background:purple} .y {background:yellow}
+      .keep {break-inside:avoid} .force {break-before:page}
+      aside {float:left} footer {clear:both}
+    </style>${body}`;
+    const pages = await render(name+'.html',html);
+    assert.deepEqual(pages.map(s=>bands(s,100)[2]),expected,engine+' '+name);
+  };
+  const b64 = stripe('0000ff',112), p64 = stripe('800080',112);
+  const lead = stripe('008000',168);
+  const pair = '<div class="b"></div><div class="p force"></div>';
+  await fragmentation('nested-forced-block',
+    `<section class="keep"><section class="keep">${pair}</section></section>`,[b64,p64]);
+  await fragmentation('nested-forced-cell',
+    `<table class="keep"><tr><td><section class="keep">${pair}</section></td></tr></table>`,[b64,p64]);
+  await fragmentation('forced-float-clearance',
+    `<header style="height:96px"></header><aside class="keep">${pair}</aside><footer class="y"></footer>`,[
+      [[0,'ffffff'],[48,'008000'],[144,'0000ff'],[208,'ffffff']],
+      [[0,'ffffff'],[48,'800080'],[112,'ffff00'],[176,'ffffff']],
+    ]);
+  await fragmentation('float-in-kept-wrapper',
+    '<header></header><section class="keep"><aside class="b keep" style="height:120px"></aside></section><footer class="p"></footer>',[
+      lead,[[0,'ffffff'],[48,'0000ff'],[168,'800080'],[232,'ffffff']],
+    ]);
+  await fragmentation('float-after-moved-block',
+    `<header></header><div class="y keep" style="height:96px"></div>
+    <aside class="b keep" style="height:144px"></aside><footer class="p"></footer>`,[
+      lead,stripe('ffff00',144),[[0,'ffffff'],[48,'0000ff'],[192,'800080'],[240,'ffffff']],stripe('800080',64),
+    ]);
+  await fragmentation('nested-oversized-float',
+    `<header style="height:96px"></header><section><aside class="b keep" style="height:240px"></aside></section>
+    <footer class="p"></footer>`,[
+      stripe('008000',144),blue,[[0,'ffffff'],[48,'0000ff'],[96,'800080'],[160,'ffffff']],
+    ]);
+  const bottom = '<caption class="y" style="caption-side:bottom"></caption>';
+  await fragmentation('forced-table-with-caption',
+    `<header></header><section class="keep"><table class="keep">${bottom}
+      <tr><td class="b"></td></tr><tr class="force"><td class="p"></td></tr>
+    </table></section>`,[
+      [[0,'ffffff'],[48,'008000'],[168,'0000ff'],[232,'ffffff']],
+      [[0,'ffffff'],[48,'800080'],[112,'ffff00'],[176,'ffffff']],
+    ]);
+  await fragmentation('break-before-bottom-caption',
+    `<table class="keep">${bottom}<tr style="break-after:page"><td class="b"></td></tr></table>`,
+    [b64,stripe('ffff00',112)]);
+  const head = '<thead><tr><td class="y" style="height:24px"></td></tr></thead>';
+  const foot = '<tfoot><tr><td style="background:red;height:24px"></td></tr></tfoot>';
+  const bodyRows = '<tbody class="keep"><tr><td class="b"></td></tr><tr><td class="p"></td></tr></tbody>';
+  const whole = [[0,'ffffff'],[48,'ffff00'],[72,'0000ff'],[136,'800080'],[200,'ff0000'],[224,'ffffff']];
+  await fragmentation('keep-header-and-body',
+    `<header style="height:64px"></header><table>${head}${bodyRows}${foot}</table>`,[stripe('008000',112),whole]);
+  await fragmentation('keep-between-repeated-bands',
+    `<table>${head}<tbody><tr><td class="p" style="height:96px"></td></tr></tbody>${bodyRows}${foot}</table>`,[
+      [[0,'ffffff'],[48,'ffff00'],[72,'800080'],[168,'ff0000'],[192,'ffffff']],whole,
+    ]);
+  await fragmentation('rowspan-stops-at-group',
+    `<header></header><table class="keep"><tbody></tbody></table>
+    <table style="border-collapse:collapse"><tbody></tbody><tbody class="keep">
+      <tr><td rowspan="4" class="y"></td><td class="b"></td></tr><tr><td class="p"></td></tr>
+    </tbody><tbody><tr><td class="b"></td></tr></tbody></table><footer class="p"></footer>`,[
+      lead,[[0,'ffffff'],[48,'ffff00'],[176,'0000ff'],[240,'ffffff']],p64,
+    ]);
+  await fragmentation('oversized-kept-spacing',
+    `<header style="height:96px"></header><table class="keep" style="border-spacing:4px">
+      <tbody class="keep"><tr class="keep"><td class="b" style="height:240px"></td></tr></tbody>
+    </table><footer class="p"></footer>`,[
+      stripe('008000',144),[[0,'ffffff'],[52,'0000ff'],[240,'ffffff']],
+      [[0,'ffffff'],[48,'0000ff'],[100,'ffffff'],[104,'800080'],[168,'ffffff']],
+    ]);
+  if (engine === 'goose') {
+    const page = await browser.newPage();
+    try {
+      await page.setContent('<table class="keep" style="break-inside:avoid"><tr><td style="height:216px"></td></tr></table>');
+      const session = await page.context().newCDPSession(page);
+      const pdf = options => session.send('Page.printToPDF',options);
+      await assert.rejects(pdf({paperHeight:0}),/invalid print dimensions/);
+      await assert.rejects(pdf({paperHeight:1,marginTop:0.5,marginBottom:0.5}),/content area is empty/);
+      assert((await pdf({})).data,'printing must recover after empty paper');
+    } finally { await page.close(); }
+
+    // Chromium's PDF raster bleeds a scanline into the upper margin.
+    await fragmentation('negative-margin-after-forced-break',
+      '<header></header><div class="b keep force" style="margin-top:-32px;height:96px"></div><footer class="p"></footer>',[
+        [[0,'ffffff'],[48,'008000'],[168,'ffffff'],[208,'0000ff'],[240,'ffffff']],
+        [[0,'ffffff'],[48,'0000ff'],[112,'800080'],[176,'ffffff']],
+      ]);
+  }
 }
 
 async function check(browser, engine) {
