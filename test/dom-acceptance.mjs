@@ -1247,6 +1247,445 @@ export function domAcceptance(base) {
         assert.deepEqual(values, ['aXYdefghi', ...offsets[mode], 'aXYdefghi'], type + ' ' + mode);
       }
     },
+
+    // Issue #498 (F8): XML namespace identity regression & independent controls
+    // for #206 ID 39 (XMLSerializer-serializeToString.html).
+    async xmlNamespaceIdentity({page}) {
+      await page.goto(base + '/two');
+      const result = await page.evaluate(() => {
+        const parser = new DOMParser(), ser = new XMLSerializer();
+        const XMLNS = 'http://www.w3.org/2000/xmlns/';
+        const parse = s => parser.parseFromString(s, 'text/xml').documentElement;
+
+        // Regression: an element whose own prefix matches an explicit local xmlns:*
+        // declaration that is also inherited from an ancestor must generate a fresh
+        // prefix rather than clobbering the local xmlns:* binding.
+        const r1 = parse('<root xmlns:p="uri2"/>');
+        const c1 = r1.ownerDocument.createElementNS('uri1', 'p:child');
+        c1.setAttributeNS(XMLNS, 'xmlns:p', 'uri2');
+        const g1 = r1.ownerDocument.createElementNS('uri2', 'p:grand');
+        c1.appendChild(g1);
+        r1.appendChild(c1);
+        const s1 = ser.serializeToString(r1);
+        const rt1 = parse(s1);
+
+        // Local unbinding xmlns:p="" with an inherited xmlns:p="uri2" must stay distinct
+        // from a child element using prefix p in another namespace.
+        const r2 = parse('<root xmlns:p="uri2"/>');
+        const c2 = r2.ownerDocument.createElementNS('uri1', 'p:child');
+        c2.setAttributeNS(XMLNS, 'xmlns:p', '');
+        r2.appendChild(c2);
+        const s2 = ser.serializeToString(r2);
+
+        // Explicit redundant xmlns:p="uri2" attribute on a child element is preserved.
+        const sRedundant = ser.serializeToString(parse('<root xmlns:p="uri2"><child xmlns:p="uri2"/></root>'));
+
+        // WPT #206 ID 39 controls (w3c/DOM-Parsing issues #44, #45, #29):
+        // 1. Avoid duplicate xmlns:ns1 attributes (well-formed XML).
+        const r44 = parse('<root xmlns:ns2="uri2"><child xmlns:ns1="uri1"/></root>');
+        r44.firstChild.setAttributeNS('uri3', 'attr1', 'value1');
+        const s44 = ser.serializeToString(r44);
+        const rt44 = parse(s44);
+
+        // 2. Shadowed prefix q on el2 must not corrupt u1 attribute into u2; pick p.
+        const r45 = parse('<el1 xmlns:p="u1" xmlns:q="u1"><el2 xmlns:q="u2"/></el1>');
+        r45.firstChild.setAttributeNS('u1', 'name', 'v');
+        const s45 = ser.serializeToString(r45);
+        const rt45 = parse(s45);
+
+        // 3. Unused explicit attribute prefix is preserved consistently (p:name and xl:type).
+        const r29 = parse('<r xmlns:xx="uri"/>');
+        r29.setAttributeNS('uri2', 'p:name', 'value');
+        const s29 = ser.serializeToString(r29);
+        const rXlink = (new Document()).createElement('root');
+        rXlink.setAttributeNS('http://www.w3.org/1999/xlink', 'xl:type', 'v');
+        const sXlink = ser.serializeToString(rXlink);
+
+        return {
+          conflictInherited: [s1, rt1.firstChild.namespaceURI, rt1.firstChild.lookupNamespaceURI('p'),
+            rt1.firstChild.firstChild.namespaceURI],
+          localUnbind: s2,
+          redundantXmlnsPrefix: sRedundant,
+          issue44: [s44, rt44.firstChild.lookupNamespaceURI('ns1'), rt44.firstChild.getAttributeNS('uri3', 'attr1')],
+          issue45: [s45, rt45.firstChild.getAttributeNS('u1', 'name'), rt45.firstChild.getAttributeNS('u2', 'name')],
+          issue29: [s29, sXlink],
+        };
+      });
+      assert.deepEqual(result, {
+        conflictInherited: [
+          '<root xmlns:p="uri2"><ns1:child xmlns:ns1="uri1" xmlns:p="uri2"><p:grand/></ns1:child></root>',
+          'uri1', 'uri2', 'uri2',
+        ],
+        localUnbind: '<root xmlns:p="uri2"><ns1:child xmlns:ns1="uri1" xmlns:p=""/></root>',
+        redundantXmlnsPrefix: '<root xmlns:p="uri2"><child xmlns:p="uri2"/></root>',
+        issue44: [
+          '<root xmlns:ns2="uri2"><child xmlns:ns1="uri1" xmlns:ns3="uri3" ns3:attr1="value1"/></root>',
+          'uri1', 'value1',
+        ],
+        issue45: [
+          '<el1 xmlns:p="u1" xmlns:q="u1"><el2 xmlns:q="u2" p:name="v"/></el1>',
+          'v', null,
+        ],
+        issue29: [
+          '<r xmlns:xx="uri" xmlns:p="uri2" p:name="value"/>',
+          '<root xmlns:xl="http://www.w3.org/1999/xlink" xl:type="v"/>',
+        ],
+      });
+    },
+
+    async xmlNamespaceScopes({page}) {
+      await page.goto(base + '/two');
+      const result = await page.evaluate(() => {
+        const X = 'http://www.w3.org/2000/xmlns/', XML = 'http://www.w3.org/XML/1998/namespace';
+        const parser = new DOMParser(), serializer = new XMLSerializer();
+        const parse = s => parser.parseFromString(s, 'application/xml').documentElement;
+        const serialize = e => serializer.serializeToString(e);
+        const info = e => [e.localName, e.namespaceURI, e.prefix, e.lookupNamespaceURI('p'),
+          e.lookupNamespaceURI('ns1'), e.lookupNamespaceURI(null)];
+        const inspect = root => [root, ...root.querySelectorAll('*')].map(info);
+        const roundtrip = root => {
+          const s = serialize(root), copy = parse(s);
+          if (copy.localName === 'parsererror') throw Error(s);
+          return copy;
+        };
+
+        // Literal and namespace-aware attributes can share a qualified name.
+        const root = parse('<root xmlns:p="uri2"/>'), doc = root.ownerDocument;
+        const child = doc.createElementNS('uri1', 'p:child');
+        root.append(child, doc.createElementNS('uri2', 'p:sibling'));
+        child.setAttribute('xmlns:p', 'literal');
+        child.setAttributeNS('uri3', 'p:id', '3');
+        child.setAttributeNS('uri2', 'p:id', '2');
+        child.setAttributeNS(X, 'xmlns:p', 'uri2');
+        root.lastChild.setAttributeNS(X, 'xmlns:p', 'uri2');
+        child.append(doc.createElementNS('uri1', 'grand'), doc.createElementNS('uri2', 'p:other'));
+        const copy = roundtrip(root);
+        const ids = [...copy.firstChild.attributes].filter(a => a.localName === 'id')
+          .map(a => [a.prefix, a.namespaceURI, a.value, a.lookupNamespaceURI(a.prefix)]);
+
+        const literal = doc.createElementNS('uri1', 'p:child');
+        literal.setAttribute('xmlns:p', 'uri2');
+        literal.setAttribute('xmlns', 'uri1');
+        literal.append(doc.createElementNS(null, 'grand'));
+        const reset = parse('<r xmlns="uri2"><p:c xmlns:p="uri2" xmlns=""><g/></p:c><s/></r>');
+        const nearest = parse('<r xmlns:p="u" xmlns:q="u"><c xmlns:p="u"/></r>');
+        nearest.firstChild.setAttributeNS('u', 'id', 'v');
+
+        const reserved = parse('<r/>');
+        reserved.setAttributeNS(X, 'xmlns:xml', 'bad');
+        reserved.setAttributeNS(X, 'xmlns:xmlns', 'bad');
+        reserved.setAttributeNS(X, 'xmlns:p', X);
+        reserved.setAttributeNS(XML, 'xml:lang', 'en');
+        reserved.append(doc.createElementNS(XML, 'item'));
+        const xml = roundtrip(reserved);
+        const invalid = ['<xmlns:item/>', '<r xmlns:xml="bad"/>', '<r xmlns:xmlns="bad"/>',
+          '<r xmlns:p="a" xmlns:p="b"/>', '<r xmlns:p=""/>'];
+
+        // A prefix undeclaration is scoped to its subtree in XML 1.1.
+        const v11 = '<?xml version="1.1"?>';
+        const unbound = parse(v11 + '<r xmlns="u" xmlns:p="uri2"><c xmlns:p=""><g xmlns=""/></c><p:s/></r>');
+        const s = serialize(unbound);
+        const rejected = markup => parse(markup).localName === 'parsererror';
+        let strict;
+        try { strict = unbound.firstChild.outerHTML; } catch (e) { strict = e.name; }
+        return {
+          nodes: inspect(copy), ids, literal: inspect(roundtrip(literal)), reset: inspect(roundtrip(reset)),
+          nearest: roundtrip(nearest).firstChild.getAttributeNodeNS('u', 'id').prefix,
+          reserved: [serialize(reserved), xml.getAttributeNS(XML, 'lang'), xml.firstChild.namespaceURI],
+          invalid: invalid.map(rejected), unbound: inspect(parse(v11 + s)), strict,
+          rejected: [rejected('<?xml version="1.0"?>' + s), rejected(v11 + '<r xmlns:p=""><p:c/></r>'),
+            rejected(v11 + '<r xmlns:p="" p:id="1"/>'), rejected(v11 + '<r xmlns:xml=""/>')],
+        };
+      });
+      assert.deepEqual(result, {
+        nodes: [
+          ['root', null, null, 'uri2', null, null],
+          ['child', 'uri1', 'ns1', 'uri2', 'uri1', null],
+          ['grand', 'uri1', 'ns1', 'uri2', 'uri1', null],
+          ['other', 'uri2', 'p', 'uri2', 'uri1', null],
+          ['sibling', 'uri2', 'p', 'uri2', null, null],
+        ],
+        ids: [['ns2', 'uri3', '3', 'uri3'], ['p', 'uri2', '2', 'uri2']],
+        literal: [['child', 'uri1', 'ns1', 'uri2', 'uri1', 'uri1'], ['grand', null, null, 'uri2', 'uri1', null]],
+        reset: [['r', 'uri2', null, null, null, 'uri2'], ['c', 'uri2', 'p', 'uri2', null, null],
+          ['g', null, null, 'uri2', null, null], ['s', 'uri2', null, null, null, 'uri2']],
+        nearest: 'p',
+        reserved: ['<r xml:lang="en"><xml:item/></r>', 'en', 'http://www.w3.org/XML/1998/namespace'],
+        invalid: [true, true, true, true, true],
+        unbound: [['r', 'u', null, 'uri2', null, 'u'], ['c', 'u', null, null, null, 'u'],
+          ['g', null, null, null, null, null], ['s', 'uri2', 'p', 'uri2', null, 'u']],
+        strict: 'InvalidStateError',
+        rejected: [true, true, true, true],
+      });
+    },
+
+    // Issue #498 (F8): Independent control for #206 ID 105 (tentative/fragment/sanitize-regular.html).
+    async templateSanitizeDisposition({page}) {
+      await page.setContent(`<!doctype html><div id="container">
+        <template id="regular-template" sanitize>
+          <span id="ok-regular">Allowed</span>
+          <script id="script-regular">window.regularScriptRun = true;</script>
+        </template>
+        <div id="target-inline"><?start name="marker-inline">Original<?end></div>
+        <template for="marker-inline" sanitize>
+          <span id="ok-inline">Allowed Inline</span>
+          <script id="script-inline">window.inlineScriptRun = true;</script>
+        </template>
+        <template id="missing-target-template" for="non-existent-marker" sanitize>
+          <span id="ok-missing">Allowed</span>
+          <script id="script-missing">window.missingScriptRun = true;</script>
+        </template>
+      </div><div id="san-box"></div>`);
+      const result = await page.evaluate(() => {
+        const regular = document.getElementById('regular-template');
+        const inlineTarget = document.getElementById('target-inline');
+        const missing = document.getElementById('missing-target-template');
+        const box = document.getElementById('san-box');
+        box.setHTML('<span onclick="window.sanRan=true">Clean</span><script>window.sanRan=true</script>');
+        return {
+          inProto: 'sanitize' in HTMLTemplateElement.prototype,
+          propType: typeof regular.sanitize,
+          attr: regular.getAttribute('sanitize'),
+          okRegular: regular.content.querySelector('#ok-regular') !== null,
+          scriptRegular: regular.content.querySelector('#script-regular') !== null,
+          okInlineText: inlineTarget.querySelector('#ok-inline')?.textContent ?? null,
+          inlineScriptRun: !!window.inlineScriptRun,
+          okMissing: missing.content.querySelector('#ok-missing') !== null,
+          scriptMissing: missing.content.querySelector('#script-missing') !== null,
+          regularScriptRun: !!window.regularScriptRun,
+          missingScriptRun: !!window.missingScriptRun,
+          sanitizedHtml: box.innerHTML,
+          sanRan: !!window.sanRan,
+        };
+      });
+      assert.deepEqual(result, {
+        inProto: false,
+        propType: 'undefined',
+        attr: '',
+        okRegular: true,
+        scriptRegular: true,
+        okInlineText: 'Allowed Inline',
+        inlineScriptRun: true,
+        okMissing: true,
+        scriptMissing: true,
+        regularScriptRun: false,
+        missingScriptRun: false,
+        sanitizedHtml: '<span>Clean</span>',
+        sanRan: false,
+      });
+    },
+
+    // Issue #498 (F8): Independent control for #206 ID 109 (button-type.html commandForElement vs expando).
+    async buttonCommandForAutoType({page}) {
+      await page.setContent('<!doctype html><form id="f"><button id="auto-in-form" commandfor="dlg" command="show-modal">A</button>' +
+        '<button id="btn-in-form" type="button" commandfor="dlg" command="show-modal">B</button>' +
+        '<button id="sub-in-form" type="submit" commandfor="dlg" command="show-modal">S</button></form><dialog id="dlg"></dialog>');
+      const result = await page.evaluate(() => {
+        const form = document.getElementById('f'), dlg = document.getElementById('dlg');
+        let submits = 0;
+        form.addEventListener('submit', e => { e.preventDefault(); submits++; });
+
+        // Lowercase button.commandfor is an expando JS property, not the reflected IDL attribute.
+        const expando = document.createElement('button');
+        expando.commandfor = 'dlg';
+        const expandoState = ['commandfor' in HTMLButtonElement.prototype, expando.hasAttribute('commandfor'), expando.type];
+
+        // Reflected IDL attribute commandForElement and content attributes command/commandfor switch Auto to 'button'.
+        const byIdl = document.createElement('button');
+        document.body.append(byIdl);
+        byIdl.commandForElement = dlg;
+        const idlSet = [byIdl.commandForElement === dlg, byIdl.getAttribute('commandfor'), byIdl.type];
+        byIdl.commandForElement = null;
+        const idlCleared = [byIdl.commandForElement, byIdl.getAttribute('commandfor'), byIdl.type];
+
+        const byAttr = document.createElement('button');
+        byAttr.setAttribute('commandfor', 'dlg');
+        const attrSet = byAttr.type;
+        byAttr.removeAttribute('commandfor');
+        const attrCleared = byAttr.type;
+
+        const byCommand = document.createElement('button');
+        byCommand.command = '--test';
+        const commandType = byCommand.type;
+
+        const autoBtn = document.getElementById('auto-in-form');
+        autoBtn.click();
+        const afterAuto = [autoBtn.type, submits, dlg.open];
+
+        const explicitBtn = document.getElementById('btn-in-form');
+        explicitBtn.click();
+        const afterBtn = [explicitBtn.type, submits, dlg.open];
+        dlg.close();
+
+        const submitBtn = document.getElementById('sub-in-form');
+        submitBtn.click();
+        const afterSubmit = [submitBtn.type, submits, dlg.open];
+
+        return { expandoState, idlSet, idlCleared, attrSet, attrCleared, commandType, afterAuto, afterBtn, afterSubmit };
+      });
+      assert.deepEqual(result.expandoState, [false, false, 'submit']);
+      assert.deepEqual(result.idlSet, [true, '', 'button']);
+      assert.deepEqual(result.idlCleared, [null, null, 'submit']);
+      assert.deepEqual([result.attrSet, result.attrCleared, result.commandType], ['button', 'submit', 'button']);
+      assert.deepEqual(result.afterAuto, ['button', 0, false]);
+      assert.deepEqual(result.afterBtn, ['button', 0, true]);
+      assert.deepEqual(result.afterSubmit, ['submit', 1, false]);
+    },
+
+    // Issue #498 (F8): Independent controls for #206 IDs 128 and 133
+    // (template-for-move-cross-document.html and template-for-multiple-cases.html).
+    async templateCrossDocAndUnclosed({page}) {
+      await page.goto(base + '/frames');
+      const result = await page.evaluate(async () => {
+        const doc = frames[0].document;
+
+        // ID 128: Moving target across documents keeps the inline <script> between "A" and <span id="after">.
+        doc.open();
+        doc.write('<!doctype html><div id="target"><?start name="results">Loading...<?end></div>' +
+          '<script>window.otherDoc = document.implementation.createHTMLDocument("other");</script>' +
+          '<template for="results">A<script>otherDoc.body.appendChild(document.querySelector("#target"));</script>' +
+          '<span id="after">B</span></template>');
+        doc.close();
+        const otherDoc = frames[0].otherDoc;
+        const target = otherDoc.getElementById('target');
+        const after = otherDoc.getElementById('after');
+        const pis = [];
+        const tw = otherDoc.createTreeWalker(target, NodeFilter.SHOW_PROCESSING_INSTRUCTION);
+        while (tw.nextNode()) pis.push(tw.currentNode.target);
+        const crossDoc = {
+          origMissing: [doc.getElementById('target'), doc.getElementById('after')],
+          moved: [!!target, !!after, after.ownerDocument === otherDoc, after.parentNode === target],
+          children: [...target.childNodes].map(n => [n.nodeType, n.nodeName, n.ownerDocument === otherDoc]),
+          beforeScript: after.previousSibling.previousSibling.data,
+          pis,
+        };
+
+        // Self-removing script control: when the moving script removes itself, previousSibling is "A".
+        doc.open();
+        doc.write('<!doctype html><div id="target"><?start name="results">Loading...<?end></div>' +
+          '<script>window.otherDoc2 = document.implementation.createHTMLDocument("other2");</script>' +
+          '<template for="results">A<script>const s = document.currentScript; ' +
+          'otherDoc2.body.appendChild(document.querySelector("#target")); s.remove();</script>' +
+          '<span id="after">B</span></template>');
+        doc.close();
+        const otherDoc2 = frames[0].otherDoc2;
+        const after2 = otherDoc2.getElementById('after');
+        const selfRemovingPrev = [after2.ownerDocument === otherDoc2, after2.previousSibling.data];
+
+        // ID 133: Unclosed element inside <template for> with only <?start> replaces all trailing content.
+        async function parseHTML(method, chunks) {
+          if (method === 'innerHTML') {
+            const d = document.createElement('div');
+            d.innerHTML = chunks.join('');
+            return d.innerHTML;
+          }
+          if (method === 'iframe') {
+            const f = document.createElement('iframe');
+            document.body.append(f);
+            for (const c of chunks) f.contentDocument.write(c);
+            f.contentDocument.close();
+            const html = f.contentDocument.body.innerHTML;
+            f.remove();
+            return html;
+          }
+          if (method === 'template') {
+            const t = document.createElement('template');
+            t.innerHTML = chunks.join('');
+            return t.innerHTML;
+          }
+          if (method === 'parse') {
+            return new DOMParser().parseFromString(chunks.join(''), 'text/html').body.innerHTML;
+          }
+          if (method === 'contextualFragment') {
+            const frag = new Range().createContextualFragment(chunks.join(''));
+            return [...frag.childNodes].map(n => n.outerHTML).join('');
+          }
+          const el = document.createElement('div');
+          const w = el.streamAppendHTMLUnsafe().getWriter();
+          for (const c of chunks) await w.write(c);
+          await w.close();
+          return el.innerHTML;
+        }
+        const onlyStart = '<div><?start name="p">Old content</div><template for="p"><span>New</template>';
+        const matrix = [];
+        for (const method of ['innerHTML', 'iframe', 'template', 'parse', 'contextualFragment', 'stream']) {
+          for (const n of [1, 2, 4]) {
+            // The pinned fixture truncates the remainder (the last ">").
+            // Exercise both its exact input and a lossless split.
+            const step = Math.floor(onlyStart.length / n);
+            const chunks = Array.from({length: n}, (_, i) => onlyStart.slice(i * step, (i + 1) * step));
+            matrix.push([method, n, await parseHTML(method, chunks)]);
+            if (n * step < onlyStart.length) {
+              chunks[n - 1] += onlyStart.slice(n * step);
+              matrix.push([method + ' complete', n, await parseHTML(method, chunks)]);
+            }
+          }
+        }
+        const withEnd = await parseHTML('innerHTML', ['<div><?start name="p">Old<?end> content</div><template for="p"><span>New</template>']);
+        const unclosedEof = await parseHTML('innerHTML', ['<div><?start name="p">Old content</div><template for="p"><span>New']);
+
+        return { crossDoc, selfRemovingPrev, matrix, withEnd, unclosedEof };
+      });
+      assert.deepEqual(result.crossDoc, {
+        origMissing: [null, null],
+        moved: [true, true, true, true],
+        children: [[3, '#text', true], [1, 'SCRIPT', true], [1, 'SPAN', true]],
+        beforeScript: 'A',
+        pis: [],
+      });
+      assert.deepEqual(result.selfRemovingPrev, [true, 'A']);
+      assert.equal(result.matrix.length, 30);
+      for (const [method, n, html] of result.matrix) {
+        assert.equal(html, '<div><span>New</span></div>', `${method} (${n} chunks)`);
+      }
+      assert.equal(result.withEnd, '<div><span>New</span> content</div>');
+      assert.equal(result.unclosedEof, '<div><span>New</span></div>');
+    },
+
+    // Issue #498 (F8): Independent control for #206 ID 137 (template-for-only-html-001.html missing XHTML fixture).
+    async templateForXhtmlControl({page}) {
+      await page.goto(base + '/two');
+      const result = await page.evaluate(async url => {
+        const inspect = doc => ({
+          contentType: doc.contentType,
+          patchPresent: doc.querySelector('#patch') !== null,
+          patchHtmlFor: doc.querySelector('#patch')?.htmlFor ?? null,
+          patchContent: doc.querySelector('#patch')?.content.textContent ?? null,
+          placeholderText: doc.querySelector('#placeholder')?.textContent ?? null,
+          placeholderNodes: [...(doc.querySelector('#placeholder')?.childNodes ?? [])].map(n => [n.nodeType, n.nodeName, n.data]),
+          patch2Present: doc.querySelector('#patch2') !== null,
+          placeholder2Text: doc.querySelector('#placeholder2')?.textContent ?? null,
+          placeholder2Nodes: [...(doc.querySelector('#placeholder2')?.childNodes ?? [])].map(n => [n.nodeType, n.nodeName, n.data]),
+        });
+        const frame = document.createElement('iframe');
+        const loaded = new Promise(resolve => frame.addEventListener('load', resolve, {once: true}));
+        frame.src = url;
+        document.body.append(frame);
+        await loaded;
+        const fromIframe = inspect(frame.contentDocument);
+        frame.remove();
+        const xhtml = '<?xml version="1.0" encoding="UTF-8"?>' +
+          '<html xmlns="http://www.w3.org/1999/xhtml"><body>' +
+          '<div id="placeholder"><?start name="p"?>Unchanged<?end?></div>' +
+          '<template id="patch" for="p">Changed</template>' +
+          '<div id="placeholder2"><?marker name="m"?>Still</div>' +
+          '<template id="patch2" for="m">Added</template></body></html>';
+        const fromParser = inspect(new DOMParser().parseFromString(xhtml, 'application/xhtml+xml'));
+        return { fromIframe, fromParser };
+      }, base + '/template-for.xhtml');
+      const expected = {
+        contentType: 'application/xhtml+xml',
+        patchPresent: true,
+        patchHtmlFor: 'p',
+        patchContent: 'Changed',
+        placeholderText: 'Unchanged',
+        placeholderNodes: [[7, 'start', 'name="p"'], [3, '#text', 'Unchanged'], [7, 'end', '']],
+        patch2Present: true,
+        placeholder2Text: 'Still',
+        placeholder2Nodes: [[7, 'marker', 'name="m"'], [3, '#text', 'Still']],
+      };
+      assert.deepEqual(result, { fromIframe: expected, fromParser: expected });
+    },
   };
 }
 

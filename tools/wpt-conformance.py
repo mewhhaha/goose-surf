@@ -177,7 +177,7 @@ def print_report(cases):
             group = 'Infrastructure'
         domains[group].add(url)
         refs, meta = case['metadata']
-        support, reason = printing['capability'](dict(url=url, refs=refs, meta=meta))
+        support, reason = printing['capability'](dict(url=url, refs=refs, meta=meta), version=3)
         if support != 'supported':
             require(reason == 'testdriver', 'unknown print exclusion')
             unsupported.add(url)
