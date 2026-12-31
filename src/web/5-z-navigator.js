@@ -77,15 +77,47 @@ const uaBrands = full => {
   return [{ brand: 'Chromium', version: full ? v : major }, { brand: head ? 'HeadlessChrome' : 'Google Chrome', version: full ? v : major }, { brand: 'Not)A;Brand', version: full ? '99.0.0.0' : '99' }];
 };
 
-// -- permissions: what a page asks for is neither granted nor refused
+// -- permissions: what the controller set (K.emulated.permissions). Nobody is there to answer a
+// prompt, so a page that asks for what is undecided is refused.
+const ALLOWED_UNASKED = new Set(['accelerometer', 'background-fetch', 'background-sync', 'clipboard-write', 'gyroscope', 'keyboard-lock', 'magnetometer', 'payment-handler', 'pointer-lock', 'screen-wake-lock', 'storage-access']);
+const turnedDown = new Set(); // what this document was refused when it asked
+const permissionState = K.permissionState = name => {
+  if (name === 'push') name = 'notifications';
+  const set = K.emulated.permissions, own = set?.states;
+  if (own && Object.hasOwn(own, name)) return own[name];
+  // A grant of other permissions leaves storage access undecided.
+  if (set?.other) return name === 'storage-access' ? 'prompt' : set.other;
+  return turnedDown.has(name) ? 'denied' : ALLOWED_UNASKED.has(name) ? 'granted' : 'prompt';
+};
+K.refusePermission = name => { turnedDown.add(name); queueTask(permissionsChanged); };
+// The status objects that someone listens to, with the state they last told.
+const heardStatuses = new Map();
+const hearStatus = status => {
+  if (!listOf(status, 'change').length) heardStatuses.delete(status);
+  else if (!heardStatuses.has(status)) heardStatuses.set(status, status.state);
+};
+const permissionsChanged = () => {
+  for (const [status, before] of [...heardStatuses]) {
+    if (!listOf(status, 'change').length) { heardStatuses.delete(status); continue; }
+    const now = permissionState(navOwn(status, PermissionStatus).name);
+    if (now === before) continue;
+    heardStatuses.set(status, now);
+    fireSimple(status, 'change');
+  }
+};
 class PermissionStatus extends EventTarget {
   constructor() { illegal(); }
-  get state() { return navOwn(this, PermissionStatus).state; }
+  get state() { return permissionState(navOwn(this, PermissionStatus).name); }
   get name() { return navOwn(this, PermissionStatus).name; }
+  addEventListener(type, cb, opts) { navOwn(this, PermissionStatus); super.addEventListener(type, cb, opts); hearStatus(this); }
 }
 tag(PermissionStatus, 'PermissionStatus');
 onHandlers(PermissionStatus.prototype, ['change']);
-const PERMISSIONS = new Set(['accelerometer', 'background-fetch', 'background-sync', 'camera', 'clipboard-read', 'clipboard-write', 'display-capture', 'geolocation', 'gyroscope', 'idle-detection', 'keyboard-lock', 'local-fonts', 'magnetometer', 'microphone', 'midi', 'notifications', 'payment-handler', 'persistent-storage', 'pointer-lock', 'push', 'screen-wake-lock', 'storage-access', 'top-level-storage-access', 'window-management', 'captured-surface-control', 'speaker-selection', 'web-app-installation']);
+{
+  const { get, set } = Object.getOwnPropertyDescriptor(PermissionStatus.prototype, 'onchange');
+  Object.defineProperty(PermissionStatus.prototype, 'onchange', { configurable: true, enumerable: true, get, set(v) { set.call(this, v); hearStatus(this); } });
+}
+const PERMISSIONS = new Set(['accelerometer', 'background-fetch', 'background-sync', 'camera', 'clipboard-read', 'clipboard-write', 'display-capture', 'geolocation', 'gyroscope', 'idle-detection', 'keyboard-lock', 'local-fonts', 'magnetometer', 'microphone', 'midi', 'notifications', 'payment-handler', 'persistent-storage', 'pointer-lock', 'push', 'screen-wake-lock', 'storage-access', 'top-level-storage-access', 'window-management', 'captured-surface-control', 'speaker-selection', 'web-app-installation', 'local-network-access', 'local-network', 'loopback-network']);
 class Permissions {
   constructor() { illegal(); }
   query(desc) {
@@ -96,8 +128,7 @@ class Permissions {
       if (desc === null || typeof desc !== 'object') throw new TypeError("Failed to execute 'query' on 'Permissions': parameter 1 is not of type 'object'.");
       const name = str(desc.name);
       if (!PERMISSIONS.has(name)) throw new TypeError(`Failed to execute 'query' on 'Permissions': Failed to read the 'name' property from 'PermissionDescriptor': The provided value '${name}' is not a valid enum value of type PermissionName.`);
-      const granted = (K.granted || []).includes(name);
-      resolve(navMade(PermissionStatus, { state: granted ? 'granted' : 'prompt', name }, Object.setPrototypeOf(new EventTarget(), PermissionStatus.prototype)));
+      resolve(navMade(PermissionStatus, { name }, Object.setPrototypeOf(new EventTarget(), PermissionStatus.prototype)));
     });
   }
 }
@@ -235,30 +266,66 @@ class GeolocationPosition {
   constructor() { illegal(); }
   get coords() { return navOwn(this, GeolocationPosition).coords; }
   get timestamp() { return navOwn(this, GeolocationPosition).timestamp; }
-  toJSON() { navOwn(this, GeolocationPosition); return { coords: this.coords, timestamp: this.timestamp }; }
+  toJSON() { navOwn(this, GeolocationPosition); return { timestamp: this.timestamp, coords: this.coords.toJSON() }; }
 }
 tag(GeolocationPosition, 'GeolocationPosition');
 
+// Who waits for a position: a request once, a watch until it is cleared or refused.
+const geoAsked = new Set();
+let geoWatches = 0, geoLast = null;
+const geoEnd = asked => { geoAsked.delete(asked); clearTimeout(asked.timer); };
+const geoFail = (asked, code, message) => {
+  if (!asked.watch || code === 1) geoEnd(asked);
+  asked.fail?.(navMade(GeolocationPositionError, { code, message }));
+};
+const geoTell = (asked, place) => queueTask(() => {
+  if (!geoAsked.has(asked)) return;
+  if (permissionState('geolocation') !== 'granted') return geoFail(asked, 1, 'User denied Geolocation');
+  const kept = !asked.watch && geoLast && Date.now() - geoLast.timestamp < asked.maximumAge;
+  if (!kept && asked.timeout === 0) return geoFail(asked, 3, 'Timeout expired');
+  // Without a place set there is nothing to find: it waits for one, or its time runs out.
+  if (!kept && place === undefined) return;
+  clearTimeout(asked.timer);
+  if (!kept && place === null) return geoFail(asked, 2, '');
+  if (!asked.watch) geoEnd(asked);
+  if (!kept) geoLast = navMade(GeolocationPosition, { coords: navMade(GeolocationCoordinates, place), timestamp: Date.now() });
+  asked.ok(geoLast);
+});
+const geoAsk = (method, ok, fail, options, watch) => {
+  const what = `Failed to execute '${method}' on 'Geolocation'`;
+  if (typeof ok !== 'function') throw new TypeError(what + ": parameter 1 is not of type 'Function'.");
+  if (fail !== null && fail !== undefined && typeof fail !== 'function') throw new TypeError(what + ": parameter 2 is not of type 'Function'.");
+  if (options !== null && options !== undefined && typeof options !== 'object' && typeof options !== 'function') throw new TypeError(what + ": The provided value is not of type 'PositionOptions'.");
+  const { maximumAge = 0, timeout = Infinity } = options ?? {};
+  const time = v => { v = Number(v); return v > 0 ? v : 0; };
+  const asked = { ok, fail, watch, maximumAge: time(maximumAge), timeout: time(timeout), timer: 0 };
+  geoAsked.add(asked);
+  if (asked.timeout > 0 && asked.timeout < 2 ** 31) asked.timer = setTimeout(() => geoFail(asked, 3, 'Timeout expired'), asked.timeout);
+  geoTell(asked, K.emulated.geolocation);
+};
+K.emulationWatchers.push((now, before) => {
+  permissionsChanged();
+  const moved = JSON.stringify(now.geolocation) !== JSON.stringify(before.geolocation);
+  if (moved || permissionState('geolocation') !== 'granted') for (const asked of geoAsked) geoTell(asked, now.geolocation);
+});
 class Geolocation {
   constructor() { illegal(); }
   getCurrentPosition(ok, fail = null, options = {}) {
     navOwn(this, Geolocation);
     need(1, arguments, "'getCurrentPosition' on 'Geolocation'");
-    if (typeof ok !== 'function') throw new TypeError("Failed to execute 'getCurrentPosition' on 'Geolocation': parameter 1 is not of type 'Function'.");
-    if (fail !== null && fail !== undefined && typeof fail !== 'function') throw new TypeError("Failed to execute 'getCurrentPosition' on 'Geolocation': parameter 2 is not of type 'Function'.");
-    if (typeof fail === 'function') setTimeout(() => fail(navMade(GeolocationPositionError, { code: 1, message: 'User denied Geolocation' })), 0);
+    geoAsk('getCurrentPosition', ok, fail, options, 0);
   }
   watchPosition(ok, fail = null, options = {}) {
     navOwn(this, Geolocation);
     need(1, arguments, "'watchPosition' on 'Geolocation'");
-    if (typeof ok !== 'function') throw new TypeError("Failed to execute 'watchPosition' on 'Geolocation': parameter 1 is not of type 'Function'.");
-    if (fail !== null && fail !== undefined && typeof fail !== 'function') throw new TypeError("Failed to execute 'watchPosition' on 'Geolocation': parameter 2 is not of type 'Function'.");
-    if (typeof fail === 'function') setTimeout(() => fail(navMade(GeolocationPositionError, { code: 1, message: 'User denied Geolocation' })), 0);
-    return 1;
+    geoAsk('watchPosition', ok, fail, options, geoWatches + 1);
+    return ++geoWatches;
   }
   clearWatch(watchId) {
     navOwn(this, Geolocation);
     need(1, arguments, "'clearWatch' on 'Geolocation'");
+    watchId = toLong(watchId);
+    for (const asked of geoAsked) if (asked.watch && asked.watch === watchId) geoEnd(asked);
   }
 }
 tag(Geolocation, 'Geolocation');
@@ -471,24 +538,35 @@ Navigator.prototype.requestMediaKeySystemAccess = function requestMediaKeySystem
 Navigator.prototype.getInstalledRelatedApps = function getInstalledRelatedApps() { return Promise.resolve([]); };
 members(Navigator.prototype);
 
-// -- notifications: not allowed
+// -- notifications: nobody sees them, so one that is allowed counts as shown
 class Notification extends EventTarget {
   constructor(title, options) {
     super();
     if (arguments.length < 1) throw new TypeError("Failed to construct 'Notification': 1 argument required, but only 0 present.");
     const o = options && typeof options === 'object' ? options : {};
     const clonedData = o.data !== undefined ? deserialize(serialize(o.data, [], "construct 'Notification'", true, true)).value : null;
-    NAV.set(this, { title: str(title), body: o.body, tag: o.tag, data: clonedData });
-    setTimeout(() => this.dispatchEvent(new Event('error')), 0);
+    const own = { title: str(title), body: o.body, tag: o.tag, data: clonedData, open: permissionState('notifications') === 'granted' };
+    NAV.set(this, own);
+    setTimeout(() => fireSimple(this, own.open ? 'show' : 'error'), 0);
   }
-  static get permission() { return 'denied'; }
-  static requestPermission(cb) { if (typeof cb === 'function') setTimeout(() => cb('denied'), 0); return Promise.resolve('denied'); }
+  static get permission() { const state = permissionState('notifications'); return state === 'prompt' ? 'default' : state; }
+  static requestPermission(cb) {
+    if (permissionState('notifications') === 'prompt') K.refusePermission('notifications');
+    const answer = Notification.permission;
+    if (typeof cb === 'function') setTimeout(() => cb(answer), 0);
+    return Promise.resolve(answer);
+  }
   static get maxActions() { return 2; }
   get title() { return navOwn(this, Notification).title; }
   get body() { return str(navOwn(this, Notification).body ?? ''); }
   get tag() { return str(navOwn(this, Notification).tag ?? ''); }
   get data() { return navOwn(this, Notification).data ?? null; }
-  close() {}
+  close() {
+    const own = navOwn(this, Notification);
+    if (!own.open) return;
+    own.open = false;
+    setTimeout(() => fireSimple(this, 'close'), 0);
+  }
 }
 tag(Notification, 'Notification');
 onHandlers(Notification.prototype, ['click', 'show', 'error', 'close']);
