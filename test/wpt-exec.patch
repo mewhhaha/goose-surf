@@ -1,18 +1,173 @@
 --- a/wpt-exec.mjs
 +++ b/wpt-exec.mjs
-@@ -26,5 +26,5 @@ import {
-   attachTestdriverBinding,
+@@ -27,3 +27,3 @@ import {
  } from "./wpt-testdriver.mjs";
 -import { getCachedRefScreenshot, waitForImagesSettled } from "./wpt-ref-cache.mjs";
 +import { waitForImagesSettled } from "./wpt-ref-cache.mjs";
 
- const DEFAULT_WS = process.env.KITESURF_WS ?? "ws://127.0.0.1:8787/devtools/browser";
-@@ -168,7 +168,19 @@ that passed before the hang, instead of reporting a bare 0/0.
- }
+@@ -69,2 +69,152 @@ const PROFILE = process.env.WPT_PROFILE === "1";
+ const FORCE_RUN = new Set(argv.forceRunFile ? loadJSON(resolve(argv.forceRunFile), []) : []);
++const VALID_MANIFEST_TYPES = new Set(["testharness", "reftest", "crashtest", "print-reftest"]);
++const MARKUP_EXT_RE = /\.(?:html?|xht|xhtml|xml|svg)$/i;
++const JS_WRAPPER_RE = /\.(?:any(?:\.[\w-]+)?|window|worker|shadowrealm(?:-in-[\w-]+)?|serviceworker(?:-module)?)\.html$/i;
++const WPT_PRINT_PAPER = {
++  paperWidth: 5,
++  paperHeight: 3,
++  printBackground: true,
++  preferCSSPageSize: true,
++  marginTop: 0.5,
++  marginRight: 0.5,
++  marginBottom: 0.5,
++  marginLeft: 0.5,
++};
++
++function loadManifestTypeConfig() {
++  if (argv.testType && argv.testTypes) {
++    console.error(red("[wpt-exec] pass at most one of --test-type or --test-types"));
++    process.exit(2);
++  }
++  if (argv.testType) {
++    if (!VALID_MANIFEST_TYPES.has(argv.testType)) {
++      console.error(red(`[wpt-exec] invalid --test-type: ${argv.testType}`));
++      process.exit(2);
++    }
++    return { defaultType: argv.testType, byPath: null };
++  }
++  if (argv.testTypes) {
++    const mapPath = resolve(argv.testTypes);
++    if (!existsSync(mapPath)) {
++      console.error(red(`[wpt-exec] ${mapPath} not found.`));
++      process.exit(2);
++    }
++    const raw = loadJSON(mapPath, null);
++    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
++      console.error(red(`[wpt-exec] --test-types must be a JSON object mapping URL to manifest type`));
++      process.exit(2);
++    }
++    const byPath = new Map();
++    for (const [k, v] of Object.entries(raw)) {
++      if (!VALID_MANIFEST_TYPES.has(v)) {
++        console.error(red(`[wpt-exec] invalid manifest type for ${k}: ${v}`));
++        process.exit(2);
++      }
++      byPath.set(k, v);
++    }
++    return { defaultType: null, byPath };
++  }
++  return { defaultType: null, byPath: null };
++}
++
++let MANIFEST_TYPES = loadManifestTypeConfig();
++
++function setManifestTypes(config) {
++  MANIFEST_TYPES = config ?? { defaultType: null, byPath: null };
++}
++
++function manifestTypeFor(testPath) {
++  if (MANIFEST_TYPES.byPath) return MANIFEST_TYPES.byPath.get(testPath) ?? null;
++  return MANIFEST_TYPES.defaultType;
++}
++
++function testPathname(testPath) {
++  try {
++    return new URL(testPath, "http://wpt.invalid").pathname;
++  } catch {
++    return String(testPath).split(/[?#]/, 1)[0];
++  }
++}
++
++function parseWptPathMeta(testPath) {
++  const pathname = testPathname(testPath);
++  const segments = pathname.replace(/^\/+/, "").split("/");
++  const dirSegments = segments.slice(0, -1);
++  const fileName = segments[segments.length - 1] ?? "";
++  const dotIdx = fileName.lastIndexOf(".");
++  const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
++  let typeFlag = null;
++  const dashIdx = stem.lastIndexOf("-");
++  if (dashIdx !== -1) {
++    typeFlag = stem.slice(dashIdx + 1).split(".")[0].toLowerCase();
++  }
++  return {
++    pathname,
++    dirSegments,
++    hasMarkupExt: MARKUP_EXT_RE.test(pathname),
++    isJsWrapper: JS_WRAPPER_RE.test(pathname),
++    typeFlag,
++  };
++}
++
++function isPrintCrashtestPath(testPath) {
++  const meta = parseWptPathMeta(testPath);
++  return !meta.isJsWrapper && meta.hasMarkupExt && meta.typeFlag === "print";
++}
++
++function classifyTest(testPath, explicitType = manifestTypeFor(testPath)) {
++  if (explicitType !== null && explicitType !== undefined) {
++    if (!VALID_MANIFEST_TYPES.has(explicitType)) {
++      throw new Error(`invalid manifest type for ${testPath}: ${explicitType}`);
++    }
++    return {
++      manifestType: explicitType,
++      isCrashTest: explicitType === "crashtest",
++      wantsPrintMedia: explicitType === "print-reftest",
++      isPrintCrashTest: explicitType === "crashtest" && isPrintCrashtestPath(testPath),
++      requireReftest: explicitType === "reftest" || explicitType === "print-reftest",
++      skipReftestDetect: explicitType === "testharness" || explicitType === "crashtest",
++    };
++  }
++  // Fallback when run without explicit manifest metadata: mirror WPT sourcefile.py.
++  const meta = parseWptPathMeta(testPath);
++  if (meta.isJsWrapper) {
++    return {
++      manifestType: null,
++      isCrashTest: false,
++      wantsPrintMedia: false,
++      isPrintCrashTest: false,
++      requireReftest: false,
++      skipReftestDetect: false,
++    };
++  }
++  if (meta.hasMarkupExt && (meta.typeFlag === "crash" || meta.dirSegments.includes("crashtests"))) {
++    return {
++      manifestType: null,
++      isCrashTest: true,
++      wantsPrintMedia: false,
++      isPrintCrashTest: meta.typeFlag === "print",
++      requireReftest: false,
++      skipReftestDetect: true,
++    };
++  }
++  if (meta.hasMarkupExt && (meta.typeFlag === "print" || meta.dirSegments.includes("print"))) {
++    return {
++      manifestType: null,
++      isCrashTest: false,
++      wantsPrintMedia: true,
++      isPrintCrashTest: false,
++      requireReftest: false,
++      skipReftestDetect: false,
++    };
++  }
++  return {
++    manifestType: null,
++    isCrashTest: false,
++    wantsPrintMedia: false,
++    isPrintCrashTest: false,
++    requireReftest: false,
++    skipReftestDetect: false,
++  };
++}
+
+@@ -91,2 +241,4 @@ function parseArgs(arr) {
+     else if (a === "--tests-file") out.testsFile = arr[++i];
++    else if (a === "--test-type") out.testType = arr[++i];
++    else if (a === "--test-types") out.testTypes = arr[++i];
+     else if (a === "--help" || a === "-h") {
+@@ -169,2 +321,3 @@ that passed before the hang, instead of reporting a bare 0/0.
 
 +const REF_MARKER = crypto.randomUUID();
  const HOOK_SOURCE =
-   String.raw`
+@@ -172,2 +325,13 @@ const HOOK_SOURCE =
  (() => {
 +  // Only the test window registers results. Child fixtures can use
 +  // names like "test" for elements on their own window.
@@ -26,9 +181,7 @@
 +    if (info) console.debug("${REF_MARKER}" + JSON.stringify({ url: location.href, info }));
 +  }, { once: true });
    globalThis.__ks_wpt_result = null;
-   globalThis.__ks_wpt_error = null;
-@@ -219,30 +231,29 @@ const HOOK_SOURCE =
-     installHook();
+@@ -220,28 +384,27 @@ const HOOK_SOURCE =
    };
 -  try {
 -    Object.defineProperty(globalThis, "setup", {
@@ -82,9 +235,7 @@
 +      } catch {}
 +    }
    }
-
-@@ -265,5 +276,9 @@ const HOOK_SOURCE =
-     Object.defineProperty(globalThis, "add_completion_callback", {
+@@ -266,3 +429,7 @@ const HOOK_SOURCE =
        get() { return _acc; },
 -      set(fn) { _acc = fn; },
 +      set(fn) {
@@ -93,15 +244,11 @@
 +        if (first) watchHarness();
 +      },
        configurable: true,
-     });
-@@ -289,4 +304,5 @@ const HOOK_SOURCE =
-     try {
+@@ -290,2 +457,3 @@ const HOOK_SOURCE =
        globalThis.__ks_wpt_result = {
 +        initialPath,
          harness: {
-           status: harness && typeof harness.status === "number" ? harness.status : -1,
-@@ -472,44 +488,65 @@ function withDeadline(label, ms, work) {
- }
+@@ -473,31 +641,25 @@ function withDeadline(label, ms, work) {
 
 -// This executor follows only the first reference link; nested reftest chains are not traversed.
 -async function detectReftest(page) {
@@ -153,13 +300,13 @@
      };
 -  })()`);
  }
-
+@@ -505,2 +667,5 @@ async function detectReftest(page) {
  async function waitForReftestReady(page, deadline) {
 +  // Match WPT's test-wait.js. Some tests start their mutation only once
 +  // the harness reports the initial render. Signal once per navigation.
 +  let first = true;
    while (Date.now() < deadline) {
-     let waiting = false;
+@@ -508,7 +673,31 @@ async function waitForReftestReady(page, deadline) {
      try {
 -      waiting = await page.evaluate(`document.documentElement.classList.contains("reftest-wait")`);
 -    } catch {
@@ -195,9 +342,7 @@
 -    if (!waiting) return true;
 +    if (waiting === false) return true;
      await new Promise((r) => setTimeout(r, REFTEST_READY_POLL_INTERVAL_MS));
-   }
-@@ -517,40 +554,95 @@ async function waitForReftestReady(page, deadline) {
- }
+@@ -518,38 +707,93 @@ async function waitForReftestReady(page, deadline) {
 
 -function parseFuzzy(spec) {
 -  if (!spec) return { maxDiff: 0, maxPixels: 0 };
@@ -254,8 +399,16 @@
 +      else throw new Error(`unknown fuzzy property: ${key}`);
 +      if (named.has(canonical)) throw new Error(`duplicate fuzzy property: ${key}`);
 +      named.set(canonical, parseFuzzyRange(val));
-+    }
-+  }
+     }
+-    // WPT fuzzy ranges use their upper bound as the accepted tolerance.
+-    const upper = (() => {
+-      const range = val.split("-");
+-      return parseInt(range[range.length - 1], 10) || 0;
+-    })();
+-    if (/^maxDifference$/i.test(key)) maxDiff = upper;
+-    else if (/^totalPixels$/i.test(key)) maxPixels = upper;
+   }
+-  return { maxDiff, maxPixels };
 +  const take = (name) => {
 +    if (named.has(name)) {
 +      const v = named.get(name);
@@ -306,30 +459,20 @@
 +        throw new Error(`duplicate fuzzy declaration for reference: ${link.href}`);
 +      }
 +      byHref.set(link.href, { ...parsed, target: link.href });
-     }
--    // WPT fuzzy ranges use their upper bound as the accepted tolerance.
--    const upper = (() => {
--      const range = val.split("-");
--      return parseInt(range[range.length - 1], 10) || 0;
--    })();
--    if (/^maxDifference$/i.test(key)) maxDiff = upper;
--    else if (/^totalPixels$/i.test(key)) maxPixels = upper;
-   }
--  return { maxDiff, maxPixels };
++    }
++  }
 +  return { defaultRule, byHref };
 +}
 +
 +function resolveFuzzyForRef(fuzzyRules, href) {
 +  return fuzzyRules.byHref.get(href) ?? fuzzyRules.defaultRule ?? null;
  }
-
-@@ -560,14 +652,30 @@ async function captureScreenshotPng(page, _timeoutMs) {
- }
+@@ -561,3 +805,3 @@ async function captureScreenshotPng(page, _timeoutMs) {
 
 -// Raster quantization needs a one-level floor even when the WPT tolerance is zero.
 +// Raster quantization needs a one-level floor when no WPT fuzzy tolerance is declared.
  const MAX_DIFF_FLOOR = 1;
-
+@@ -565,8 +809,24 @@ const MAX_DIFF_FLOOR = 1;
  function comparePngs(testPng, refPng, fuzzy, isMismatch) {
 +  const hasFuzzy = fuzzy !== null && fuzzy !== undefined;
    if (testPng.equals(refPng)) {
@@ -356,43 +499,31 @@
 +      worstDelta: 0,
 +      reason,
      };
-   }
-@@ -581,4 +689,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
-       diffPixels: -1,
+@@ -582,2 +842,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
        totalPixels: 0,
 +      worstDelta: -1,
        reason: `png decode failed: ${e.message}`,
-     };
-@@ -589,4 +698,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
-       diffPixels: -1,
+@@ -590,2 +851,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
        totalPixels: 0,
 +      worstDelta: -1,
        reason: `size mismatch: test=${testImg.width}x${testImg.height} ref=${refImg.width}x${refImg.height}`,
-     };
-@@ -594,5 +704,4 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
-   const { width, height } = testImg;
+@@ -595,3 +857,2 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    const totalPixels = width * height;
 -  const maxDiff = Math.max(fuzzy.maxDiff, MAX_DIFF_FLOOR);
    const diffData = Buffer.alloc(width * height * 4);
-   const a = testImg.data;
-@@ -600,5 +709,7 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
-   let diffPixels = 0;
+@@ -601,3 +862,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    let worstDelta = 0;
 -  // WPT counts a pixel when any RGBA channel exceeds maxDifference; it does not use YIQ distance.
 +  // WPT counts a pixel when any RGBA channel differs; without a fuzzy
 +  // declaration, retain the one-level raster quantization floor.
 +  const threshold = hasFuzzy ? 0 : MAX_DIFF_FLOOR;
    for (let i = 0; i < a.length; i += 4) {
-     const dr = Math.abs(a[i] - b[i]);
-@@ -608,5 +719,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
-     const delta = Math.max(dr, dg, db, da);
+@@ -609,3 +872,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
      if (delta > worstDelta) worstDelta = delta;
 -    if (delta > maxDiff) {
 +    if (delta > threshold) {
        diffPixels++;
-       diffData[i] = 255;
-@@ -619,14 +730,28 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
-     }
+@@ -620,8 +883,21 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    }
 -  const matchPx = isMismatch ? diffPixels > 0 : diffPixels <= fuzzy.maxPixels;
 -  const floored = maxDiff !== fuzzy.maxDiff ? `, floor=${MAX_DIFF_FLOOR}` : "";
@@ -418,14 +549,11 @@
 -    `${isMismatch ? " [mismatch]" : ""}`;
 +    `${fuzzyDesc}${isMismatch ? " [mismatch]" : ""}`;
    return {
-     match: matchPx,
-     diffPixels,
+@@ -630,2 +906,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
      totalPixels,
 +    worstDelta,
      width,
-     height,
-@@ -638,13 +763,105 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
- const refShotCache = new Map();
+@@ -639,11 +916,104 @@ const refShotCache = new Map();
  let refShotHits = 0;
 +const MAX_REFTEST_CHAIN_DEPTH = 32;
 +
@@ -502,6 +630,7 @@
 +        reftest: {
 +          rel: testInfo.rel,
 +          href: testInfo.href,
++          media: testInfo.media ?? "",
 +          fuzzy: null,
 +          diffPixels: -1,
 +          totalPixels: 0,
@@ -535,9 +664,7 @@
 +    return { actual: "ERROR", reason: "reftest left its original path", subtests: [] };
 +  }
    lap("refWaitMs");
-   let testPng;
-@@ -656,16 +873,43 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
-   lap("refShot1Ms");
+@@ -657,14 +1027,41 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
 
 -  const renderRef = async () => {
 +  const renderRef = async (href) => {
@@ -587,9 +714,7 @@
 +      throw { actual: "ERROR", reason: `ref metadata read failed (${href}): ${e.message}`, subtests: [] };
 +    }
      lap("refWaitMs");
-     let png;
-@@ -673,61 +917,198 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
-       png = await captureScreenshotPng(page, timeoutMs);
+@@ -674,27 +1071,147 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
      } catch (e) {
 -      throw { actual: "ERROR", reason: `ref screenshot failed: ${e.message}`, subtests: [] };
 +      throw { actual: "ERROR", reason: `ref screenshot failed (${href}): ${e.message}`, subtests: [] };
@@ -744,20 +869,20 @@
 +    }
 +    return { status: "PASS" };
 +  };
-
--  const cmp = comparePngs(testPng, refPng, fuzzy, isMismatch);
--  lap("refCompareMs");
--  if (!cmp.match && argv.saveDiff && cmp.diffData) {
++
 +  const verdict = await evaluateNode(rootUrl, testPng, rootNode, 1, new Set());
 +  const nested = comparisons.some((c) => c.depth > 1);
 +  const finalEntry = verdict.entry ?? comparisons[comparisons.length - 1];
 +  const rel = finalEntry?.rel ?? testInfo.rel;
 +  const href = finalEntry?.to ?? testInfo.href;
 +  const fuzzy = finalEntry?.fuzzy ?? null;
-+
+
+-  const cmp = comparePngs(testPng, refPng, fuzzy, isMismatch);
+-  lap("refCompareMs");
+-  if (!cmp.match && argv.saveDiff && cmp.diffData) {
 +  if (verdict.status === "FAIL" && argv.saveDiff && lastEval?.cmp?.diffData) {
      try {
-       mkdirSync(argv.saveDiff, { recursive: true });
+@@ -702,6 +1219,6 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
        const safe = testInfo.testPath.replace(/^\//, "").replace(/[\/]/g, "_");
 -      writeFileSync(resolve(argv.saveDiff, `${safe}.test.png`), testPng);
 -      writeFileSync(resolve(argv.saveDiff, `${safe}.ref.png`), refPng);
@@ -768,8 +893,7 @@
 +      const diffPng = new PNG({ width: lastEval.cmp.width, height: lastEval.cmp.height });
 +      lastEval.cmp.diffData.copy(diffPng.data);
        const out = PNG.sync.write(diffPng);
-       writeFileSync(resolve(argv.saveDiff, `${safe}.diff.png`), out);
-     } catch {}
+@@ -710,5 +1227,19 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
    }
 +
 +  const formatEntry = (c) => {
@@ -791,12 +915,13 @@
 +    actual: verdict.status,
 +    reason,
      subtests: [],
-     source: "reftest",
+@@ -716,8 +1247,12 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
      reftest: {
 -      rel: testInfo.rel,
 -      href: testInfo.href,
 +      rel,
 +      href,
++      media: testInfo.media ?? "",
        fuzzy,
 -      diffPixels: cmp.diffPixels,
 -      totalPixels: cmp.totalPixels,
@@ -808,33 +933,261 @@
 +      nested,
 +      comparisons,
      },
-   };
- }
+@@ -726,17 +1261,234 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
 
 -async function runCrashTest(page, testPath, deadline) {
-+async function runCrashTest(page, testPath, deadline, departed) {
-   const probe = `(() => {
+-  const probe = `(() => {
++function isTimeoutError(err) {
++  if (!err) return false;
++  const name = String(err.name ?? "");
++  const msg = String(err.message ?? err);
++  return name === "TimeoutError" || /navigation timeout|timed out/i.test(msg);
++}
++
++function isCrashError(err) {
++  if (!err) return false;
++  const msg = String(err.message ?? err);
++  return /target closed|session closed|connection closed|protocol error|target crashed|page crashed|browser has disconnected|socket hang up/i.test(msg);
++}
++
++function isContextDestroyedError(err) {
++  const msg = String(err?.message ?? err ?? "");
++  return /Execution context was destroyed|Cannot find context with specified id/.test(msg);
++}
++
++async function exercisePrintCrashTest(page, deadline) {
++  const runBounded = async (label, work) => {
++    const remaining = deadline - Date.now();
++    if (remaining <= 0) {
++      return { kind: "deadline", label, ms: 0 };
++    }
++    return await withDeadline(label, remaining, work);
++  };
++
++  let session = null;
++  try {
++    const sessRes = await runBounded("print-session", () => page.target().createCDPSession());
++    if (sessRes.kind === "deadline") {
++      return { actual: "TIMEOUT", reason: "crashtest: print phase timed out", subtests: [], source: "crashtest" };
++    }
++    if (sessRes.kind === "err") {
++      return {
++        actual: isTimeoutError(sessRes.err) ? "TIMEOUT" : "CRASH",
++        reason: `crashtest: print session failed: ${sessRes.err?.message || sessRes.err}`,
++        subtests: [],
++        source: "crashtest",
++      };
++    }
++    session = sessRes.value;
++
++    // Transition screen -> print so matchMedia("print") listeners fire and relayout.
++    const mediaOn = await runBounded("print-media-on", () =>
++      session.send("Emulation.setEmulatedMedia", { media: "print" }),
++    );
++    if (mediaOn.kind === "deadline") {
++      return { actual: "TIMEOUT", reason: "crashtest: print media emulation timed out", subtests: [], source: "crashtest" };
++    }
++    if (mediaOn.kind === "err") {
++      return {
++        actual: isTimeoutError(mediaOn.err) ? "TIMEOUT" : isCrashError(mediaOn.err) ? "CRASH" : "ERROR",
++        reason: `crashtest: print media emulation failed: ${mediaOn.err?.message || mediaOn.err}`,
++        subtests: [],
++        source: "crashtest",
++      };
++    }
++
++    const paintPrint = await runBounded("print-paint", () =>
++      page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))),
++    );
++    if (paintPrint.kind === "deadline") {
++      return { actual: "TIMEOUT", reason: "crashtest: print relayout timed out", subtests: [], source: "crashtest" };
++    }
++    if (paintPrint.kind === "err") {
++      return {
++        actual: isTimeoutError(paintPrint.err) ? "TIMEOUT" : "CRASH",
++        reason: `crashtest: page unreachable during print relayout: ${paintPrint.err?.message || paintPrint.err}`,
++        subtests: [],
++        source: "crashtest",
++      };
++    }
++
++    const pdfRes = await runBounded("print-to-pdf", () =>
++      session.send("Page.printToPDF", WPT_PRINT_PAPER),
++    );
++    if (pdfRes.kind === "deadline") {
++      return { actual: "TIMEOUT", reason: "crashtest: Page.printToPDF timed out", subtests: [], source: "crashtest" };
++    }
++    if (pdfRes.kind === "err") {
++      if (isTimeoutError(pdfRes.err)) {
++        return { actual: "TIMEOUT", reason: "crashtest: Page.printToPDF timed out", subtests: [], source: "crashtest" };
++      }
++      let alive = true;
++      try {
++        await page.evaluate("1");
++      } catch {
++        alive = false;
++      }
++      return {
++        actual: !alive || isCrashError(pdfRes.err) ? "CRASH" : "ERROR",
++        reason: `crashtest: Page.printToPDF failed: ${pdfRes.err?.message || pdfRes.err}`,
++        subtests: [],
++        source: "crashtest",
++      };
++    }
++    if (!pdfRes.value || typeof pdfRes.value.data !== "string" || pdfRes.value.data.length === 0) {
++      return {
++        actual: "ERROR",
++        reason: "crashtest: Page.printToPDF returned empty PDF",
++        subtests: [],
++        source: "crashtest",
++      };
++    }
++
++    // Transition print -> screen and verify the document remains responsive.
++    const mediaOff = await runBounded("print-media-off", () =>
++      session.send("Emulation.setEmulatedMedia", { media: "" }),
++    );
++    if (mediaOff.kind === "deadline") {
++      return { actual: "TIMEOUT", reason: "crashtest: print media restore timed out", subtests: [], source: "crashtest" };
++    }
++    if (mediaOff.kind === "err") {
++      return {
++        actual: isTimeoutError(mediaOff.err) ? "TIMEOUT" : isCrashError(mediaOff.err) ? "CRASH" : "ERROR",
++        reason: `crashtest: print media restore failed: ${mediaOff.err?.message || mediaOff.err}`,
++        subtests: [],
++        source: "crashtest",
++      };
++    }
++
++    const postCheck = await runBounded("print-post-check", () =>
++      page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))),
++    );
++    if (postCheck.kind === "deadline") {
++      return { actual: "TIMEOUT", reason: "crashtest: post-print relayout timed out", subtests: [], source: "crashtest" };
++    }
++    if (postCheck.kind === "err") {
++      return {
++        actual: isTimeoutError(postCheck.err) ? "TIMEOUT" : "CRASH",
++        reason: `crashtest: page unreachable after printing: ${postCheck.err?.message || postCheck.err}`,
++        subtests: [],
++        source: "crashtest",
++      };
++    }
++
++    return {
++      actual: "PASS",
++      reason: "crashtest: loaded and printed without crashing",
++      subtests: [],
++      source: "crashtest",
++    };
++  } finally {
++    if (session) {
++      try {
++        await session.send("Emulation.setEmulatedMedia", { media: "" });
++      } catch {}
++      try {
++        await session.detach();
++      } catch {}
++    }
++  }
++}
++
++async function runCrashTest(page, testPath, deadline, options = {}) {
++  const opts = typeof options === "function" ? { departed: options } : options;
++  const departed = opts.departed ?? (() => false);
++  const printMedia = Boolean(opts.printMedia);
++  const bridge = opts.bridge ?? null;
++  const expectedUrl = new URL(`${WPT_BASE}${testPath}`);
++  const testUrlPath = expectedUrl.pathname;
++  const expectedOrigin = opts.expectedOrigin ?? expectedUrl.origin;
++
++  const probeFn = async (dispatchRendered) => {
++    const ready = document.readyState;
      const de = document.documentElement;
-     return { waiting: !!de && de.classList.contains("test-wait"),
+-    return { waiting: !!de && de.classList.contains("test-wait"),
 -             path: location.pathname };
-+             path: location.pathname, url: location.href, ready: document.readyState };
-   })()`;
-   const testUrlPath = new URL(`${WPT_BASE}${testPath}`).pathname;
-@@ -737,4 +1118,10 @@ async function runCrashTest(page, testPath, deadline) {
-       last = await page.evaluate(probe);
-     } catch (e) {
-+      // The old context can disappear between goto and the first probe.
+-  })()`;
+-  const testUrlPath = new URL(`${WPT_BASE}${testPath}`).pathname;
++    const hasTestWait = !!de && !!de.classList && de.classList.contains("test-wait");
++    const hasReftestWait = !!de && !!de.classList && de.classList.contains("reftest-wait");
++    const state = {
++      ready,
++      waiting: hasTestWait || hasReftestWait,
++      waitClass: hasTestWait ? "test-wait" : hasReftestWait ? "reftest-wait" : null,
++      origin: location.origin,
++      path: location.pathname,
++      url: location.href,
++      settled: false,
++      dispatched: false,
++    };
++    if (ready !== "complete") return state;
++    if (document.fonts && document.fonts.ready) {
++      try { await document.fonts.ready; } catch {}
++    }
++    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
++    const root = document.documentElement;
++    const stillTestWait = !!root && !!root.classList && root.classList.contains("test-wait");
++    const stillReftestWait = !!root && !!root.classList && root.classList.contains("reftest-wait");
++    state.waiting = stillTestWait || stillReftestWait;
++    state.waitClass = stillTestWait ? "test-wait" : stillReftestWait ? "reftest-wait" : null;
++    state.ready = document.readyState;
++    state.url = location.href;
++    state.path = location.pathname;
++    state.origin = location.origin;
++    if (state.waiting) {
++      if (dispatchRendered && root) {
++        root.dispatchEvent(new Event("TestRendered", { bubbles: true }));
++        state.dispatched = true;
++      }
++      return state;
++    }
++    if (state.ready === "complete") {
++      state.settled = true;
++    }
++    return state;
++  };
++
+   let last = null;
++  let dispatchedTestRendered = false;
++  let sawWaiting = false;
+   while (Date.now() < deadline) {
+-    try {
+-      last = await page.evaluate(probe);
+-    } catch (e) {
++    const remaining = deadline - Date.now();
++    if (remaining <= 0) break;
++    const evalRes = await withDeadline("crashtest-probe", remaining, () =>
++      page.evaluate(probeFn, !dispatchedTestRendered),
++    );
++    if (evalRes.kind === "deadline") {
++      break;
++    }
++    if (evalRes.kind === "err") {
++      // The old context can disappear between goto and the first probe or on self-reload.
 +      // Only a successful probe in a live document can finish the test.
-+      if (/Execution context was destroyed/.test(e.message)) {
-+        await sleep(CRASHTEST_POLL_INTERVAL_MS);
++      if (isContextDestroyedError(evalRes.err)) {
++        dispatchedTestRendered = false;
++        await sleep(Math.min(CRASHTEST_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now())));
 +        continue;
++      }
++      if (isTimeoutError(evalRes.err)) {
++        break;
 +      }
        return {
          actual: "CRASH",
-@@ -744,4 +1131,12 @@ async function runCrashTest(page, testPath, deadline) {
-       };
+-        reason: `page unreachable: ${e.message}`,
++        reason: `crashtest: page unreachable: ${evalRes.err?.message || evalRes.err}`,
+         subtests: [],
+@@ -745,3 +1497,20 @@ async function runCrashTest(page, testPath, deadline) {
      }
+-    if (last && last.path === testUrlPath && !last.waiting) {
++    last = evalRes.value;
++    if (last?.dispatched) dispatchedTestRendered = true;
++    if (last?.waiting) sawWaiting = true;
 +    if (departed() && last?.url === "about:blank" && last.ready === "complete" && !last.waiting) {
++      if (printMedia) {
++        return await exercisePrintCrashTest(page, deadline);
++      }
 +      return {
 +        actual: "PASS",
 +        reason: "crashtest: test document finished before navigation, replacement responsive",
@@ -842,10 +1195,53 @@
 +        source: "crashtest",
 +      };
 +    }
-     if (last && last.path === testUrlPath && !last.waiting) {
++    if (last && last.origin === expectedOrigin && last.path === testUrlPath && last.settled) {
++      if (printMedia) {
++        return await exercisePrintCrashTest(page, deadline);
++      }
        return {
-@@ -821,4 +1216,40 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -753,9 +1522,16 @@ async function runCrashTest(page, testPath, deadline) {
+     }
+-    await sleep(CRASHTEST_POLL_INTERVAL_MS);
++    try {
++      await bridge?.drain();
++    } catch {}
++    const waitMs = Math.min(CRASHTEST_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
++    if (waitMs > 0) await sleep(waitMs);
+   }
++  const waitName = last?.waitClass ?? (sawWaiting ? "test-wait" : null);
+   return {
+     actual: "TIMEOUT",
+-    reason: last?.waiting
+-      ? "crashtest: test-wait never cleared"
+-      : "crashtest: navigate never settled",
++    reason: waitName
++      ? `crashtest: ${waitName} never cleared`
++      : last?.ready && last.ready !== "complete"
++        ? `crashtest: document never finished loading (readyState=${last.ready})`
++        : "crashtest: navigate never settled",
+     subtests: [],
+@@ -777,3 +1553,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    };
+-  const withProf = (r) => (prof ? { ...r, profile: prof } : r);
++  const routing = classifyTest(testPath);
++  const withProf = (r) => ({
++    ...r,
++    ...(routing.manifestType ? { manifestType: routing.manifestType } : {}),
++    ...(prof ? { profile: prof } : {}),
++  });
+   if (expected === "TIMEOUT" && argv.skipExpectedTimeouts && !FORCE_RUN.has(testPath)) {
+@@ -801,8 +1582,3 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+
+-  const wantsPrintMedia =
+-    /-print(?:-ref)?(?:\.tentative)?\.html$/.test(testPath) ||
+-    testPath.startsWith("/css/printing/");
+-
+-  const isCrashTest =
+-    /-crash(?:\.[\w-]+)*\.x?html?$/.test(testPath) || testPath.includes("/crashtests/");
++  const { wantsPrintMedia, isCrashTest, isPrintCrashTest } = routing;
+
+@@ -822,3 +1598,40 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    page.on("pageerror", onPageError);
 +  const marker = isCrashTest ? crypto.randomUUID() : null;
 +  let departed = false, original = null;
@@ -884,9 +1280,22 @@
 +  };
 +  page.on("popup", onPopup);
    let outcome;
++  let mediaSession = null;
    try {
-@@ -834,7 +1265,22 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
-       lap("mediaMs");
+@@ -826,8 +1639,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+       try {
+-        const session = await page.target().createCDPSession();
+-        // Apply print media before navigation so its rules affect the first render.
+-        await session.send("Emulation.setEmulatedMedia", {
++        mediaSession = await page.target().createCDPSession();
++        // Keep the CDP session attached across navigation and reference loads so
++        // session-scoped Emulation.setEmulatedMedia overrides persist until finally.
++        await mediaSession.send("Emulation.setEmulatedMedia", {
+           media: wantsPrintMedia ? "print" : "",
+         });
+-        await session.detach();
+       } catch {}
+@@ -835,5 +1648,26 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        try {
 -        bridge?.reset();
 +        await bridge?.reset();
@@ -900,42 +1309,97 @@
 +          if (window !== top || location.href !== expected) return;
 +          addEventListener("beforeunload", event => {
 +            const root = document.documentElement;
-+            if (event.isTrusted && document.readyState === "complete" && root && !root.classList.contains("test-wait"))
++            if (event.isTrusted && document.readyState === "complete" && root &&
++                !root.classList?.contains("test-wait") && !root.classList?.contains("reftest-wait"))
 +              console.debug(marker);
 +          }, { once: true });
 +        }, url, marker);
 +      }
 +      let navigated = true;
-+      const response = await page.goto(url, { timeout: timeoutMs }).catch(() => { navigated = false; });
++      let navError = null;
++      const response = await page.goto(url, { timeout: timeoutMs }).catch((err) => {
++        navigated = false;
++        navError = err;
++        return null;
++      });
 +      if (hook) await page.removeScriptToEvaluateOnNewDocument(hook.identifier);
        lap("gotoMs");
-       if (prof && profSession) {
-@@ -848,5 +1294,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
-
+@@ -849,3 +1683,38 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        if (isCrashTest) {
 -        const crashTestResult = await runCrashTest(page, testPath, t0 + timeoutMs);
-+        const crashTestResult = await runCrashTest(page, testPath, t0 + timeoutMs, () => navigated && departed);
++        if (!navigated && isTimeoutError(navError)) {
++          return { crashTestResult: {
++            actual: "TIMEOUT", source: "crashtest", subtests: [],
++            reason: "crashtest: navigation timed out: " + (navError?.message || "timeout"),
++          } };
++        }
++        if (!navigated && isCrashError(navError)) {
++          return { crashTestResult: {
++            actual: "CRASH", source: "crashtest", subtests: [],
++            reason: "crashtest: page crashed during navigation: " + (navError?.message || "crash"),
++          } };
++        }
++        if (response && typeof response.status === "function" && response.status() >= 400) {
++          return { crashTestResult: {
++            actual: "ERROR", source: "crashtest", subtests: [],
++            reason: "crashtest: navigation failed HTTP " + response.status(),
++          } };
++        }
++        if (!navigated && !departed) {
++          let alive = true;
++          try {
++            await page.evaluate("1");
++          } catch {
++            alive = false;
++          }
++          return { crashTestResult: {
++            actual: alive ? "ERROR" : "CRASH", source: "crashtest", subtests: [],
++            reason: `crashtest: navigation failed: ${navError?.message || "unknown error"}`,
++          } };
++        }
++        const crashTestResult = await runCrashTest(page, testPath, t0 + timeoutMs, {
++          departed: () => navigated && departed,
++          printMedia: isPrintCrashTest,
++          bridge,
++          expectedOrigin: expectedUrl.origin,
++        });
          lap("crashPollMs");
-         return { crashTestResult };
-@@ -855,10 +1301,32 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -855,9 +1724,45 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        let reftest = null;
-       try {
+-      try {
 -        reftest = await detectReftest(page);
-+        reftest = await page.evaluate(readReftest);
-       } catch {}
-+      if (original && (!reftest || reftest.location !== expectedUrlLocation)) {
-+        const live = new URL(page.url());
-+        if (live.origin === expectedUrl.origin && live.pathname === expectedUrlPath &&
-+            live.search !== expectedUrl.search) reftest = original;
+-      } catch {}
++      if (!routing.skipReftestDetect) {
++        try {
++          reftest = await page.evaluate(readReftest);
++        } catch {}
++        if (original && (!reftest || reftest.location !== expectedUrlLocation)) {
++          const live = new URL(page.url());
++          if (live.origin === expectedUrl.origin && live.pathname === expectedUrlPath &&
++              live.search !== expectedUrl.search) reftest = original;
++        }
 +      }
        lap("detectMs");
-       if (reftest) {
+-      if (reftest) {
++      if (reftest || routing.requireReftest) {
 +        // A failed navigation can leave the preceding test or its
 +        // reference in this worker's page. Never score its screenshot.
++        if (!navigated && isTimeoutError(navError)) {
++          return { reftestResult: {
++            actual: "TIMEOUT", source: "reftest", subtests: [],
++            reason: "reftest navigation timed out for " + url,
++          } };
++        }
 +        if (!response || response.status() >= 400) {
 +          return { reftestResult: {
 +            actual: "ERROR", source: "reftest", subtests: [],
 +            reason: "reftest navigation failed for " + url + " HTTP " + response?.status(),
++          } };
++        }
++        if (!reftest) {
++          return { reftestResult: {
++            actual: "ERROR", source: "reftest", subtests: [],
++            reason: "reftest missing match/mismatch link on " + expectedUrlLocation,
 +          } };
 +        }
 +        if (!navigated || reftest.location !== expectedUrlLocation) {
@@ -951,9 +1415,7 @@
          reftest.testPath = testPath;
 -        reftest.href = referenceUrlForVariant(reftest.href, testPath);
          reftest.media = wantsPrintMedia ? "print" : "";
-         const reftestResult = await runReftest(page, reftest, timeoutMs, t0 + timeoutMs, lap);
-@@ -881,6 +1349,7 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
-           } catch {}
+@@ -882,4 +1787,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
            lap("pathCheckMs");
 -          // Reused pages may retain an old #log; reject readable pathname mismatches only.
 -          if (livePath && livePath !== testUrlPath) {
@@ -961,25 +1423,45 @@
 +          // installed on this test's original path can attest to that.
 +          if (livePath && livePath !== testUrlPath && scraped.value.initialPath !== testUrlPath) {
            } else {
-             return { payload: scraped.value, source: scraped.source };
-@@ -901,4 +1370,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
-     });
+@@ -902,2 +1808,15 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    } finally {
++    if (mediaSession) {
++      try {
++        await mediaSession.send("Emulation.setEmulatedMedia", { media: "" });
++      } catch {}
++      try {
++        await mediaSession.detach();
++      } catch {}
++      mediaSession = null;
++    }
 +    page.off("popup", onPopup);
 +    for (const [popup, click] of popups) popup.off("load", click);
 +    popups.clear();
 +    page.off("console", onConsole);
      page.off("pageerror", onPageError);
+@@ -969,2 +1888,13 @@ async function main() {
    }
-@@ -1260,4 +1733,5 @@ async function main() {
-         durationMs: ms,
++  if (MANIFEST_TYPES.byPath) {
++    const missingTypes = filtered.filter((t) => !MANIFEST_TYPES.byPath.has(t));
++    if (missingTypes.length > 0) {
++      console.error(
++        red(
++          `[wpt-exec] --test-types missing ${missingTypes.length} test(s), including ${missingTypes[0]}`,
++        ),
++      );
++      process.exit(2);
++    }
++  }
+
+@@ -1261,2 +2191,5 @@ async function main() {
          unexpected,
++        ...(r.source ? { source: r.source } : {}),
++        ...(r.manifestType ? { manifestType: r.manifestType } : {}),
 +        ...(r.reftest ? { reftest: r.reftest } : {}),
          ...(r.profile ? { profile: r.profile } : {}),
-       };
-@@ -1480,4 +1954,5 @@ async function main() {
-               rerun: true,
+@@ -1481,2 +2414,5 @@ async function main() {
                originalActual: old.actual,
++              ...(r.source ? { source: r.source } : {}),
++              ...(r.manifestType ? { manifestType: r.manifestType } : {}),
 +              ...(r.reftest ? { reftest: r.reftest } : {}),
                ...(r.profile ? { profile: r.profile } : {}),
-             };

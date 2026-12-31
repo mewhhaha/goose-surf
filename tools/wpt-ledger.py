@@ -675,6 +675,8 @@ class Evidence:
                         f'unknown shard status: {actual}')
                 if url in self.references:
                     shards['check_reftest'](url, res, self.references, shards['HOSTS'][host]['origin'])
+                elif self.cases[url]['type'] == 'crashtest':
+                    shards['check_crashtest'](url, res)
                 self.add(url, host, snapshot['runAttempt'], 1, SURF[actual])
         require(not remaining, f'unknown shard names: {sorted(remaining)}')
 

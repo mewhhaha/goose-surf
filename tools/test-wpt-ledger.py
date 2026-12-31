@@ -1280,6 +1280,43 @@ class UnifiedAllNineTypes(unittest.TestCase):
         for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
             self.assertEqual((out1 / name).read_bytes(), (out2 / name).read_bytes())
 
+    def test_crashtest_shard_print_media_and_timeout_guards(self):
+        self.urls['crashtest'].append('/css/css-page/crashtests/negative-margin-print.html')
+        self.blobs['/css/css-page/crashtests/negative-margin-print.html'] = 'f' * 40
+        self.build_manifest()
+        plan_dir = self.root / 'crash-plan'
+        shards_mod = runpy.run_path(str(self.root / 'tools/wpt-shards.py'))
+        plan, files = shards_mod['generate'](self.root / 'manifest.json', 'all', 5)
+        plan_dir.mkdir()
+        for name, data in files.items():
+            (plan_dir / name).write_bytes(data)
+        p_url = '/css/css-page/crashtests/negative-margin-print.html'
+        p_shard = next(s['tests'] for s in plan['hosts']['node']['shards']
+                       if p_url in json.loads(files[s['tests']]))
+
+        def make_report(actual, reason):
+            row = {'actual': actual, 'theirs': 'UNLISTED', 'reason': reason, 'pass': 0, 'failed': []}
+            res = {'node': {p_url: row}, 'native': {}}
+            run = dict(planSha256=sha256(files['plan.json']).hexdigest(),
+                       shards=[p_shard], builds={'node': make_build('node')})
+            return shards_mod['build_report'](plan, run, res)
+
+        # Valid print-media crashtest PASS ingests and replays identically.
+        ok_rep, _ = self.save('crash-ok.json', make_report('PASS', 'crashtest: loaded and printed without crashing'))
+        out_ok = self.cli('--snapshot', 'snapshot.json', '--shards', str(ok_rep), '--shards-plan', str(plan_dir),
+                          out='crash-v2')
+        out_rep = self.cli('--receipts', str(out_ok / 'receipts.json'), out='crash-v2-replay')
+        for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((out_ok / name).read_bytes(), (out_rep / name).read_bytes())
+
+        # Print crashtest PASS without print execution or timeout masquerading as PASS must be rejected.
+        bad1, _ = self.save('crash-bad1.json', make_report('PASS', 'crashtest: loaded without crashing'))
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(bad1), '--shards-plan', str(plan_dir),
+                 out='crash-b1', error='missing print-media crashtest')
+        bad2, _ = self.save('crash-bad2.json', make_report('PASS', 'crashtest: test-wait never cleared'))
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(bad2), '--shards-plan', str(plan_dir),
+                 out='crash-b2', error='timeout masquerading')
+
 
 if __name__ == '__main__':
     unittest.main()
