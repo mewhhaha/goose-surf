@@ -4090,6 +4090,8 @@ fn jit_get_char(strs: const Str[:], units: const u16[:], sid: i64, ku: u64, str_
     return PV_UNDEF, false;
 }
 
+// What typed_size says, as powers of two, four bits for each kind.
+const TK_SHIFTS: i64 = 0x133032221100;
 // Where the number at the index ku starts in a typed array, or -1.
 fn jit_typed_at(objs: const Obj[:], o: i64, ku: u64) -> i64 {
     let kind = objs[o].a;
@@ -4444,6 +4446,8 @@ fn jit_run_mem(
                         jpc = if binary::f64_of_bits(u1) < ((objs[o].el_len as i64) as f64) { jpc + 1 } else { aux };
                         continue;
                     }
+                    let n = jit_typed_length(objs, ics, o, lver);
+                    if n >= 0 { jpc = if binary::f64_of_bits(u1) < (n as f64) { jpc + 1 } else { aux }; continue; }
                 } else if u1 < PV_TAG && u2 >= PV_TAG && ((u2 >> 32) & 0xFFFF) == VK_STR {
                     jpc = if binary::f64_of_bits(u1) < (strs[((u2 as! u32) as! i32) as i64].len as f64) { jpc + 1 } else { aux };
                     continue;
@@ -4526,6 +4530,11 @@ fn jit_run_mem(
                     if ua >= PV_TAG && ((ua >> 32) & 0xFFFF) == VK_OBJ {
                         let o = ((ua as! u32) as! i32) as i64;
                         if objs[o].cls == OC_ARRAY && (!kept_pre || objs[o].seed_idx != (SEED_KEPT as i32)) && ni < ((objs[o].el_len as i64) as f64) {
+                            turns -= 1;
+                            if turns > 0 { jpc = aux + 1; continue; }
+                            return aux, turns;
+                        }
+                        if ni < (jit_typed_length(objs, ics, o, lver) as f64) {
                             turns -= 1;
                             if turns > 0 { jpc = aux + 1; continue; }
                             return aux, turns;
@@ -5174,6 +5183,23 @@ fn jit_switch_world(ctx: const JCallCtx&, target_w: i64) -> i32, i32, u64, bool 
 // of a prototype inherit for a key, for instructions that see many kinds of nodes.
 const NODE_ICS: i64 = 1024;
 fn jit_node_ic(proto: i64, key: i64) -> i64 { return (proto * 37 + key * 101 + (key >> 7)) & (NODE_ICS - 1); }
+// The length of a typed array, or -1 when jit_note_typed_length hasn't noted that the original getter answers it.
+fn jit_typed_length(objs: const Obj[:], ics: const JIC[:], o: i64, lver: i32) -> i64 {
+    let proto = objs[o].proto;
+    if objs[o].cls != OC_HOST || proto < 0 || objs[o].count != 0 || objs[o].seed_idx >= 0 { return -1; }
+    let at = jit_node_ic(proto as i64, A_LENGTH);
+    if ics[at].kind != 21 || ics[at].obj != proto || ics[at].ver != lver || ics[at].key != A_LENGTH as i32 { return -1; }
+    // As typed_len says it.
+    let buffer = objs[o].b;
+    let flags = objs[buffer].d;
+    if flags >= 0 && (flags & BF_DETACHED) != 0 { return 0; }
+    let shift = (TK_SHIFTS >> (objs[o].a * 4)) & 15;
+    let from = objs[o].c;
+    let count = objs[o].d;
+    let limit = objs[buffer].b;
+    if count < 0 { return if from > limit { 0 } else { (limit - from) >> shift }; }
+    return if from + (count << shift) > limit { 0 } else { count };
+}
 fn jit_share_node_ic(es: Es&, ic_idx: i64, proto: i64, isolated: bool) {
     let ic = es.jit_ic[ic_idx];
     if ic.key < 0 || ic.obj != proto || ic.gc_gen != -1 || (ic.kind != 9 && ic.kind != 10 && ic.kind != 11) { return; }
@@ -6522,6 +6548,8 @@ fn jit_run_call(
                             jpc = if binary::f64_of_bits(u1) < ((objs[o].el_len as i64) as f64) { jpc + 1 } else { aux };
                             continue;
                         }
+                        let n = jit_typed_length(objs, ics, o, lver);
+                        if n >= 0 { jpc = if binary::f64_of_bits(u1) < (n as f64) { jpc + 1 } else { aux }; continue; }
                     } else if k2 == VK_STR {
                         let sid = ((u2 as! u32) as! i32) as i64;
                         jpc = if binary::f64_of_bits(u1) < ((strs[sid].len as i64) as f64) { jpc + 1 } else { aux };
@@ -6612,6 +6640,11 @@ fn jit_run_call(
                                 if turns > 0 { jpc = aux + 1; continue; }
                                 jpc = aux; break;
                             }
+                            if ni < (jit_typed_length(objs, ics, o, lver) as f64) {
+                                turns -= 1;
+                                if turns > 0 { jpc = aux + 1; continue; }
+                                jpc = aux; break;
+                            }
                         } else if ka == VK_STR {
                             let sid = ((ua as! u32) as! i32) as i64;
                             if ni < ((strs[sid].len as i64) as f64) {
@@ -6666,6 +6699,12 @@ fn jit_run_call(
                     let o = ((ou as! u32) as! i32) as i64;
                     let cls = objs[o].cls;
                     var ic = ics[aux];
+                    if cls == OC_HOST && ic.key == A_LENGTH as i32 {
+                        let n = jit_typed_length(objs, ics, o, lver);
+                        if n < 0 { break; }
+                        regs[rbase + a] = binary::bits_of_f64(n as f64);
+                        jpc += 1; continue;
+                    }
                     if cls == OC_NODE && (ic.obj != objs[o].proto || ic.ver != lver) {
                         let at = jit_find_node_ic(objs, props, ics, ou, ic.key, ctx.iso_realm, lver);
                         if at >= 0 {
@@ -8142,9 +8181,18 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64, is_pre: bool) -> 
     }
     if cls == OC_HOST && key == A_LENGTH {
         let n = typed_plain_length(es, o, ic_idx);
-        if n >= 0 { return val_pack_num(n as f64), true; }
+        if n >= 0 { jit_note_typed_length(es, o, is_pre); return val_pack_num(n as f64), true; }
     }
     return PV_UNDEF, false;
+}
+// Notes that typed arrays with o's prototype inherit the original getter of length, for jit_typed_length.
+fn jit_note_typed_length(es: Es&, o: i64, is_pre: bool) {
+    let proto: i64 = es.objs[o].proto;
+    let p, sure = jit_proto_find(es, proto, A_LENGTH, is_pre);
+    if !sure || p < 0 || (es.props[p].flags & PF_ACCESSOR) == 0 { return; }
+    let g: i64 = es.accessors[pv_r(es.props[p].v)].getter;
+    if g < 0 || es.objs[g].cls != OC_FUNC || es.tmpl_tier[es.objs[g].a] != -11 { return; }
+    es.jit_ic[jit_node_ic(proto, A_LENGTH)] = JIC { key: A_LENGTH as i32, obj: proto as i32, prop: g as i32, off: 1, ver: jit_lver(es, is_pre), gc_gen: -1, kind: 21 };
 }
 
 fn jit_set_prop_fill(es: Es&, obj_u: u64, val_u: u64, ic_idx: i64, is_pre: bool, main_world: bool) -> bool {
@@ -13413,6 +13461,7 @@ recursive fn jit_exec(
                     if cls2 == OC_HOST {
                         let tlen = typed_plain_length(es, o2, cur_jpc);
                         if tlen >= 0 {
+                            jit_note_typed_length(es, o2, cur_is_pre);
                             if !(binary::f64_of_bits(u1) < (tlen as f64)) { jpc = aux; }
                             continue;
                         }
