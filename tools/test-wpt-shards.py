@@ -19,6 +19,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = json.loads((ROOT / 'test/scorecard-manifest.json').read_text())['revisions']['wpt']
+HOSTS = ('node', 'native')
 
 
 def case(url, kind='testharness'):
@@ -135,6 +136,133 @@ class Shards(unittest.TestCase):
         self.assertEqual(hist_plan['version'], 2)
         for entry in hist_plan['hosts'].values():
             self.assertEqual(entry['deferred'][self.urls[3]], 'nested reference chain')
+
+    def module(self):
+        spec = importlib.util.spec_from_file_location('wpt_shards_sites', self.root / 'tools/wpt-shards.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def site_cases(self):
+        pac = '/common/proxy-all.sub.pac'
+        rows = [('/cookies/plain.html', {}), ('/cookies/size.www.sub.html', {}),
+                ('/cookies/proxied.html', {'pac': pac}), ('/cookies/proxied.https.html', {'pac': '../common/proxy-all.sub.pac'}),
+                ('/cookies/unread.html', {'pac': 'unread.sub.pac'})]
+        added = [dict(case(url), metadata=metadata) for url, metadata in rows]
+        added.append(case('/cookies/look.www.sub.html', 'reftest'))
+        self.cases = self.cases[:3] + added
+        self.urls = [row['url'] for row in self.cases]
+        self.inputs()
+        self.cli()
+        return pac, [row['url'] for row in added], json.loads((self.root / 'out/plan.json').read_bytes())
+
+    def test_subdomain_and_proxy_cases_have_shards_of_their_own(self):
+        pac, added, plan = self.site_cases()
+        for entry in plan['hosts'].values():
+            self.assertEqual(entry['deferred'], {'/cookies/unread.html': 'proxy script without reviewed rules'})
+            sites = {tuple(json.loads((self.root / 'out' / s['tests']).read_bytes())): (s.get('subdomain'), s.get('pac'))
+                     for s in entry['shards'] if s['feature'] == 'cookies'}
+            self.assertEqual(sites, {
+                ('/cookies/plain.html',): (None, None),
+                ('/cookies/size.www.sub.html',): (True, None),
+                ('/cookies/look.www.sub.html',): (True, None),
+                ('/cookies/proxied.html',): (None, pac),
+                ('/cookies/proxied.https.html',): (None, pac),
+            })
+        # The frozen plans keep their reason and have no setup for these.
+        mod = self.module()
+        old, _ = mod.generate(self.root / 'inventory', self.root / 'selection', 2, defer_sites=True,
+                              historical_setup={'runnerSha256': 'old'})
+        self.assertEqual(old['version'], 2)
+        self.assertNotIn('sitesSha256', old['setup'])
+        for entry in old['hosts'].values():
+            self.assertEqual(entry['deferred'], dict.fromkeys(added[1:], 'subdomain or proxy setup unavailable'))
+            self.assertFalse([s for s in entry['shards'] if 'subdomain' in s or 'pac' in s])
+
+    def test_only_subdomain_and_proxy_shards_run_with_their_settings(self):
+        _, _, plan = self.site_cases()
+        mod = self.module()
+        keys = ('KS_HOST', 'WPT_HOST', 'WPT_LOOPBACK_SITES', 'WPT_NATIVE_HTTPS', 'WPT_NATIVE_NAMES', 'WPT_PAC')
+        named = ('out/ks-serve', 'web-platform.test', '0', '0', '1')
+        for host, entry in plan['hosts'].items():
+            for shard in entry['shards']:
+                with self.subTest(shard=shard), mock.patch.dict(os.environ, WPT_PAC='/inherited.pac', WPT_NATIVE_NAMES='1'), \
+                        mock.patch.object(mod.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run:
+                    mod.execute(self.root / 'out', self.root / Path(shard['tests']).stem, host, shard, plan['setup'])
+                    env = run.call_args.kwargs['env']
+                    if host == 'node':
+                        expected = ('', 'web-platform.test', '0', '0', '0')
+                    elif shard.get('subdomain') or shard.get('pac'):
+                        expected = named
+                    else:
+                        expected = ('out/ks-serve', 'localhost', '1', '1', '0')
+                    self.assertEqual(tuple(env[k] for k in keys), (*expected, shard.get('pac', '')))
+
+    def test_subdomain_and_proxy_receipts_name_their_exact_setup(self):
+        pac, added, plan = self.site_cases()
+        plan_sha = sha256((self.root / 'out/plan.json').read_bytes()).hexdigest()
+        listed = [f'{scheme}://{name}:{port}'
+                  for name in ('web-platform.test', 'www.web-platform.test', 'www1.web-platform.test', 'www2.web-platform.test',
+                               'xn--n8j6ds53lwwkrqhv28a.web-platform.test', 'xn--lve-6lad.web-platform.test',
+                               'not-web-platform.test', 'www.not-web-platform.test', 'www1.not-web-platform.test',
+                               'www2.not-web-platform.test', 'xn--n8j6ds53lwwkrqhv28a.not-web-platform.test',
+                               'xn--lve-6lad.not-web-platform.test')
+                  for scheme, ports in (('http', (8000, 8001, 8002)), ('https', (8443, 8444, 8445))) for port in ports]
+        script = json.loads((ROOT / 'test/wpt-sites.json').read_bytes())['pac'][pac]
+        proxy = dict(pac=pac, sha256=script['sha256'], proxy='http://web-platform.test:8000',
+                     rules=['*.test=http://web-platform.test:8000', '*.wpt=http://web-platform.test:8000'])
+
+        def replay(host, url, error=None, link_host='www.web-platform.test', **changes):
+            shard = next(s for s in plan['hosts'][host]['shards']
+                         if url in json.loads((self.root / 'out' / s['tests']).read_bytes()))
+            shutil.rmtree(self.root / 'receipts', ignore_errors=True)
+            dest = self.root / 'receipts' / Path(shard['tests']).stem
+            dest.mkdir(parents=True)
+            build = dict(hostMode=host, gitCommit='c' * 40, ksEngineSha256='e' * 64, hostSha256='a' * 64)
+            (dest.parent / 'run.json').write_text(json.dumps(dict(planSha256=plan_sha, shards=[shard['tests']], builds={host: build})))
+            summary = dict(suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0, workers=5, timeoutMs=31000,
+                           freshContext=False, testType=shard['type'], wptHost='web-platform.test', build=build,
+                           coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]), total=1, actual=dict(PASS=1))
+            if host == 'native':
+                summary.update(nativeLimitations=dict(loadingPolicyPreserved=True, skippedHttpsCount=0), fixtureOrigins=listed)
+            if shard.get('pac'):
+                summary['proxy'] = proxy
+            summary.update(changes)
+            raw = dict(test=url, expected='PASS', unexpected=False, actual='PASS', manifestType=shard['type'])
+            row = {'theirs': 'UNLISTED', 'actual': 'PASS', 'reason': None, 'pass': 1, 'failed': []}
+            if shard['type'] == 'reftest':
+                origin = f'http://{link_host}:8000'
+                reason = 'reftest [match] byte-equal'
+                evidence = dict(media='', nested=False, comparisons=[{
+                    'from': origin + url, 'to': origin + '/ref.html', 'rel': 'match', 'depth': 1, 'match': True, 'diffPixels': 0,
+                    'totalPixels': 100, 'worstDelta': 0, 'fuzzy': None, 'refCached': False, 'reason': reason}])
+                raw.update(reason=reason, subtests=[], reftest=evidence)
+                row.update({'reason': reason, 'pass': 0, 'reftest': evidence})
+            else:
+                raw.update(harness=dict(status='OK'), subtests=[dict(name='ok', status='PASS', message=None)])
+            (dest / 'summary.json').write_text(json.dumps(summary))
+            (dest / f"{shard['protocol']}-report.json").write_text(json.dumps(dict(
+                summary=dict(total=1, byOutcome=dict(PASS=1), expected=1, unexpectedFail=0, unexpectedPass=0),
+                truncated=False, requested=1, results=[raw])))
+            (dest / 'results.json').write_text(json.dumps({url: row}))
+            (dest / 'exit-code').write_text('0\n')
+            with self.subTest(host=host, url=url, changes=changes):
+                self.cli('report', extra=['--receipts', 'receipts'], error=error)
+
+        subdomain, look, proxied, secure = (added[i] for i in (1, 5, 2, 3))
+        for host in HOSTS:
+            for url in (subdomain, look, proxied, secure):
+                replay(host, url)
+            replay(host, look, 'wrong reference link', link_host='web-platform.test')
+            for value in (None, dict(proxy, sha256='0' * 64), dict(proxy, proxy='http://127.0.0.1:8000'),
+                          dict(proxy, rules=proxy['rules'][:1])):
+                replay(host, proxied, 'wrong setup', proxy=value)
+            replay(host, subdomain, 'wrong setup', proxy=proxy)
+        for url in (subdomain, look, proxied, secure):
+            replay('native', url, 'wrong setup', wptHost='localhost')
+            replay('native', url, 'wrong native routing', alternateHost='127.0.0.1')
+            for value in (None, listed[:-1], listed + ['https://example.com:8443'], listed + ['http://127.0.0.1:8000']):
+                replay('native', url, 'wrong native routing', fixtureOrigins=value)
 
     def test_graph_replay_requires_each_successful_branch(self):
         spec = importlib.util.spec_from_file_location('planner', self.root / 'tools/wpt-shards.py')
