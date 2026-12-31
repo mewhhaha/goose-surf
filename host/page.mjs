@@ -4,6 +4,7 @@ import { basename, extname } from 'node:path';
 import { DomInspector, highlightPaths, highlightQuads, highlightSingleQuad } from './dom-inspector.mjs';
 import { StyleUpdates } from './style-updates.mjs';
 import { CssCoverage } from './coverage-css.mjs';
+import { JsCoverage } from './coverage-js.mjs';
 import { SceneRecorder } from './scene.mjs';
 import { Frame } from './frame.mjs';
 import { TabHistory } from './history.mjs';
@@ -89,6 +90,7 @@ export class Page {
   #styleUpdates = new Map();
   #styleClients = new Set();
   #cssCoverage = new CssCoverage(() => this.main.tree());
+  #jsCoverage = new JsCoverage(() => this.main.tree(), () => this.#syncBreaks());
   #sheets = new Map();
   #debuggers = new Set();
   #compiling = new Map();
@@ -740,10 +742,12 @@ export class Page {
   }
   #syncBreaks() {
     // Bit 8 keeps script notifications active while all stops are skipped.
-    let mask = this.#debuggers.size ? 8 : 0;
+    // Bit 16 counts calls. Its scripts have to be new ones too.
+    const on = this.#debuggers.size || this.#jsCoverage.on;
+    let mask = (on ? 8 : 0) | (this.#jsCoverage.on ? 16 : 0);
     for (const session of this.#debuggers) mask |= this.#stopMask(session);
-    if (this.#closed || this.debugMask === (this.#debuggers.size ? mask : undefined)) return;
-    this.debugMask = this.#debuggers.size ? mask : undefined;
+    if (this.#closed || this.debugMask === (on ? mask : undefined)) return;
+    this.debugMask = on ? mask : undefined;
     // Do not wait on a suspended process. The write precedes its next command.
     for (const f of this.main.tree()) if (f.base && f.engine) f.hook('debugMask', mask).catch(() => {});
   }
@@ -1672,7 +1676,7 @@ export class Page {
       if (f?.engine) f.call('Host.revokeGc', grant.binding).catch(() => {});
     }
   }
-  detached(sessionId) { this.revokeGc(null, sessionId); this.syncNetState(); this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableBodies(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
+  detached(sessionId) { this.revokeGc(null, sessionId); this.syncNetState(); this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.#jsCoverage.stop(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableBodies(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
   resetScene() { this.#scenes?.navigation(); }
   detachScene(owner) { this.#scenes?.stop(owner); }
   sceneCommand(method,p,owner) {
@@ -1755,7 +1759,7 @@ export class Page {
         return this.#dispatchKey(this.focused.engine ? this.focused : this.main, p);
       case 'Runtime.evaluate':
       case 'Runtime.callFunctionOn':
-        if (p.uniqueContextId || this.#debuggers.size ||
+        if (p.uniqueContextId || this.#debuggers.size || this.#jsCoverage.on ||
             (method === 'Runtime.evaluate' && (p.includeCommandLineAPI || this.#paused.size))) break;
         return this.#runtimeCall(sessionId, this.#frameOf(p), method, p);
       case 'Runtime.getProperties':
@@ -1893,6 +1897,7 @@ export class Page {
       if (domain === 'CSS') this.#stopStyles(sessionId);
       if (domain === 'Debugger') { this.#stopDebugger(sessionId); await this.#setDepth(sessionId, 0); }
       if (domain === 'Log') await this.#watchViolations(sessionId);
+      if (domain === 'Profiler') this.#jsCoverage.stop(sessionId);
       if (domain === 'Runtime') { this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); }
       if (domain === 'Fetch') this.network.disableFetch(sessionId);
       return {};
@@ -2034,6 +2039,10 @@ export class Page {
         if (name === 'trackComputedStyleUpdates') return state.track(p.propertiesToTrack);
         return state.select(p.nodeId ? this.#frameOf(p) : null, p.nodeId);
       }
+      case 'Profiler.startPreciseCoverage': case 'Profiler.stopPreciseCoverage':
+        if (!domains?.has('Profiler')) throw new Error('Profiler is not enabled');
+        return name.startsWith('start') ? this.#jsCoverage.start(sessionId, p) : this.#jsCoverage.stop(sessionId);
+      case 'Profiler.takePreciseCoverage': return this.#jsCoverage.take(sessionId);
       case 'CSS.startRuleUsageTracking': return this.#cssCoverage.start(sessionId);
       case 'CSS.takeCoverageDelta': return this.#cssCoverage.take(sessionId);
       case 'CSS.stopRuleUsageTracking': return this.#cssCoverage.stop(sessionId);
@@ -2287,7 +2296,7 @@ export class Page {
           const list = this.#inspected.get(sessionId) ?? [];
           p = {...p, inspectedNodes:list.map(item => item.base === frame.base ? item.id : 0)};
         }
-        if (this.#debuggers.size) {
+        if (this.#debuggers.size || this.#jsCoverage.on) {
           if (method === 'Runtime.evaluate' && typeof p._ksExpr === 'number' && typeof Process !== 'undefined' && Process.readCachedExpr) {
             const { _ksExpr, ...rest } = p;
             p = { ...rest, expression: Process.readCachedExpr(_ksExpr) };

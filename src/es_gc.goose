@@ -148,7 +148,7 @@ fn gc_init(es: Es&, roots: i64) {
     es.leaves.clear();
     es.cond_plans.clear();
     for i in es.tmpl_tier.len {
-        if es.tmpl_tier[i] >= -1 { es.tmpl_tier[i] = 0; }
+        if es.tmpl_tier[i] >= -1 && !(es.cov_on && cov_index(es, i) >= 0) { es.tmpl_tier[i] = 0; }
     }
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
@@ -2289,7 +2289,8 @@ fn gc_scripts(es: Es&, force: bool) -> i64 {
         let start = es.scripts[i];
         let end = script_end(es, i);
         var live = start.tmpl < es.quiet_tmpls;
-        for t in start.tmpl..end.tmpl { if es.gc_index[t - base] >= 0 { live = true; break; } }
+        // Measured code stays until its counts are read.
+        for t in start.tmpl..end.tmpl { if es.gc_index[t - base] >= 0 || (es.cov_on && cov_index(es, t) >= 0) { live = true; break; } }
         if live { es.scripts[i].idle = 0; continue; }
         let again = !es.gc_host && !force && start.entry >= 0 && end.src - start.src >= KEEP_FROM && es.srcs[start.files].url >= 0;
         es.scripts[i].idle = if again { min(start.idle, KEEP_COLLECTIONS) + 1 } else { KEEP_COLLECTIONS + 1 };

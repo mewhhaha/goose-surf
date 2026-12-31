@@ -1810,9 +1810,12 @@ recursive fn enter_frame(es: Es&, f: i64, argbase: i64, argc: i64, construct: bo
         es.frames[es.fp] = Frame { world: fw, fobj: f, tmpl: t, pc: cstart, base: es.sp, env: env, entry_env: env, argc: argc, args: argbase, hbase: es.hp, construct: construct, newtarget: newtarget, thisv: thisv, stop: stop };
     }
     es.fp += 1;
-    if es.fp > MAX_JS_FRAMES {
-        es.fp -= 1;
-        return throw_range(es, "Maximum call stack size exceeded");
+    if es.fp > es.free_frames {
+        if es.fp > MAX_JS_FRAMES {
+            es.fp -= 1;
+            return throw_range(es, "Maximum call stack size exceeded");
+        }
+        cov_call(es, t);
     }
     return true;
 }
@@ -3902,6 +3905,12 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                     ok = init_fields(es, fr.fobj, thisv);
                 }
             }
+        },
+        OP_COVER => {
+            let what = code_operand(es, pc);
+            pc += 1;
+            if (what & 1) == 0 { es.cov_slots[what >> 1].count += 1; }
+            else { es.cov_fns[what >> 1].count += 1; es.cov_fns[what >> 1].ran = true; }
         },
         OP_INIT_FIELDS => {
             let thisv = pop(es);
@@ -6658,6 +6667,10 @@ fn add_class_field(es: Es&, ctor: i64, key: Val, init: Val) {
     el_push(es, list, init);
 }
 recursive fn init_fields(es: Es&, f: i64, thisv: Val) -> bool {
+    if es.cov_on && es.objs[f].cls == OC_FUNC {
+        let i = dict_or(es.cov_inits, es.objs[f].a, -1);
+        if i >= 0 { es.cov_fns[i].count += 1; es.cov_fns[i].ran = true; }
+    }
     let list = es.objs[f].d;
     if list < 0 || thisv.k != VK_OBJ { return true; }
     let n = es.objs[list].el_len;
