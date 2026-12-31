@@ -94,7 +94,14 @@ const valueMode = t => (TYPED.includes(t) || t === 'range' || t === 'color' ? 'v
 const inputType = v => { const t = lc(v || ''); return INPUT_TYPES.includes(t) ? t : 'text'; };
 // What an enumerated attribute is.
 const enumAttr = (C, prop, attr, words, missing, invalid = missing) => Object.defineProperty(C.prototype, prop, { configurable: true, enumerable: true, get() { const v = $.attr(this, attr); if (v === null) return missing; const l = lc(v); return words.includes(l) ? l : invalid; }, set(v) { this.setAttribute(attr, v); } });
-const leadingInt = (s, limit = 2147483647) => { const m = s === null ? null : /^[\t\n\f\r ]*([-+]?\d+)/.exec(s); if (!m) return null; const n = +m[1]; return Math.abs(n) > limit ? null : n; };
+const leadingInt = (s, limit = 2147483647) => {
+  if (s === null) return null;
+  const m = /^[\t\n\f\r ]*([-+]?\d+)/.exec(s);
+  if (!m) return null;
+  const n = +m[1];
+  if (Math.abs(n) > limit) return null;
+  return n;
+};
 // An attribute that is a count, or -1.
 const countAttr = (C, prop, other) => Object.defineProperty(C.prototype, prop, {
   configurable: true, enumerable: true,
@@ -873,6 +880,7 @@ el('HTMLSelectElement', 'select', 'multiple:b required:b autocomplete', {
   set selectedIndex(i) { pickOption(this, optionsOf(this)[toLong(i)]); },
   get value() { const s = selectedOptions(this)[0]; return s ? s.value : ''; },
   set value(v) { v = str(v); pickOption(this, optionsOf(this).find(x => x.value === v)); },
+  get size() { const n = leadingInt($.attr(this, 'size')); return n === null || n < 0 ? 0 : n; }, set size(v) { this.setAttribute('size', toULong(v)); },
   showPicker() { checkPicker(this, true, false); if (!seenBox(this)) fail('NotSupportedError', "Failed to execute 'showPicker' on 'HTMLSelectElement': The element is not rendered."); openSelect(this); },
   add(o, before = null) { need(1, arguments, "'add' on 'HTMLSelectElement'"); addOption(this, o, before); }, remove(i) { if (!arguments.length) removeNode(this); else { const o = optionsOf(this)[toLong(i)]; if (o) removeNode(o); } }, item(i) { return this.options[toULong(i)] || null; }, namedItem(n) { return this.options.namedItem(n); },
   [Symbol.iterator]() { return this.options[Symbol.iterator](); },
