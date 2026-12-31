@@ -1135,7 +1135,8 @@ const loadURL = (o, cb) => {
     if (!id) { id = hostFetch(o, cb); if (follow) follows.set(id, follow); }
     return id;
   }
-  if (r.body !== undefined && (o.kind === 'script' || o.kind === 'stylesheet' || (o.kind === 'module' && mimeOf({ list: lowerHeaders(r.headers || []) })?.essence !== 'application/wasm'))) r.body = unbom(r.body);
+  const wasmModule = o.kind === 'module' && (o.dest === undefined || o.dest === 'script') && mimeOf({ list: lowerHeaders(r.headers || []) })?.essence === 'application/wasm';
+  if (r.body !== undefined && (o.kind === 'script' || o.kind === 'stylesheet' || (o.kind === 'module' && !wasmModule))) r.body = unbom(r.body);
   return queueLoadResult(cb, r);
 };
 // The headers a page may see of a response from elsewhere.

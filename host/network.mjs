@@ -767,7 +767,7 @@ export const tryFastCacheFetch = (net, page, frame, data) => {
   const netState = page._netState;
   if (netState === null) return null;
   const bytes = entry.bytes;
-  const isBin = kind === 'font' || (kind === 'module' && meta.mime === 'application/wasm');
+  const isBin = kind === 'font' || (kind === 'module' && (dest === undefined || dest === 'script') && meta.mime === 'application/wasm');
   let bodyHandle = 0;
   let bodyText = '';
   if (bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
@@ -3463,7 +3463,7 @@ export class PageNetwork {
     if ((kind === 'script' || kind === 'stylesheet') && nosniff && !(kind === 'stylesheet' ? mime === 'text/css' : isJs)) return false;
     if ((kind === 'script' || (kind === 'module' && (data.dest === undefined || data.dest === 'script'))) && isBadScriptMime) return false;
     const bytes = entry.bytes;
-    const isBin = kind === 'font' || (kind === 'module' && mime === 'application/wasm');
+    const isBin = kind === 'font' || (kind === 'module' && (data.dest === undefined || data.dest === 'script') && mime === 'application/wasm');
     let bodyHandle = 0;
     let bodyText = '';
     if (bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
@@ -3857,7 +3857,7 @@ export class PageNetwork {
         !(kind === 'stylesheet' ? mime === 'text/css' : mf.isJs)) return false;
     if ((kind === 'script' || (kind === 'module' && (ctrl.dest === undefined || ctrl.dest === 'script'))) && mf.isBadScriptMime) return false;
     const rawLen = rawResp.rawLen;
-    const isBin = kind === 'font' || (kind === 'module' && mime === 'application/wasm');
+    const isBin = kind === 'font' || (kind === 'module' && (ctrl.dest === undefined || ctrl.dest === 'script') && mime === 'application/wasm');
     let bodyHandle = 0;
     if (rawLen >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
       if (isBin || kind === 'stylesheet') return false;
@@ -4024,7 +4024,7 @@ export class PageNetwork {
     if ((kind === 'script' || (kind === 'module' && (ctrl.dest === undefined || ctrl.dest === 'script'))) && prevMeta.isBadScriptMime) return false;
     if ((kind === 'script' || kind === 'stylesheet') && (ctrl.data.charset || (frame.charset && frame.charset !== 'UTF-8'))) return false;
     const bytes = cached.bytes;
-    const isBin = kind === 'font' || (kind === 'module' && mime === 'application/wasm');
+    const isBin = kind === 'font' || (kind === 'module' && (ctrl.dest === undefined || ctrl.dest === 'script') && mime === 'application/wasm');
     let bodyHandle = 0;
     let bodyText = '';
     if (bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
@@ -4207,7 +4207,18 @@ export class PageNetwork {
       if (o.method && !/^(?:GET|HEAD|POST)$/.test(o.method)) return {error:'net::ERR_FAILED'};
       if (o.headers?.length) o = {...o, headers:o.headers.filter(([k, v]) => formHeader(o.kind, String(k).toLowerCase(), String(v)))};
     }
-    if (o.url.startsWith('blob:')) return this._page.context.readBlob(asker ?? frame.origin,o,asker === undefined ? frame.originKey : undefined);
+    if (o.url.startsWith('blob:')) {
+      const blob = await this._page.context.readBlob(asker ?? frame.origin, o, asker === undefined ? frame.originKey : undefined);
+      if (!blob.error && blob.body !== undefined &&
+          (o.kind === 'script' || o.kind === 'stylesheet' || o.kind === 'module' || o.kind === 'worker' || o.kind === 'eventsource')) {
+        const ct = headerLookup(blob.headers ?? [], 'content-type') ?? '';
+        const mime = extractMime(ct ? [ct] : [])?.essence ?? '';
+        if (!(o.kind === 'module' && (o.dest === undefined || o.dest === 'script') && mime === 'application/wasm')) {
+          blob.body = textOf(bytesOf(blob.body), { type: ct, kind: o.kind, label: o.charset, fallback: frame.charset });
+        }
+      }
+      return blob;
+    }
     const abort = new AbortController();
     control(abort);
     // Where redirects led, for a page whose policies may have a say in it.
@@ -4236,7 +4247,7 @@ export class PageNetwork {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { ...out, headers: [] }; // only fills the cache
     }
-    const isBin = o.kind === 'fetch' || o.kind === 'xhr' || o.kind === 'image' || o.kind === 'font' || (o.kind === 'module' && r.mime === 'application/wasm');
+    const isBin = o.kind === 'fetch' || o.kind === 'xhr' || o.kind === 'image' || o.kind === 'font' || (o.kind === 'module' && (o.dest === undefined || o.dest === 'script') && r.mime === 'application/wasm');
     // Text that can't be read fails its own load. Without an answer the page
     // would wait for it for ever.
     try {
