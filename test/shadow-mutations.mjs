@@ -277,6 +277,110 @@ export async function shadowWheelOrigin({page}) {
   assert.deepEqual(rows,[0,5,15].map(scroll => [0,scroll,'host','item']));
 }
 
+// Corrected wheel-event-related-target control (explicit spacer style + top-left
+// coordinates crossing into open and closed shadow roots), slotted shadow scrolling,
+// and shadow-host removal clearing the latched wheel transaction target.
+export async function shadowWheelBoundaryAndRemoval({page,reference}) {
+  await page.setContent(`<!doctype html><style>
+    body { margin: 0; }
+    #container { overflow: scroll; height: 100px; width: 200px; }
+    #spacer { height: 25px; }
+  </style><div id="container"><div id="spacer"></div><div id="openHost"></div><div id="closedHost"></div></div>`);
+  await page.evaluate(() => {
+    const container = document.getElementById('container');
+    const osr = document.getElementById('openHost').attachShadow({mode:'open'});
+    osr.innerHTML = '<div id="openInner" style="height:150px"></div>';
+    const csr = document.getElementById('closedHost').attachShadow({mode:'closed'});
+    csr.innerHTML = '<div id="closedInner" style="height:150px"></div>';
+    window.wlog = [];
+    container.addEventListener('wheel', e => wlog.push(['container', container.scrollTop, e.target?.id ?? null, e.relatedTarget?.id ?? null]));
+    osr.addEventListener('wheel', e => wlog.push(['osr', container.scrollTop, e.target?.id ?? null, e.relatedTarget?.id ?? null]));
+    csr.addEventListener('wheel', e => wlog.push(['csr', container.scrollTop, e.target?.id ?? null, e.relatedTarget?.id ?? null]));
+  });
+  await page.mouse.move(10, 10);
+  for (const [dy, want] of [[10, 10], [20, 30], [10, 40], [150, 190], [5, 195]]) {
+    await page.mouse.wheel(0, dy);
+    await page.waitForFunction(y => document.getElementById('container').scrollTop >= y, want);
+  }
+  const cross = await page.evaluate(() => [document.getElementById('container').scrollTop, window.wlog]);
+  console.log('#496 wheel shadow cross', JSON.stringify(cross));
+  assert.equal(cross[0], 195);
+  if (!reference) {
+    assert.deepEqual(cross[1], [
+      ['container', 0, 'spacer', 'spacer'],
+      ['container', 10, 'spacer', 'spacer'],
+      ['container', 30, 'spacer', 'openHost'],
+      ['container', 40, 'spacer', 'openHost'],
+      ['container', 190, 'spacer', 'closedHost'],
+    ]);
+  } else {
+    assert.deepEqual(cross[1].filter(([scope]) => scope === 'container'), [
+      ['container', 0, 'spacer', null],
+      ['container', 10, 'spacer', null],
+      ['container', 30, 'openHost', null],
+      ['container', 40, 'openHost', null],
+      ['container', 190, 'closedHost', null],
+    ]);
+  }
+
+  // Wheel over a light-DOM child slotted into a shadow-DOM scroller scrolls it and fires scrollend.
+  await page.setContent('<!doctype html><body style="margin:0"><div id="shHost"><div id="slottedTall" style="height:400px"></div></div>');
+  await page.evaluate(() => {
+    const sr = document.getElementById('shHost').attachShadow({mode:'open'});
+    sr.innerHTML = '<div id="shScroller" style="width:200px;height:100px;overflow:auto"><slot></slot></div>';
+    window.shScroller = sr.getElementById('shScroller');
+    window.shEnds = [];
+    shScroller.addEventListener('scrollend', () => shEnds.push(shScroller.scrollTop));
+  });
+  await page.mouse.move(50, 50);
+  await page.mouse.wheel(0, 45);
+  await page.waitForFunction(() => window.shEnds.length > 0, null, {timeout: 3000});
+  assert.deepEqual(await page.evaluate(() => [shScroller.scrollTop, shEnds]), [45, [45]]);
+
+  // Keep the original target visible elsewhere so the next hit only wins
+  // if removal actually ended the transaction. An unrelated removal must not.
+  for (const change of ['host', 'ancestor', 'slot', 'light', 'disconnect', 'unrelated']) {
+    await page.setContent(`<!doctype html><style>
+      body { margin:0 }
+      #replacement, #stage { position:absolute; inset:0 auto auto 0; width:100px; height:80px }
+    </style><div id="replacement"></div><div id="stage"><div id="host"></div></div><i></i>`);
+    const first = await page.evaluate(change => {
+      const stage = document.getElementById('stage'), host = document.getElementById('host');
+      const sr = host.attachShadow({mode:'closed'});
+      let name = 'host';
+      if (change === 'slot' || change === 'light') {
+        sr.innerHTML = '<slot></slot>';
+        host.innerHTML = '<div id="light" style="height:80px"></div>';
+        name = 'light';
+      } else {
+        sr.innerHTML = '<div id="inner" style="height:80px"></div>';
+      }
+      window.targets = [];
+      window.addEventListener('wheel', e => {
+        e.preventDefault();
+        targets.push(e.target.id);
+        if (targets.length !== 1) return;
+        stage.style.top = '180px';
+        if (change === 'disconnect') { sr.firstChild.remove(); host.remove(); return; }
+        if (change === 'unrelated') { document.querySelector('i').remove(); return; }
+        const node = {host, ancestor:stage, slot:sr.firstChild, light:host.firstChild}[change];
+        const parent = node.parentNode;
+        node.remove();
+        parent.appendChild(node);
+      }, {passive:false});
+      return name;
+    }, change);
+    await page.mouse.move(15, 15);
+    for (const count of [1, 2]) {
+      await page.mouse.wheel(0, 20);
+      await page.waitForFunction(count => window.targets.length === count, count);
+    }
+    let second = 'replacement';
+    if (change === 'unrelated' && !reference) second = first;
+    assert.deepEqual(await page.evaluate(() => window.targets), [first, second], change);
+  }
+}
+
 // All source/target pairs from the two property-reflection files. Group
 // getters by element pair so the control measures reflection independently
 // of the upstream harness and the cost of rebuilding a root per property.

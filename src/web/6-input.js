@@ -671,34 +671,56 @@ K.setControlValue = (n, value) => {
   return {changed:change === true, value:current, error:typeof change === 'string' ? change : undefined};
 };
 K.click = (target, ev, trusted, onLabel = false) => {
-  const send = () => (trusted ? fire(target, ev) : dispatch(target, ev));
   if (onLabel) {
-    if (!send()) return false;
+    if (!fire(target, ev)) return false;
     if (ownSummary(target)) target.open = !target.open;
     return true;
   }
-  const path = trusted && $.kind(target) === 1 && $.name(target) === 'use' && $.ns(target) === 1 ? K.usedAt(target).filter(n => $.name(n) === 'a') : [];
-  for (let n = $.kind(target) === 1 ? target : $.parent(target); n && $.kind(n) === 1; n = $.parent(n)) {
-    if (n !== target && !ev.bubbles) break;
-    if (ACTIVE_TAGS.has($.name(n)) || isPermissionTag($.name(n))) path.push(n);
-  }
-  if (!path.length) return send();
-  const a = path.find(n => hasActivation(n) && !($.name(n) === 'label' && !labelControl(n)));
-  if (trusted && a === target && ['input', 'button', 'select', 'textarea'].includes($.name(a)) && $.disabled(a)) return true;
-  let t = a && $.name(a) === 'input' && $.ns(a) === 0 ? a.type : '';
-  let undo = null;
-  if (t === 'checkbox' || t === 'radio') {
-    if (trusted && $.disabled(a)) return send();
-    const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? chosenRadios(a)[0] : null;
-    if (t === 'checkbox') { userSets(a, 'checked', !before); userSets(a, 'indeterminate', false); } else userSets(a, 'checked', true);
+  // Use dispatch's path after retargeting and disabled-control truncation.
+  // Listeners can move a slotted target before the label forwards its click.
+  const path = [];
+  let a, type, before, undo;
+  const prepare = (entries, plain) => {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      let n = entry;
+      if (!plain) n = entry.at;
+      if (!$.isNode(n) || $.kind(n) !== 1) continue;
+      if (!ev[EV].bubbles && i && (plain || !entry.target)) continue;
+      path.push(n);
+      if (!a && hasActivation(n) && ($.name(n) !== 'label' || labelControl(n))) a = n;
+    }
+    if (!a || $.name(a) !== 'input' || $.ns(a) !== 0) return;
+    type = a.type;
+    if (type !== 'checkbox' && type !== 'radio') return;
+    before = a.checked;
+    const ind = a.indeterminate;
+    let prev;
+    if (type === 'checkbox') {
+      userSets(a, 'checked', !before);
+      userSets(a, 'indeterminate', false);
+    } else {
+      prev = chosenRadios(a)[0];
+      userSets(a, 'checked', true);
+    }
     undo = () => { userSets(a, 'checked', before); userSets(a, 'indeterminate', ind); if (prev) userSets(prev, 'checked', true); };
-    if (!send()) { undo(); return false; }
-    if (a.type !== t) { if (clickWorks(a, target, ev, trusted)) return true; }
+  };
+  let accepted;
+  if (trusted) accepted = fire(target, ev, prepare);
+  else accepted = dispatch(target, ev, undefined, prepare);
+  if (!accepted) {
+    if (undo) undo();
+    return false;
+  }
+  if (undo) {
+    if (a.type !== type) clickWorks(a, target, ev, trusted, path);
     else if (a.checked !== before && $.connected(a)) toggleInput(a, trusted);
     return true;
   }
-  if (!send()) return false;
-  for (const n of path) if (clickWorks(n, target, ev, trusted)) break;
+  for (const n of path) {
+    const name = $.name(n);
+    if ((ACTIVE_TAGS.has(name) || isPermissionTag(name)) && clickWorks(n, target, ev, trusted, path)) break;
+  }
   return true;
 };
 // https://html.spec.whatwg.org/multipage/links.html#hyperlink-auditing
@@ -714,7 +736,7 @@ const tellPing = (a, href) => {
 };
 // What a click does at one of the elements it went through, now that all have heard
 // of it. False if it does nothing there, or leaves the click to what the element is in.
-const clickWorks = (a, target, ev, trusted) => {
+const clickWorks = (a, target, ev, trusted, path) => {
   if ($.ns(a) !== 0 && !($.ns(a) === 1 && $.name(a) === 'a')) return false;
   const t = $.name(a) === 'input' || $.name(a) === 'button' ? a.type : '';
   switch ($.name(a)) {
@@ -771,8 +793,10 @@ const clickWorks = (a, target, ev, trusted) => {
       const c = labelControl(a);
       // A label for nothing leaves the click to what it is in.
       if (!c) return false;
-      if (c === target || $.contains(c, target)) return true;
-      for (let n = target; n && n !== a; n = $.parent(n)) if (isInteractive(n)) return true;
+      for (const n of path) {
+        if (n === a) break;
+        if (n === c || isInteractive(n)) return true;
+      }
       if ($.disabled(c)) return true;
       if (trusted) { K.focus(c); if ($.name(c) === 'select' && !isList(c)) openSelect(c); }
       K.click(c, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: ev.detail, ...FORWARDED.reduce((o, k) => ({ ...o, [k]: ev[k] }), {}) }), trusted);
@@ -780,7 +804,7 @@ const clickWorks = (a, target, ev, trusted) => {
     }
     case 'summary': {
       if (!hasActivation(a)) return false;
-      for (let n = target; n && n !== a; n = $.parent(n)) if (isInteractive(n)) return false;
+      for (let n = target; n && n !== a; n = flatUp(n)) if ($.kind(n) === 1 && isInteractive(n)) return false;
       const d = $.parent(a);
       d.open = !d.open;
       return true;
@@ -2799,7 +2823,7 @@ const mouseCrosses = (t, p) => crossTo(mouseAt, t, OF_MOUSE, (type, o) => new Mo
 const mouseTarget = t => (!mouseAt.over && mouseAt.path.length ? mouseAt.path[0] : t);
 K.pointing = false;
 K.pointedRemoved = node => {
-  if (wheelTxn && $.contains(node, wheelTxn.target)) clearWheelTxn();
+  if (wheelTxn && flatHas(node, wheelTxn.target)) clearWheelTxn();
   const leaves = at => { const i = at.path.indexOf(node); if (i >= 0) { at.over = null; at.path.splice(0, i + 1); } };
   leaves(mouseAt);
   for (const who of pointers.values()) {

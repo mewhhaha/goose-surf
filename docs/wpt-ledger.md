@@ -273,3 +273,24 @@ Minimal version-1 envelopes for `--wdspec` and `--aamtest` receipts:
   ]
 }
 ```
+
+## Shadow-event retargeting, activation and scrollbar fixture follow-up
+
+[Build `b0c46756`](https://github.com/mewhhaha/goose-surf/commit/b0c46756acb49dddb85312d433db323faacf5858) ran the three [#496](https://github.com/mewhhaha/goose-surf/issues/496) URLs and 17 adjacent controls at the pinned WPT revision. Node and native returned identical first attempts with `ONCE=1`, a 31-second deadline and zero retries. Each passed all 17 controls (216/216 subtests). Chromium passed nine controls (201/216 subtests). Two initial Chromium runs lost the fixture server to port conflicts and produced no usable comparison. The table uses isolated loopback networks with the original ports for all three hosts.
+
+Replay the [40 version 2 receipts](wpt-ledger-496.json) with `--receipts docs/wpt-ledger-496.json` in a fresh output directory, separate from the historical sample.
+
+| Pinned WPT URL | Node and native, each | Chromium 160.0.8195.19 |
+|---|---:|---:|
+| `/dom/events/relatedTarget.window.html` (#206 ID 35) | FAIL 4/6 | FAIL 3/6 |
+| `/dom/events/scrolling/scrollend-event-fires-to-iframe-window.html` (36) | TIMEOUT 1/6 (1 TIMEOUT, 4 NOTRUN) | TIMEOUT 1/6 (1 TIMEOUT, 4 NOTRUN) |
+| `/shadow-dom/wheel-event-related-target.html` (169) | FAIL 0/1 | FAIL 0/1 |
+| Adjacent shadow `relatedTarget` & drag controls (5 URLs) | 5/5 PASS (35/35) | 3/5 PASS (33/35) |
+| Adjacent click activation controls (3 URLs) | 3/3 PASS (171/171) | 1/3 PASS (162/171) |
+| Adjacent `scrollend` & wheel transaction controls (9 URLs) | 9/9 PASS (10/10) | 5/9 PASS (6/10) |
+
+Across IDs 35, 36 and 169, each Surf host recorded three failed assertions, one timeout and four unrun subtests. The independent controls below leave these results unchanged.
+
+- **ID 35** tests the same host and shadow root twice. Subtest 2 expects both targets to be the host. Subtest 5 expects both to be null, which Surf passes. Subtest 6 expects both targets to clear before checkbox activation even though the light-DOM checkbox and the retargeted host are outside the shadow tree. See [DOM dispatch steps 6.9–6.12](https://dom.spec.whatwg.org/#concept-event-dispatch). `shadowBoundaryRetargetAndActivation` checks clearing and activation across shadow roots and slots, including label forwarding when a listener moves the target.
+- **ID 36** passes touch drag and times out waiting for a scrollbar click. The fixture counts both 1 px borders as a scrollbar (`offsetWidth - clientWidth = 202 - 200`). It sends child coordinates (201, 182) to the top viewport. With the iframe’s 2 px border, that lands at (199, 180) on the child’s inner spacer. `iframeChildScrollAndGutter` checks the hit, overlay and stable gutter geometry, touch drag, child wheel and keyboard scrolling, and iframe viewport scrolling.
+- **ID 169** puts the spacer’s CSS in `id` and uses a center-relative wheel offset of (10, 10). Surf already hits the host on the first event. Chromium reports a null `relatedTarget`. `shadowWheelBoundaryAndRemoval` starts above the host, crosses open and closed roots, and checks when removal ends a wheel transaction.

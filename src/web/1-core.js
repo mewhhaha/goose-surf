@@ -790,7 +790,7 @@ const dispatchPlain = (ev, e, path) => {
 // The elements that a <use> showed copies of where the pointer last was on it,
 // from the inside out.
 const lastUsed = new WeakMap();
-const usedAt = K.usedAt = n => {
+const usedAt = n => {
   const now = $.useHit(n);
   if (now) lastUsed.set(n, now);
   return now || lastUsed.get(n) || [];
@@ -831,7 +831,7 @@ const dispatchAlone = (target, ev, e) => {
     if (!completed) e.target = null;
   }
 };
-const dispatch = (target, ev, shown) => {
+const dispatch = (target, ev, shown, prepare) => {
   const e = ev[EV];
   if (shown === undefined && isAlone(target, ev, e)) return dispatchAlone(target, ev, e);
   const path = [];
@@ -843,6 +843,7 @@ const dispatch = (target, ev, shown) => {
       e.target = target;
       e.path = plain;
       e.plain = true;
+      if (prepare) prepare(plain, true);
       dispatchPlain(ev, e, plain);
       completed = true;
       return !e.prevented;
@@ -891,6 +892,7 @@ const dispatch = (target, ev, shown) => {
         return !e.prevented;
       }
       clear = K.shadows && (inShadowRoot(path[last].target) || inShadowRoot(path[last].related));
+      if (prepare) prepare(path, false);
       for (let i = path.length - 1; i >= 0; i--) dispatchStep(ev, e, path, i, path[i].target ? 2 : 1, true, touches);
       const formBubble = (e.type === 'submit' || e.type === 'reset') && $.isNode(target) && $.kind(target) === 1 && $.ns(target) === 0 && $.name(target) === 'form';
       for (let i = 0; i < path.length; i++) {
@@ -925,7 +927,11 @@ K.PARENT = $.symbol('event parent');
 // Dispatch a browser-generated event.
 // Events whose time is measured, see 8-q-inputs.js.
 const TIMED = /^(?:auxclick|click|contextmenu|dblclick|mouse(?:down|enter|leave|out|over|up)|pointer(?:over|enter|down|up|cancel|out|leave)|(?:got|lost)pointercapture|touch(?:start|end|cancel)|key(?:down|press|up)|beforeinput|input|composition(?:start|update|end)|drag(?:start|end|enter|leave|over)|drop)$/;
-const fire = (target, ev) => { ev[EV].trusted = true; return K.timeEvent && TIMED.test(ev[EV].type) ? K.timeEvent(target, ev) : dispatch(target, ev); };
+const fire = (target, ev, prepare) => {
+  ev[EV].trusted = true;
+  if (K.timeEvent && TIMED.test(ev[EV].type)) return K.timeEvent(target, ev, prepare);
+  return dispatch(target, ev, undefined, prepare);
+};
 // Events about the life of a document reach its window alone, but name the
 // document as their target.
 const fireDocument = ev => { ev[EV].trusted = true; return dispatch(G, ev, document); };
@@ -1032,12 +1038,7 @@ class EventTarget {
     e.trusted = false;
     if (inactiveTarget(t)) return false;
     // A synthetic click still activates controls.
-    if (e.type === 'click' && e.mouse && $.isNode(t)) {
-      // Retargeting can suppress the entire path, including any ancestor
-      // activation. Still dispatch for cleanup and the cancellation result.
-      const origin = e.related;
-      if (!origin || hasEventPath(t, origin, retarget(origin, t))) return K.click(t, ev);
-    }
+    if (e.type === 'click' && e.mouse && $.isNode(t)) return K.click(t, ev);
     return dispatch(t, ev);
   }
 }

@@ -33,7 +33,7 @@ import { canvasMetricsPage, canvasMetrics } from './canvas-metrics.mjs';
 import { decorationLines } from './decoration-lines.mjs';
 import { cssomValues } from './cssom-acceptance.mjs';
 import { numericStages } from './numeric-stages.mjs';
-import { scrollResnap, scrollDispatch, scrollWheelRetarget, scrollViewport, scrollGestures, scrollPinch } from './scroll-events.mjs';
+import { scrollResnap, scrollDispatch, scrollWheelRetarget, scrollViewport, scrollGestures, scrollPinch, iframeChildScrollAndGutter } from './scroll-events.mjs';
 import { gridDeclarations, gridInterpolation, gridCapabilities } from './grid-contracts.mjs';
 import * as textContracts from './text-contracts.mjs';
 import * as pseudoContracts from './pseudo-contracts.mjs';
@@ -63,7 +63,7 @@ import * as taskContracts from './task-contracts.mjs';
 import * as streamContracts from './stream-contracts.mjs';
 import { displayModes, displayReferences } from './display-modes.mjs';
 import { sceneStream } from './scene-stream.mjs';
-import { nestedActivation, nestedEventGlobals, eventTimeAndHandlers, shadowEventActivation } from './event-globals.mjs';
+import { nestedActivation, nestedEventGlobals, eventTimeAndHandlers, shadowEventActivation, shadowBoundaryRetargetAndActivation } from './event-globals.mjs';
 import { timingAcrossGlobals, timingWorker } from './timing-resources.mjs';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -7799,6 +7799,7 @@ T.nestedActivation = nestedActivation;
 T.nestedEventGlobals = nestedEventGlobals;
 T.eventTimeAndHandlers = eventTimeAndHandlers;
 T.shadowEventActivation = fixture => shadowEventActivation(fixture,real);
+T.shadowBoundaryRetargetAndActivation = fixture => shadowBoundaryRetargetAndActivation(fixture,real);
 T.events = async ({ page }) => {
   const logs = [], errors = [];
   page.on('console', m => logs.push(m.type() + ':' + m.text()));
@@ -8411,6 +8412,7 @@ T.scrollWheelRetarget = scrollWheelRetarget;
 T.scrollViewport = scrollViewport;
 T.scrollGestures = scrollGestures;
 T.scrollPinch = scrollPinch;
+T.iframeChildScrollAndGutter = iframeChildScrollAndGutter;
 T.numericFormats = async ({page}) => {
   const values = () => {
     const format = new Intl.NumberFormat('en-US', {signDisplay:'always', roundingMode:'halfEven',
