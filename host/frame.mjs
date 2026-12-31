@@ -7,7 +7,7 @@ import { SharedMemory } from './shared-memory.mjs';
 import { Worker, SharedWorkers, workerWish } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
-import { ancestorsRefuse, frameOptionsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld } from './policy.mjs';
+import { ancestorsRefuse, frameOptionsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld, embedderPolicyOf } from './policy.mjs';
 import { Sockets } from './socket.mjs';
 import { basename } from 'node:path';
 import { bytesOf, isBlank, newId, now, safeDecode } from './common.mjs';
@@ -1312,15 +1312,14 @@ export class Frame {
         lang = header('content-language')[0] || '';
         permPolicy = header('permissions-policy');
         const coop = (header('cross-origin-opener-policy').pop() || '').split(';')[0].trim().toLowerCase();
-        const coep = (header('cross-origin-embedder-policy').pop() || '').split(';')[0].trim().toLowerCase();
         const secure = /^(https|file):|^http:\/\/(localhost|127\.|\[::1\]|[^/:]*\.localhost[:/])/.test(final);
-        embedderPolicy = secure && (coep === 'require-corp' || coep === 'credentialless') ? coep : '';
+        embedderPolicy = secure ? embedderPolicyOf(header('cross-origin-embedder-policy')) : '';
         // https://html.spec.whatwg.org/#check-a-navigation-response's-adherence-to-its-embedder-policy
         if (!this.main && this.parent.embedderPolicy && !embedderPolicy && /^https?:/.test(r.url)) {
           if (report) this.parent.console('error', `Refused to display '${new URL(r.url).origin}' in a frame. The embedder has a Cross-Origin-Embedder-Policy, and the frame has none.`);
           return false;
         }
-        crossOriginIsolated = secure && (this.main ? coop === 'same-origin' : !!this.parent?.crossOriginIsolated) && (coep === 'require-corp' || coep === 'credentialless');
+        crossOriginIsolated = secure && (this.main ? coop === 'same-origin' : !!this.parent?.crossOriginIsolated) && !!embedderPolicy;
         originAgentCluster = secure && (crossOriginIsolated || header('origin-agent-cluster').join().trim() !== '?0');
         mime = r.mime || 'text/html';
         return true;
