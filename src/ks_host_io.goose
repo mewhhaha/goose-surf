@@ -4,6 +4,7 @@
 import ks_linux;
 import ks_sha;
 import ks_http1;
+import ks_tls;
 import ks_intl;
 import os;
 import std;
@@ -2501,6 +2502,14 @@ fn start_host() -> i64 {
     if ks_linux::getenv("KS_FIXTURE_ORIGINS", origins) {
         if !ks_http1::set_allowed_origins(origins[..]) {
             write_stderr("KS_FIXTURE_ORIGINS requires comma-separated loopback HTTP(S) origins\n");
+            return -1;
+        }
+    }
+    var authority: u8[>..] = [];
+    if ks_linux::getenv("KS_FIXTURE_CA", authority) {
+        var pem: u8[>..] = [];
+        if !ks_http1::filtered || !ks_linux::read_file_raw(authority[..], pem) || !ks_tls::trust(pem[..]) {
+            write_stderr("KS_FIXTURE_CA requires KS_FIXTURE_ORIGINS and a PEM file with one certificate authority\n");
             return -1;
         }
     }

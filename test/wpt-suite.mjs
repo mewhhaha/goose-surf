@@ -6,12 +6,14 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
+import { get } from 'node:https';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fixtureAuthority } from './fixture-ca.mjs';
 import { buildIds, detectCoverage, verifySuiteManifest, writeTsv } from './manifest.mjs';
 
 const wpt = process.env.WPT_SRC ?? join(homedir(), '.cache/kitesurf-wpt/src');
@@ -19,12 +21,22 @@ const upstream = resolve(process.env.KITESURF_SRC ?? '/tmp/ks-upstream/repo');
 const manifestCheck = verifySuiteManifest('wpt', { upstream, checkout: wpt, strict: !!process.env.VERIFY_MANIFEST });
 const nativeHost = process.env.KS_HOST || null;
 // Optional second measurement for fixtures using WPT's alternate site.
-// The native broker accepts both loopback names. Subdomains and HTTPS
-// still have the same restrictions as in the default run.
+// The native broker accepts both loopback names. Subdomains still have
+// the same restrictions as in the default run.
 const loopbackSites = process.env.WPT_LOOPBACK_SITES === '1';
 const wptHost = process.env.WPT_HOST ?? (loopbackSites ? 'localhost' : nativeHost ? '127.0.0.1' : 'web-platform.test');
 if (loopbackSites && (!nativeHost || wptHost !== 'localhost'))
   throw new Error('WPT_LOOPBACK_SITES requires KS_HOST and WPT_HOST=localhost or unset');
+// The native host cannot skip certificate checks. This opt-in signs the
+// loopback names with an authority made for one run and limits the host to
+// the exact origins below. Without it native runs leave .https. files out.
+const nativeHttps = process.env.WPT_NATIVE_HTTPS === '1';
+if (nativeHttps && !loopbackSites) throw new Error('WPT_NATIVE_HTTPS requires WPT_LOOPBACK_SITES=1');
+const ports = { http: [8000, 8001], https: [8443, 8444], ws: [8002], wss: [8445] };
+const fixtureOrigins = ['localhost', '127.0.0.1'].flatMap(name => [
+  ...[...ports.http, ...ports.ws].map(port => `http://${name}:${port}`),
+  ...[...ports.https, ...ports.wss].map(port => `https://${name}:${port}`)]);
+const secure = t => t.includes('.https.');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const here = name => fileURLToPath(new URL(name, import.meta.url));
 const words = process.argv.slice(2).filter(a => !a.startsWith('--'));
@@ -200,6 +212,18 @@ async function reserveServer() {
     }
   }
 }
+const authorityPath = join(out, 'ca.pem');
+let authority;
+// Create the authority key in memory and give the WPT server only its own key.
+function certify() {
+  authority = fixtureAuthority();
+  const { cert, key } = authority.issue({ dns: ['localhost'], ips: ['127.0.0.1'] });
+  const paths = { host_key_path: join(out, 'server.key'), host_cert_path: join(out, 'server.pem'), ca_cert_path: authorityPath };
+  writeFileSync(authorityPath, authority.pem);
+  writeFileSync(paths.host_cert_path, cert);
+  writeFileSync(paths.host_key_path, key, { mode: 0o600 });
+  return { ssl: { type: 'pregenerated', pregenerated: paths } };
+}
 const testId = r => r.testPath ?? r.test ?? r.path;
 const rows = [];
 async function batch(base, list, concurrency) {
@@ -220,6 +244,8 @@ async function batch(base, list, concurrency) {
     writeFileSync(typesFile, JSON.stringify(batchTypes));
     typeArgs.push('--test-types', typesFile);
   }
+  const trust = nativeHttps && protocol === 'https'
+    ? { KS_FIXTURE_CA: authorityPath, KS_FIXTURE_ORIGINS: fixtureOrigins.join(',') } : {};
   const hosts = [], browsers = [], endpoints = [];
   try {
     for (let i = 0; i < Math.min(concurrency, list.length); i++) {
@@ -239,7 +265,7 @@ async function batch(base, list, concurrency) {
       const hostArgs = nativeHost ? ['--port', '0'] : ['--import', here('./wpt-hosts.mjs'), here('../host/ks-serve.mjs'), '--port', '0'];
       const host = spawn(cmd, hostArgs, {
         stdio: ['ignore', 'pipe', flag('--verbose') ? 'inherit' : 'ignore'],
-        env: { ...process.env, KS_TOUCH: '1', NODE_TLS_REJECT_UNAUTHORIZED: '0', NODE_NO_WARNINGS: '1' },
+        env: { ...process.env, KS_TOUCH: '1', NODE_TLS_REJECT_UNAUTHORIZED: '0', NODE_NO_WARNINGS: '1', ...trust },
       });
       hosts.push(host);
       const [line] = await Promise.race([
@@ -287,16 +313,23 @@ const lock = await reserveServer();
 let server;
 try {
   const up = () => fetch('http://127.0.0.1:8000/resources/testharness.js').then(r => r.ok, () => false);
+  const secureUp = () => new Promise(done => get({
+    host: '127.0.0.1', port: ports.https[0], path: '/resources/testharness.js', ca: authority.pem, agent: false,
+  }, res => { res.resume(); done(res.statusCode === 200); }).on('error', () => done(false)));
   const running = await up();
   if (running && loopbackSites) throw new Error('WPT_LOOPBACK_SITES needs its own WPT server on port 8000');
   if (!running) {
     const sites = loopbackSites ? { browser_host: wptHost, alternate_hosts: { alt: '127.0.0.1' } } : {};
-    writeFileSync(join(out, 'config.json'), JSON.stringify({ ...sites, check_subdomains: false, server_host: '127.0.0.1', bind_address: true, ports: { http: [8000, 8001], https: [8443, 8444], ws: [8002], wss: [8445] } }));
+    writeFileSync(join(out, 'config.json'), JSON.stringify({ ...sites, ...(nativeHttps ? certify() : {}), check_subdomains: false, server_host: '127.0.0.1', bind_address: true, ports }));
     server = spawn('python3', ['wpt', 'serve', '--config', join(out, 'config.json'), '--no-h2'], { cwd: wpt, stdio: 'ignore', detached: true });
     for (let i = 0; i < 300 && !(await up()); i++) await delay(200);
+    if (nativeHttps) {
+      for (let i = 0; i < 300 && !(await secureUp()); i++) await delay(200);
+      if (!(await secureUp())) throw new Error('WPT server did not start with the fixture certificate');
+    }
   }
-  await runProtocol(`http://${wptHost}:8000`, spread.filter(t => !t.includes('.https.')));
-  if (!nativeHost) await runProtocol(`https://${wptHost}:8443`, spread.filter(t => t.includes('.https.')));
+  await runProtocol(`http://${wptHost}:8000`, spread.filter(t => !secure(t)));
+  if (!nativeHost || nativeHttps) await runProtocol(`https://${wptHost}:8443`, spread.filter(secure));
 } finally {
   try {
     if (server && server.exitCode === null && server.signalCode === null) {
@@ -336,7 +369,8 @@ for (const r of rows) {
   } else r.actual === 'PASS' ? extra++ : neither++;
 }
 const upstreamMisses = missing.length - (unlisted - unlistedPass);
-const expectedRan = nativeHost ? spread.filter(t => !t.includes('.https.')) : spread;
+const skippedHttps = nativeHost && !nativeHttps ? spread.filter(secure) : [];
+const expectedRan = skippedHttps.length ? spread.filter(t => !secure(t)) : spread;
 const coverage = detectCoverage(expectedRan, seenIds);
 missing.sort();
 if (flag('--list') || words.length) for (const id of missing) {
@@ -363,9 +397,10 @@ if (process.env.SUMMARY) {
     ...(explicitTestType ? { testType: explicitTestType } : {}),
     wptHost,
     ...(loopbackSites ? { alternateHost: '127.0.0.1' } : {}),
+    ...(nativeHttps && spread.some(secure) ? { fixtureOrigins } : {}),
     ...(nativeHost ? {
       nativeLimitations: {
-        skippedHttpsCount: spread.filter(t => t.includes('.https.')).length,
+        skippedHttpsCount: skippedHttps.length,
         unavailableRouting: ['wpt-hosts.mjs DNS override for *.web-platform.test', 'self-signed HTTPS bypass'],
         loadingPolicyPreserved: true,
       },
