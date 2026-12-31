@@ -1,6 +1,18 @@
 // The web platform prelude: DOM interfaces over native tree primitives.
 const G = globalThis, $ = G.__ks;
 delete G.__ks;
+// Snapshot pure ECMAScript engine globals before Web APIs are exposed, so
+// JS-shell mode can strip Window, DOM and Worker globals without guesswork.
+const JSSHELL_KEEP = new G.Set(G.Object.getOwnPropertyNames(G));
+for (const k of ['atob', 'btoa', 'requestAnimationFrame', 'cancelAnimationFrame', 'setImmediate']) JSSHELL_KEEP.delete(k);
+for (const k of [
+  'ArrayBuffer', 'SharedArrayBuffer', 'DataView',
+  'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array',
+  'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array',
+  'BigInt64Array', 'BigUint64Array',
+  'Atomics', 'DisposableStack', 'AsyncDisposableStack', 'Intl', 'Temporal',
+  'WebAssembly',
+]) JSSHELL_KEEP.add(k);
 // The prelude keeps its own copies of what a page may replace.
 const own = (f, o) => { for (const k of G.Object.getOwnPropertyNames(o)) if (typeof o[k] === 'function' || k === 'prototype') f[k] = o[k]; return f; };
 const Object = own(v => G.Object(v), G.Object), JSON = own({}, G.JSON), Math = own({ PI: G.Math.PI, E: G.Math.E }, G.Math);
@@ -526,6 +538,7 @@ const errorPlace = e => {
 // Scripts of other sites that ran without their leave to read them.
 const mutedURLs = new Set();
 const report = (e, explicit = false, place = null) => {
+  if (K.isJsShell) { K.jsShellError?.('error', e); $.report(e); return; }
   if (!explicit) place ??= K.unreadPlace?.(e) ?? null;
   // An error handler that throws isn't asked about that.
   if (K.reporting) { K.tellCreator?.(e, place); $.report(e); return; }
@@ -546,12 +559,14 @@ const report = (e, explicit = false, place = null) => {
 };
 K.report = report;
 K.rejected = (promise, reason) => {
+  if (K.isJsShell) { K.jsShellError?.('unhandledrejection', reason); $.report(reason); return; }
   const ev = new PromiseRejectionEvent('unhandledrejection', { cancelable: true, promise, reason });
   ev[EV].trusted = true;
   dispatch(G, ev);
   if (!ev.defaultPrevented) $.report(reason);
 };
 K.rejectionHandled = (promise, reason) => {
+  if (K.isJsShell) return;
   const ev = new PromiseRejectionEvent('rejectionhandled', { promise, reason });
   ev[EV].trusted = true;
   dispatch(G, ev);

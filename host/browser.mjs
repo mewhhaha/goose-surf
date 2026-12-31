@@ -10,6 +10,7 @@ import { IndexedDatabases } from './indexeddb.mjs';
 import { CookieJar, site } from './cookies.mjs';
 import { HttpCache, Logins } from './network.mjs';
 import { Page, USER_AGENT } from './page.mjs';
+import { runJsShell } from './jsshell.mjs';
 import { isBlank, newId } from './common.mjs';
 
 // Message ports that left the process they were made in: which engine each is
@@ -137,6 +138,7 @@ export class Browser {
     relaunchCount:0, rendererWasmBytes:null, rendererWasmDeltaBytes:null, initialRes:null, partialRaster:true};
   #pages = new Map();
   #workers = new Map();
+  #shells = new Set();
   #nextWindow = 1;
   #connectionId = newId();
   #contexts = new Map();
@@ -206,12 +208,16 @@ export class Browser {
     if (!this.#workers.delete(worker.id)) return;
     this.emit('Target.targetDestroyed', { targetId: worker.id });
   }
+  registerJsShell(cleanup) { this.#shells.add(cleanup); }
+  unregisterJsShell(cleanup) { this.#shells.delete(cleanup); }
   close() {
     this.#closed = true;
     clearTimeout(this.#remoteTimer);
     this.#remoteTimer = null;
     this.#remoteLocations = [];
     this.#remoteTargets.clear();
+    for (const cleanup of [...this.#shells]) cleanup();
+    this.#shells.clear();
     for (const c of this.#contexts.values()) { c.shared?.close(); c.services?.close(); c.httpCache.clear(); }
     for (const p of this.#pages.values()) p.close();
     this.#pages.clear();
@@ -774,6 +780,7 @@ export class Browser {
       case 'Kitesurf.getMemprofDump': case 'Kitesurf.resetMemprof': return this.#diagnostics(method, p);
       case 'Kitesurf.getMemoryStats': case 'Kitesurf.boaForceCollect': return this.#memory(method,p);
       case 'Kitesurf.getConnectionInfo': return {connectionId:this.#connectionId};
+      case 'Kitesurf.runJsShell': return runJsShell(this, this.#context(p.browserContextId ?? page?.context.id), p);
       case 'Kitesurf.getSceneHostManifest': case 'Kitesurf.readSceneHost': {
         if (!this.#sceneHost) this.#sceneHost = sceneAsset(this.assets);
         const {wasm,sha256} = this.#sceneHost;
