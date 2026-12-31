@@ -476,6 +476,34 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/has-focus-empty.mjs
           KS_HOST=out/ks-serve timeout 60s node test/has-focus-empty.mjs
+      - &emulation_settings
+        name: Check emulated screens and languages on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/emulation.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/emulation.mjs
+      - &permission_grants
+        name: Check granted permissions and locations on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/permissions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/permissions.mjs
+      - &emulated_locale
+        name: Check the emulated locale on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/locale.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/locale.mjs
+      - &emulated_timezone
+        name: Check the emulated time zone on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/timezone.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/timezone.mjs
       - &selection_depth
         name: Select text that can't be selected in deep trees on both hosts
         env:
@@ -3569,6 +3597,10 @@ jobs:
       - *focus_scrolled
       - *has_focus_restyles
       - *has_focus_empty
+      - *emulation_settings
+      - *permission_grants
+      - *emulated_locale
+      - *emulated_timezone
       - *selection_depth
       - *hover_leaves
       - *fragment_ranges
