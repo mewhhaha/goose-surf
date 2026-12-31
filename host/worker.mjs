@@ -74,7 +74,7 @@ export class Worker {
     this.#engine.onevent = m => this.#event(m);
     this.#engine.onexit = () => this.close();
     this.#engine.commit({
-      url, html: '', ctx: CONTEXT, opts: { mediaCluster: this.mediaCluster, hostIDB: !!this.#origin && this.#origin !== 'null', offline: page.network.offline, crossOriginIsolated: this.crossOriginIsolated, worker: { name, shared:!!shared, service:service?.registration }, userAgent: page.userAgent, origin: this.#origin },
+      url, html: '', ctx: CONTEXT, opts: { mediaCluster: this.mediaCluster, hostIDB: !!this.#origin && this.#origin !== 'null', offline: page.network.offline, crossOriginIsolated: this.crossOriginIsolated, worker: { name, shared:!!shared, service:service?.registration }, userAgent: page.userAgent, emulated: page.emulation.for(this.#origin), origin: this.#origin },
       metrics: {}, media: {}, fontFamilies: page.fontFamilies, bindings: [], scripts: [], worldScripts: [],
     });
     if (!service && !shared) {
@@ -264,6 +264,7 @@ export class Worker {
   async #hook(name, argument) {
     return JSON.parse((await this.#engine.call('Host.call', { name, argument })).json ?? 'null');
   }
+  emulate(settings) { return this.#hook('emulate', settings); }
   #send(sessionId, method, params) {
     this.#frame.page.browser.send({ sessionId, method, params });
   }

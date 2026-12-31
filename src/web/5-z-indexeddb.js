@@ -1161,4 +1161,4 @@ const idbAllowed = what => {
 const indexedDB_ = Object.create(IDBFactory.prototype);
 const theFactory = () => IDB.has(indexedDB_) ? indexedDB_ : idbKeep(indexedDB_, IDBFactory, {});
 K.indexedDB = theFactory;
-Object.defineProperty(G, 'indexedDB', Object.getOwnPropertyDescriptor({ get indexedDB() { if (this !== undefined && this !== null && this !== G) throw new TypeError('Illegal invocation'); return theFactory(); } }, 'indexedDB'));
+Object.defineProperty(G, 'indexedDB', Object.getOwnPropertyDescriptor({ get indexedDB() { checkGlobal(this); return theFactory(); } }, 'indexedDB'));

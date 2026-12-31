@@ -657,20 +657,20 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
   const fu = frame.url;
   const siteUrl = fu.charCodeAt(0) === 97 && fu.startsWith('about:') ? frame.site : fu;
   const rp = frame.referrerPolicy;
-  const ua = page.userAgent;
+  const ua = page.userAgent, language = page.emulation.acceptLanguage;
   const d = dest || '';
   if (frame._fastLastProf !== undefined &&
       frame._fastReqOrig === origin &&
       frame._fastReqSite === siteUrl &&
       frame._fastReqRp === rp &&
-      frame._fastReqUa === ua &&
+      frame._fastReqUa === ua && frame._fastReqLanguage === language &&
       frame._fastLastKind === kind &&
       frame._fastLastMode === mode &&
       frame._fastLastDest === d) {
     return frame._fastLastProf;
   }
   let cache = frame._fastReqCache;
-  if (!cache || frame._fastReqSite !== siteUrl || frame._fastReqRp !== rp || frame._fastReqUa !== ua || frame._fastReqOrig !== origin) {
+  if (!cache || frame._fastReqSite !== siteUrl || frame._fastReqRp !== rp || frame._fastReqUa !== ua || frame._fastReqLanguage !== language || frame._fastReqOrig !== origin) {
     let ref = null;
     if (siteUrl && (siteUrl.startsWith('http://') || siteUrl.startsWith('https://'))) {
       ref = refererFor(rp, siteUrl, { origin, protocol: oInfo.isHttps ? 'https:' : 'http:' });
@@ -680,6 +680,7 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
     frame._fastReqSite = siteUrl;
     frame._fastReqRp = rp;
     frame._fastReqUa = ua;
+    frame._fastReqLanguage = language;
     frame._fastReqOrig = origin;
     frame._fastReqRef = ref;
   }
@@ -690,12 +691,12 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
     const ref = frame._fastReqRef;
     const basePairs = [
       ['accept', acceptVal],
-      ['accept-language', 'en-US,en;q=0.9'],
+      ['accept-language', language],
       ['user-agent', ua],
     ];
     const baseOut = [
       ['Accept', acceptVal],
-      ['Accept-Language', 'en-US,en;q=0.9'],
+      ['Accept-Language', language],
       ['User-Agent', ua],
     ];
     const secPairs = [];
@@ -714,8 +715,8 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
       jsonTail = ',"sec-fetch-dest":' + sfdJ + ',"sec-fetch-mode":' + sfmJ + ',"sec-fetch-site":"same-origin"}';
       wireSecOnly = ',"Sec-Fetch-Dest":' + sfdJ + ',"Sec-Fetch-Mode":' + sfmJ + ',"Sec-Fetch-Site":"same-origin"';
     }
-    const acceptJ = JSON.stringify(acceptVal), uaJ = JSON.stringify(ua);
-    const jsonHead = '{"accept":' + acceptJ + ',"accept-language":"en-US,en;q=0.9","user-agent":' + uaJ;
+    const acceptJ = JSON.stringify(acceptVal), uaJ = JSON.stringify(ua), languageJ = JSON.stringify(language);
+    const jsonHead = '{"accept":' + acceptJ + ',"accept-language":' + languageJ + ',"user-agent":' + uaJ;
     const pairs = ref ? basePairs.concat([['referer', ref]], secPairs) : basePairs.concat(secPairs);
     const outbound = ref ? baseOut.concat([['Referer', ref]], secOut) : baseOut.concat(secOut);
     const outJson = JSON.stringify(outbound);
@@ -727,7 +728,7 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
     const _hdrIdx = headerIdx(pairs);
     let wireHead = '', wireTail = '', wireTailNoClose = '', wireNoRef = '';
     if (oInfo.isLoopbackHttp) {
-      wireHead = '{"Host":' + JSON.stringify(oInfo.authority) + ',"Accept":' + acceptJ + ',"Accept-Language":"en-US,en;q=0.9","User-Agent":' + uaJ;
+      wireHead = '{"Host":' + JSON.stringify(oInfo.authority) + ',"Accept":' + acceptJ + ',"Accept-Language":' + languageJ + ',"User-Agent":' + uaJ;
       wireTail = wireSecOnly + ',"Accept-Encoding":"gzip, deflate, br, zstd"}';
       wireTailNoClose = wireTail.slice(0, -1);
       wireNoRef = wireHead + wireTail;
@@ -2020,7 +2021,7 @@ export class PageNetwork {
           }
         }
         if (!fastProf) {
-          h = new Headers({ accept: ACCEPT[kind] ?? '*/*', 'accept-language': 'en-US,en;q=0.9', 'user-agent': page.userAgent });
+          h = new Headers({ accept: ACCEPT[kind] ?? '*/*', 'accept-language': page.emulation.acceptLanguage, 'user-agent': page.userAgent });
           const seenHeaders = new Set();
           for (const [k, v] of headers) {
             if (FORBIDDEN.test(k)) continue;
