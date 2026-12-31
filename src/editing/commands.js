@@ -961,12 +961,12 @@ function isCollapsedLineBreak(br) {
     ref.style.minHeight = "0";
     var space = document.createTextNode("\u200b");
     var origHeight = ref.offsetHeight;
-    if (origHeight == 0) {
-        throw "isCollapsedLineBreak: original height is zero, bug?";
+    var finalHeight = origHeight;
+    if (origHeight) {
+        br.parentNode.insertBefore(space, br.nextSibling);
+        finalHeight = ref.offsetHeight;
+        space.parentNode.removeChild(space);
     }
-    br.parentNode.insertBefore(space, br.nextSibling);
-    var finalHeight = ref.offsetHeight;
-    space.parentNode.removeChild(space);
     if (refStyle === null) {
         // Without the setAttribute() line, removeAttribute() doesn't work in
         // Chrome 14 dev.  I have no idea why.
@@ -1016,11 +1016,11 @@ function isExtraneousLineBreak(br) {
     ref.style.minHeight = "0";
     var brStyle = br.hasAttribute("style") ? br.getAttribute("style") : null;
     var origHeight = ref.offsetHeight;
-    if (origHeight == 0) {
-        throw "isExtraneousLineBreak: original height is zero, bug?";
+    var finalHeight = origHeight;
+    if (origHeight) {
+        br.setAttribute("style", "display:none");
+        finalHeight = ref.offsetHeight;
     }
-    br.setAttribute("style", "display:none");
-    var finalHeight = ref.offsetHeight;
     if (refStyle === null) {
         // Without the setAttribute() line, removeAttribute() doesn't work in
         // Chrome 14 dev.  I have no idea why.
@@ -2923,8 +2923,10 @@ function forceValue(node, command, newValue, strikeTag) {
                 if (command == "strikethrough" && isHtmlElement(node, "s")) return false;
                 if (command == "bold" && (isHtmlElement(node, "strong")
                     || (cssStylingFlag && !reordered && isHtmlElement(node, "b")))) return false;
-                if (command == "forecolor" && (cssStylingFlag ? isHtmlElement(node, "font")
-                    : newValue && parseSimpleColor(newValue) && isHtmlElement(node, "span"))) return false;
+                if (command == "forecolor") {
+                    if (cssStylingFlag && isHtmlElement(node, "font")) return false;
+                    if (!cssStylingFlag && isHtmlElement(node, "span") && parseSimpleColor(newValue)) return false;
+                }
                 return isSimpleModifiableElement(node)
                     && areEquivalentValues(command, getSpecifiedCommandValue(node, command), newValue)
                     && areLooselyEquivalentValues(command, getEffectiveCommandValue(node, command), newValue);
@@ -3344,12 +3346,15 @@ function setSelectionValue(command, newValue, restoring) {
         var start = getActiveRange().startContainer, end = getActiveRange().endContainer;
         var wrapper = start.parentNode;
         if (!newValue && start.nodeType == Node.TEXT_NODE && start.previousSibling
-        && !start.nextSibling && isEditable(wrapper)
+        && isEditable(wrapper)
         && isHtmlElement(wrapper, command == "underline" ? "u" : ["s", "strike"])
         && !wrapper.attributes.length && (end == wrapper.parentNode
             || (end == wrapper.nextSibling && !getActiveRange().endOffset)
             || (end.parentNode == wrapper.nextSibling && isModifiableElement(end.parentNode)))) {
-            isolateRun(start, start);
+            var tail = start;
+            while (tail.nextSibling && tail.nextSibling.nodeType == Node.TEXT_NODE
+            && !tail.nextSibling.length) tail = tail.nextSibling;
+            if (!tail.nextSibling) isolateRun(start, tail);
         }
     }
 
@@ -3367,9 +3372,16 @@ function setSelectionValue(command, newValue, restoring) {
             || getSpecifiedCommandValue(parent, command) === null
             || isEffectivelyContained(parent, getActiveRange())
             || areLooselyEquivalentValues(command, getEffectiveCommandValue(parent.parentNode, command), newValue)) continue;
-            var sameColor = areLooselyEquivalentValues(command, getEffectiveCommandValue(parent, command), newValue);
-            if (sameColor && !(changingColor && isHtmlElement(parent, "span") && isSimpleModifiableElement(parent)
-                && areLooselyEquivalentValues(command, getEffectiveCommandValue(n, command), newValue))) continue;
+            if (areLooselyEquivalentValues(command, getEffectiveCommandValue(parent, command), newValue)) {
+                // Only split a matching legacy font where this run actually
+                // replaces an inner color. Other selected runs are independent.
+                if (command != "forecolor" || !newValue || !isSimpleModifiableElement(parent)) continue;
+                var matches = areLooselyEquivalentValues(command, getEffectiveCommandValue(n, command), newValue);
+                if (cssStylingFlag) {
+                    if (!isHtmlElement(parent, "font") || matches || !isSimpleModifiableElement(n)
+                    || getSpecifiedCommandValue(n, command) === null) continue;
+                } else if (!changingColor || !isHtmlElement(parent, "span") || !matches) continue;
+            }
             var last = n;
             while (last.nextSibling && isEffectivelyContained(last.nextSibling, getActiveRange())) {
                 last = last.nextSibling;
@@ -3382,33 +3394,11 @@ function setSelectionValue(command, newValue, restoring) {
     // active range.
     //
     // "For each element in element list, clear the value of element."
-    var cleared = false;
     getAllEffectivelyContainedNodes(getActiveRange(), function(node) {
         return isEditable(node) && node.nodeType == Node.ELEMENT_NODE;
     }).forEach(function(element) {
-        if (clearValue(element, command).length) cleared = true;
+        clearValue(element, command);
     });
-
-    // When CSS mode replaces an inner color inside a legacy <font> of the
-    // target color, split the legacy <font> so the edited run uses CSS.
-    if (command == "forecolor" && cssStylingFlag && cleared) {
-        var styledNodes = getAllEffectivelyContainedNodes(getActiveRange(), isEditable);
-        for (var i = 0; i < styledNodes.length; i++) {
-            var n = styledNodes[i], parent = n.parentNode;
-            if (!isHtmlElement(parent, "font") || !isEditable(parent)
-            || !isSimpleModifiableElement(parent) || !isInlineNode(parent)
-            || getSpecifiedCommandValue(parent, command) === null
-            || isEffectivelyContained(parent, getActiveRange())
-            || !areLooselyEquivalentValues(command, getEffectiveCommandValue(parent, command), newValue)
-            || areLooselyEquivalentValues(command, getEffectiveCommandValue(parent.parentNode, command), newValue)) continue;
-            var last = n;
-            while (last.nextSibling && isEffectivelyContained(last.nextSibling, getActiveRange())) {
-                last = last.nextSibling;
-            }
-            isolateRun(n, last);
-            clearValue(parent, command);
-        }
-    }
 
     // "Let node list be all editable nodes effectively contained in the active
     // range.
@@ -5297,9 +5287,15 @@ function deleteSelection(flags) {
         // Remove collapsible leading newlines exposed at line start.
         var leadingNewlines = endNode.data[0] == "\n" && followsLineBreak(endNode)
             && !preservesNewlines(endNode.parentNode) && endNode.data.match(/^\n+/);
-        if (leadingNewlines && (leadingNewlines[0].length < endNode.data.length
-            || hasVisibleChild(getBlockNodeOf(endNode)))) {
+        if (leadingNewlines) {
             endNode.deleteData(0, leadingNewlines[0].length);
+            if (isCollapsedWhitespaceNode(endNode)) {
+                endNode.deleteData(0, endNode.length);
+                var block = getBlockNodeOf(endNode);
+                if (block && (isEditable(block) || isEditingHost(block)) && !hasVisibleChild(block)) {
+                    block.appendChild(document.createElement("br"));
+                }
+            }
         }
     }
 
@@ -6795,7 +6791,14 @@ function toggleLists(tagName) {
 ///// Justifying the selection /////
 //@{
 
+// Do not format a separate editor nested inside a protected subtree.
+function isLineChild(node, host) {
+    return getEditingHostOf(node.parentNode) == host
+        && (isEditable(node) || isProtectedInlineChild(node) || (isEditingHost(node) && isInlineNode(node)));
+}
+
 function justifySelection(alignment) {
+    var host = getEditingHostOf(globalRange.startContainer);
     // "Block-extend the active range, and let new range be the result."
     var newRange = blockExtend(globalRange);
 
@@ -6805,7 +6808,7 @@ function justifySelection(alignment) {
     // a center."
     var elementList = getAllContainedNodes(newRange, function(node) {
         return node.nodeType == Node.ELEMENT_NODE
-            && isEditable(node)
+            && isEditable(node) && getEditingHostOf(node) == host
             // Ignoring namespaces here
             && (
                 node.hasAttribute("align")
@@ -6855,7 +6858,7 @@ function justifySelection(alignment) {
     // is editable; node is an allowed child of "div"; and node's alignment
     // value is not alignment."
     nodeList = getContainedNodes(newRange, function(node) {
-        return (isEditable(node) || isProtectedInlineChild(node))
+        return isLineChild(node, host)
             && isAllowedChild(node, "div")
             && getAlignmentValue(node) != alignment;
     });
@@ -8303,8 +8306,9 @@ commands.indent = {
         // "For each node node contained in new range, if node is editable and
         // is an allowed child of "div" or "ol" and if the last member of node
         // list (if any) is not an ancestor of node, append node to node list."
+        var host = getEditingHostOf(getActiveRange().startContainer);
         nodeList = getContainedNodes(newRange, function(node) {
-            return (isEditable(node) || isProtectedInlineChild(node))
+            return isLineChild(node, host)
                 && (isAllowedChild(node, "div")
                 || isAllowedChild(node, "ol"));
         });
@@ -8590,6 +8594,24 @@ function splitParentOfBlocks(first, pasted) {
     restoreValues(values);
 }
 
+// A caret just after the only inline placeholder in a block belongs
+// before its break. Inspect the leaves, not the visibility of their wrappers.
+function inlinePlaceholder(container, offset) {
+    var prev = container.childNodes[offset - 1];
+    if (!isHtmlElement(prev) || !isEditable(prev) || !isInlineNode(prev)
+    || [].some.call(container.childNodes, function(child) { return child != prev && isVisible(child); })) return null;
+    var br = null;
+    for (var node = nextNode(prev), stop = nextNodeDescendants(prev); node && node != stop; node = nextNode(node)) {
+        if (isHtmlElement(node, "br")) {
+            if (br || !isEditable(node) || !isVisible(node) || !isCollapsedLineBreak(node)) return null;
+            br = node;
+        } else if (isHtmlElement(node) && isInlineNode(node) && isEditable(node) && !isAtomicEditChild(node)) {
+            continue;
+        } else if (isVisible(node)) return null;
+    }
+    return br;
+}
+
 commands.inserthtml = {
     preservesOverrides: true,
     action: function(value) {
@@ -8622,7 +8644,13 @@ commands.inserthtml = {
         // Unwrap a plain preformatted paste when already inside a <pre>.
         if (frag.firstChild == frag.lastChild && isHtmlElement(frag.firstChild, "pre")
         && !frag.firstChild.attributes.length
-        && [].every.call(frag.firstChild.childNodes, isInlineNode)
+        // Detached elements have no resolved display. Check their content
+        // model and any explicit display instead.
+        && [].every.call(frag.firstChild.childNodes, function(child) {
+            if (child.nodeType != Node.ELEMENT_NODE) return true;
+            return (isPhrasingOnly(child) || isHtmlElement(child, ["font", "strike", "br", "img"]))
+                && (!child.style.display || /^(inline|inline-block|inline-table|none)$/.test(child.style.display));
+        })
         && getInclusiveAncestors(range.startContainer).some(function(n) { return isHtmlElement(n, "pre") })) {
             var pre = frag.firstChild;
             while (pre.firstChild) frag.insertBefore(pre.firstChild, pre);
@@ -8670,49 +8698,23 @@ commands.inserthtml = {
             range.setStart(container, offset);
             range.collapse(true);
         }
-        var insertsVisible = hasElements || [].some.call(frag.childNodes, function(node) {
-            return node.nodeType == Node.TEXT_NODE && node.data.length;
-        });
-        // Pasting visible content replaces a lone preserved newline placeholder.
-        var loneNewline = container.nodeType == Node.TEXT_NODE && !offset ? container
-            : isBlockNode(container) && !offset && container.childNodes.length == 1
-                && container.firstChild.nodeType == Node.TEXT_NODE ? container.firstChild : null;
-        if (insertsVisible && loneNewline && loneNewline.data == "\n"
-        && !loneNewline.previousSibling && !loneNewline.nextSibling
-        && isEditable(loneNewline) && isBlockNode(loneNewline.parentNode)
-        && preservesNewlines(loneNewline.parentNode)) {
-            if (container == loneNewline) {
-                range.setStartBefore(loneNewline);
-                range.collapse(true);
-                container = range.startContainer;
-                offset = range.startOffset;
-            }
-            loneNewline.parentNode.removeChild(loneNewline);
+        // Keep the placeholder until the paste is in the document. An
+        // empty span or collapsed space has no visible content to replace it.
+        var placeholder = null;
+        if (!offset) {
+            var lone = container;
+            if (isBlockNode(container) && container.childNodes.length == 1) lone = container.firstChild;
+            if (lone.nodeType == Node.TEXT_NODE && lone.data == "\n"
+            && !lone.previousSibling && !lone.nextSibling && isEditable(lone)
+            && isBlockNode(lone.parentNode) && preservesNewlines(lone.parentNode)) placeholder = lone;
+        } else if (isBlockNode(container)) {
+            placeholder = inlinePlaceholder(container, offset);
         }
-        if (isBlockNode(container)) {
-            // A caret after an editable inline element holding the block's
-            // sole placeholder <br> inserts before that <br> rather than
-            // turning it into a visible line break.
-            var prev = offset ? container.childNodes[offset - 1] : null;
-            if (prev && prev.nodeType == Node.ELEMENT_NODE && isEditable(prev) && isInlineNode(prev)
-            && [].every.call(container.childNodes, function(child) { return child == prev || !isVisible(child); })) {
-                var innerBr = null, onlyBr = true;
-                for (var desc = nextNode(prev), stop = nextNodeDescendants(prev); desc && desc != stop; desc = nextNode(desc)) {
-                    if (isHtmlElement(desc, "br") && isEditable(desc) && isCollapsedLineBreak(desc) && !innerBr) {
-                        innerBr = desc;
-                    } else if (isVisible(desc) || isHtmlElement(desc, "br")) {
-                        onlyBr = false;
-                        break;
-                    }
-                }
-                if (onlyBr && innerBr) {
-                    range.setStartBefore(innerBr);
-                    range.collapse(true);
-                    if (insertsVisible) innerBr.parentNode.removeChild(innerBr);
-                    container = range.startContainer;
-                    offset = range.startOffset;
-                }
-            }
+        if (placeholder) {
+            range.setStartBefore(placeholder);
+            range.collapse(true);
+            container = range.startContainer;
+            offset = range.startOffset;
         }
         if (isBlockNode(container)) {
             // A caret after the final placeholder denotes the same
@@ -8730,6 +8732,7 @@ commands.inserthtml = {
 
         // "Call insertNode(frag) on the active range."
         range.insertNode(frag);
+        if (placeholder && Array.from(pasted).some(isVisible)) placeholder.remove();
 
         // Comments and collapsed whitespace still need a caret placeholder.
         if (!hasElements && isBlockNode(container)
@@ -9071,6 +9074,9 @@ commands.insertparagraph = {
 
         // "Delete the selection."
         var replacingSelection = !getActiveRange().collapsed;
+        // Replacing a table starts two new paragraphs. Replacing just
+        // inline content leaves the first line bare, as a separate Delete does.
+        var bareLine = !replacingSelection || (phrasingHost && [].every.call(phrasingHost.childNodes, isInlineNode));
         // A position inside the break itself requests a split before
         // that node. Only an ordinary empty list item exits the list.
         var insideBreak = !replacingSelection && isHtmlElement(getActiveRange().startContainer, "br");
@@ -9183,7 +9189,7 @@ commands.insertparagraph = {
 
         // Preserve the bare first line of an emptied editor when moving
         // pending typing styles into a new paragraph.
-        if (!replacingSelection && node == editHost && !offset && isBlockNode(editHost) && hasOverrides()
+        if (bareLine && node == editHost && !offset && isBlockNode(editHost) && hasOverrides()
         && editHost.firstChild == editHost.lastChild && isHtmlElement(editHost.firstChild, "br")
         && !editHost.firstChild.attributes.length && isEditable(editHost.firstChild)
         && isAllowedChild(defaultSingleLineContainerName, editHost)) {

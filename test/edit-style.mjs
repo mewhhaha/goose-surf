@@ -169,6 +169,12 @@ export async function formattingSteps({page,reference}) {
     const lockedLine = ' <span contenteditable="false">A</span> ; <span contenteditable="false">B</span> ; <span contenteditable="false">C</span> ';
     const all = (h, s) => s.setBaseAndExtent(h, 0, h, h.childNodes.length);
     return {
+      underlineEmpty: run('<s><u>abc</u>def</s>', (h, s) => {
+        const u = h.firstChild.firstChild;
+        u.appendChild(document.createTextNode(''));
+        u.nextSibling.splitText(1);
+        s.setBaseAndExtent(u.firstChild, 2, u.nextSibling, 0);
+      }, [['styleWithCSS', 'true'], ['underline']]),
       underlineEnd: run('foo<u>bar</u>baz', (h, s) => s.setBaseAndExtent(h.childNodes[1].firstChild, 2, h.childNodes[2], 0),
         [['styleWithCSS', 'true'], ['underline']]),
       foreColorLegacySplit: run('<span style="color:brown">foo</span><span style="color:#0000ff">bar</span>',
@@ -177,6 +183,18 @@ export async function formattingSteps({page,reference}) {
       foreColorNestedSame: run('<span style="color: #00f">foo<span style="color: brown">bar</span>baz</span>',
         (h, s) => { const t = h.firstChild.childNodes[1].firstChild; s.setBaseAndExtent(t, 0, t, 3); },
         [['styleWithCSS', 'false'], ['foreColor', '#0000FF']]),
+      sameFont: run('<font color="blue">ab<font color="blue">cd</font>ef</font>', (h, s) => {
+        const t = h.firstChild.childNodes[1].firstChild;
+        s.setBaseAndExtent(t, 0, t, 2);
+      }, [['styleWithCSS', 'true'], ['foreColor', '#0000ff']]),
+      removeColor: run('<span style="color:brown">foo</span><span style="color:#0000ff">bar</span>', (h, s) => {
+        h.insertBefore(document.createTextNode(''), h.lastChild);
+        s.setBaseAndExtent(h.firstChild.firstChild, 2, h.lastChild.firstChild, 1);
+      }, [['styleWithCSS', 'false'], ['removeFormat']]),
+      lockedBlock: run('a<div contenteditable="false"><span contenteditable="true">lock</span></div>b',
+        all, [['styleWithCSS', 'false'], ['indent']]),
+      lockedEditor: run('a<span contenteditable="false"><span contenteditable="true"><i style="text-align:center">lock</i></span></span>b',
+        all, [['justifyRight']]),
       indentCss: run(lockedLine, all, [['styleWithCSS', 'true'], ['indent']]),
       indentLegacy: run(lockedLine, all, [['styleWithCSS', 'false'], ['indent']]),
       justifyCenter: run(lockedLine, all, [['styleWithCSS', 'true'], ['defaultParagraphSeparator', 'div'], ['justifyCenter']]),
@@ -192,6 +210,11 @@ export async function formattingSteps({page,reference}) {
   assert.equal(f12.foreColorNestedSame,
     reference ? '<font color="#0000ff">foobarbaz</font>' : '<span style="color: #00f">foobarbaz</span>');
   if (!reference) {
+    assert.equal(f12.underlineEmpty, '<s><u>ab</u>cdef</s>');
+    assert.equal(f12.sameFont, '<font color="blue">abcdef</font>');
+    assert.equal(f12.removeColor, '<span style="color:brown">fo</span>ob<span style="color:#0000ff">ar</span>');
+    assert.equal(f12.lockedBlock, '<blockquote>a</blockquote><div contenteditable="false"><span contenteditable="true">lock</span></div><blockquote>b</blockquote>');
+    assert.equal(f12.lockedEditor, '<div style="text-align: right">a<span contenteditable="false"><span contenteditable="true"><i style="text-align:center">lock</i></span></span>b</div>');
     assert.equal(f12.indentCss, '<blockquote style="margin: 0 0 0 40px; border: none; padding: 0px;"> ' + lockedSpans + '</blockquote>');
     assert.equal(f12.indentLegacy, '<blockquote> ' + lockedSpans + '</blockquote>');
     assert.equal(f12.justifyCenter, '<div style="text-align: center"> ' + lockedSpans + '</div>');
