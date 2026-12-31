@@ -226,7 +226,8 @@ recursive fn commit(es: Es&, msg: Val, keep: bool) {
     es.realms[r].ctx = param_num(es, msg, "ctx", 1.0) as! i64;
     es.realms[r].trace_nodes = param_num(es, msg, "traceNodes", 0.0) as! i32;
     let dm = param(es, msg, "debugMask");
-    if dm.k == VK_NUM { es.realms[r].debug_mask = (dm.n as! i32) & 15; }
+    cov_leave(es, r);
+    if dm.k == VK_NUM { debug_mask_set(es, r, dm.n as! i32); }
     let ad = param(es, msg, "asyncDepth");
     if ad.k == VK_NUM { es.realms[r].async_depth = min(32, max(0, ad.n as! i64)) as! i32; }
     set_layout_mode(es, param_true(es, msg, "layoutOff"));

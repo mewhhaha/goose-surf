@@ -518,6 +518,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/isolated-members.mjs
           KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
+      - &coverage_css
+        name: Check CSS coverage on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/coverage-css.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/coverage-css.mjs
+      - &coverage_js
+        name: Check JavaScript coverage on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/coverage-js.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/coverage-js.mjs
       - &node_getters
         name: Check getters of nodes and classes in compiled loops on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3686,6 +3700,8 @@ jobs:
       - *observed_building
       - *element_questions
       - *isolated_members
+      - *coverage_css
+      - *coverage_js
       - *node_getters
       - *startup
       - *input_labels
