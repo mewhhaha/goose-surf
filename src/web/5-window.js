@@ -2175,6 +2175,7 @@ K.cssImages = (now, print) => {
       K.settle();
     }, options, undefined, initiator);
   }
+  if (print) K.fontsNow(false);
 };
 const imgPending = new WeakSet();
 const clearImage = (n, failed = false) => {

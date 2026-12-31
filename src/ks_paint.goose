@@ -4823,7 +4823,7 @@ fn is_hidden(es: const Es&, st: i64) -> bool { let v = s_kw(es, st, X_VISIBILITY
 // An edge that is on a pixel's but for the last digits is on it.
 fn on_pixel(x: f64) -> f64 { let r = r0(x); return if abs_f(x - r) < 0.00001 { r } else { x }; }
 // Is a box hidden that is no drawing, whose parts can be seen all the same?
-fn is_unseen(es: const Es&, q: const Bx&) -> bool { return is_hidden(es, q.st) && !(q.kind == BX_REPL && q.node >= 0 && svg_is(es, q.node, "svg")); }
+fn is_unseen(es: const Es&, q: const LBox&) -> bool { return is_hidden(es, q.st) && !(q.kind == BX_REPL && q.node >= 0 && svg_is(es, q.node, "svg")); }
 fn first_line_color(es: Es&, b: i64, line: i64) -> i64 {
     var box = b;
     while box >= 0 && (es.boxes[box].kind != BX_BLOCK || es.boxes[box].ruby != 0) {
