@@ -2123,10 +2123,10 @@ const tellUses = () => {
 // Fetches the images the styles ask for.
 K.cssPending = 0;
 K.cssPlaces = [];
-K.cssImages = (now, print) => {
+K.cssImages = (now, print, hidden) => {
   K.fontsNow(now);
   if ($.usesTold(true)) tellUses();
-  for (const [i, raw, filter, source] of $.imageWants(print)) {
+  for (const [i, raw, filter, source] of $.imageWants(print, hidden)) {
     if (filter === 2) { useFile(i, raw, source); continue; }
     const part = filter === 1 || filter === 4;
     let u, options;

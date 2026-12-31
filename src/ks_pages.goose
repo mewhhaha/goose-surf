@@ -508,7 +508,7 @@ recursive fn page_cell_flow(es: Es&, b: i64, y: f64, edge: f64, capacity: f64) -
             let info = es.page_boxes[c];
             if any && (forced || info.force_before) {
                 let bottom = edge + max(0.0, ceil((previous - edge) / capacity)) * capacity;
-                shift = bottom - y - x.y + lb_mt(es, x);
+                shift = bottom - y - x.y + laid_top(es, c, max(0.0, es.boxes[b].w - hedge(es, b)));
             }
             es.boxes[c].y += shift;
             if info.first_break >= 0.0 && x.kind == BX_BLOCK {
@@ -855,9 +855,11 @@ recursive fn page_flow(es: Es&, b: i64, top: f64, height: f64, parent_width: f64
                 let i = page_at(es, previous - 0.0001);
                 es.page_sheets[i].top + es.page_sheets[i].h
             } else { page_break_at(es, previous, es.page_boxes[c].first_name) };
-            // Keep the new block's own margin, including negative values
-            // that paint back into the previous page.
-            shift = edge + lb_mt(es, x) - top - x.y;
+            // Keep the new block's collapsed top margin, including negative
+            // values that paint back into the previous page.
+            let cw = max(0.0, box.w - hedge(es, b));
+            let available = if c < es.page_constraints.len { max(0.0, cw + es.page_constraints[c].width_delta) } else { cw };
+            shift = edge + laid_top(es, c, available) - top - x.y;
             es.page_min_h = max(es.page_min_h, edge + 1.0);
         }
         let y = top + x.y + shift;

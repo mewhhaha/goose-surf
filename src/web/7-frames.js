@@ -442,6 +442,7 @@ const frameLater = (n, url, html) => {
 // no browsing context. A document uses the ordinary frame machinery.
 const OBJECT_DOCUMENT = 8192, OBJECT_IMAGE = 16384, OBJECT_ACTIVE = OBJECT_DOCUMENT | OBJECT_IMAGE;
 const hiddenObjects = new Set(), pendingObjects = new WeakMap(), objectImages = new WeakMap();
+let pendingObjectTasks = 0;
 const objectState = (n, kind) => {
   const old = $.state(n);
   if ((old & OBJECT_ACTIVE) !== kind) $.setState(n, (old & ~OBJECT_ACTIVE) | kind);
@@ -487,6 +488,7 @@ const objectImage = (n, url) => {
   const job = {};
   objectImages.set(n, job);
   K.pending++;
+  K.cssPending++;
   loadImage(url, r => {
     try {
       if (objectImages.get(n) !== job || !$.connected(n)) return;
@@ -502,7 +504,7 @@ const objectImage = (n, url) => {
       $.natural(n, r.image[1], r.image[2]);
       $.showImage(n, r.image[0], undefined, r.opaque);
       fireSimple(n, 'load');
-    } finally { K.settle(); }
+    } finally { K.cssPending--; K.settle(); }
   }, undefined, n, $.name(n));
 };
 // Coalesce changes to type and data. A document being replaced stays
@@ -516,12 +518,13 @@ const queueObject = (n, callback) => {
   const request = {callback};
   pendingObjects.set(n, request);
   K.pending++;
+  pendingObjectTasks++;
   setTimeout(() => {
     try {
       if (pendingObjects.get(n) !== request) return;
       pendingObjects.delete(n);
       if ($.connected(n) && docOf(n) === document) callback(n);
-    } finally { K.settle(); }
+    } finally { pendingObjectTasks--; K.settle(); }
   }, 0);
 };
 K.isEmbedFrame = n => {
@@ -533,7 +536,7 @@ K.isEmbedFrame = n => {
   if (type) return /^(?:text\/|audio\/|video\/|image\/svg\+xml$|application\/(?:xml|xhtml\+xml|json)$)/.test(type);
   return url !== null && !/\.(?:png|apng|jpe?g|jfif|gif|webp|bmp|ico|avif)$/i.test(new URL(url).pathname);
 };
-const embedResource = n => {
+const embedResource = (n, rendered = false) => {
   if (underObject(n) || $.closest(n, 'audio,video')) return;
   const src = $.attr(n, 'src');
   if (!src || !K.isEmbedFrame(n)) {
@@ -544,12 +547,12 @@ const embedResource = n => {
   }
   let u;
   try { u = new URL(resolved(src, n)); } catch { return; }
-  if (!/^(?:https?|about|blob|data):$/.test(u.protocol) || !allowed(n, 'object', u.href)) return;
+  if (!/^(?:https?|about|blob|data):$/.test(u.protocol) || (u.protocol === 'about:' && u.pathname !== 'blank') || !allowed(n, 'object', u.href)) return;
   // It loads once it is rendered.
-  if (!frameOf(n) && !$.rects(n).length) { hiddenObjects.add(n); return; }
+  if (!rendered && !frameOf(n) && !$.rects(n).length) { hiddenObjects.add(n); return; }
   loadFrame(n, u.href, null, { object: 'embed' });
 };
-const objectResource = n => {
+const objectResource = (n, rendered = false) => {
   K.hasObjects = true;
   pendingObjects.delete(n);
   hiddenObjects.delete(n);
@@ -561,7 +564,7 @@ const objectResource = n => {
   const type = lc(($.attr(n, 'type') || '').split(';')[0].trim());
   const hint = type || (u?.protocol === 'data:' ? lc(u.pathname.split(/[,;]/,1)[0]) : '');
   const image = hint ? /^image\/(png|apng|jpeg|gif|webp|bmp|x-icon|avif)$/.test(hint) : /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i.test(u?.pathname);
-  if (!$.rects(n).length && (image || !frameOf(n))) { hiddenObjects.add(n); return; }
+  if (!rendered && !$.rects(n).length && (image || !frameOf(n))) { hiddenObjects.add(n); return; }
   hideFallback(n);
   if (!u || !/^(?:https?|about|blob|data):$/.test(u.protocol) || (u.protocol === 'about:' && u.pathname !== 'blank') ||
       (!image && hint && !/^(?:text\/|image\/svg\+xml$|application\/(?:xml|xhtml\+xml|json|javascript)$)/.test(hint)) ||
@@ -851,7 +854,29 @@ const forHost = {
   viewportZoom: K.viewportZoom,
   mediaChanged() { K.mediaTurned?.(); K.scheduleMediaCheck?.(); },
   clearImageCache: K.clearImageCache,
-  images(print) { K.cssImages(true, print); return K.cssPending; },
+  images(print) {
+    const paper = print && typeof print === 'object' ? print : undefined;
+    const hidden = paper && hiddenObjects.size ? [...hiddenObjects] : undefined;
+    K.cssImages(true, paper, hidden);
+    if (hidden) {
+      const queued = new Set(hidden.filter(n => n && $.connected(n)));
+      const load = n => {
+        if (!queued.delete(n) || !hiddenObjects.has(n) || !$.connected(n)) return;
+        for (let p = $.parent(n); p; p = $.parent(p)) if (queued.has(p)) load(p);
+        if (!hiddenObjects.has(n) || !$.connected(n)) return;
+        hiddenObjects.delete(n);
+        if ($.name(n) === 'embed') embedResource(n, true);
+        else objectResource(n, true);
+      };
+      for (const n of hidden) if (n) load(n);
+    }
+    let pending = K.cssPending;
+    if (print) {
+      pending += pendingObjectTasks;
+      for (const f of frames.values()) if (f.loading && ($.name(f.el) === 'object' || $.name(f.el) === 'embed')) pending++;
+    }
+    return pending;
+  },
   frameImage({ key, data }) { const f = frames.get(key); if (!f) return; const i = $.decodeImage(atob(data), f.image === undefined ? -1 : f.image); if (i) { f.image = i[0]; $.showImage(f.el, i[0]); } },
   framesDrawn() { K.framesDrawn?.(); },
   framePoints({key,points,inverse}) {

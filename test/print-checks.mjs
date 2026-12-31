@@ -2,11 +2,14 @@
 // Compare each browser to its own rendering of the supplied reference.
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { deflateSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { gitRev, loadManifest } from './manifest.mjs';
 import { fragments, checkFragments, checkPrintedCase, assertSamePages, bands } from './print-fragments.mjs';
@@ -1162,6 +1165,189 @@ async function pageGeometry(browser, engine) {
   } finally { await page.close(); }
 }
 
+// Issue #520: <details> forced page breaks, iframe[srcdoc] relative image URLs,
+// and print-only <object> PNG/SVG loading with #95 / negative controls.
+async function detailsAndEmbedded(browser, engine) {
+  const crc32 = bytes => {
+    let c = 0xffffffff;
+    for (const b of bytes) {
+      c ^= b;
+      for (let i = 0; i < 8; i++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const buf = Buffer.alloc(12 + data.length);
+    buf.writeUInt32BE(data.length, 0);
+    body.copy(buf, 4);
+    buf.writeUInt32BE(crc32(body), 8 + data.length);
+    return buf;
+  };
+  const solidPng = (w, h, r, g, b) => {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const row = Buffer.alloc(1 + w * 3);
+    for (let x = 0; x < w; x++) { row[1 + x * 3] = r; row[2 + x * 3] = g; row[3 + x * 3] = b; }
+    return Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: h }, () => row)))),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+  const greenBox = (ppm, tol = 0) => {
+    const header = /^P6\s+(\d+)\s+(\d+)\s+255\n/.exec(ppm.toString('ascii', 0, 64));
+    assert(header, 'expected P6 PPM');
+    const w = Number(header[1]), h = Number(header[2]), off = header[0].length;
+    let minX = w, maxX = -1, minY = h, maxY = -1, count = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const at = off + (y * w + x) * 3;
+        if (ppm[at] <= tol && ppm[at + 1] >= 255 - tol && ppm[at + 2] <= tol) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          count++;
+        }
+      }
+    }
+    return { minX, maxX, minY, maxY, count };
+  };
+  const greenPng = solidPng(100, 50, 0, 255, 0);
+  const greenSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect fill="lime" width="100" height="50"/></svg>\n');
+  const routes = new Map([
+    ['/images/green-100x50.png', { body: greenPng, headers: { 'Content-Type': 'image/png' } }],
+    ['/images/green-100x50.svg', { body: greenSvg, headers: { 'Content-Type': 'image/svg+xml' } }],
+    ['/images/never-hidden.png', { body: greenPng, headers: { 'Content-Type': 'image/png' } }],
+    ['/images/never-closed.png', { body: greenPng, headers: { 'Content-Type': 'image/png' } }],
+    ['/images/blocked-csp.png', { body: greenPng, headers: { 'Content-Type': 'image/png' } }],
+    ['/images/blocked-csp.svg', { body: greenSvg, headers: { 'Content-Type': 'image/svg+xml' } }],
+  ]);
+  const requests = [];
+  const server = createServer((req, res) => {
+    const path = req.url.split('?', 1)[0];
+    requests.push(path);
+    const entry = routes.get(path);
+    if (!entry) return res.writeHead(404).end();
+    res.writeHead(200, entry.headers).end(entry.body);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const opts = {
+    width: '5in', height: '3in', printBackground: true, preferCSSPageSize: true,
+    margin: { top: '0.5in', right: '0.5in', bottom: '0.5in', left: '0.5in' },
+  };
+  const run = async (name, path, html, headers = {}, checkScreen = false) => {
+    routes.set(path, { body: html, headers: { 'Content-Type': 'text/html; charset=utf-8', ...headers } });
+    const page = await browser.newPage();
+    try {
+      await page.goto(origin + path);
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const screenBefore = checkScreen ? await page.screenshot() : null;
+      const before = requests.slice();
+      const label = engine + '-520-' + name;
+      await page.pdf({ ...opts, path: join(out, label + '.pdf') });
+      const sheets = await raster(label);
+      const text = execFileSync('pdftotext', ['-layout', join(out, label + '.pdf'), '-'], { encoding: 'utf8' });
+      const screenAfter = checkScreen ? await page.screenshot() : null;
+      return { sheets, text, before, after: requests.slice(), screenBefore, screenAfter };
+    } finally { await page.close(); }
+  };
+  try {
+    // 1. <details> forced page breaks (top-level and inside a table cell).
+    const dRef = await run('details-ref', '/d-ref.html', `<!doctype html>
+      <body><div><div style="page-break-after: always;">Summary</div><p>Details body.</p></div></body>`);
+    const dAfter = await run('details-after', '/d-after.html', `<!doctype html>
+      <style>summary { list-style-type: none; }</style>
+      <body><details open><summary style="page-break-after: always;">Summary</summary><p>Details body.</p></details></body>`);
+    const dBefore = await run('details-before', '/d-before.html', `<!doctype html>
+      <style>summary { list-style-type: none; }</style>
+      <body><details open><summary>Summary</summary><p style="page-break-before: always;">Details body.</p></details></body>`);
+    assert.equal(dRef.sheets.length, 2);
+    assertSamePages(dRef.sheets, dAfter.sheets, engine + ' details page-break-after');
+    assertSamePages(dRef.sheets, dBefore.sheets, engine + ' details page-break-before');
+
+    const cellRef = await run('cell-details-ref', '/cd-ref.html', `<!doctype html>
+      <style>table { border-spacing: 0; } td { padding: 0; }</style>
+      <body><table><tr><td><div style="page-break-after: always;">Cell Head</div><p>Cell Body</p></td></tr></table></body>`);
+    const cellTest = await run('cell-details', '/cd-test.html', `<!doctype html>
+      <style>table { border-spacing: 0; } td { padding: 0; } summary { list-style-type: none; }</style>
+      <body><table><tr><td><details open><summary style="page-break-after: always;">Cell Head</summary><p>Cell Body</p></details></td></tr></table></body>`);
+    assert.equal(cellTest.sheets.length, 2);
+    assertSamePages(cellRef.sheets, cellTest.sheets, engine + ' table cell details forced break');
+
+    // 2. iframe[srcdoc] root-relative and directory-relative image URLs.
+    const sRef = await run('srcdoc-ref', '/images/s-ref.html', `<!doctype html>
+      <style>body { margin: 0 } img { margin: 16px; }</style>
+      <img src="/images/green-100x50.png">`);
+    if (engine === 'goose') assert.deepEqual(greenBox(sRef.sheets[0]), { minX: 64, maxX: 163, minY: 64, maxY: 113, count: 5000 });
+    else assert(greenBox(sRef.sheets[0], 4).count >= 5000);
+    const sRoot = await run('srcdoc-root', '/s-root.html', `<!doctype html>
+      <iframe frameborder=0 srcdoc="<img src=/images/green-100x50.png>"></iframe>`);
+    const sRel = await run('srcdoc-rel', '/images/s-rel.html', `<!doctype html>
+      <iframe frameborder=0 srcdoc="<img src=green-100x50.png>"></iframe>`);
+    assertSamePages(sRef.sheets, sRoot.sheets, engine + ' srcdoc root-relative image');
+    assertSamePages(sRef.sheets, sRel.sheets, engine + ' srcdoc directory-relative image');
+
+    // 3. Print-only <object> PNG & SVG with screen-pixel preservation and negative controls.
+    const oRef = await run('obj-ref', '/o-ref.html', `<!doctype html>
+      <p>Print only object.</p><img src="/images/green-100x50.png">`);
+    if (engine === 'goose') assert.equal(greenBox(oRef.sheets[0]).count, 5000);
+    else assert(greenBox(oRef.sheets[0], 4).count >= 5000);
+
+    for (const [kind, path, mime] of [
+      ['png', '/images/green-100x50.png', 'image/png'],
+      ['svg', '/images/green-100x50.svg', 'image/svg+xml'],
+    ]) {
+      requests.length = 0;
+      const res = await run('obj-' + kind, '/o-' + kind + '.html', `<!doctype html>
+        <style>@media not print { .print-only { display: none; } }</style>
+        <p>Print only object.</p>
+        <div><object class="print-only" data="${path}" type="${mime}"></object></div>`, {}, true);
+      assert(!res.before.includes(path), `${engine} print-only ${kind} fetched on screen`);
+      assert(res.after.includes(path), `${engine} print-only ${kind} fetched on print`);
+      assert(res.screenBefore.equals(res.screenAfter), `${engine} print-only ${kind} changed screen pixels`);
+      // Chromium 159 fails object-svg-only-for-print (crbug.com/41477900): it
+      // prints an empty 300x150 box that overflows onto a blank second sheet.
+      if (engine === 'goose' || kind !== 'svg') {
+        assertSamePages(oRef.sheets, res.sheets, `${engine} print-only object ${kind}`);
+      }
+    }
+
+    requests.length = 0;
+    const negHidden = await run('neg-hidden', '/neg-hidden.html', `<!doctype html>
+      <style>@media not print { .print-only { display: none; } } #always { display: none; }</style>
+      <p>Hidden objects.</p>
+      <object id="always" data="/images/never-hidden.png" type="image/png"></object>
+      <details><summary>Closed</summary><object class="print-only" data="/images/never-closed.png" type="image/png"></object></details>`);
+    assert(!negHidden.after.includes('/images/never-hidden.png'), engine + ' display:none object fetched on print');
+    assert(!negHidden.after.includes('/images/never-closed.png'), engine + ' closed details object fetched on print');
+    assert.equal(greenBox(negHidden.sheets[0]).count, 0);
+
+    requests.length = 0;
+    const negCsp = await run('neg-csp', '/neg-csp.html', `<!doctype html>
+      <style>@media not print { .print-only { display: none; } }</style>
+      <object class="print-only" data="/images/blocked-csp.png" type="image/png">Fallback PNG</object>
+      <object class="print-only" data="/images/blocked-csp.svg" type="image/svg+xml">Fallback SVG</object>`,
+      { 'Content-Security-Policy': "object-src 'none'" });
+    assert(!negCsp.after.includes('/images/blocked-csp.png'), engine + ' CSP object-src none leaked PNG');
+    assert(!negCsp.after.includes('/images/blocked-csp.svg'), engine + ' CSP object-src none leaked SVG');
+    assert.equal(greenBox(negCsp.sheets[0]).count, 0);
+    assert(negCsp.text.includes('Fallback PNG') && negCsp.text.includes('Fallback SVG'), engine + ' CSP fallback text missing');
+
+    console.log(engine, 'details fragmentation, srcdoc images, and print-only objects passed');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
 async function check(browser, engine) {
   let counts = 0, exact = 0, positives = 0, different = 0;
   try {
@@ -1169,6 +1355,7 @@ async function check(browser, engine) {
     await fixedMargins(browser,engine);
     await generatedMargins(browser,engine);
     await pageGeometry(browser,engine);
+    await detailsAndEmbedded(browser,engine);
     await nestedKeeps(browser,engine);
     await pagedColumns(browser,engine);
     for (const [key,source] of Object.entries(fragments)) {
