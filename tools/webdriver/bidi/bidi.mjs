@@ -32,8 +32,9 @@ const expand = names => {
 export class Bidi {
   connections = new Set();
   #subscriptions = new Map();
-  constructor(session) {
+  constructor(session, handlers) {
     this.session = session;
+    this.handlers = handlers;
     this.browser = new BrowserModule(this);
     this.context = new ContextModule(this);
     this.emulation = new EmulationModule(this);
@@ -42,6 +43,11 @@ export class Bidi {
     this.network = new NetworkModule(this);
     this.script = new ScriptModule(this);
     this.modules = [this.browser, this.script, this.context, this.network, this.log, this.input, this.emulation];
+  }
+
+  async start() {
+    const { defaultBrowserContextId } = await this.session.cdp.send('Target.getBrowserContexts');
+    await this.browser.start(defaultBrowserContextId);
   }
 
   // ------------------------------------------------------------- the browser
@@ -70,11 +76,20 @@ export class Bidi {
     else this.#tell(tab, method, params);
   }
   #tell(tab, method, params) { for (const module of this.modules) module.heard?.(tab, method, params); }
+  // What the browser says that is about no page in particular.
+  told(method, params) { for (const module of this.modules) module.told?.(method, params); }
   detached(tab) {
     if (tab.held) return;
     for (const module of this.modules) module.detached?.(tab);
   }
+  // A frame is about to go, and everything in it.
+  removed(frame) {
+    if (frame.tab.held) return;
+    this.script.removed(frame);
+    this.context.removed(frame);
+  }
   end() {
+    this.browser.end();
     for (const connection of [...this.connections]) connection.close();
   }
 

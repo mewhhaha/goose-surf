@@ -55,8 +55,14 @@ export class ScriptModule {
     else if (method === 'Target.attachedToTarget') this.#employ(tab, tab, p);
     else if (method === 'Target.detachedFromTarget') this.#dismiss(tab, p.sessionId);
   }
-  removed(frame) { for (const realm of [...frame.tab.realms?.values() ?? []]) if (realm.frame === frame) this.#drop(realm); }
-  detached(tab) { for (const realm of [...tab.realms?.values() ?? []]) this.#drop(realm); }
+  removed(frame) {
+    const within = it => it && (it === frame || within(it.parent));
+    for (const realm of [...frame.tab.realms.values()]) if (within(realm.frame)) this.#drop(realm);
+  }
+  detached(tab) {
+    for (const id of [...tab.workers?.keys() ?? []]) this.#dismiss(tab, id);
+    for (const realm of [...tab.realms.values()]) this.#drop(realm);
+  }
   #tell(realm) {
     if (realm.known) return;
     realm.known = true;
@@ -67,7 +73,6 @@ export class ScriptModule {
     this.#realms.delete(realm.id);
     realm.at.realms.delete(realm.context);
     for (const handle of realm.handles) this.#handles.delete(handle);
-    for (const worker of realm.workers ?? []) this.#dismiss(realm.at, worker.cdpSession);
     if (realm.known) this.bidi.emit('script.realmDestroyed', { realm: realm.id }, realm.tab);
   }
   #info({ id, type, origin, frame, sandbox, owner }) {

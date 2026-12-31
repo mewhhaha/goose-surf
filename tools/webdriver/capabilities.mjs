@@ -69,7 +69,8 @@ const validate = value => {
   return result;
 };
 
-// The first of the client's alternatives that this browser can satisfy.
+// The first of the client's alternatives that this browser can satisfy, and
+// what the client said in it.
 export function match(body, browser) {
   const asked = body.capabilities;
   if (!isObject(asked)) throw invalid('capabilities is not an object');
@@ -83,7 +84,7 @@ export function match(body, browser) {
   const why = [];
   for (const one of merged) {
     const reason = mismatch(one, browser);
-    if (!reason) return settle(one, browser);
+    if (!reason) return { capabilities: settle(one, browser), asked: one };
     why.push(reason);
   }
   throw new WebDriverError('session not created', `no match for the capabilities: ${why.join('; ')}`);

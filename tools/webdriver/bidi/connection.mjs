@@ -1,9 +1,10 @@
 // One WebSocket of a BiDi client. Commands may run at the same time; each is
 // answered when it is done.
+import { command as find } from './commands.mjs';
 import { BidiError, isObject, object, told } from './protocol.mjs';
 
 export class Connection {
-  // `find` gives what a method runs, `bidi` is the session if there is one yet.
+  // `bidi` is the session, if there is one yet.
   constructor(socket, driver, bidi = null) {
     this.socket = socket;
     this.driver = driver;
@@ -26,7 +27,7 @@ export class Connection {
       const { method, params } = message;
       if (typeof method !== 'string') throw new BidiError('invalid argument', 'method is not a string');
       if (!isObject(params)) throw new BidiError('invalid argument', 'params is not an object');
-      const command = this.driver.bidiCommand(method);
+      const command = find(method);
       if (!command) throw new BidiError('unknown command', `there is no ${method}`);
       if (!command.free && !this.bidi) throw new BidiError('invalid session id', 'the connection has no session');
       const result = await command.run(this.bidi, object(command.params ?? {})(params, 'params'), this, then => { after = then; });

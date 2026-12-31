@@ -40,7 +40,7 @@ export class BrowserModule {
   }
   // Which handler a prompt gets: its user context's, then the session's.
   handler(tab, type) {
-    const name = type === 'beforeunload' ? 'beforeUnload' : type, own = this.#contexts.get(tab.userContext)?.handlers ?? {}, { unhandledPromptBehavior: all } = this.bidi.session.capabilities;
+    const name = type === 'beforeunload' ? 'beforeUnload' : type, own = this.#contexts.get(tab.userContext)?.handlers ?? {}, { handlers: all } = this.bidi;
     const said = own[name] ?? (name === 'file' ? undefined : own.default) ?? (typeof all === 'string' ? all : all[name] ?? (name === 'file' ? undefined : all.default));
     const how = said ?? { beforeUnload: 'accept', file: 'ignore' }[name] ?? 'dismiss';
     return how === 'ignore' ? 'ignore' : how.startsWith('accept') ? 'accept' : 'dismiss';
@@ -51,6 +51,7 @@ export class BrowserModule {
   // page is the one that it shows.
   front(tab) { this.#fronts = [tab, ...this.#fronts.filter(it => it !== tab)]; }
   behind(tab) { this.#fronts = [...this.#fronts.filter(it => it !== tab), tab]; }
+  attached(tab) { this.front(tab); }
   detached(tab) { this.#fronts = this.#fronts.filter(it => it !== tab); }
   #shown(id) { return this.#fronts.find(tab => tab.window === id); }
   #info(tab) { return { active: tab === this.#fronts[0], clientWindow: tab.window, state: tab.state, ...rect(tab) }; }
