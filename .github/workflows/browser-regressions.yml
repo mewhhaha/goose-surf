@@ -3161,6 +3161,15 @@ jobs:
           timeout 60s node test/containment.mjs
           KS_HOST=out/ks-serve timeout 60s node test/containment.mjs
           timeout 150s node test/playwright-refusal.mjs
+      - &borders
+        name: Keep pages from other sites and other processes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 100s node test/borders.mjs
+          KS_HOST=out/ks-serve timeout 100s node test/borders.mjs
+          sudo timeout 60s python3 test/page-syscalls.py
       - &tab_stops
         name: Compare where Tab goes with the order of the whole page on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3648,6 +3657,7 @@ jobs:
       - *radio_groups
       - *frame_switch
       - *playwright_frames
+      - *borders
       - *tab_stops
       - *tab_groups
       - *tab_and_selection_edge_cases

@@ -41,6 +41,7 @@ fn ks_sandbox_fail(message: const u8[:]) {
 
 var ks_landlock_fd: i64 = -1;
 var ks_seccomp_rules: u64[>..] = [];
+var ks_own_pid_rule: i64 = 0; // the rule that names the process, which only the child knows
 const LL_ALL: i64 = (1 << 13) - 1;
 const LL_READ_FILE: i64 = 1 << 2;
 const LL_READ_DIR: i64 = 1 << 3;
@@ -81,18 +82,27 @@ fn ks_build_page_filter() {
     ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 0xc000003e, 1, 0)); // AUDIT_ARCH_X86_64
     ks_seccomp_rules.push(ks_linux::bpf_stmt(6, 0x80000000)); // KILL_PROCESS
     ks_seccomp_rules.push(ks_linux::bpf_stmt(load, 0)); // syscall number
-    let calls: i64[27] = [
-        0, 1, 20, 19, 3, 8, 5, 262, // read, write, writev, readv, close, lseek, fstat, newfstatat
+    let calls: i64[24] = [
+        0, 1, 20, 19, 3, 8, 5,      // read, write, writev, readv, close, lseek, fstat
         11, 25, 28, 12, 202,        // munmap, mremap, madvise, brk, futex
         228, 96, 318, 39, 186,      // clock_gettime, gettimeofday, getrandom, getpid, gettid
-        302, 204,                   // prlimit64, sched_getaffinity
-        13, 14, 15, 131, 234,       // rt_sigaction, rt_sigprocmask, rt_sigreturn, sigaltstack, tgkill
+        204,                        // sched_getaffinity
+        13, 14, 15, 131,            // rt_sigaction, rt_sigprocmask, rt_sigreturn, sigaltstack
         60, 231                     // exit, exit_group
     ];
     for nr in calls {
         ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, nr, 0, 1));
         ks_seccomp_rules.push(allow);
     }
+    // tgkill and prlimit64 reach every process of the user, so only its own.
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 234, 1, 0));
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 302, 0, 5));
+    ks_seccomp_rules.push(ks_linux::bpf_stmt(load, 16)); // low word of args[0]
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 0, 1, 0));
+    ks_own_pid_rule = ks_seccomp_rules.len;
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 0, 0, 1));
+    ks_seccomp_rules.push(allow);
+    ks_seccomp_rules.push(refuse);
     let writes = ks_linux::O_WRONLY | ks_linux::O_RDWR | ks_linux::O_CREAT | ks_linux::O_TRUNC;
     ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 257, 0, 4)); // openat
     ks_seccomp_rules.push(arg2);
@@ -112,6 +122,7 @@ fn ks_build_page_filter() {
 
 fn ks_page_filter() {
     ks_build_page_filter();
+    ks_seccomp_rules[ks_own_pid_rule] = ks_linux::bpf_jump(0x15, ks_linux::getpid(), 0, 1);
     if ks_linux::seccomp_filter(ks_seccomp_rules[..]) != 0 { ks_sandbox_fail("seccomp"); }
 }
 
