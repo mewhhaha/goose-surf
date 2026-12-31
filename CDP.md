@@ -73,7 +73,9 @@ in document order. It rejects a malformed range and a selection without a page.
 Page counters go on over sheets that are left out. A `touchEnd` that names
 several touch points lifts them at once. Without any it lifts all of them, one
 by one. `tiltX` and `tiltY` can have fractions, which a pointer event's
-altitude and azimuth keep. A script's `window.close()` also closes a tab whose
+altitude and azimuth keep. A mouse press and its release at the same place
+go to the page together when both already wait, so no timer runs between them.
+A script's `window.close()` also closes a tab whose
 history has one entry. The [checks](test/automation-contracts.mjs) run on both hosts.
 
 ## Remote target locations

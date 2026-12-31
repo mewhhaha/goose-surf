@@ -14,8 +14,8 @@ node tools/webdriver.mjs --host native --port 9000 --fixture-origin http://127.0
 ```
 
 The server starts a browser host of its own, drives it over DevTools and
-listens on `127.0.0.1` only. A request with an `Origin` header or another
-`Host` is refused, so a web page cannot use it. Loopback does not isolate
+listens on `127.0.0.1` only. A request with an `Origin` or `Sec-Fetch-Site`
+header or another `Host` is refused, so a web page cannot use it. Loopback does not isolate
 other local users. There is one session at a time. Each has its own browser
 context, cookies and storage, and ending it closes its windows.
 
@@ -89,16 +89,17 @@ that loads such a document stays `unsupported` with that reason: 199 of the 254.
 
 ### Results
 
-[Build `55c030a2`](https://github.com/mewhhaha/goose-surf/commit/55c030a281a7fc425c903391bc6912c3da6b0344)
-ran all 254 URLs once per host. The
+[Build `8e649c8b`](https://github.com/mewhhaha/goose-surf/commit/8e649c8b6baaf286e121b0a36a33b34965a7d8c8)
+ran all 254 URLs once per host. Node's went to three stock wptrunner processes
+at once, each with a third of the URLs and a WPT checkout of its own. The
 [ledger](wpt-ledger.md#webdriver-classic-first-attempts-487) has the receipts.
 
 | Host | Pass | Fail | Setup error | Unsupported |
 | --- | ---: | ---: | ---: | ---: |
-| Node | 227 | 21 | 6 | 0 |
+| Node | 228 | 20 | 6 | 0 |
 | Native | 36 | 13 | 6 | 199 |
 
-Every file that ran on native had the same outcome as on Node. The 27 files
+Every file that ran on native had the same outcome as on Node. The 26 files
 that did not pass on Node:
 
 | Files | Native | Reason |
@@ -107,12 +108,16 @@ that did not pass on Node:
 | `external/global_privacy_control/` (2) | Same | No Global Privacy Control, so the commands are unknown. |
 | `new_session/websocket_url.py` | Same | `test_bidi_upgrade` needs BiDi (#488). |
 | `navigate_to/file.py`, `get_current_url/file.py` | Unsupported | They load `file:` URLs, which the loading policy refuses. |
-| `element_click/single_tick.py` | Unsupported | Surf runs a due timer between the mouse press and release of one click. |
-| `element_send_keys/interactability.py` | Unsupported | The keys arrive, but `<html>` is not focusable in Surf and `<body>` stays active. |
+| `element_send_keys/interactability.py` | Unsupported | The keys arrive, but the test expects `<html>` to be the active element. [HTML](https://html.spec.whatwg.org/multipage/interaction.html#get-the-focusable-area) focuses the viewport for it, which leaves `<body>` active. |
 | `element_click/interactability.py` | Unsupported | The test expects an input clipped by `overflow: hidden` to be out of reach. Scrolling it into view scrolls that box. |
 | `get_active_element/get.py` | Unsupported | The test expects no active element once the body is gone. [HTML](https://html.spec.whatwg.org/multipage/interaction.html#dom-documentorshadowroot-activeelement) returns the root element. |
 | `perform_actions/pointer_mouse_drag.py` | Unsupported | The test expects `dragover` right after `dragstart`. Surf fires `dragenter` first, as [HTML](https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model) does. The drop point is also on the outer edge of the target, so there is no `drop`. |
 | `perform_actions/pointer_pen.py` | Unsupported | The test expects a second `pointerover` and `pointerenter` with no `pointerout` between. Surf sends one pair. |
+
+The last five rows are differences between a test and Surf. Chromium 161 agrees
+with Surf over plain DevTools input on four of them: focusing `<html>`, the
+clipped input, the drag to that point and the pen events. It returns null
+without a body, where Surf follows HTML. These files stay recorded as failures.
 
 ## Local navigation and accessibility smoke
 
