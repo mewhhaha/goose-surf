@@ -3530,7 +3530,29 @@ K.start = (url, html, o) => {
     delete G.ImageTrackList;
     delete G.Worklet;
   }
-  K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; } if (o.frame) K.enterFrame(o.frame); if (o.worker) { K.enterWorker(o); return; } if (o.jsshell) { K.enterJsShell(o); return; } K.serviceClient(o.service); K.statusCode = o.status ?? (/^https?:/.test(url) ? 200 : 0); K.setPolicies(o.csp ?? (embedder && /^about:/.test(url) ? embedder.policyList() : []), o.endpoints); if (o.links) headerLinks(o.links); K.times.domLoading = 0;
+  K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; }
+  if (o.frame) K.enterFrame(o.frame);
+  if (o.worker) { K.enterWorker(o); return; }
+  if (o.jsshell) { K.enterJsShell(o); return; }
+
+  // Register the window's receivers before processing response headers.
+  // CSP reads location.origin while establishing the policy's own origin.
+  bindDocument(document);
+  bindWindow(G);
+  bindHistory(historyObj);
+  bindLocation(location);
+  bindNavigator(navigatorObj);
+  bindExternal(external_);
+  for (const store of storageObjects) {
+    weakSet(treeState.storage, store.proxy, store);
+    weakSet(treeState.storage, store.api, store);
+  }
+
+  K.serviceClient(o.service);
+  K.statusCode = o.status ?? (/^https?:/.test(url) ? 200 : 0);
+  K.setPolicies(o.csp ?? (embedder && /^about:/.test(url) ? embedder.policyList() : []), o.endpoints);
+  if (o.links) headerLinks(o.links);
+  K.times.domLoading = 0;
   K.times.url = K.url;
   if (!o.initialWindow) K.visibilityEntry(0);
   if (o.times) K.navigationTimes(o.times);
@@ -3580,16 +3602,6 @@ K.start = (url, html, o) => {
       }
     }
     K.setToolMeta?.({ frameId: K.frameId || '', docId: 0, pageId: embedder.pageId || '', toolsAllowed: allowOk, initialPending: !!o.initialPending });
-  }
-  bindDocument(document);
-  bindWindow(G);
-  bindHistory(historyObj);
-  bindLocation(location);
-  bindNavigator(navigatorObj);
-  bindExternal(external_);
-  for (const store of storageObjects) {
-    weakSet(treeState.storage, store.proxy, store);
-    weakSet(treeState.storage, store.api, store);
   }
   if (!K.may('same-origin') && !embedder) seal();
   for (const k of ['window', 'document', 'location', 'top']) {

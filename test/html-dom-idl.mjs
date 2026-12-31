@@ -24,6 +24,7 @@ const server = createServer((req, res) => {
     });`);
     return;
   }
+  if (req.url === '/csp') res.setHeader('Content-Security-Policy', "object-src 'none'");
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end('<!doctype html><html><head><title>IDL Test</title></head><body><div id="d"></div></body></html>');
 });
@@ -43,6 +44,10 @@ try {
     : await chromium.connectOverCDP(/ws:\S+/.exec(String((await once(host.stdout, 'data'))[0]))[0]);
   const context = reference ? await browser.newContext() : browser.contexts()[0];
   const page = await context.newPage();
+  // A response policy reads Location.origin before parsing any markup.
+  await page.goto(baseUrl + 'csp');
+  assert.deepEqual(await page.evaluate(() => [document.title, location.origin]),
+    ['IDL Test', new URL(baseUrl).origin], 'CSP response initializes Location and parses the document');
   await page.goto(baseUrl, { waitUntil: 'load' });
 
   // Group 1: Window & Document IDL bindings
