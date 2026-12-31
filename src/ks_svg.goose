@@ -1038,7 +1038,7 @@ fn svg_turned_outline(es: Es&, st: i64, r: Rect) {
     if w <= 0.0 { return; }
     w = max(1.0, floor(w));
     let kind = s_kw(es, st, X_OUTLINE_STYLE);
-    let off = s_px(es, st, X_OUTLINE_OFFSET);
+    let off = if s_kw(es, st, X_OUTLINE_OFFSET) == W_INSET { -w } else { s_px(es, st, X_OUTLINE_OFFSET) };
     // Pulled in, it is at least as wide and as tall as its two sides.
     let dx = max(off, -r.w / 2.0) + w; let dy = max(off, -r.h / 2.0) + w;
     let o = Rect { x: r.x - dx, y: r.y - dy, w: r.w + dx * 2.0, h: r.h + dy * 2.0 };

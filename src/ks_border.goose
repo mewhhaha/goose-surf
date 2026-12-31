@@ -392,7 +392,7 @@ fn draw_outline(es: Es&, st: i64, s: const Shape&) {
     let k = s_kw(es, st, X_OUTLINE_STYLE);
     if k == W_NONE { return; }
     ow = max(1.0, floor(ow));
-    let off = s_px(es, st, X_OUTLINE_OFFSET) * es.p_s;
+    let off = if s_kw(es, st, X_OUTLINE_OFFSET) == W_INSET { -ow } else { s_px(es, st, X_OUTLINE_OFFSET) * es.p_s };
     // Pulled in, it is at least as wide and as tall as its two sides.
     let dx = min(-off, (s.x1 - s.x0) / 2.0);
     let dy = min(-off, (s.y1 - s.y0) / 2.0);
