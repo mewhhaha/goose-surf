@@ -548,12 +548,14 @@ const Suspending = class Suspending {
   }
 };
 wasmClass(Suspending, 'Suspending');
-const driveJSPI = r => {
+// A suspended call is only a number. What waits for it holds the function,
+// which keeps its instance and memory from being collected and reused.
+const driveJSPI = (r, fn) => {
   if (r[0] === 0) return Promise.resolve(r[1]);
   if (r[0] === 1) return Promise.reject(r[1]);
   return Promise.resolve(r[1]).then(
-    v => driveJSPI($.wasmCall(r[2], v, 2)),
-    e => driveJSPI($.wasmCall(r[2], e, 3)),
+    v => driveJSPI($.wasmCall(r[2], v, 2), fn),
+    e => driveJSPI($.wasmCall(r[2], e, 3), fn),
   );
 };
 const promising = {
@@ -563,7 +565,7 @@ const promising = {
     if (fid < 0) throw new TypeError('WebAssembly.promising(): Argument 0 must be a WebAssembly exported function');
     const info = $.wasmInfo(7, $.wasmInfo(8, fid), 0);
     const w = { promising(...args) {
-      try { return driveJSPI($.wasmCall(fid, args, 1)); } catch (e) { return Promise.reject(e); }
+      try { return driveJSPI($.wasmCall(fid, args, 1), fn); } catch (e) { return Promise.reject(e); }
     } }.promising;
     Object.defineProperty(w, 'length', { value: info[0], configurable: true });
     return w;

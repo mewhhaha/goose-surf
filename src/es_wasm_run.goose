@@ -437,7 +437,16 @@ recursive fn w_suspend_err(es: Es&, msg: const u8[:]) {
     let v, ok = call2(es, v_obj(realm_w_hook(es, 0)), v_undef(), v_str(str_new(es, msg)), v_int(1));
     if ok { es.exc = v; }
 }
+// Converting a result can run page code that calls back into Wasm. Such a
+// call starts at w_sp, so keep it above the results already written.
 recursive fn w_host_return(es: Es&, fid: i64, at: i64, r: Val) -> bool {
+    let sp = es.w_sp;
+    es.w_sp = max(sp, at + es.w_fns[fid].rs);
+    let ok = w_host_results(es, fid, at, r);
+    es.w_sp = sp;
+    return ok;
+}
+recursive fn w_host_results(es: Es&, fid: i64, at: i64, r: Val) -> bool {
     let f = es.w_fns[fid];
     let t = es.w_types[f.ty];
     if t.nr == 0 { return true; }
@@ -3100,6 +3109,7 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
     let a3 = arg(es, ab, argc, 3);
     match id {
         1540 => { // wasmModule(buffer, from, n[, validate]): number, error string or validation result
+            if !buffer_has(es, a0, a1.n, a2.n) { return v_undef(), throw_range(es, "Invalid byte range"); }
             let from = es.w_src.len;
             let at = es.objs[a0.r].a + (a1.n as! i64);
             let n = a2.n as! i64;
@@ -3572,11 +3582,14 @@ recursive fn w_resume(es: Es&, sid: i64, is_throw: bool, val: Val) -> Val, bool 
     var throw_val = val;
     if !throw_now {
         let at = mark + s.call_sp_rel - f.ps;
+        // The restored frames are in use while the result is converted.
+        es.w_sp = mark + s.call_sp_rel;
         if !w_host_return(es, s.fid, at, val) {
             throw_now = true;
             throw_val = es.exc;
             es.exc = v_undef();
         }
+        es.w_sp = mark;
     }
     if throw_now {
         if s.tail { es.w_fp -= 1; }

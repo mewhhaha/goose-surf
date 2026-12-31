@@ -90,7 +90,9 @@ fn event_close(es: Es&) { out(es, "}\n"); }
 // Bytes go behind the line as they are: "#B <length> <line>", then the bytes,
 // those of a buffer or one from each unit of a string. `at` and `size` choose
 // a part of a buffer.
-fn host_post(es: Es&, kind: i64, json: i64, raw: Val, at: Val, size: Val) {
+fn host_post(es: Es&, kind: i64, json: i64, given: Val, at: Val, size: Val) {
+    // A view can say that anything is its `buffer`.
+    let raw = if given.k == VK_OBJ && es.objs[given.r].cls != OC_BUFFER { v_undef() } else { given };
     var from: i64 = 0;
     var count: i64 = 0;
     if raw.k == VK_OBJ {

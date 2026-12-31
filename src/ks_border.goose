@@ -49,6 +49,7 @@ fn side_tone(es: const Es&, k: i64, c: i64, i: i64, depth: f64) -> i64 {
     if light > 0.832 { return c; }
     return lighter(c);
 }
+const MANY_DASHES: f64 = 1.0e6;
 // The gap between dashes that has a whole number of them.
 fn dash_gap(len: f64, on: f64, off: f64, closed: bool) -> f64 {
     let room = if closed { len } else { len + off };
@@ -89,6 +90,8 @@ fn draw_side(es: Es&, x0: f64, y0: f64, x1: f64, y1: f64, style: i64, color: i64
     let len = if horiz { x1 - x0 } else { y1 - y0 };
     if style == W_DASHED || style == W_DOTTED {
         let on, gap = dash_of(style, t, len, false);
+        // Far more than fit a surface: a whole line instead of a loop without end.
+        if !(len / max(on + gap, 0.5) < MANY_DASHES) { fill_rect(es, x0, y0, x1, y1, color, alpha); return; }
         let from = if horiz { x0 } else { y0 };
         if style == W_DOTTED && (t == 2.0 || t == 3.0) && len >= t * 3.0 {
             // a square at either end, and as many as fit between
@@ -211,6 +214,7 @@ fn draw_dashes_around(es: Es&, o: const Shape&, w: f64, k: i64, color: i64) {
     // they begin at the left of the top
     let first = len[0] + len[1];
     if k == W_DOTTED && w > 3.0 {
+        if !(all / max(on + gap, 0.5) < MANY_DASHES) { return; }
         var p = 0.0;
         while p < all - 0.5 {
             let x, y = around_at(m, len[..], p + first - floor((p + first) / all) * all);
