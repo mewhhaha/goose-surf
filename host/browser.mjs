@@ -541,12 +541,13 @@ export class Browser {
     this.cookiesChanged(context);
     return {};
   }
-  async download(page, url, name, bytes) {
+  // Without bytes, the file could not be had.
+  async download({ id: frameId, page }, url, name, bytes) {
     const guid = newId().toLowerCase();
     const to = page.context.downloads ?? this.#default.downloads;
-    this.send({ method: 'Browser.downloadWillBegin', params: { frameId: page.id, guid, url, suggestedFilename: name } });
+    this.send({ method: 'Browser.downloadWillBegin', params: { frameId, guid, url, suggestedFilename: name } });
     let state = 'canceled', filePath;
-    if (to?.downloadPath && to.behavior !== 'deny') {
+    if (bytes && to?.downloadPath && to.behavior !== 'deny') {
       try {
         await mkdir(to.downloadPath, { recursive: true });
         // a name from the network must stay inside the directory
@@ -561,7 +562,7 @@ export class Browser {
         state = 'completed';
       } catch {}
     }
-    this.send({ method: 'Browser.downloadProgress', params: { guid, totalBytes: bytes.length, receivedBytes: bytes.length, state, filePath } });
+    this.send({ method: 'Browser.downloadProgress', params: { guid, totalBytes: bytes?.length ?? 0, receivedBytes: bytes?.length ?? 0, state, filePath } });
   }
 
   // ------------------------------------------------------------ messages

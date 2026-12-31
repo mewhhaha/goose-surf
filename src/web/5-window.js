@@ -1254,7 +1254,9 @@ const sameDoc = (url, state, push) => {
   if (K.navigate) return K.navigate({url, type:push ? 'push' : 'replace', classic:true, state});
   writeHistory(url,state,push);
 };
-const writeHistory = (url, state, push, navState) => {
+// `kind` says what wrote it: 0 is a call of the History interface, 1 a
+// navigation to a fragment and 2 one that the page intercepted.
+const writeHistory = (url, state, push, navState, kind = 0) => {
   if (K.initialBlank) push = false;
   const h = hist[histAt], entry = historyEntry(url, state, h.restoration);
   currentState = null;
@@ -1274,7 +1276,7 @@ const writeHistory = (url, state, push, navState) => {
     hist[histAt] = entry;
   }
   K.url = fragmentURL(url);
-  $.sameDocument(url, push ? 1 : 0);
+  $.sameDocument(url, (push ? 1 : 0) + kind * 4);
   scrollDirty = false;
   if (K.tabHistory) {
     const scroll = entry.x || entry.y || entry.restoration === 'manual' ? scrollState(entry) : undefined;
@@ -1427,7 +1429,7 @@ const hashTo = (href, replace, source = null, user = false, explicit = false) =>
 // which only popstate tells.
 const changeFragment = (href, replace) => {
   const old = K.url;
-  writeHistory(href, null, !replace, hist[histAt].navState);
+  writeHistory(href, null, !replace, hist[histAt].navState, 1);
   if (hasWinListener('popstate')) fire(G, new PopStateEvent('popstate', { state:null }));
   if (K.left) return;
   K.revealFragment(updateFragmentTarget(href));
@@ -3354,7 +3356,9 @@ K.open = (d, keepWindow = false) => {
     $.post('replaceInitial', '{}');
   }
   if (d === document && parser.constructing) fail('InvalidStateError', 'The parser is constructing a custom element');
-  const replacing = d === document && (parser.between && !parser.level || parser.network && !parser.busy);
+  // What scripts wrote so far goes when one of them opens the document again.
+  const again = parser.scripted && parser.on && !parser.busy && !parser.closed;
+  const replacing = d === document && (again || parser.between && !parser.level || parser.network && !parser.busy);
   if (d === document && (unloading || parser.aborted || (parser.on && !replacing) || parser.level)) return;
   if (replacing && parser.network) {
     $.post('cancelDocument', JSON.stringify({loaderId:parser.network}));
@@ -3374,6 +3378,7 @@ K.open = (d, keepWindow = false) => {
       K.base = null;
     }
   }
+  if (!keepWindow) $.post('documentOpened', JSON.stringify({ url: K.url }));
   if (K.navigating || comingInstead) K.stopLoading();
   if (comingInstead) K.stopRequests();
   cancelRefresh();
@@ -3381,7 +3386,7 @@ K.open = (d, keepWindow = false) => {
   look = newLook();
   for (const c of $.kids(d, false)) removeNode(c);
   $.focus(null);
-  Object.assign(parser, { on: true, busy: false, between: false, closing: false, cr: false, lines: 0, rest: '', later: [], written: '', closed: false, network: null, wait: null, style: null, deferred: [], shadows: new Set() });
+  Object.assign(parser, { on: true, busy: false, between: false, closing: false, cr: false, lines: 0, rest: '', later: [], written: '', closed: false, network: null, scripted: true, wait: null, style: null, deferred: [], shadows: new Set() });
   $.parseOpen(d, replacing, K.srcdoc);
   loadGeneration++;
   K.dropURL(false);

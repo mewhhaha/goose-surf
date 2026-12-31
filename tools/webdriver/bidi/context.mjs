@@ -3,10 +3,13 @@
 // https://w3c.github.io/webdriver-bidi/#module-browsingContext
 import { randomUUID } from 'node:crypto';
 import { printing, repack } from '../pictures.mjs';
-import { any, boolean, fail, integer, invalid, list, maybe, nullable, number, object, one, places, string, unsigned, unsupported, variant } from './protocol.mjs';
+import { any, BidiError, boolean, fail, integer, invalid, list, maybe, nullable, number, object, one, places, string, unsigned, unsupported, variant } from './protocol.mjs';
 import { depths, plainly, remote, serialization } from './values.mjs';
 
 const ERROR_PAGE = 'chrome-error://chromewebdata/';
+// How long a navigation that nobody waits for may take to be refused once its
+// response has begun, in milliseconds.
+const SLOW = 250;
 // The most pixels that a picture may have on a side, and altogether.
 const SIDE = 32767, PIXELS = 2 ** 28;
 
@@ -102,10 +105,19 @@ export class ContextModule {
       case 'Page.frameNavigated': if (frame) this.#shown(frame, p.frame); break;
       // It came to nothing: the page stays as it is.
       case 'Page.frameStoppedLoading': if (frame?.pending) { this.#end(frame.pending, 'failed'); frame.pending = null; } break;
+      // Its headers are there, if not yet the document.
+      case 'Network.responseReceived': if (frame?.pending?.id !== p.requestId) return; frame.pending.answered = true; break;
+      // What is written into an empty document loads as any other does.
+      case 'Page.documentOpened': {
+        if (!frame) return;
+        if (frame.shown) frame.shown.quiet = null;
+        this.#updated(frame, p.frame.url);
+        return;
+      }
       case 'Page.navigatedWithinDocument': {
         if (!frame) return;
         if (p.navigationType === 'fragment') this.#tell('fragmentNavigated', frame, frame.fragment = { id: randomUUID(), url: p.url });
-        else this.bidi.emit('browsingContext.historyUpdated', { context: frame.id, timestamp: Date.now(), url: p.url, userContext: tab.userContext }, tab);
+        else this.#updated(frame, p.url);
         break;
       }
       case 'Page.lifecycleEvent': {
@@ -124,6 +136,7 @@ export class ContextModule {
     }
     tab.changed();
   }
+  #updated(frame, url) { this.bidi.emit('browsingContext.historyUpdated', { context: frame.id, timestamp: Date.now(), url, userContext: frame.tab.userContext }, frame.tab); }
   #shown(frame, { loaderId, url, urlFragment = '' }) {
     const { pending, shown } = frame, to = url + urlFragment;
     if (url === ERROR_PAGE) { this.#end(pending, 'failed'); frame.pending = null; }
@@ -145,7 +158,12 @@ export class ContextModule {
   }
   async #finish(navigation, wait) {
     const { tab } = navigation.frame, at = { none: 'committed', interactive: 'dom', complete: 'loaded' }[wait];
-    await tab.until(() => navigation[at] || navigation.ended);
+    const over = () => navigation[at] || navigation.ended;
+    if (wait === 'none') {
+      await tab.until(() => over() || navigation.answered);
+      // A document can be long in coming, but not the refusal of one.
+      await tab.until(over, SLOW);
+    } else await tab.until(over);
     if (navigation.ended && navigation.ended !== 'download' && !navigation.left) fail('unknown error', `${navigation.url}: ${navigation.why ?? `the navigation was ${navigation.ended === 'failed' ? 'refused' : 'given up'}`}`);
     return { navigation: navigation.id, url: navigation.url };
   }
@@ -162,12 +180,17 @@ export class ContextModule {
   async #go(frame, params, wait) {
     const { tab } = frame;
     frame.asked = false;
-    const { loaderId, errorText } = await tab.send('Page.navigate', { frameId: frame.id, ...params });
-    if (!loaderId) return { navigation: frame.fragment?.id ?? null, url: frame.url };
-    const known = [frame.latest, frame.pending, frame.shown].find(it => it?.id === loaderId);
-    const navigation = known ?? fail('unknown error', `${params.url}: ${errorText ?? 'another navigation took its place'}`);
-    if (errorText && !navigation.ended) { navigation.why = errorText; this.#end(navigation, errorText === 'net::ERR_ABORTED' ? 'aborted' : 'failed'); }
-    return this.#finish(navigation, wait);
+    const { latest } = frame, begun = () => frame.latest !== latest && !frame.latest.page && frame.latest;
+    const said = tab.send('Page.navigate', { frameId: frame.id, ...params });
+    // The answer can wait for a document that never comes. The event does not.
+    const navigation = await Promise.race([said.then(({ loaderId }) => loaderId ? begun() : null), tab.until(() => begun() || tab.gone(frame) && fail('no such frame', 'the context has gone'))]);
+    if (navigation === null) return { navigation: frame.fragment?.id ?? null, url: frame.url };
+    if (!navigation) fail('unknown error', `${params.url}: another navigation took its place`);
+    said.then(({ errorText }) => { navigation.why = errorText; }).catch(() => {});
+    try { return await this.#finish(navigation, wait); } catch (error) {
+      if (navigation.ended === 'failed') await this.bidi.soon(said);
+      throw navigation.why ? new BidiError(error.code, `${navigation.url}: ${navigation.why}`) : error;
+    }
   }
   async reload({ context, ignoreCache, wait }) {
     const frame = this.bidi.frame(context), { tab, latest } = frame;
@@ -183,6 +206,30 @@ export class ContextModule {
     if (delta) await tab.send('Page.navigateToHistoryEntry', { entryId: entry.id });
   }
 
+  // ------------------------------------------------------------- downloads
+  #downloads = new Map();
+  told(method, p) {
+    if (method === 'Browser.downloadWillBegin') {
+      const frame = this.bidi.tabs.flatMap(tab => [...tab.frames.values()]).find(it => it.id === p.frameId);
+      if (!frame) return;
+      // A link to a file to keep is no navigation, but an answer that is one
+      // ends the navigation that asked for it.
+      const { pending } = frame, download = { frame, id: p.guid, url: p.url, navigation: pending?.id ?? null };
+      this.#downloads.set(p.guid, download);
+      this.#end(pending, 'download');
+      this.#download('WillBegin', download, { suggestedFilename: p.suggestedFilename });
+      frame.tab.changed();
+    } else if (method === 'Browser.downloadProgress' && p.state !== 'inProgress') {
+      const download = this.#downloads.get(p.guid);
+      if (!download) return;
+      this.#downloads.delete(p.guid);
+      this.#download('End', download, p.state === 'completed' ? { status: 'complete', filepath: p.filePath ?? null } : { status: 'canceled' });
+    }
+  }
+  #download(event, { frame, id, url, navigation }, more) {
+    this.bidi.emit(`browsingContext.download${event}`, { context: frame.id, download: id, navigation, timestamp: Date.now(), url, userContext: frame.tab.userContext, ...more }, frame.tab);
+  }
+
   // --------------------------------------------------------------- prompts
   #prompted(tab, { frameId, type, message, defaultPrompt }) {
     const handler = this.bidi.browser.handler(tab, type);
@@ -192,7 +239,7 @@ export class ContextModule {
   }
   #answer(tab, accept, userText) {
     tab.prompt.text = userText;
-    return tab.send('Page.handleJavaScriptDialog', { accept, ...userText !== undefined && { promptText: userText } });
+    return tab.send('Page.handleJavaScriptDialog', { accept, promptText: userText ?? '' });
   }
   #closed(tab, { result: accepted }) {
     const { prompt } = tab;
