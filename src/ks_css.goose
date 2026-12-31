@@ -3961,6 +3961,7 @@ fn scope_list(es: Es&, text: i64) -> i64 {
     if has_analyze_list(es, l) { has_note_list(es, l); }
     return l;
 }
+const NESTED_UNITS: i64 = 262144;
 // "&:hover" or "a b" nested in `parent`. Each selector of a list that starts
 // with a combinator or doesn't say `&` is one inside the parent.
 fn css_nest(es: Es&, sel: i64, parent: i64) -> i64 {
@@ -4003,6 +4004,9 @@ fn css_nest(es: Es&, sel: i64, parent: i64) -> i64 {
         }
         from = to + 1;
     }
+    // Every `&` holds the whole parent, so lists nested in lists double at each
+    // level. What gets too long matches nothing.
+    if marks.len * (es.strs[parent].len + 6) > NESTED_UNITS { return atom(es, ":not(*)"); }
     let u0 = es.units.len;
     var i: i64 = st.start;
     for m in marks {
@@ -4507,8 +4511,9 @@ fn css_media_tokens(es: Es&, m: i64, n: i64) -> i64 {
         }
         if str_eq_ascii(es, t.s, "prefers-color-scheme") {
             if v < 0 { return 1; }
-            if str_eq_ascii(es, v, "dark") { return css_yes(es.dark); }
-            if str_eq_ascii(es, v, "light") { return css_yes(!es.dark); }
+            let dark = media_dark(es);
+            if str_eq_ascii(es, v, "dark") { return css_yes(dark); }
+            if str_eq_ascii(es, v, "light") { return css_yes(!dark); }
             return 2;
         }
         if str_eq_ascii(es, t.s, "prefers-reduced-motion") {
@@ -5227,7 +5232,22 @@ fn style_update(es: Es&) {
     es.has_pass = false;
     nth_forget(es);
 }
-// What <meta name=color-scheme> says of the page: 1 light, 2 dark.
+// Effective prefers-color-scheme for media queries. On screen, a page
+// <meta name=color-scheme> declaring only light or only dark overrides user
+// preference; when printing, only a declaration with `only` overrides it.
+fn media_dark(es: const Es&) -> bool {
+    let scheme = es.page_night;
+    if scheme > 0 {
+        let kinds = scheme & 3;
+        if kinds == 2 {
+            if !es.print || (scheme & 4) != 0 { return true; }
+        } else if kinds == 1 {
+            if !es.print || (scheme & 4) != 0 { return false; }
+        }
+    }
+    return es.dark;
+}
+// What <meta name=color-scheme> says of the page: 1 light, 2 dark, 4 only.
 fn page_schemes(es: Es&) -> i64 {
     var any = false;
     for n in es.nodes.len {
@@ -5252,7 +5272,11 @@ fn page_schemes(es: Es&) -> i64 {
                 for i in mark..es.vt.len {
                     let t = es.vt[i];
                     if t.t != VT_IDENT || (css_wide(es, t) || str_eq_ascii(es, t.s, "normal")) && count > 1 || css_wide(es, t) { ok = false; break; }
-                    if str_eq_ascii(es, t.s, "only") { if i > mark && i + 1 < es.vt.len { ok = false; } continue; }
+                    if str_eq_ascii(es, t.s, "only") {
+                        if (says & 4) != 0 || i > mark && i + 1 < es.vt.len { ok = false; break; }
+                        says |= 4;
+                        continue;
+                    }
                     names += 1;
                     if str_eq_ascii(es, t.s, "light") { says |= 1; }
                     if str_eq_ascii(es, t.s, "dark") { says |= 2; }
@@ -10029,6 +10053,7 @@ fn style_moved(es: Es&, st: i64, n: i64) {
     style_outside(es);
     for j in m..es.decls.len {
         let d = es.decls[j];
+        if es.print && d.imp { continue; }
         if d.prop == -4 { style_keep(es, st, d.name, d.v.s, d.v.source); }
         else if d.prop != -2 { style_set(es, st, decl_prop(es, st, d), d.v); }
     }
@@ -10100,92 +10125,104 @@ fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
     }
     var slot = dict_or(es.css_slot, key, -1);
     let over = motion_over(es, key);
-    // A transition with a zero *new* duration can still be running.
-    // Report changes to its destination until the last overlay is gone.
-    // Otherwise an interrupted sample becomes the next before-change style.
-    if on || over >= 0 && slot >= 0 && es.css_held[slot] && !hidden && style_rendered(es, es.styles[st].parent) {
-        if key != n { es.pseudo_motion = true; }
-        if on {
-            es.css_easing.push(key);
-            if discrete { es.css_discrete = true; }
-        }
-        if slot < 0 {
-            slot = es.css_held.len;
-            es.css_held.push(false);
-            es.css_base.resize((slot + 1) * NX, CVal {});
-            es.css_slot.insert(key, slot);
-        }
-        var prev = if key == n { es.nodes[n].values_prev as i64 } else { dict_or(es.pseudo_prev, key, -1) };
-        // What is in an element that wasn't shown had no style before.
-        let host = es.nodes[n].values_prev as i64;
-        if key != n && host >= 0 && prev >= 0 && !es.css_held[slot] && (if es.sd_inc { es.cvals[host + X_DISPLAY].s } else { es.css_prev[host + X_DISPLAY].s }) == W_NONE { prev = -1; }
-        var held = es.css_held[slot] && (key == n || prev >= 0);
-        if (!held || es.css_base[slot * NX + X_DISPLAY].s == W_NONE) && starting >= 0 && es.cvals[starting + X_DISPLAY].s != W_NONE {
-            for p in NX { es.css_base[slot * NX + p] = es.cvals[starting + p]; }
-            held = true;
-        }
-        if !held && prev >= 0 && es.sd_inc && es.cvals[prev + X_DISPLAY].s != W_NONE {
-            for p in NX { let v = es.cvals[prev + p]; es.css_base[slot * NX + p] = v; }
-            held = true;
-        }
-        if !held && prev >= 0 && !es.sd_inc && es.css_prev[prev + X_DISPLAY].s != W_NONE {
-            for p in NX { let v = es.css_prev[prev + p]; es.css_base[slot * NX + p] = v; }
-            held = true;
-        }
-        let dest = motion_destination(es, st);
-        if dest >= 0 { motion_swap(es, st, dest); }
-        // display:none has no before-change style for an entrance.
-        if held && es.css_base[slot * NX + X_DISPLAY].s != W_NONE {
-            if hidden && on && discrete {
-                let names = sv(es, st, X_TRANSITION_PROPERTY);
-                if (names.k == CV_STR || names.k == CV_KW) && (has_word(es, names.s, "display") || has_word(es, names.s, "all")) { let x = st_ext_at(es, st); es.style_ext[x].leaving = true; }
+    // Print media never starts or updates CSS transitions, and suppresses
+    // active transition overlays (!important) while keeping animations.
+    if !es.print {
+        // A transition with a zero *new* duration can still be running.
+        // Report changes to its destination until the last overlay is gone.
+        // Otherwise an interrupted sample becomes the next before-change style.
+        if on || over >= 0 && slot >= 0 && es.css_held[slot] && !hidden && style_rendered(es, es.styles[st].parent) {
+            if key != n { es.pseudo_motion = true; }
+            if on {
+                es.css_easing.push(key);
+                if discrete { es.css_discrete = true; }
             }
-            // Lengths are kept zoomed. Another zoom alone doesn't change them.
-            let zoom0 = if es.css_base[slot * NX + X_ZOOM].k == CV_NUM { es.css_base[slot * NX + X_ZOOM].a } else { 1.0 };
-            let rescale = if zoom0 > 0.0 { s_num(es, st, X_ZOOM, 1.0) / zoom0 } else { 1.0 };
-            if rescale != 1.0 {
-                for p in NX { if es.css_base[slot * NX + p].k == CV_LEN { es.css_base[slot * NX + p].a = es.css_base[slot * NX + p].a * rescale; } }
+            if slot < 0 {
+                slot = es.css_held.len;
+                es.css_held.push(false);
+                es.css_base.resize((slot + 1) * NX, CVal {});
+                es.css_slot.insert(key, slot);
             }
-            for p in NX {
-                let a = es.css_base[slot * NX + p];
-                let b = es.cvals[es.styles[st].values + p];
-                if cv_same(es, a, b) { continue; }
-                // the old value's text, read through this style
-                let at = es.styles[st].values;
-                let y = X_BORDER_SPACING_Y;
-                if p == y || p == X_BORDER_SPACING {
-                    // its two halves move as one
-                    let across = es.cvals[at + X_BORDER_SPACING];
-                    if p == y && !cv_same(es, es.css_base[slot * NX + X_BORDER_SPACING], across) { continue; }
-                    let now = css_motion_text(es, st, X_BORDER_SPACING);
-                    let down = es.cvals[at + y];
-                    es.cvals[at + X_BORDER_SPACING] = es.css_base[slot * NX + X_BORDER_SPACING];
-                    es.cvals[at + y] = es.css_base[slot * NX + y];
-                    let was = css_motion_text(es, st, X_BORDER_SPACING);
-                    es.cvals[at + X_BORDER_SPACING] = across;
-                    es.cvals[at + y] = down;
-                    es.css_moves.push(CssMove { node: key, prop: X_BORDER_SPACING, was: was, now: now });
-                    continue;
+            var prev = if key == n { es.nodes[n].values_prev as i64 } else { dict_or(es.pseudo_prev, key, -1) };
+            // What is in an element that wasn't shown had no style before.
+            let host = es.nodes[n].values_prev as i64;
+            if key != n && host >= 0 && prev >= 0 && !es.css_held[slot] && (if es.sd_inc { es.cvals[host + X_DISPLAY].s } else { es.css_prev[host + X_DISPLAY].s }) == W_NONE { prev = -1; }
+            var held = es.css_held[slot] && (key == n || prev >= 0);
+            if (!held || es.css_base[slot * NX + X_DISPLAY].s == W_NONE) && starting >= 0 && es.cvals[starting + X_DISPLAY].s != W_NONE {
+                for p in NX { es.css_base[slot * NX + p] = es.cvals[starting + p]; }
+                held = true;
+            }
+            if !held && prev >= 0 && es.sd_inc && es.cvals[prev + X_DISPLAY].s != W_NONE {
+                for p in NX { let v = es.cvals[prev + p]; es.css_base[slot * NX + p] = v; }
+                held = true;
+            }
+            if !held && prev >= 0 && !es.sd_inc && es.css_prev[prev + X_DISPLAY].s != W_NONE {
+                for p in NX { let v = es.css_prev[prev + p]; es.css_base[slot * NX + p] = v; }
+                held = true;
+            }
+            let dest = motion_destination(es, st);
+            if dest >= 0 { motion_swap(es, st, dest); }
+            // display:none has no before-change style for an entrance.
+            if held && es.css_base[slot * NX + X_DISPLAY].s != W_NONE {
+                if hidden && on && discrete {
+                    let names = sv(es, st, X_TRANSITION_PROPERTY);
+                    if (names.k == CV_STR || names.k == CV_KW) && (has_word(es, names.s, "display") || has_word(es, names.s, "all")) { let x = st_ext_at(es, st); es.style_ext[x].leaving = true; }
                 }
-                es.cvals[at + p] = a;
-                let was = css_motion_text(es, st, p);
-                es.cvals[at + p] = b;
-                let now = css_motion_text(es, st, p);
-                es.css_moves.push(CssMove { node: key, prop: p, was: was, now: now });
+                // Lengths are kept zoomed. Another zoom alone doesn't change them.
+                let zoom0 = if es.css_base[slot * NX + X_ZOOM].k == CV_NUM { es.css_base[slot * NX + X_ZOOM].a } else { 1.0 };
+                let rescale = if zoom0 > 0.0 { s_num(es, st, X_ZOOM, 1.0) / zoom0 } else { 1.0 };
+                if rescale != 1.0 {
+                    for p in NX { if es.css_base[slot * NX + p].k == CV_LEN { es.css_base[slot * NX + p].a = es.css_base[slot * NX + p].a * rescale; } }
+                }
+                for p in NX {
+                    let a = es.css_base[slot * NX + p];
+                    let b = es.cvals[es.styles[st].values + p];
+                    if cv_same(es, a, b) { continue; }
+                    // the old value's text, read through this style
+                    let at = es.styles[st].values;
+                    let y = X_BORDER_SPACING_Y;
+                    if p == y || p == X_BORDER_SPACING {
+                        // its two halves move as one
+                        let across = es.cvals[at + X_BORDER_SPACING];
+                        if p == y && !cv_same(es, es.css_base[slot * NX + X_BORDER_SPACING], across) { continue; }
+                        let now = css_motion_text(es, st, X_BORDER_SPACING);
+                        let down = es.cvals[at + y];
+                        es.cvals[at + X_BORDER_SPACING] = es.css_base[slot * NX + X_BORDER_SPACING];
+                        es.cvals[at + y] = es.css_base[slot * NX + y];
+                        let was = css_motion_text(es, st, X_BORDER_SPACING);
+                        es.cvals[at + X_BORDER_SPACING] = across;
+                        es.cvals[at + y] = down;
+                        es.css_moves.push(CssMove { node: key, prop: X_BORDER_SPACING, was: was, now: now });
+                        continue;
+                    }
+                    es.cvals[at + p] = a;
+                    let was = css_motion_text(es, st, p);
+                    es.cvals[at + p] = b;
+                    let now = css_motion_text(es, st, p);
+                    es.css_moves.push(CssMove { node: key, prop: p, was: was, now: now });
+                }
             }
+            es.css_held[slot] = true;
+            for p in NX { es.css_base[slot * NX + p] = es.cvals[es.styles[st].values + p]; }
+            if dest >= 0 { motion_swap(es, st, dest); }
+        } else if slot >= 0 {
+            if es.css_held[slot] { es.css_moves.push(CssMove { node: key, prop: X_TRANSITION_PROPERTY, was: A_EMPTY, now: A_EMPTY }); }
+            es.css_held[slot] = false;
         }
-        es.css_held[slot] = true;
-        for p in NX { es.css_base[slot * NX + p] = es.cvals[es.styles[st].values + p]; }
-        if dest >= 0 { motion_swap(es, st, dest); }
-    } else if slot >= 0 {
-        if es.css_held[slot] { es.css_moves.push(CssMove { node: key, prop: X_TRANSITION_PROPERTY, was: A_EMPTY, now: A_EMPTY }); }
-        es.css_held[slot] = false;
     }
     if over >= 0 {
         let m = es.decls.len;
         let t = es.strs[over];
         css_decl_list(es, t.start, t.start + t.len);
+        if es.print {
+            var keep = m;
+            for j in m..es.decls.len {
+                if !es.decls[j].imp { es.decls[keep] = es.decls[j]; keep += 1; }
+            }
+            es.decls.resize(keep);
+        }
         let dn = es.decls.len - m;
+        if dn == 0 { return; }
         // A transform or group opacity can change without
         // changing local pixels. Classify the actual parsed declarations.
         var moving = false;

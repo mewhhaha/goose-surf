@@ -15,6 +15,7 @@ fn zeros_to(a: u8[>..]&, n: i64) {
 // Room for a w x h image; image number `reuse` if it has the space.
 fn img_new(es: Es&, w: i64, h: i64, reuse: i64) -> i64 {
     es.paint_serial += 1;
+    assert(w >= 0 && h >= 0 && w <= 0x7fffffff && h <= 0x7fffffff);
     let need = w * h * 4;
     if reuse >= 0 && reuse < es.imgs.len && es.imgs[reuse].room >= need {
         es.imgs[reuse].serial = es.paint_serial;
@@ -349,7 +350,8 @@ fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
         else if src_is(es, at + 4, "IEND") { break; }
         at = body + len + 4;
     }
-    if w < 1 || h < 1 || w * h > 100000000 || es.itmp.len < 6 { return -1; }
+    // Not w * h: the product of two 32-bit numbers can wrap to a small one.
+    if w < 1 || h < 1 || w > 100000000 / h || es.itmp.len < 6 { return -1; }
     var look, known = png_look(es, depth, kind, lace, pal, pal_n, trans, trans_n);
     if !known { return -1; }
     look.wide = p3;
@@ -938,6 +940,7 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
     var at: i64 = 2;
     var w: i64 = 0; var h: i64 = 0; var nc: i64 = 0; var restart: i64 = 0; var adobe: i64 = -1;
     var orientation: i64 = 1;
+    var scans: i64 = 0;
     var prog = false;
     var whole = true;
     var comps: JComp[4] = [JComp {}; 4];
@@ -1013,6 +1016,9 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
             if nc == 0 || p >= end { return -1; }
             let ns = es.isrc[p] as i64;
             if ns < 1 || ns > nc || p + 4 + ns * 2 > end { return -1; }
+            // Each scan visits every block, whatever few bytes it has.
+            scans += 1;
+            if scans > 500 { break; }
             var which: i64[4] = [0; 4];
             for i in ns {
                 let id = es.isrc[p + 1 + i * 2] as i64; let t = es.isrc[p + 2 + i * 2] as i64;

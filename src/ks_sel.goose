@@ -7,6 +7,8 @@
 //   simple:  [kind, a, b, c, d]
 import ks_dom;
 
+const SEL_DEPTH: i64 = 256;  // how deep lists can be in lists
+
 const SK_TAG: i64 = 1;
 const SK_ID: i64 = 2;
 const SK_CLASS: i64 = 3;
@@ -52,7 +54,7 @@ var sel_nth2_hit: bool = false;
 const SP_SELECTOR: i64 = 256; // selector identifiers allow non-ASCII >= U+0080
 const SP_DOM_NAME: i64 = 128; // custom property name serialized from a DOMString
 const SP_PICKER: i64 = 64; // in SelP.mode: inside of a :not() or :is() on ::picker(select)
-struct SelP { pos: i64, end: i64, err: bool = false, mode: i64 = 0 }
+struct SelP { pos: i64, end: i64, err: bool = false, mode: i64 = 0, deep: i64 = 0 }
 
 fn sp_unit(es: const Es&, sp: const SelP&, off: i64) -> i64 {
     if sp.pos + off >= sp.end { return -1; }
@@ -809,6 +811,9 @@ fn sel_pe_known(es: const Es&, n: i64, func: bool) -> bool {
 // Parse a comma list into es.sel. `nested` stops at ')' and consumes it;
 // `relative` allows a leading combinator (inside :has). Returns the offset.
 recursive fn sel_parse_list(es: Es&, sp: SelP&, nested: bool, relative: bool, forgiving: bool) -> i64 {
+    // Parsing and matching recurse once for each list in a list.
+    if sp.deep >= SEL_DEPTH { sp.err = true; return -1; }
+    sp.deep += 1;
     let lmark = es.ktmp.len;          // complex offsets collected here
     let mode = sp.mode;
     loop {
@@ -826,7 +831,7 @@ recursive fn sel_parse_list(es: Es&, sp: SelP&, nested: bool, relative: bool, fo
             if z == ')' { sp.pos += 1; break; }
             break;
         }
-        if sp.err { es.ktmp.resize(lmark); return -1; }
+        if sp.err { es.ktmp.resize(lmark); sp.deep -= 1; return -1; }
         es.ktmp.push(c);
         sp_ws(es, sp);
         let u = sp_unit(es, sp, 0);
@@ -842,6 +847,7 @@ recursive fn sel_parse_list(es: Es&, sp: SelP&, nested: bool, relative: bool, fo
         }
         sp.err = true;
         es.ktmp.resize(lmark);
+        sp.deep -= 1;
         return -1;
     }
     let off = es.sel.len;
@@ -849,6 +855,7 @@ recursive fn sel_parse_list(es: Es&, sp: SelP&, nested: bool, relative: bool, fo
     es.sel.push(n as i32);
     for i in n { es.sel.push(es.ktmp[lmark + i] as i32); }
     es.ktmp.resize(lmark);
+    sp.deep -= 1;
     return off;
 }
 
