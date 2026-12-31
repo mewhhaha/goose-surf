@@ -2,7 +2,7 @@
 // it can be set for all pages, for those of a user context or for one page,
 // and the nearest counts.
 // https://w3c.github.io/webdriver-bidi/#module-emulation
-import { either, integer, invalid, maybe, nullable, number, object, one, places, string, unsigned, unsupported } from './protocol.mjs';
+import { boolean, either, integer, invalid, list, maybe, nullable, number, object, one, places, string, unsigned, unsupported } from './protocol.mjs';
 
 const words = (...values) => ({ read: one(...values) });
 const count = { read: unsigned };
@@ -117,6 +117,11 @@ const PERMISSIONS = one('accelerometer', 'ambient-light-sensor', 'background-fet
   'clipboard-write', 'display-capture', 'geolocation', 'gyroscope', 'idle-detection', 'keyboard-lock', 'local-fonts', 'magnetometer', 'microphone', 'midi', 'nfc',
   'notifications', 'payment-handler', 'periodic-background-sync', 'persistent-storage', 'pointer-lock', 'push', 'screen-wake-lock', 'speaker-selection', 'storage-access',
   'system-wake-lock', 'top-level-storage-access', 'window-management');
+const brands = maybe(list(object({ brand: string, version: string })));
+const hints = object({
+  architecture: maybe(string), bitness: maybe(string), brands, formFactors: maybe(list(string)), fullVersionList: brands, mobile: maybe(boolean), model: maybe(string),
+  platform: maybe(string), platformVersion: maybe(string), wow64: maybe(boolean),
+});
 export default {
   'emulation.setForcedColorsModeThemeOverride': fixed('theme', one('light', 'dark'), null, 'this browser has no forced colors'),
   'emulation.setGeolocationOverride': {
@@ -148,6 +153,7 @@ export default {
   'emulation.setTouchOverride': setting('maxTouchPoints', integer(1), 'touch', { everywhere: true }),
   'emulation.setUserAgentOverride': setting('userAgent', string, 'userAgent', { everywhere: true }),
   'emulation.setViewportMetaOverride': fixed('viewportMeta', one(true), null, 'this browser does not lay a page out by its viewport <meta>'),
+  'userAgentClientHints.setClientHintsOverride': fixed('clientHints', hints, null, 'this browser sends no client hints'),
   'permissions.setPermission': {
     params: { descriptor: object({ name: PERMISSIONS }), state: one('granted', 'denied', 'prompt'), origin: string, embeddedOrigin: maybe(string), userContext: maybe(string, 'default') },
     run: async (bidi, { descriptor, state, origin, embeddedOrigin, userContext }) => {

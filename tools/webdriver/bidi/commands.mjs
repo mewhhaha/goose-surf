@@ -5,7 +5,7 @@ import context from './context.mjs';
 import emulation from './emulation.mjs';
 import input from './input.mjs';
 import network from './network.mjs';
-import { any, list, maybe, string } from './protocol.mjs';
+import { any, list, maybe, string, unsupported } from './protocol.mjs';
 import script from './script.mjs';
 import storage from './storage.mjs';
 
@@ -17,5 +17,13 @@ const session = {
   'session.subscribe': { params: names, run: (bidi, params) => bidi.subscribe(params) },
   'session.unsubscribe': { params: { events: maybe(list(string, 1)), subscriptions: maybe(list(string, 1)) }, run: (bidi, params) => bidi.unsubscribe(params) },
 };
-const all = new Map(Object.entries({ ...session, ...browser, ...context, ...emulation, ...input, ...network, ...script, ...storage }));
+// What this browser doesn't have, and the commands for it.
+const WITHOUT = {
+  bluetooth: ['no Bluetooth', 'disableSimulation', 'handleRequestDevicePrompt', 'simulateAdapter', 'simulateCharacteristic', 'simulateCharacteristicResponse', 'simulateDescriptor',
+    'simulateDescriptorResponse', 'simulateGattConnectionResponse', 'simulateGattDisconnection', 'simulateGattMtuChange', 'simulatePreconnectedPeripheral', 'simulateService'],
+  webExtension: ['no extensions', 'install', 'uninstall'],
+};
+const without = Object.fromEntries(Object.entries(WITHOUT).flatMap(([module, [what, ...names]]) =>
+  names.map(name => [`${module}.${name}`, { run: () => { throw unsupported(`this browser has ${what}`); } }])));
+const all = new Map(Object.entries({ ...without, ...session, ...browser, ...context, ...emulation, ...input, ...network, ...script, ...storage }));
 export const command = name => all.get(name);
