@@ -266,9 +266,10 @@ const videoMP4 = (bytes, picture = false, timingOnly = false) => {
     }
   }
   if (last) until = Math.max(until,(last-early)/scale);
-  // Non-rendered media can run its clock without decoding pixels.
+  // Non-rendered media can run its clock without decoding pixels, when
+  // there is no decoder for this film.
   // Validate the container, sample ranges and times before accepting it.
-  if (timingOnly) {
+  if (timingOnly && !($.videoCodec() & (1<<codec))) {
     check(shown.length && (until || ticks) > 0);
     return {w,h,times:null,duration:until || ticks/scale};
   }
