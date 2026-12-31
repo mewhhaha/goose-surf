@@ -231,6 +231,49 @@ receipts reproduced all three exports byte for byte. The original and review
 runs have identical `coverage.jsonl` (SHA-256
 `6fc22cfe8005b4529acf3f053e7043dae045e498a364a424613098e4938106c6`).
 
+## Issue #507 · Formatting across editing commands
+
+For [#507](https://github.com/mewhhaha/goose-surf/issues/507), the [20 version 2 receipts](wpt-ledger-507.json)
+record build [`637b5137`](https://github.com/mewhhaha/goose-surf/commit/637b51378b648f80c94e6655ef5abd0fba0e2f7d)
+against the same WPT pin as baseline `2fec51cc`. Both hosts ran each exact
+`/editing/run/multitest.html` variant once with a 31-second deadline, two workers,
+no retries and no lost contexts. All ten URLs still fail on each host.
+Node and native returned identical results, with 13 newly passing assertions
+and no lost passes. Chromium 159.0.8154.6 was unchanged.
+
+| #206 | Query | Assertions | Node and native passes each, before → after | Chromium passes | List values | Paragraphs | Other CSS markup |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 83 | `?1-1000` | 1,000 | 961 → 961 | 811 | 11 | 2 | 26 |
+| 84 | `?1001-2000` | 1,000 | 960 → 960 | 814 | 13 | 4 | 23 |
+| 85 | `?2001-3000` | 1,000 | 977 → 977 | 808 | 16 | 4 | 3 |
+| 86 | `?3001-4000` | 1,000 | 974 → 974 | 834 | 8 | 2 | 16 |
+| 87 | `?4001-5000` | 1,000 | 978 → 978 | 936 | 16 | 4 | 2 |
+| 88 | `?5001-6000` | 1,000 | 967 → 967 | 923 | 8 | 2 | 23 |
+| 89 | `?6001-7000` | 1,000 | 956 → 956 | 913 | 16 | 4 | 24 |
+| 90 | `?7001-8000` | 1,000 | 985 → 985 | 883 | 8 | 2 | 5 |
+| 91 | `?8001-9000` | 1,000 | 977 → 980 | 959 | 0 | 0 | 20 |
+| 92 | `?9001-last` | 1,092 | 1,078 → 1,088 | 1,044 | 0 | 0 | 4 |
+| **Total** | | **10,092** | **9,813 → 9,826** | **8,925** | **96** | **24** | **146** |
+
+The last three columns partition all 266 remaining Surf misses. Chromium fails
+the same assertions by name. The 96 list value checks expect empty strings
+where Surf and Chromium return boolean strings, as in [#500](https://github.com/mewhhaha/goose-surf/issues/500).
+The 24 paragraph checks expect `p` without changing the default separator from
+`div`. The other 146 expect legacy wrappers even though the runner enables
+`styleWithCSS`.
+
+Separate diagnostic runs replayed all 628 sequences and queried formatting
+after each step. The pinned `editing/include/implementation.js` running in
+Chromium produced Surf's normalized markup for 163 of the 170 markup misses.
+The seven exceptions followed `insertHTML`, where the reference script inserted
+the next character before the fragment. Surf inserted it after the fragment
+as requested. With legacy mode and a `p` separator, 145 of 170 matched the
+fixtures, including six of those seven. The other 25 expected `s` instead of
+`strike` (19, including the seventh) or placed the font size outside a
+subscript (6). In particular, `<font size="3"><sub>a</sub></font>` queries
+as size 2 on both hosts and Chromium, while the two size-3 command sequences
+require size 3. The controls contribute no pass credit.
+
 ## Schema and accounting
 
 - `coverage.jsonl` contains one UTF-8 object per exact URL in sorted order. Each has `url`, `source`, `type`, `feature`, `global`, `protocol` and `hosts`. Features use the top-level directory, or the first two components for CSS. Global labels follow the shard planner's wrapper names. The manifest type distinguishes non-browser tests. Protocol labels follow WPT filename and query flags, including service workers, HTTP/2 and WebSocket HTTP/3.
