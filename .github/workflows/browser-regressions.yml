@@ -483,6 +483,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/selection-depth.mjs
           KS_HOST=out/ks-serve timeout 60s node test/selection-depth.mjs
+      - &isolated_builtins
+        name: Check that isolated worlds find the original built-ins on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/isolated-builtins.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/isolated-builtins.mjs
       - &isolated_members
         name: Check how scripts of isolated worlds read nodes on both hosts
         env:
@@ -3603,6 +3610,7 @@ jobs:
       - *has_focus_restyles
       - *has_focus_empty
       - *selection_depth
+      - *isolated_builtins
       - *hover_leaves
       - *fragment_ranges
       - *animation_effect_changes
