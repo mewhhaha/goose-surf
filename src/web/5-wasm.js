@@ -31,7 +31,7 @@ const wasmClass = (C, name) => {
   Object.defineProperty(C, 'prototype', { writable: false });
   hide(WebAssembly, name, C);
 };
-const wasmIs = (v, kind) => v !== null && (typeof v === 'object' || typeof v === 'function') && hasOwn(v, WASM) && v[WASM].kind === kind;
+const wasmIs = (v, kind) => v !== null && (typeof v === 'object' || typeof v === 'function') && !$.isProxy(v) && hasOwn(v, WASM) && v[WASM].kind === kind;
 const wasmOf = (v, kind) => { if (!wasmIs(v, kind)) throw new TypeError(`WebAssembly: Argument 0 must be a WebAssembly.${kind}`); return v[WASM]; };
 const wasmThis = (v, kind, what) => { if (!wasmIs(v, kind)) throw new TypeError(`WebAssembly.${kind}.${what}: Receiver is not a WebAssembly.${kind}`); return v[WASM].id; };
 // The objects there are for tables, memories, globals and tags, by number.

@@ -3059,7 +3059,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1741, 1742, 1743, 1744, 2140 => { return; }, // paths of events, watched nodes, compared styles
         1750 => { return; }, // looks a name up
         1477 => { return; }, // gc_text traces each active animation overlay
-        1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
+        1585, 1603, 1704, 1710 => { return; }, // asciiLower, hasName, isProxy, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
         1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852, 2160, 2161, 2162, 2163, 2164, 2165, 2166, 2167, 2168 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
