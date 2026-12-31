@@ -7197,7 +7197,7 @@ fn computed(es: Es&, n: i64, name: i64, pe: i64) -> i64 {
     if str_eq_ascii(es, a, "border-right") { return join_three(es, n, st, X_BORDER_RIGHT_WIDTH, X_BORDER_RIGHT_STYLE, X_BORDER_RIGHT_COLOR, ps); }
     if str_eq_ascii(es, a, "border-bottom") { return join_three(es, n, st, X_BORDER_BOTTOM_WIDTH, X_BORDER_BOTTOM_STYLE, X_BORDER_BOTTOM_COLOR, ps); }
     if str_eq_ascii(es, a, "border-left") { return join_three(es, n, st, X_BORDER_LEFT_WIDTH, X_BORDER_LEFT_STYLE, X_BORDER_LEFT_COLOR, ps); }
-    if str_eq_ascii(es, a, "outline") { return join_three(es, n, st, X_OUTLINE_COLOR, X_OUTLINE_STYLE, X_OUTLINE_WIDTH, ps); }
+    if str_eq_ascii(es, a, "outline") { return join_three(es, n, st, X_OUTLINE_WIDTH, X_OUTLINE_STYLE, X_OUTLINE_COLOR, ps); }
     if str_eq_ascii(es, a, "flex") { return join_three(es, n, st, X_FLEX_GROW, X_FLEX_SHRINK, X_FLEX_BASIS, ps); }
     if str_eq_ascii(es, a, "overflow") { return join_two(es, n, st, X_OVERFLOW_X, X_OVERFLOW_Y, ps); }
     if str_eq_ascii(es, a, "gap") { return join_two(es, n, st, X_ROW_GAP, X_COLUMN_GAP, ps); }

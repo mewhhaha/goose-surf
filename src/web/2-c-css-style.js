@@ -1396,6 +1396,9 @@ const finish = (el, p, v, pe, keyframe = false) => {
     case 'position-area': return finishPositionArea(v);
     case 'clip': return v && v.startsWith('rect(') && v.endsWith(')') ? 'rect(' + v.slice(5, -1).split(/[,\s]+/).filter(Boolean).join(', ') + ')' : v;
     case 'clip-path': case 'shape-outside': case 'offset-path': case 'border-shape': return insetsOf(v);
+    case 'cursor':
+      v = v.replace(/-webkit-(grab|grabbing|zoom-in|zoom-out)$/, '$1');
+      return v.includes('image-set(') ? imageSets(v) : v;
     case 'background-image': case 'list-style-image': case 'border-image-source': case 'mask-image': case 'content': return v.includes('image-set(') ? imageSets(v) : v;
     case 'filter': case 'backdrop-filter': return v === 'none' || !v ? v : finishFilter(el, v, pe);
     case 'box-shadow': case 'text-shadow': return v === 'none' || !v ? v : finishShadow(el, p, v, pe);
@@ -1650,13 +1653,6 @@ const resolveStyle = (el, name, pe, plain) => {
     p === 'text-align' ? 'start' : p === 'text-indent' ? '0px' : PROPS.get(p).inherited ? get(el, p, '') : initial(el, p, pe);
   if (p in WHOLE && !plain) { const v = (p.endsWith('-width') || p.endsWith('-height')) && $.style(el, p, pe) !== 'fit-content' ? '' : kept(el, p, pe); if (WHOLE[p].test(v)) return v; }
   if (p === 'caret-color' && !plain) return resolveCaretColor(el, p, pe);
-  if (p === 'outline-color' && !plain) {
-    const cas = $.cascaded(el, p, false, pe);
-    if (cas) {
-      const raw = cas[1].trim();
-      if (raw === 'auto') return $.style(el, 'outline-style', pe) === 'auto' ? 'auto' : $.style(el, 'color', pe);
-    }
-  }
   if (p === 'grid-template-rows' || p === 'grid-template-columns' || p === 'grid-template-areas') {
     const hit = $.cascaded(el, `grid-lanes ${p}`, false, pe);
     if (hit && hit[0] === 'grid-lanes') {
@@ -1696,11 +1692,9 @@ const resolveStyle = (el, name, pe, plain) => {
     if (inl && inl.includes(' ')) return inl;
   }
   if (p === 'outline-offset') {
-    const inl = !pe && $.attr(el, 'style') ? DECLS.get(inlineBlock(el)[0](), 'outline-offset') : '';
-    if (inl === 'inset') return 'inset';
-    const kv = kept(el, p, pe);
-    if (kv === 'inset') return 'inset';
-    const n = parseFloat($.style(el, p, pe)); return (n ? Math.sign(n) * Math.max(1, Math.floor(Math.abs(n))) : 0) + 'px';
+    const raw = $.style(el, p, pe);
+    if (raw === 'inset') return 'inset';
+    const n = parseFloat(raw); return (n ? Math.sign(n) * Math.max(1, Math.floor(Math.abs(n))) : 0) + 'px';
   }
   if ((p === 'color' || p.endsWith('-color')) && !plain && !pe && $.attr(el, 'style')) {
     const e = inlineBlock(el)[0]().get(p);

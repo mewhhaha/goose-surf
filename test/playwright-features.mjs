@@ -8240,7 +8240,10 @@ T.collation = async ({page}) => {
   };
   assert.deepEqual(await page.evaluate(values),values());
 };
-T.cssomValues = options => cssomValues({...options,base});
+T.cssomValues = async options => {
+  await cssomValues({...options,base});
+  await styleContracts.outlineCursorCalcSize(options, base);
+};
 T.numericStages = numericStages;
 T.decorationLines = options => decorationLines(options,base);
 T.gridDeclarations = gridDeclarations;
