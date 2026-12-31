@@ -818,6 +818,8 @@ async function editingTreeF12({page, reference}) {
     const forward = (mode, text) => run('<div style="white-space:' + mode + '">' + text + '</div>',
       (h, s) => s.collapse(h.firstChild.firstChild, 0), [['forwardDelete']]);
     return {
+      spaceBeforeBlock: run('<i><b>x</b></i><p>&nbsp;y</p>', (h, s) => s.collapse(h, 1), [['insertText', ' ']]),
+      spaceBeforeBreak: run('<b>x</b><br>&nbsp;y', (h, s) => s.collapse(h, 1), [['insertText', ' ']]),
       spaceAfterBold: run('<b>a@b</b>', (h, s) => s.collapse(h, 1), [['insertText', ' ']]),
       spaceAfterMulti: run('<b>a</b><i>@</i><u>b</u>', (h, s) => s.collapse(h, 3), [['insertText', ' ']]),
       deleteAfterBrNbsp: run(' <span contenteditable="false">A</span><br><br>\xa0; <span contenteditable="false">B</span> ; <span contenteditable="false">C</span> ',
@@ -867,6 +869,8 @@ async function editingTreeF12({page, reference}) {
   assert.equal(f12.preEmpty, '<pre>1234</pre>');
   if (!reference) {
     assert.deepEqual(f12, {
+      spaceBeforeBlock: '<i><b>x</b></i>&nbsp;<p>&nbsp;y</p>',
+      spaceBeforeBreak: '<b>x</b>&nbsp;<br>&nbsp;y',
       spaceAfterBold: '<b>a@b</b>&nbsp;',
       spaceAfterMulti: '<b>a</b><i>@</i><u>b</u>&nbsp;',
       deleteAfterBrNbsp: ' <span contenteditable="false">A</span><br>&nbsp;; <span contenteditable="false">B</span> ; <span contenteditable="false">C</span> ',

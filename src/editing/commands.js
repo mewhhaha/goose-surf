@@ -5951,6 +5951,7 @@ function canonicalizeWhitespace(node, offset, fixCollapsedSpace, editText) {
         // offset to start node's length."
         if (0 <= startOffset - 1
         && inSameEditingHost(startNode, startNode.childNodes[startOffset - 1])) {
+            if (isBlockStartPoint(startNode, startOffset)) break;
             startNode = startNode.childNodes[startOffset - 1];
             startOffset = getNodeLength(startNode);
 
@@ -5990,7 +5991,8 @@ function canonicalizeWhitespace(node, offset, fixCollapsedSpace, editText) {
 
     // "Let collapse spaces be true if start offset is zero and start node
     // follows a line break, otherwise false."
-    var collapseSpaces = startOffset == 0 && followsLineBreak(startNode);
+    var lineStart = isBlockStartPoint(startNode, startOffset) || (startOffset == 0 && followsLineBreak(startNode));
+    var collapseSpaces = lineStart;
 
     // "Repeat the following steps:"
     while (true) {
@@ -5998,6 +6000,9 @@ function canonicalizeWhitespace(node, offset, fixCollapsedSpace, editText) {
         // offset, set end node to that child, then set end offset to zero."
         if (endOffset < endNode.childNodes.length
         && inSameEditingHost(endNode, endNode.childNodes[endOffset])) {
+            // Climbing out of an inline run may expose the next line.
+            // Never consume that line's leading spaces.
+            if (isBlockNode(endNode.childNodes[endOffset]) || isHtmlElement(endNode.childNodes[endOffset], "br")) break;
             endNode = endNode.childNodes[endOffset];
             endOffset = 0;
 
@@ -6102,8 +6107,9 @@ function canonicalizeWhitespace(node, offset, fixCollapsedSpace, editText) {
     // Keep the space next to the cut visible across formatting runs.
     // The other end of the sequence retains its normal wrapping rules.
     var replacementWhitespace = canonicalSpaceSequence(length,
-        (startOffset == 0 && followsLineBreak(startNode)) || (startNode == editText && startOffset == editText.length),
-        (endOffset == getNodeLength(endNode) && precedesLineBreak(endNode)) || (endNode == editText && !endOffset));
+        lineStart || (startNode == editText && startOffset == editText.length),
+        isBlockEndPoint(endNode, endOffset) || isHtmlElement(endNode.childNodes[endOffset], "br")
+            || (endOffset == getNodeLength(endNode) && precedesLineBreak(endNode)) || (endNode == editText && !endOffset));
 
     // "While (start node, start offset) is before (end node, end offset):"
     while (getPosition(startNode, startOffset, endNode, endOffset) == "before") {
