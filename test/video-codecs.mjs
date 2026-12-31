@@ -162,6 +162,45 @@ async function checkCluster(browser,siteKeyed) {
   }
 }
 
+// Films with rare features: pictures that change size and refer to others of
+// another size, hidden ones, tiles, segments, no loss. Each has the SHA-256
+// of all its pictures as libvpx 1.12.0 decodes them. Some were made by changing
+// headers, so bytes are left over in them, which Chromium refuses.
+async function checkFilms(browser) {
+  const films = JSON.parse(readFileSync(new URL('fixtures/vp9.json', import.meta.url), 'utf8'));
+  const page = await browser.newPage();
+  await page.goto(url);
+  for (const {name,film,sha256} of films) {
+    const got = await page.evaluate(async film => {
+      const bytes = Uint8Array.from(atob(film), c => c.charCodeAt(0)), view = new DataView(bytes.buffer);
+      const frames = [];
+      let error;
+      const decoder = new VideoDecoder({error:e => { error = e; },output:frame => frames.push(frame)});
+      decoder.configure({codec:'vp09.00.10.08'});
+      for (let at=32,n=0;at<bytes.length;n++) {
+        const size = view.getUint32(at,true);
+        at += 12;
+        decoder.decode(new EncodedVideoChunk({type:n ? 'delta' : 'key',timestamp:n*40000,data:bytes.subarray(at,at+size)}));
+        at += size;
+      }
+      await decoder.flush().catch(e => { error ??= e; });
+      if (error) return error.name+': '+error.message;
+      const parts = [];
+      for (const frame of frames) {
+        const data = new Uint8Array(frame.allocationSize());
+        await frame.copyTo(data);
+        frame.close();
+        parts.push(data);
+      }
+      const hash = await crypto.subtle.digest('SHA-256', await new Blob(parts).arrayBuffer());
+      return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
+    },film);
+    assert.equal(got,sha256,name);
+  }
+  await page.close();
+  return films.length;
+}
+
 let goose, chrome;
 try {
   const lines = createInterface({input:host.stdout});
@@ -172,16 +211,19 @@ try {
   const a = await goose.newPage();
   await a.goto(url);
   const disabled = process.argv.includes('--no-video');
+  // --vp8: the decoders written in Goose, VP8 and VP9, and no encoders.
   const vp8 = process.argv.includes('--vp8');
+  const decodes = f => vp8 && (f.codec === 'vp8' || f.codec.startsWith('vp09'));
   if (disabled || vp8) {
     for (const f of formats) {
       const support = await a.evaluate(async f => [
         (await VideoEncoder.isConfigSupported({...f,width:64,height:48})).supported,
         (await VideoDecoder.isConfigSupported(f)).supported
       ],f);
-      assert.deepEqual(support,[false,vp8 && f.codec === 'vp8'],f.codec);
+      assert.deepEqual(support,[false,decodes(f)],f.codec);
     }
   }
+  if (!disabled) console.log('ok', await checkFilms(goose), 'VP9 films match libvpx');
   if (!disabled || process.env.CHROMIUM) {
     chrome = await chromium.launch({executablePath:process.env.CHROMIUM});
     const b = await chrome.newPage();
@@ -192,7 +234,7 @@ try {
     }
     console.log('Both browsers agree on origin-keyed and site-keyed frame delivery');
     for (const f of formats) {
-      if (vp8 && f.codec === 'vp8') {
+      if (decodes(f)) {
         await exchange(b,a,f);
         console.log('ok Chromium encode, Goose decode',f.codec);
         continue;

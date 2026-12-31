@@ -2,6 +2,7 @@
 import ks_linux;
 import ks_codecs_bridge;
 import ks_vp8;
+import ks_vp9;
 import os;
 import std;
 
@@ -25,7 +26,9 @@ fn ks_audio(args: i64[:], data: const u8[:], description: const u8[:], out: u8[:
     return 0;
 }
 fn ks_codec(args: i64[:], data: const u8[:], out: u8[:]) -> i64 {
-    return ks_vp8::codec(args, data, out);
+    // Without arguments, one bit for each codec there is: 1 is VP8, 2 is VP9.
+    if args.len == 0 { return 6; }
+    return if args[0] == -2 { ks_vp9::codec(args, data, out) } else { ks_vp8::codec(args, data, out) };
 }
 fn ks_video(id: i64, data: const u8[:], out: u8[:], w: i64, h: i64) -> i64 {
     if id < 0 { return ks_vp8::available(); }
