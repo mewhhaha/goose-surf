@@ -188,54 +188,209 @@ export async function channelRealms({page}, base) {
       // Removing the incumbent after construction must leave the channel alive.
       if (url === 'about:srcdoc') helper.remove();
       const receive = (channel, realm) => new Promise(resolve => {
-        channel.onmessage = e => {
-          const {bytes, buffer} = e.data;
+        channel.onmessage = async e => {
+          const {bytes, view, buffer, resizable, track, blob, file, map, set, err, re, date} = e.data;
+          const fileText = await file.text();
           resolve({
             channel: channel instanceof realm.BroadcastChannel,
             event: e instanceof realm.MessageEvent,
             origin: e.origin === location.origin,
             source: e.source === null,
+            ports: e.ports instanceof realm.Array && Object.isFrozen(e.ports) && e.ports.length === 0,
             data: e.data instanceof realm.Object,
-            view: bytes instanceof realm.Uint8Array,
-            buffer: buffer instanceof realm.ArrayBuffer,
-            alias: bytes.buffer === buffer,
+            view: bytes instanceof realm.Uint8Array && view instanceof realm.DataView,
+            buffer: buffer instanceof realm.ArrayBuffer && resizable instanceof realm.ArrayBuffer && resizable.resizable && resizable.maxByteLength === 16,
+            alias: bytes.buffer === buffer && view.buffer === buffer && track instanceof realm.Uint8Array && track.buffer === resizable && track.length === 3,
+            platform: blob instanceof realm.Blob && !(blob instanceof realm.File) && file instanceof realm.File && fileText === 'ok' &&
+              map instanceof realm.Map && map.get('k') === bytes && set instanceof realm.Set && set.has(buffer) &&
+              err instanceof realm.TypeError && err.cause === buffer && re instanceof realm.RegExp && date instanceof realm.Date,
             value: bytes[0],
           });
         };
       });
-      const bytes = new Uint8Array([37]);
+      const bytes = new Uint8Array([37, 42]);
+      // Tampered TypedArray properties must not affect serialization.
+      Object.defineProperty(bytes, Symbol.toStringTag, { value: 'FakeArray', configurable: true });
+      Object.defineProperty(bytes, 'byteOffset', { get() { throw new Error('byteOffset getter'); }, configurable: true });
+      const resizable = new ArrayBuffer(4, { maxByteLength: 16 });
+      const makeMsg = () => ({
+        bytes, view: new DataView(bytes.buffer, 1, 1), buffer: bytes.buffer,
+        resizable, track: new Uint8Array(resizable, 1),
+        blob: new Blob(['hi']), file: new File(['ok'], 'f.txt'),
+        map: new Map([['k', bytes]]), set: new Set([bytes.buffer]),
+        err: new TypeError('e', { cause: bytes.buffer }), re: /ab/i, date: new Date(1000),
+      });
       const there = receive(peer, child);
-      local.postMessage({bytes, buffer:bytes.buffer});
+      local.postMessage(makeMsg());
       results.push(await there);
       const back = receive(local, window);
-      peer.postMessage({bytes, buffer:bytes.buffer});
+      peer.postMessage(makeMsg());
       results.push(await back);
       peer.close();
       local.close();
       frame.remove();
     }
-    return results;
+    // Cross-process Worker -> sole child iframe recipient must also land in child's realm.
+    const wf = document.createElement('iframe');
+    wf.src = '/two';
+    await new Promise(resolve => { wf.onload = resolve; document.body.append(wf); });
+    const wChild = wf.contentWindow;
+    const wRecv = new wChild.BroadcastChannel('worker-realm-\ud800');
+    const wGot = new Promise(resolve => {
+      wRecv.onmessage = e => resolve({
+        event: e instanceof wChild.MessageEvent,
+        ports: e.ports instanceof wChild.Array && Object.isFrozen(e.ports) && e.ports.length === 0,
+        ab: e.data.ab instanceof wChild.ArrayBuffer && !(e.data.ab instanceof ArrayBuffer),
+        u8: e.data.u8 instanceof wChild.Uint8Array && e.data.u8.buffer === e.data.ab,
+        dv: e.data.dv instanceof wChild.DataView && e.data.dv.buffer === e.data.ab,
+        val: e.data.u8[0],
+      });
+    });
+    const wUrl = URL.createObjectURL(new Blob([`
+      const bc = new BroadcastChannel('worker-realm-\\ud800');
+      const ab = new ArrayBuffer(4, { maxByteLength: 8 });
+      const u8 = new Uint8Array(ab);
+      u8[0] = 53;
+      bc.postMessage({ ab, u8, dv: new DataView(ab) });
+      bc.close();
+    `], { type: 'text/javascript' }));
+    const worker = new Worker(wUrl);
+    const workerResult = await wGot;
+    worker.terminate();
+    URL.revokeObjectURL(wUrl);
+    wRecv.close();
+    wf.remove();
+    return { results, workerResult };
   });
-  assert.deepEqual(results, Array(6).fill({
-    channel:true, event:true, origin:true, source:true, data:true,
-    view:true, buffer:true, alias:true, value:37,
+  assert.deepEqual(results.results, Array(6).fill({
+    channel:true, event:true, origin:true, source:true, ports:true, data:true,
+    view:true, buffer:true, alias:true, platform:true, value:37,
   }));
+  assert.deepEqual(results.workerResult, {
+    event:true, ports:true, ab:true, u8:true, dv:true, val:53,
+  });
 }
 
 export async function channelNames({page}, base) {
   await page.goto(base + '/frames');
   const result = await page.evaluate(async () => {
-    const name = 'channel-\ud800';
-    const sender = new frames[0].BroadcastChannel(name);
-    const wrong = new BroadcastChannel('channel-\ufffd');
-    const right = new BroadcastChannel(name);
+    const catchName = fn => { try { fn(); return 'OK'; } catch (e) { return e.name; } };
+    const names = [
+      'channel-\ud800',
+      'channel-\ud801',
+      'channel-\udc00',
+      'channel-\ufffd',
+      'nul-a\u0000b',
+      'nul-a',
+      'x'.repeat(2048) + '\ud800',
+    ];
     const seen = [];
-    wrong.onmessage = () => seen.push('replacement');
-    const done = new Promise(resolve => { right.onmessage = () => resolve(); });
-    sender.postMessage(1);
+    const receivers = names.map(n => {
+      const c = new BroadcastChannel(n);
+      c.onmessage = e => seen.push([n, e.data, c.name === n]);
+      return c;
+    });
+    // Verify BroadcastChannel leaks no own properties and enforces WebIDL coercion.
+    const ownKeys = [...Object.getOwnPropertyNames(receivers[0]), ...Object.getOwnPropertySymbols(receivers[0])];
+    const nullChannel = new BroadcastChannel(null);
+    const coercion = [
+      catchName(() => new BroadcastChannel()),
+      catchName(() => new BroadcastChannel(Symbol('s'))),
+      catchName(() => new BroadcastChannel({ toString() { throw new RangeError('boom'); } })),
+      nullChannel.name,
+    ];
+    nullChannel.close();
+    const senders = names.map(n => new frames[0].BroadcastChannel(n));
+    // Also verify cross-process Worker distinction between lone surrogates, U+FFFD and NUL bytes.
+    const wUrl = URL.createObjectURL(new Blob([`
+      const names = ${JSON.stringify(names)};
+      const got = [];
+      const chs = names.map((n, i) => {
+        const c = new BroadcastChannel(n);
+        c.onmessage = e => {
+          got.push([i, e.data, c.name === n]);
+          if (got.length === names.length) {
+            for (const ch of chs) ch.close();
+            postMessage(got);
+          }
+        };
+        return c;
+      });
+      postMessage('ready');
+    `], { type: 'text/javascript' }));
+    const worker = new Worker(wUrl);
+    await new Promise(resolve => { worker.addEventListener('message', e => { if (e.data === 'ready') resolve(); }, { once: true }); });
+    const workerSeen = new Promise(resolve => { worker.addEventListener('message', e => { if (Array.isArray(e.data)) resolve(e.data); }); });
+    const done = new Promise(resolve => {
+      const last = receivers[receivers.length - 1];
+      const prev = last.onmessage;
+      last.onmessage = e => { prev(e); resolve(); };
+    });
+    senders.forEach((s, i) => s.postMessage(i));
     await done;
-    for (const c of [sender, wrong, right]) c.close();
-    return [sender.name === name, seen];
+    const wGot = await workerSeen;
+    worker.terminate();
+    URL.revokeObjectURL(wUrl);
+    const nameMatches = senders.every((s, i) => s.name === names[i]);
+    for (const c of [...senders, ...receivers]) c.close();
+
+    // Closed channel on detached iframe or closing worker must still throw InvalidStateError,
+    // and closing/detaching inside a serialization getter must suppress delivery.
+    const f = document.createElement('iframe');
+    f.src = '/two';
+    await new Promise(resolve => { f.onload = resolve; document.body.append(f); });
+    const closedBeforeDetach = new f.contentWindow.BroadcastChannel('det');
+    const openBeforeDetach = new f.contentWindow.BroadcastChannel('det');
+    closedBeforeDetach.close();
+    const detachedWin = f.contentWindow;
+    f.remove();
+    const createdDetached = new detachedWin.BroadcastChannel('det');
+    const detachedLifecycle = [
+      catchName(() => closedBeforeDetach.postMessage(1)),
+      catchName(() => openBeforeDetach.postMessage(1)),
+      catchName(() => createdDetached.postMessage(1)),
+      (createdDetached.close(), catchName(() => createdDetached.postMessage(1))),
+    ];
+    const gSender = new BroadcastChannel('getter-close');
+    const gRecv = new BroadcastChannel('getter-close');
+    const gSeen = [];
+    gRecv.onmessage = e => gSeen.push(e.data);
+    gSender.postMessage({ get x() { gSender.close(); return 1; } });
+    await new Promise(r => setTimeout(r, 40));
+    gRecv.close();
+
+    const wCloseUrl = URL.createObjectURL(new Blob([`
+      const c = new BroadcastChannel('worker-close');
+      c.close();
+      self.close();
+      let err = 'OK';
+      try { c.postMessage(1); } catch (e) { err = e.name; }
+      postMessage(err);
+    `], { type: 'text/javascript' }));
+    const wClose = new Worker(wCloseUrl);
+    const workerClosedErr = await new Promise(resolve => { wClose.onmessage = e => resolve(e.data); });
+    wClose.terminate();
+    URL.revokeObjectURL(wCloseUrl);
+
+    return {
+      nameMatches,
+      ownKeys,
+      coercion,
+      sameProcessOk: seen.length === names.length && seen.every(([n, i, ok]) => n === names[i] && ok),
+      workerOk: wGot.length === names.length && wGot.every(([i, data, ok]) => i === data && ok),
+      detachedLifecycle,
+      workerClosedErr,
+      gSeen,
+    };
   });
-  assert.deepEqual(result, [true, []]);
+  assert.deepEqual(result, {
+    nameMatches: true,
+    ownKeys: [],
+    coercion: ['TypeError', 'TypeError', 'RangeError', 'null'],
+    sameProcessOk: true,
+    workerOk: true,
+    detachedLifecycle: ['InvalidStateError', 'OK', 'OK', 'InvalidStateError'],
+    workerClosedErr: 'InvalidStateError',
+    gSeen: [],
+  });
 }
