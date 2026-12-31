@@ -490,15 +490,16 @@ byte. The normalized receipt SHA-256 is
 
 ## WebDriver Classic first attempts (#487)
 
-[Build `8e649c8b`](https://github.com/mewhhaha/goose-surf/commit/8e649c8b6baaf286e121b0a36a33b34965a7d8c8)
-(tree `4b6ea9687a0689398c53dc82731a2d26aeb1e3e0`) ran the 253 Classic URLs and
+[Build `da0137e7`](https://github.com/mewhhaha/goose-surf/commit/da0137e79c830b0f3367312282e5a2f7a6597079)
+(tree `e80f4598b7ef09e80d882a6abe52062913f774e0`) ran the 253 Classic URLs and
 `/infrastructure/webdriver/tests/test_load_file.py` through
 [stock wptrunner](webdriver-classic.md#stock-wpt) at the pinned WPT revision,
 with WPT's own deadlines. The [508 normalized receipts](wpt-ledger-487.json)
 are the only attempts at this build. Earlier builds of the branch ran the same
-files while the defects they showed were being fixed. The last of them,
-`55c030a2`, had the same outcomes but for `element_click/single_tick.py`, which
-failed on Node until a click's press and release went to the page together.
+files while the defects they showed were being fixed. `55c030a2` had the same
+outcomes but for `element_click/single_tick.py`, which failed on Node until a
+click's press and release went to the page together. `8e649c8b`, the first
+build with that fix, had the same outcomes as this one.
 
 | Host | URLs | Pass | Fail | Setup error | Unsupported | Retries |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -512,7 +513,8 @@ for each failure. Both hosts used engine
 `14cf269daf231f73ce915a344eddf355f7608c0c7ae77307c31c6f8230fd7d48`. The host
 digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
 (Node) and `5a4f552b39b1a861b9328cc41d0a6f014f3d6c9a103ac16ffde56fcfe3ebc3c1`
-(native).
+(native). They don't cover the page scripts in `out/assets` or the host's
+modules, which the tree identifies.
 
 ```sh
 python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-487 \
@@ -521,4 +523,4 @@ python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-487 \
 
 Replay reproduced the original coverage, receipts and summary byte for byte.
 The normalized receipt SHA-256 is
-`ce61424cd563eb8291a65da13b76e41c2100371fd9fd29a9d0e07945b402a7db`.
+`22487c3388bf30b5b0ebdbccd8527b3da4be992b60f679fbfa94b74d627e3338`.
