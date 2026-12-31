@@ -568,6 +568,150 @@ async function nestedKeeps(browser, engine) {
     [480,288,[[0,'ffffff'],[48,'008000'],[144,'800080'],[240,'ffffff']]],
     [480,288,[[0,'ffffff'],[48,'ffff00'],[96,'ffffff']]],
   ],engine+' oversized inner group');
+
+  // Issue #517: oversized kept IFC blocks break before themselves when
+  // preceded by flow on the current sheet, then split across fresh sheets.
+  const oversizedIfc = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    div {height:96px; width:96px; background:green}
+    p {margin:0; height:240px; width:96px; page-break-inside:avoid; background:blue}
+    p+p {background:purple}
+  </style><div></div><p>A</p><p>B</p>`;
+  assert.deepEqual((await render('oversized-ifc-block.html',oversizedIfc)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[96,'ffffff']],
+  ],engine+' oversized kept IFC block');
+
+  // Oversized kept float preceded by content breaks onto a fresh sheet;
+  // explicit page-break-before on a float and kept floats inside IFC blocks
+  // move to the next sheet so earlier lines are not indented.
+  const oversizedFloat = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    div {height:96px; width:96px; background:green}
+    aside {float:left; width:96px; height:240px; page-break-inside:avoid; background:blue}
+  </style><div></div><aside></aside>`;
+  assert.deepEqual((await render('oversized-kept-float.html',oversizedFloat)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
+  ],engine+' oversized kept float');
+
+  const forcedFloat = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    div {height:96px; width:96px; background:green}
+    aside {float:left; width:96px; height:96px; page-break-before:always; background:blue}
+  </style><div></div><aside></aside>`;
+  assert.deepEqual((await render('forced-float-break.html',forcedFloat)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[144,'ffffff']],
+  ],engine+' forced break-before on float');
+
+  const ifcFloat = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; font-size:0; print-color-adjust:exact}
+    header {height:120px; width:96px; background:green}
+    section {height:120px}
+    aside {float:left; width:40px; height:120px; page-break-inside:avoid; background:blue}
+    span {display:inline-block; width:24px; height:24px; background:purple}
+  </style><header></header><section><aside></aside><span></span></section>`;
+  const ifcFloatPages = await render('ifc-kept-float.html',ifcFloat);
+  assert.deepEqual(ifcFloatPages.map(s=>bands(s,56)[2]),[
+    [[0,'ffffff'],[48,'008000'],[168,'800080'],[192,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[168,'ffffff']],
+  ],engine+' kept float inside IFC container');
+
+  // First kept row group (thead/tbody/tfoot) with no top caption moves the
+  // whole table instead of leaving outer borders on sheet 1.
+  for (const tag of ['thead','tbody','tfoot']) {
+    const html = `<!doctype html><style>
+      @page {size:5in 3in; margin:0.5in;}
+      body {margin:0; print-color-adjust:exact}
+      header {height:96px; width:96px; background:green}
+      table {border-spacing:0; border:2px solid black}
+      td {padding:0}
+      ${tag} {page-break-inside:avoid}
+      div {width:96px; height:216px; background:blue}
+    </style><header></header><table><${tag}><tr><td><div></div></td></tr></${tag}></table>`;
+    assert.deepEqual((await render('rowgroup-'+tag+'.html',html)).map(s=>bands(s,100)[2]),[
+      [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+      [[0,'ffffff'],[48,'000000'],[50,'0000ff'],[240,'ffffff']],
+      [[0,'ffffff'],[48,'0000ff'],[74,'000000'],[76,'ffffff']],
+    ],engine+' first kept '+tag+' moves whole table');
+  }
+
+  // A forced break inside a kept row group limits avoidance to the rows before it.
+  const rowgroupForced = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    header {height:64px; width:96px; background:green}
+    table {border-spacing:0}
+    td {padding:0}
+    tbody {page-break-inside:avoid}
+    tr+tr {page-break-before:always}
+    .a {width:96px; height:64px; background:blue}
+    .b {width:96px; height:64px; background:purple}
+  </style><header></header><table><tbody><tr><td><div class="a"></div></td></tr><tr><td><div class="b"></div></td></tr></tbody></table>`;
+  assert.deepEqual((await render('rowgroup-forced-inside.html',rowgroupForced)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[112,'0000ff'],[176,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[112,'ffffff']],
+  ],engine+' kept row group with later forced row break');
+
+  // Forced row breaks propagate from the first row and execute inside a kept table.
+  const keptTableForced = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    header {height:96px; width:96px; background:green}
+    table {border-spacing:0; page-break-inside:avoid}
+    tr {page-break-before:always}
+    td {padding:0}
+    div {width:96px; height:32px}
+  </style><header></header><table>
+    <tr><td><div style="background:blue"></div></td></tr>
+    <tr><td><div style="background:purple"></div></td></tr>
+    <tr><td><div style="background:yellow"></div></td></tr>
+  </table>`;
+  assert.deepEqual((await render('kept-table-forced-rows.html',keptTableForced)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[80,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[80,'ffffff']],
+    [[0,'ffffff'],[48,'ffff00'],[80,'ffffff']],
+  ],engine+' kept table with forced row breaks');
+
+  // Oversized kept table with caption and oversized kept inline-table break onto sheet 2.
+  const keptTableCaption = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; print-color-adjust:exact}
+    header {height:64px; width:96px; background:green}
+    table {border-spacing:0; page-break-inside:avoid}
+    td {padding:0}
+    caption div {width:96px; height:96px; background:purple}
+    td div {width:96px; height:144px; background:blue}
+  </style><header></header><table><caption><div></div></caption><tr><td><div></div></td></tr></table>`;
+  assert.deepEqual((await render('kept-table-caption.html',keptTableCaption)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[112,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[144,'0000ff'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
+  ],engine+' oversized kept table with caption');
+
+  const keptInlineTable = `<!doctype html><style>
+    @page {size:5in 3in; margin:0.5in;}
+    body {margin:0; font-size:0; print-color-adjust:exact}
+    header {height:96px; width:96px; background:green}
+    table {display:inline-table; border-spacing:0; page-break-inside:avoid}
+    td {padding:0}
+    td div {width:96px; height:240px; background:blue}
+  </style><header></header><table><tr><td><div></div></td></tr></table>`;
+  assert.deepEqual((await render('kept-inline-table.html',keptInlineTable)).map(s=>bands(s,100)[2]),[
+    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[240,'ffffff']],
+    [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
+  ],engine+' oversized kept inline-table');
 }
 
 async function check(browser, engine) {
