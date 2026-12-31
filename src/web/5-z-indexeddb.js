@@ -351,14 +351,15 @@ class IDBTransaction extends EventTarget {
 }
 tag(IDBTransaction, 'IDBTransaction');
 onHandlers(IDBTransaction.prototype, ['abort', 'complete', 'error']);
-const domStrings = l => { const o = Object.create(DOMStringList.prototype); hide(o, '_l', l); for (let i = 0; i < l.length; i++) Object.defineProperty(o, i, { value: l[i], enumerable: true, configurable: true }); return o; };
+const domStrings = l => { const o = Object.create(DOMStringList.prototype); treeState.liveBrands.set(o, 'DOMStringList'); hide(o, '_l', l); for (let i = 0; i < l.length; i++) Object.defineProperty(o, i, { value: l[i], enumerable: true, configurable: true }); return o; };
 const idbNames = list => domStrings([...new Set(list)].sort());
+const stringListOf = t => { if (treeState.liveBrands.get(t) !== 'DOMStringList' || !Array.isArray(t._l)) throw new TypeError('Illegal invocation'); return t._l; };
 class DOMStringList {
   constructor() { illegal(); }
-  get length() { return this._l.length; }
-  item(i) { return this._l[i >>> 0] ?? null; }
-  contains(s) { return this._l.includes(str(s)); }
-  [Symbol.iterator]() { return this._l[Symbol.iterator](); }
+  get length() { return stringListOf(this).length; }
+  item(i) { const l = stringListOf(this); need(1, arguments, "'item' on 'DOMStringList'"); return l[toULong(i)] ?? null; }
+  contains(s) { const l = stringListOf(this); need(1, arguments, "'contains' on 'DOMStringList'"); return l.includes(str(s)); }
+  [Symbol.iterator]() { return stringListOf(this)[Symbol.iterator](); }
 }
 tag(DOMStringList, 'DOMStringList');
 

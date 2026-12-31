@@ -5334,8 +5334,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_obj(l), true;
     }
     if id == 1732 { return v_num(es.form_ver as f64), true; }
-    if id == 2167 { // markHTMLDDA(obj): mark [[IsHTMLDDA]] internal slot (Annex B / HTMLAllCollection)
-        if a0.k == VK_OBJ {
+    if id == 2167 {
+        if es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl) &&
+           a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY && es.objs[a0.r].callable {
             es.objs[a0.r].html_dda = true;
             es.has_html_dda = true;
         }

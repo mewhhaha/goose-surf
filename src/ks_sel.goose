@@ -1846,16 +1846,14 @@ recursive fn pointed(es: Es&, n: i64, bit: i64) -> bool {
     }
     return (dict_or(es.point_line, n, 0) & bit) != 0;
 }
-// Is a select shown as a list instead of a button with a picker?
+// The displayed size accepts an unsigned 32-bit HTML integer. The DOM
+// size property has a narrower range. Missing, invalid and zero use the
+// same fallback for rendering.
+fn select_size(es: const Es&, n: i64) -> i64 {
+    return html_unsigned(es, n, A_SIZE, 0, 4294967295);
+}
 fn is_list(es: const Es&, n: i64) -> bool {
-    let v = attr_get(es, n, A_SIZE);
-    if v >= 0 {
-        let s = es.strs[v];
-        let size = units_to_num(es.units[s.start..s.start + s.len]);
-        if size > 1.0 { return true; }
-        if size == 1.0 { return false; }
-    }
-    return attr_has(es, n, A_MULTIPLE);
+    return list_rows(es, n) > 0;
 }
 fn node_disabled(es: const Es&, n: i64) -> bool {
     if !is_disableable(es, n) { return false; }

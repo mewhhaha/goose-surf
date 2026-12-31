@@ -671,34 +671,56 @@ K.setControlValue = (n, value) => {
   return {changed:change === true, value:current, error:typeof change === 'string' ? change : undefined};
 };
 K.click = (target, ev, trusted, onLabel = false) => {
-  const send = () => (trusted ? fire(target, ev) : dispatch(target, ev));
   if (onLabel) {
-    if (!send()) return false;
+    if (!fire(target, ev)) return false;
     if (ownSummary(target)) target.open = !target.open;
     return true;
   }
-  const path = trusted && $.kind(target) === 1 && $.name(target) === 'use' && $.ns(target) === 1 ? K.usedAt(target).filter(n => $.name(n) === 'a') : [];
-  for (let n = $.kind(target) === 1 ? target : $.parent(target); n && $.kind(n) === 1; n = $.parent(n)) {
-    if (n !== target && !ev.bubbles) break;
-    if (ACTIVE_TAGS.has($.name(n)) || isPermissionTag($.name(n))) path.push(n);
-  }
-  if (!path.length) return send();
-  const a = path.find(n => hasActivation(n) && !($.name(n) === 'label' && !labelControl(n)));
-  if (trusted && a === target && ['input', 'button', 'select', 'textarea'].includes($.name(a)) && $.disabled(a)) return true;
-  let t = a && $.name(a) === 'input' && $.ns(a) === 0 ? a.type : '';
-  let undo = null;
-  if (t === 'checkbox' || t === 'radio') {
-    if (trusted && $.disabled(a)) return send();
-    const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? chosenRadios(a)[0] : null;
-    if (t === 'checkbox') { userSets(a, 'checked', !before); userSets(a, 'indeterminate', false); } else userSets(a, 'checked', true);
+  // Use dispatch's path after retargeting and disabled-control truncation.
+  // Listeners can move a slotted target before the label forwards its click.
+  const path = [];
+  let a, type, before, undo;
+  const prepare = (entries, plain) => {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      let n = entry;
+      if (!plain) n = entry.at;
+      if (!$.isNode(n) || $.kind(n) !== 1) continue;
+      if (!ev[EV].bubbles && i && (plain || !entry.target)) continue;
+      path.push(n);
+      if (!a && hasActivation(n) && ($.name(n) !== 'label' || labelControl(n))) a = n;
+    }
+    if (!a || $.name(a) !== 'input' || $.ns(a) !== 0) return;
+    type = a.type;
+    if (type !== 'checkbox' && type !== 'radio') return;
+    before = a.checked;
+    const ind = a.indeterminate;
+    let prev;
+    if (type === 'checkbox') {
+      userSets(a, 'checked', !before);
+      userSets(a, 'indeterminate', false);
+    } else {
+      prev = chosenRadios(a)[0];
+      userSets(a, 'checked', true);
+    }
     undo = () => { userSets(a, 'checked', before); userSets(a, 'indeterminate', ind); if (prev) userSets(prev, 'checked', true); };
-    if (!send()) { undo(); return false; }
-    if (a.type !== t) { if (clickWorks(a, target, ev, trusted)) return true; }
+  };
+  let accepted;
+  if (trusted) accepted = fire(target, ev, prepare);
+  else accepted = dispatch(target, ev, undefined, prepare);
+  if (!accepted) {
+    if (undo) undo();
+    return false;
+  }
+  if (undo) {
+    if (a.type !== type) clickWorks(a, target, ev, trusted, path);
     else if (a.checked !== before && $.connected(a)) toggleInput(a, trusted);
     return true;
   }
-  if (!send()) return false;
-  for (const n of path) if (clickWorks(n, target, ev, trusted)) break;
+  for (const n of path) {
+    const name = $.name(n);
+    if ((ACTIVE_TAGS.has(name) || isPermissionTag(name)) && clickWorks(n, target, ev, trusted, path)) break;
+  }
   return true;
 };
 // https://html.spec.whatwg.org/multipage/links.html#hyperlink-auditing
@@ -714,7 +736,7 @@ const tellPing = (a, href) => {
 };
 // What a click does at one of the elements it went through, now that all have heard
 // of it. False if it does nothing there, or leaves the click to what the element is in.
-const clickWorks = (a, target, ev, trusted) => {
+const clickWorks = (a, target, ev, trusted, path) => {
   if ($.ns(a) !== 0 && !($.ns(a) === 1 && $.name(a) === 'a')) return false;
   const t = $.name(a) === 'input' || $.name(a) === 'button' ? a.type : '';
   switch ($.name(a)) {
@@ -771,8 +793,10 @@ const clickWorks = (a, target, ev, trusted) => {
       const c = labelControl(a);
       // A label for nothing leaves the click to what it is in.
       if (!c) return false;
-      if (c === target || $.contains(c, target)) return true;
-      for (let n = target; n && n !== a; n = $.parent(n)) if (isInteractive(n)) return true;
+      for (const n of path) {
+        if (n === a) break;
+        if (n === c || isInteractive(n)) return true;
+      }
       if ($.disabled(c)) return true;
       if (trusted) { K.focus(c); if ($.name(c) === 'select' && !isList(c)) openSelect(c); }
       K.click(c, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: ev.detail, ...FORWARDED.reduce((o, k) => ({ ...o, [k]: ev[k] }), {}) }), trusted);
@@ -780,7 +804,7 @@ const clickWorks = (a, target, ev, trusted) => {
     }
     case 'summary': {
       if (!hasActivation(a)) return false;
-      for (let n = target; n && n !== a; n = $.parent(n)) if (isInteractive(n)) return false;
+      for (let n = target; n && n !== a; n = flatUp(n)) if ($.kind(n) === 1 && isInteractive(n)) return false;
       const d = $.parent(a);
       d.open = !d.open;
       return true;
@@ -2799,7 +2823,7 @@ const mouseCrosses = (t, p) => crossTo(mouseAt, t, OF_MOUSE, (type, o) => new Mo
 const mouseTarget = t => (!mouseAt.over && mouseAt.path.length ? mouseAt.path[0] : t);
 K.pointing = false;
 K.pointedRemoved = node => {
-  if (wheelTxn && $.contains(node, wheelTxn.target)) clearWheelTxn();
+  if (wheelTxn && flatHas(node, wheelTxn.target)) clearWheelTxn();
   const leaves = at => { const i = at.path.indexOf(node); if (i >= 0) { at.over = null; at.path.splice(0, i + 1); } };
   leaves(mouseAt);
   for (const who of pointers.values()) {
@@ -2845,38 +2869,75 @@ const hover = (t, p) => {
   if (!p.touched) pointerCrosses(p.who, t, p);
   if (!t || $.connected(t)) mouseCrosses(t, p);
 };
-class DataTransferItem { constructor(kind, type, v) { hide(this, 'kind', kind); hide(this, 'type', type); hide(this, '_v', v); } getAsString(f) { if (this.kind === 'string') setTimeout(() => f(this._v), 0); } getAsFile() { return this.kind === 'file' ? this._v : null; } webkitGetAsEntry() { return null; } }
+const DT_ITEM = $.symbol('dt item'), DT_LIST = $.symbol('dt list'), DT_DATA = $.symbol('dt data');
+const dtItemOf = t => { if (!t || !_hasOwn.call(t, DT_ITEM)) throw new TypeError('Illegal invocation'); return t[DT_ITEM]; };
+const dtListOf = t => { if (!t || !_hasOwn.call(t, DT_LIST)) throw new TypeError('Illegal invocation'); return t; };
+const dtDataOf = t => { if (!t || !_hasOwn.call(t, DT_DATA)) throw new TypeError('Illegal invocation'); return t[DT_DATA]; };
+const makeDTItem = (kind, type, v) => {
+  const o = Object.create(DataTransferItem.prototype);
+  hide(o, DT_ITEM, { kind, type });
+  hide(o, '_v', v);
+  return o;
+};
+const makeDTList = d => {
+  const o = Object.create(DataTransferItemList.prototype);
+  hide(o, DT_LIST, true);
+  hide(o, '_t', d);
+  hide(o, '_l', []);
+  return o;
+};
+class DataTransferItem {
+  constructor() { illegal(); }
+  get kind() { return dtItemOf(this).kind; }
+  get type() { return dtItemOf(this).type; }
+  getAsString(f) { const d = dtItemOf(this); need(1, arguments, "'getAsString' on 'DataTransferItem'"); if (d.kind === 'string' && typeof f === 'function') setTimeout(() => f(this._v), 0); }
+  getAsFile() { return dtItemOf(this).kind === 'file' ? this._v : null; }
+  webkitGetAsEntry() { dtItemOf(this); return null; }
+}
 tag(DataTransferItem, 'DataTransferItem');
 class DataTransferItemList {
-  constructor(d) { hide(this, '_t', d); hide(this, '_l', []); }
-  get length() { return this._l.length; }
-  add(v, type) {
+  constructor() { illegal(); }
+  get length() { return dtListOf(this)._l.length; }
+  add(v, type = undefined) {
+    dtListOf(this);
+    need(1, arguments, "'add' on 'DataTransferItemList'");
     if (this._t._external) return null;
     const file = isWebFile(v);
-    if (!file && this._l.some(i => i.kind === 'string' && i.type === lc(type))) fail('NotSupportedError', `Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '${lc(type)}'.`);
-    const i = file ? new DataTransferItem('file', v.type, v) : new DataTransferItem('string', lc(type), str(v));
+    if (!file) {
+      need(2, arguments, "'add' on 'DataTransferItemList'");
+      if (this._l.some(i => i.kind === 'string' && i.type === lc(type))) fail('NotSupportedError', `Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '${lc(type)}'.`);
+    }
+    const i = file ? makeDTItem('file', v.type, v) : makeDTItem('string', lc(type), str(v));
     this[this._l.push(i) - 1] = i;
     hide(this._t, '_files', null);
     return i;
   }
   remove(n) {
+    dtListOf(this);
+    need(1, arguments, "'remove' on 'DataTransferItemList'");
     if (this._t._external) fail('InvalidStateError', 'The data store is read-only.');
+    n = toULong(n);
     this._reset(this._l.filter((_, i) => i !== n));
   }
-  clear() { if (!this._t._external) this._reset([]); }
+  clear() { dtListOf(this); if (!this._t._external) this._reset([]); }
   _reset(l) { for (let i = 0; i < this._l.length; i++) delete this[i]; hide(this, '_l', l); hide(this._t, '_files', null); l.forEach((x, i) => { this[i] = x; }); }
-  [Symbol.iterator]() { return this._l[Symbol.iterator](); }
+  [Symbol.iterator]() { return dtListOf(this)._l[Symbol.iterator](); }
 }
 tag(DataTransferItemList, 'DataTransferItemList');
 const dataType = t => ((t = lc(str(t))) === 'text' ? 'text/plain' : t === 'url' ? 'text/uri-list' : t);
 class DataTransfer {
-  constructor() { hide(this, 'items', new DataTransferItemList(this)); this.dropEffect = 'none'; this.effectAllowed = 'none'; }
-  get types() { const l = this.items._l; return [...l.filter(i => i.kind === 'string').map(i => i.type), ...(l.some(i => i.kind === 'file') ? ['Files'] : [])]; }
-  get files() { if (!this._files) hide(this, '_files', fileList(this.items._l.filter(i => i.kind === 'file').map(i => i._v))); return this._files; }
-  getData(t) { const i = this.items._l.find(x => x.kind === 'string' && x.type === dataType(t)); return i ? i._v : ''; }
-  setData(t, v) { if (this._external) return; t = dataType(t); this.items._reset(this.items._l.filter(i => i.kind !== 'string' || i.type !== t)); this.items.add(v, t); }
-  clearData(t) { if (this._external) return; this.items._reset(this.items._l.filter(i => i.kind !== 'string' || (t !== undefined && i.type !== dataType(t)))); }
-  setDragImage() {}
+  constructor() { hide(this, DT_DATA, { items: makeDTList(this), dropEffect: 'none', effectAllowed: 'none' }); }
+  get dropEffect() { return dtDataOf(this).dropEffect; }
+  set dropEffect(v) { const d = dtDataOf(this); v = str(v); if (['none', 'copy', 'link', 'move'].includes(v)) d.dropEffect = v; }
+  get effectAllowed() { return dtDataOf(this).effectAllowed; }
+  set effectAllowed(v) { const d = dtDataOf(this); v = str(v); if (['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'].includes(v)) d.effectAllowed = v; }
+  get items() { return dtDataOf(this).items; }
+  get types() { const l = dtDataOf(this).items._l; return [...l.filter(i => i.kind === 'string').map(i => i.type), ...(l.some(i => i.kind === 'file') ? ['Files'] : [])]; }
+  get files() { dtDataOf(this); if (!this._files) hide(this, '_files', fileList(this.items._l.filter(i => i.kind === 'file').map(i => i._v))); return this._files; }
+  getData(t) { const d = dtDataOf(this); need(1, arguments, "'getData' on 'DataTransfer'"); const i = d.items._l.find(x => x.kind === 'string' && x.type === dataType(t)); return i ? i._v : ''; }
+  setData(t, v) { const d = dtDataOf(this); need(2, arguments, "'setData' on 'DataTransfer'"); if (this._external) return; t = dataType(t); d.items._reset(d.items._l.filter(i => i.kind !== 'string' || i.type !== t)); d.items.add(v, t); }
+  clearData(t = undefined) { const d = dtDataOf(this); if (this._external) return; d.items._reset(d.items._l.filter(i => i.kind !== 'string' || (t !== undefined && i.type !== dataType(t)))); }
+  setDragImage(image, x, y) { dtDataOf(this); need(3, arguments, "'setDragImage' on 'DataTransfer'"); if (!$.isNode(image) || $.kind(image) !== 1) throw new TypeError("Failed to execute 'setDragImage' on 'DataTransfer': parameter 1 is not of type 'Element'."); toLong(x); toLong(y); }
 }
 tag(DataTransfer, 'DataTransfer');
 // CDP can bring a drag from outside the page. A different DataTransfer
@@ -2999,7 +3060,12 @@ const wordAt = (n, o) => {
 };
 // A list of options or a slider being worked with the mouse.
 let working = null;
-const isList = n => $.name(n) === 'select' && $.ns(n) === 0 && (n.size > 1 || (n.multiple && n.size !== 1));
+const isList = n => {
+  if ($.name(n) !== 'select' || $.ns(n) !== 0) return false;
+  // Match select_size even above the reflected .size limit.
+  const size = leadingInt($.attr(n, 'size'), 4294967295);
+  return size > 1 || (n.multiple && size !== 1);
+};
 const chosen = n => optionsOf(n).map(o => (selectedOptions(n).includes(o) ? 1 : 0)).join('');
 const grabList = (n, t, p) => {
   const o = $.closest($.kind(t) === 1 ? t : $.parent(t), 'option');

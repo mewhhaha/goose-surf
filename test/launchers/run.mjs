@@ -14,7 +14,15 @@ const executablePath = resolve(process.env.KS_HOST || resolve(here, '../../out/k
 // The host must find its engine without help from the working directory.
 process.chdir(here);
 
-const alive = pid => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
+function alive(pid) {
+  try {
+    return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
+  } catch (error) {
+    // The browser can reap a child between polling its PID and reading status.
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') return false;
+    throw error;
+  }
+}
 // The factory and its pages share a command line naming the host's socket.
 function family(host) {
   const pids = readdirSync('/proc').filter(name => /^\d+$/.test(name)).map(pid => {

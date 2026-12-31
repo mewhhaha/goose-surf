@@ -1898,6 +1898,9 @@ fn gc_sweep(es: Es&) {
     // Drop its side table entries before shrinking the object store.
     let min_end = max(es.gc_floor, es.gc_base_objs);
     var end = es.objs.len;
+    // All realms share the fast-kernel guard. Re-enable it only after
+    // the last HTMLAllCollection (including retained frames) is gone.
+    es.has_html_dda = false;
     while end > min_end && !es.gc_live[end - 1] { end -= 1; }
     for i in es.objs.len {
         if !es.gc_live[i] {
@@ -1940,6 +1943,7 @@ fn gc_sweep(es: Es&) {
             es.gc_holes += 1;
             continue;
         }
+        if es.objs[i].html_dda { es.has_html_dda = true; }
         let cls = es.objs[i].cls;
         if cls > OC_FUNC {
             if cls == OC_WEAKREF {

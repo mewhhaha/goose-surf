@@ -177,6 +177,7 @@ K.visibility = state => {
   if (blurred && !emulation && !K.tabBlurred) tabFocus(true);
   if (hidden !== K.hidden) {
     K.hidden = hidden;
+    K.visibilityEntry(K.now());
     fireSimple(document, 'visibilitychange', true);
   }
   if (K.tabBlurred !== blurred) tabFocus(blurred);
@@ -237,7 +238,7 @@ K.tellLeave = (dropped = false) => {
   const was = K.leaving;
   K.leaving = true;
   if (hasWinListener('pagehide')) fireDocument(new PageTransitionEvent('pagehide', { bubbles:true, cancelable:true }));
-  if (!K.hidden) { K.hidden = true; fireSimple(document, 'visibilitychange', true); }
+  if (!K.hidden) { K.hidden = true; K.visibilityEntry(K.now()); fireSimple(document, 'visibilitychange', true); }
   K.leaving = was;
 };
 // This document goes away.
@@ -1050,7 +1051,7 @@ K.enterFrame = f => {
     if (embedder && sameDomain(embedder)) return embedder.window();
     return windowFor(f.parentIsTop ? 'top' : 'parent', '');
   });
-  getter('top', () => {
+  K.setTopGetter(() => {
     if (!embedder) return windowFor('top', '');
     if (detached()) return null;
     if (!embedder.inFrame && !sameDomain(embedder)) return windowFor('top', '');
@@ -1122,7 +1123,7 @@ class Worker extends EventTarget {
 onHandlers(Worker.prototype, ['message', 'messageerror', 'error']);
 tag(Worker, 'Worker');
 class SharedWorker extends EventTarget {
-  constructor(input, o) {
+  constructor(input, o = undefined) {
     super();
     need(1,arguments,"'SharedWorker'");
     if (K.typesNeeded) input = K.compliant('TrustedScriptURL', input, 'SharedWorker constructor');
@@ -1131,12 +1132,13 @@ class SharedWorker extends EventTarget {
     const { url, text, gone } = workerScript(input, 'SharedWorker');
     const channel = new MessageChannel(), id = ++workerSeq;
     const port = wire(serialize(null,[channel.port2],"'SharedWorker'"));
+    weakSet(treeState.liveBrands, this, 'SharedWorker');
     hide(this,'_port',channel.port1);
     workers.set(id,this);
     if (policies.length && !mayLoad('worker', url)) { refuseWorker(this, id); return; }
     $.post('sharedWorker',JSON.stringify({id,url,text,gone,...options,extended,port,...(policies.length ? { csp: K.policyList() } : {})}));
   }
-  get port() { return this._port; }
+  get port() { if (weakGet(treeState.liveBrands, this) !== 'SharedWorker') throw new TypeError('Illegal invocation'); return this._port; }
 }
 onHandlers(SharedWorker.prototype,['error']);
 tag(SharedWorker,'SharedWorker');
@@ -1176,7 +1178,7 @@ K.enterWorker = o => {
     'PerformancePaintTiming', 'LargestContentfulPaint', 'PerformanceElementTiming', 'LayoutShift', 'LayoutShiftAttribution', 'PerformanceEventTiming', 'EventCounts', 'PerformanceLongTaskTiming', 'TaskAttributionTiming',
     'PerformanceLongAnimationFrameTiming', 'PerformanceScriptTiming',
     'PerformanceNavigationTiming', 'PerformanceTiming', 'PerformanceNavigation',
-    'PerformanceTimingConfidence', 'Navigator', 'clientInformation', 'Geolocation', 'GeolocationPosition',
+    'PerformanceTimingConfidence', 'VisibilityStateEntry', 'NotRestoredReasonDetails', 'NotRestoredReasons', 'Worklet', 'Navigator', 'clientInformation', 'Geolocation', 'GeolocationPosition',
     'GeolocationCoordinates', 'GeolocationPositionError', 'Clipboard', 'ClipboardItem', 'MediaDevices',
     'UserActivation', 'WakeLock', 'MediaSession', 'MediaMetadata', 'ChapterInformation', 'CredentialsContainer', 'BarProp', 'External', 'Screen',
     'ScreenOrientation', 'VisualViewport', 'SpeechSynthesis', 'SpeechSynthesisUtterance', 'speechSynthesis',
@@ -1387,6 +1389,19 @@ K.workerRun = async ({ text, module, credentials, url, csp, endpoints, outside }
   if (K.inServiceWorker) $.post('service', '{"type":"loaded"}');
   listening();
 };
+
+const bindWindow = realmMembers(G, 'Window', [
+  'window', 'document', 'location', 'top', 'customElements', 'originAgentCluster',
+  'onmouseenter', 'onmouseleave', 'history', 'navigation', 'navigator', 'external', 'close', 'stop', 'focus', 'blur',
+  'open', 'alert', 'confirm', 'prompt', 'print', 'postMessage', 'captureEvents', 'releaseEvents',
+]);
+const bindNavigator = realmMembers(Navigator.prototype, 'Navigator', [
+  'userAgent', 'appVersion', 'platform', 'vendor', 'language', 'languages', 'onLine',
+  'cookieEnabled', 'hardwareConcurrency', 'maxTouchPoints', 'webdriver', 'product', 'appName',
+  'appCodeName', 'doNotTrack', 'javaEnabled', 'vibrate', 'sendBeacon',
+  'registerProtocolHandler', 'unregisterProtocolHandler',
+]);
+const bindExternal = realmMembers(External.prototype, 'External');
 
 // Standalone JavaScript-shell global: pure ECMAScript + WebAssembly + shell
 // identity/reporter without Window, DOM, or WorkerGlobalScope interfaces.

@@ -531,8 +531,18 @@ getters(Navigator.prototype, {
 });
 Navigator.prototype.getGamepads = function getGamepads() { return [null, null, null, null]; };
 Navigator.prototype.getBattery = function getBattery() { return Promise.resolve({ charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1, addEventListener() {}, removeEventListener() {} }); };
-Navigator.prototype.registerProtocolHandler = function registerProtocolHandler() {};
-Navigator.prototype.unregisterProtocolHandler = function unregisterProtocolHandler() {};
+Navigator.prototype.registerProtocolHandler = function registerProtocolHandler(scheme, url) {
+  if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation');
+  need(2, arguments, "'registerProtocolHandler' on 'Navigator'");
+  str(scheme);
+  usv(url);
+};
+Navigator.prototype.unregisterProtocolHandler = function unregisterProtocolHandler(scheme, url) {
+  if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation');
+  need(2, arguments, "'unregisterProtocolHandler' on 'Navigator'");
+  str(scheme);
+  usv(url);
+};
 Navigator.prototype.setAppBadge = function setAppBadge() { return Promise.resolve(); };
 Navigator.prototype.clearAppBadge = function clearAppBadge() { return Promise.resolve(); };
 Navigator.prototype.requestMediaKeySystemAccess = function requestMediaKeySystemAccess() { return Promise.reject(new DOMException('Unsupported keySystem or supportedConfigurations.', 'NotSupportedError')); };
@@ -812,11 +822,11 @@ for (const k of ['requestIdleCallback', 'cancelIdleCallback']) Object.defineProp
 class BarProp { constructor() { illegal(); } get visible() { navOwn(this, BarProp); return true; } }
 tag(BarProp, 'BarProp');
 for (const k of ['locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar']) { const b = navMade(BarProp); getter(k, () => b); }
-class External { constructor() { illegal(); } AddSearchProvider() {} IsSearchProviderInstalled() {} }
+class External { constructor() { illegal(); } AddSearchProvider() { navOwn(this, External); } IsSearchProviderInstalled() { navOwn(this, External); } }
 tag(External, 'External');
 const external_ = navMade(External);
 getter('external', () => external_);
-getter('originAgentCluster', () => K.originAgentCluster);
+roGetter('originAgentCluster', () => K.originAgentCluster);
 getter('credentialless', () => false);
 expose('offscreenBuffering', true);
 exposeEnum('moveBy', function moveBy(x, y) { checkGlobal(this); need(2, arguments, "'moveBy' on 'Window'"); });
@@ -825,7 +835,7 @@ exposeEnum('moveTo', function moveTo(x, y) { checkGlobal(this); need(2, argument
 const resizeWindow = (width, height) => { if (!K.inFrame) $.post('resizeWindow', JSON.stringify({ width, height })); };
 exposeEnum('resizeBy', function resizeBy(x, y) { checkGlobal(this); need(2, arguments, "'resizeBy' on 'Window'"); const v = vp(); resizeWindow(v[0] + toLong(x), v[1] + toLong(y)); });
 exposeEnum('resizeTo', function resizeTo(x, y) { checkGlobal(this); need(2, arguments, "'resizeTo' on 'Window'"); resizeWindow(toLong(x), toLong(y)); });
-expose('captureEvents', function captureEvents() {}); expose('releaseEvents', function releaseEvents() {});
+exposeEnum('captureEvents', function captureEvents() { checkGlobal(this); }); exposeEnum('releaseEvents', function releaseEvents() { checkGlobal(this); });
 
 // -- the screen
 class ScreenOrientation extends EventTarget {

@@ -1543,8 +1543,13 @@ fn attr_int(es: Es&, n: i64, a: i64, d: i64) -> i64 {
 // For canvas sizes and frameset borders, zero is a valid dimension. The
 // limit used for table spans does not apply to a bitmap's intrinsic size.
 fn html_dimension(es: Es&, n: i64, attr: i64, fallback: i64) -> f64 {
+    return html_unsigned(es, n, attr, fallback, 2147483647) as f64;
+}
+// HTML non-negative integers accept a decimal prefix. Checking the bound
+// after each digit keeps the next multiply well inside i64 for both limits.
+fn html_unsigned(es: const Es&, n: i64, attr: i64, fallback: i64, limit: i64) -> i64 {
     let value = attr_get(es, n, attr);
-    if value < 0 { return fallback as f64; }
+    if value < 0 { return fallback; }
     let s = es.strs[value];
     var i = s.start;
     let end = s.start + s.len;
@@ -1553,13 +1558,13 @@ fn html_dimension(es: Es&, n: i64, attr: i64, fallback: i64) -> f64 {
     if negative || (i < end && es.units[i] == 43) { i += 1; }
     let first = i;
     var size: i64 = 0;
-    while i < end && es.units[i] >= 48 && es.units[i] <= 57 {
-        size = size * 10 + (es.units[i] as i64) - 48;
-        if size > 2147483647 { return fallback as f64; }
+    while i < end && is_digit_unit(es.units[i]) {
+        size = size * 10 + (es.units[i] - '0');
+        if size > limit { return fallback; }
         i += 1;
     }
-    if i == first || (negative && size != 0) { return fallback as f64; }
-    return size as f64;
+    if i == first || (negative && size != 0) { return fallback; }
+    return size;
 }
 // What kind of control or replaced element is n? 0 for ordinary elements.
 fn control_kind(es: Es&, n: i64) -> i64 {
@@ -1619,11 +1624,10 @@ fn in_select(es: const Es&, n: i64) -> bool {
     return false;
 }
 // How many rows a select that's shown as a list has; 0 when it isn't.
-fn list_rows(es: Es&, n: i64) -> i64 {
-    let size = attr_int(es, n, A_SIZE, 0);
+fn list_rows(es: const Es&, n: i64) -> i64 {
+    let size = select_size(es, n);
     if size > 1 { return size; }
-    if !attr_has(es, n, A_MULTIPLE) { return 0; }
-    if size == 1 { return 0; }
+    if size == 1 || !attr_has(es, n, A_MULTIPLE) { return 0; }
     return 4;
 }
 // What a details element shows: its summary, or one made up for it, and what
@@ -2428,8 +2432,8 @@ recursive fn height_prop(es: Es&, b: i64, p: i64, cbh: f64) -> f64 {
         // The size attribute sets a list box's natural height. It is
         // not an authored height overriding a contained content size.
         if p == X_HEIGHT && is_el(es, es.boxes[b].node, A_SELECT) && base_control(es, es.boxes[b].node) && es.nodes[es.boxes[b].node].style == st && list_rows(es, es.boxes[b].node) > 0 {
-            // Rows as tall as an option is at least.
-            return max(24.0 * st_zoom(es, st), line_height(es, st)) * (list_rows(es, es.boxes[b].node) as f64) + vedge(es, b);
+            let row = max(24.0 * st_zoom(es, st), line_height(es, st));
+            return min(MAX_LIST_HEIGHT, row * base_list_rows(es, es.boxes[b].node) + vedge(es, b));
         }
         if p == X_HEIGHT && is_el(es, es.boxes[b].node, A_SELECT) && es.boxes[b].kind != BX_REPL && writing_axis(s_kw(es, st, X_WRITING_MODE)) == 0 {
             let rows = list_rows(es, es.boxes[b].node);
@@ -2444,7 +2448,8 @@ recursive fn height_prop(es: Es&, b: i64, p: i64, cbh: f64) -> f64 {
                     let fs = s_fs(es, st);
                     row = face_asc(es, f, fs) + face_desc(es, f, fs) + st_zoom(es, st);
                 }
-                return row * (shown_rows(es, es.boxes[b].node, st) as f64) + vedge(es, b);
+                let count = shown_rows(es, es.boxes[b].node, st);
+                return min(MAX_LIST_HEIGHT, row * count + vedge(es, b));
             }
         }
         if p >= X_HEIGHT && fills_up(s_kw(es, st, p)) && (p == X_HEIGHT || p == X_MIN_HEIGHT || p == X_MAX_HEIGHT) {
@@ -3328,6 +3333,24 @@ fn average_char(es: Es&, face: i64, fs: f64) -> f64 {
 fn selected_width(es: Es&, n: i64, st: i64) -> f64 {
     let o = select_shown(es, n);
     return if o < 0 { 0.0 } else { text_advance(es, st, option_text(es, o), s_kw(es, st, X_TEXT_TRANSFORM), n) };
+}
+// Bound the box in layout pixels, independently of the parsed row count.
+// Chromium's signed layout coordinates have six fractional bits.
+const MAX_LIST_HEIGHT = 33554432.0;
+// A base-select listbox uses CSS attr(size type(<integer>), 4) for its
+// height. Unlike the HTML mode switch, this needs a whole integer token.
+fn base_list_rows(es: Es&, n: i64) -> f64 {
+    let v = attr_get(es, n, A_SIZE);
+    if v < 0 { return 4.0; }
+    let s = es.strs[v];
+    let mark = es.vt.len;
+    css_tokens(es, s.start, s.start + s.len);
+    var rows = 4.0;
+    if es.vt.len == mark + 1 && css_is_int_tok(es, es.vt[mark]) {
+        rows = max(1.0, es.vt[mark].a);
+    }
+    es.vt.resize(mark);
+    return rows;
 }
 // How many rows a list box shows: as many as it has, if it grows with them.
 fn shown_rows(es: Es&, n: i64, st: i64) -> i64 {
@@ -4750,12 +4773,8 @@ recursive fn lay_new(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, bfc: bool) {
     if es.boxes[b].ext >= 0 {
         let ex = es.boxes[b].ext;
         es.b_ext[ex].cdy = 0.0;
-        es.b_ext[ex].ruby_count = 0;
-        es.b_ext[ex].ruby_rise = 0.0;
+        reset_ruby_line(es, ex);
         es.b_ext[ex].ruby_leading = 0.0;
-        es.b_ext[ex].ruby_under = false;
-        es.b_ext[ex].mark_before = 0.0;
-        es.b_ext[ex].mark_after = 0.0;
         es.b_ext[ex].visible_frags = -1;
         es.b_ext[ex].sl_n = 0;
         es.b_ext[ex].col_skip = 0.0;
@@ -6774,6 +6793,14 @@ fn kern_items(es: Es&, mark: i64) {
         else { last = -1; }
     }
 }
+fn reset_ruby_line(es: Es&, ex: i64) {
+    es.b_ext[ex].ruby_count = 0;
+    es.b_ext[ex].ruby_rise = 0.0;
+    es.b_ext[ex].ruby_over = 0.0;
+    es.b_ext[ex].ruby_below = 0.0;
+    es.b_ext[ex].mark_before = 0.0;
+    es.b_ext[ex].mark_after = 0.0;
+}
 recursive fn lay_inline(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
     if !es.has_fit || es.fit_box == b { return lay_lines(es, b, cw, ch); }
     let way, how, limit = fit_asked(es, es.boxes[b].st);
@@ -6792,6 +6819,13 @@ recursive fn lay_inline(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
         if to != 1.0 && to > 0.0 {
             es.fit_k = to;
             es.clamp = clamp;
+            // The fitted pass bypasses lay_new. Discard the measuring
+            // pass's baselines, wrapped rows and annotation reach.
+            if es.boxes[b].ruby == 2 {
+                bx_set_b0(es, b, -1.0);
+                bx_set_b1(es, b, -1.0);
+                if es.boxes[b].ext >= 0 { reset_ruby_line(es, es.boxes[b].ext); }
+            }
             h = lay_lines(es, b, cw, ch);
         }
     }
@@ -8157,10 +8191,13 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             if lined && top_b < prior_under {
                 da = max(da, floor(prior_under - top_b + 0.5));
             }
-            if es.boxes[b].ruby == 2 && (da > 0.0 || under0 >= 0.0) {
+            if es.boxes[b].ruby == 2 && ((!lined && (da > 0.0 || over < 1.0e8)) || (e == end && under0 >= 0.0)) {
                 let ex = bx_ext_at(es, b);
-                if da > 0.0 { es.b_ext[ex].ruby_rise = da as f32; }
-                if under0 >= 0.0 { es.b_ext[ex].ruby_under = true; }
+                let central = es.axis_box >= 0 && !es.axis_sideways && text_orientation(es, st) >= 0;
+                let base_a = if central { a - middle_drop(es, asc, desc) } else if under_first(es) { if has_atom || has_open { a - (asc - desc) } else { d } } else { a };
+                if !lined && da > 0.0 { es.b_ext[ex].ruby_rise = da as f32; }
+                if !lined && over < 1.0e8 { es.b_ext[ex].ruby_over = max(es.b_ext[ex].ruby_over as f64, base_a - over) as f32; }
+                if e == end && under0 >= 0.0 { es.b_ext[ex].ruby_below = max(es.b_ext[ex].ruby_below as f64, under0 - base_a) as f32; }
             }
             letter_down = da;
             if letter >= 0 && da > 0.0 {

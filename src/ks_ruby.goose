@@ -821,21 +821,20 @@ fn ruby_side(es: Es&, host: i64, t: i64, idx: i64, prev_under: bool) -> bool {
     }
     return has_under;
 }
-// Paint and overhang use the same annotation stack, including
-// alternating rows. The base box is followed by its annotation rows.
-fn ruby_mark_offset(es: Es&, base: i64, under: bool) -> f64 {
+// Overhang is decided before positioning. Only check for a row on
+// the neighboring mark's side here. Paint uses the measured reach.
+fn ruby_on_side(es: Es&, base: i64, under: bool) -> bool {
     let host = es.boxes[es.boxes[base].parent].st;
     var t = es.boxes[base].next;
-    var offset = 0.0;
     var idx: i64 = 0;
     var prev = false;
     while t >= 0 {
         prev = ruby_side(es, host, t, idx, prev);
-        if prev == under { offset += s_fs(es, ruby_text_style(es, t)); }
+        if prev == under && es.boxes[t].first >= 0 { return true; }
         idx += 1;
         t = es.boxes[t].next;
     }
-    return offset;
+    return false;
 }
 // The measured central baseline already runs from the block start,
 // including in vertical-lr. Do not reverse it again at placement.
@@ -897,12 +896,13 @@ fn ruby_level(es: Es&, i: i64, end: i64, b: i64, central: bool) -> i64, f64, f64
         let it = es.items[j];
         if (it.k != IT_ATOM && it.k != IT_RUBY_CONT) || es.boxes[it.box].ruby != 1 || es.boxes[it.box].parent != es.boxes[b].parent { break; }
         let base = es.boxes[it.box].first;
-        // A nested ruby has already expanded the base on the side
-        // occupied by its annotation. Stack the next level outside it.
+        // A nested ruby records how far its annotations reach from the
+        // base baseline regardless of line-height leading. Stack the
+        // next level outside that reach.
         let ex = es.boxes[base].ext;
         if ex >= 0 {
-            if es.b_ext[ex].ruby_rise > 0.0 { up = max(up, bx_b0(es, base)); }
-            if es.b_ext[ex].ruby_under { down = max(down, es.boxes[base].h - bx_b1(es, base)); }
+            if es.b_ext[ex].ruby_over > 0.0 { up = max(up, es.b_ext[ex].ruby_over as f64); }
+            if es.b_ext[ex].ruby_below > 0.0 { down = max(down, es.b_ext[ex].ruby_below as f64); }
         }
         let part = es.boxes[base].first;
         if part >= 0 && ruby_base_part(es, part) {
@@ -945,6 +945,11 @@ fn ruby_position(es: Es&, b: i64, host: i64, central: bool, up: f64, down: f64) 
     while t >= 0 {
         let under = ruby_side(es, host, t, idx, prev_under);
         prev_under = under;
+        idx += 1;
+        if es.boxes[t].first < 0 && es.boxes[t].h == 0.0 {
+            t = es.boxes[t].next;
+            continue;
+        }
         let tst = ruby_text_style(es, t);
         let tface = style_face(es, tst);
         let tf = s_fs(es, tst);
@@ -958,7 +963,7 @@ fn ruby_position(es: Es&, b: i64, host: i64, central: bool, up: f64, down: f64) 
         let ta = ruby_empty_atom(es, t);
         let before = ruby_before(es, es.boxes[t]);
         let beyond = ruby_after(es, es.boxes[t]);
-        if ba >= 0 && ta >= 0 && idx == 0 {
+        if ba >= 0 && ta >= 0 && idx == 1 {
             let q = es.boxes[ba];
             let r = es.boxes[ta];
             es.boxes[t].y = if after { q.y + q.h + lb_mb(es, q) - r.y } else { q.y - (r.y + r.h + lb_mb(es, r)) };
@@ -988,7 +993,6 @@ fn ruby_position(es: Es&, b: i64, host: i64, central: bool, up: f64, down: f64) 
             es.boxes[t].y = floor(over_top - t1 - face_desc(es, tface, tf) + 0.5) - beyond;
             over_top = es.boxes[t].y - bx_mt(es, t);
         }
-        idx += 1;
         t = es.boxes[t].next;
     }
 }
@@ -1133,7 +1137,7 @@ fn ruby_slack(es: Es&, mark: i64, i: i64, by: i64, measure: bool) -> f64 {
             let vertical = es.axis_box >= 0;
             if es.has_emphasis && it.k == IT_WORD && has_emphasis_mark(es, st, vertical) {
                 let under = emphasis_below_or_left(es, st, vertical);
-                if ruby_mark_offset(es, es.boxes[b].first, under) > 0.0 { return 0.0; }
+                if ruby_on_side(es, es.boxes[b].first, under != (es.axis_lr && !ruby_central(es, b))) { return 0.0; }
             } else if measure { return 0.0; }
         }
         if of >= 0 && it.box != of { break; }
@@ -1241,44 +1245,57 @@ fn ruby_room(es: Es&, container: i64, p: i64, e: i64, a: f64, d: f64, xh: f64, a
         let partial = tail >= 0 && es.boxes[tail].ruby != 1 &&
             (ruby_in(es, x.parent) || es.boxes[x.parent].ruby == 4) && ruby_gap_text(es, tail) < 0;
         let allow = if partial { 0.0 } else { room };
-        // Include the inner annotation even if the outer one is
-        // placed on the other side of the base.
+        // Measure the positioned rows from the base baselines. Marks
+        // travel out through nested bases without becoming part of the
+        // reach that positions the next annotation.
         let ex = es.boxes[x.first].ext;
-        if ex >= 0 && es.b_ext[ex].ruby_rise > 0.0 { over = min(over, ty + allow); }
-        // Alternating annotations can extend both edges. The final
-        // row alone doesn't describe the occupied space on the line.
+        var rise = if ex < 0 { 0.0 } else { es.b_ext[ex].ruby_over as f64 };
+        var fall = if ex < 0 { 0.0 } else { es.b_ext[ex].ruby_below as f64 };
+        let before = if ex < 0 { 0.0 } else { es.b_ext[ex].mark_before as f64 };
+        let after = if ex < 0 { 0.0 } else { es.b_ext[ex].mark_after as f64 };
         var row = es.boxes[x.first].next;
         var idx: i64 = 0;
         var prev_under = false;
-        let before = if ex < 0 { 0.0 } else { es.b_ext[ex].mark_before as f64 };
-        let after = if ex < 0 { 0.0 } else { es.b_ext[ex].mark_after as f64 };
         while row >= 0 {
             let t = es.boxes[row];
-            let ta = ruby_empty_atom(es, row);
-            let side = if ta >= 0 || t.next >= 0 { ruby_side(es, host, row, idx, prev_under) } else { false };
+            let side = ruby_side(es, host, row, idx, prev_under);
             prev_under = side;
             idx += 1;
+            if t.first < 0 && t.h == 0.0 { row = t.next; continue; }
+            let ta = ruby_empty_atom(es, row);
+            let bottom = side != (central && es.axis_lr);
+            var edge = t.y;
             if ta >= 0 && (!central || ruby_empty_atom(es, x.first) >= 0) {
                 let r = es.boxes[ta];
-                let y = ty + t.y + r.y;
-                if side != (central && es.axis_lr) { under = max(under, y + r.h + lb_mb(es, r) + ruby_after(es, t)); }
-                else { over = min(over, y - lb_mt(es, r) - ruby_before(es, t) + allow); }
+                edge += r.y + (if bottom { r.h + lb_mb(es, r) } else { -lb_mt(es, r) });
             } else {
                 let ts = ruby_text_style(es, row);
-                let face = style_face(es, ts);
                 let fs = s_fs(es, ts);
+                let face = style_face(es, ts);
                 let rup = if central { half_em(es, fs) } else { fs * es.faces[face].em };
                 let rest = if central { middle_rest(es, ts) } else { 0.0 };
-                if t.y < lb_b0(es, x) {
-                    over = min(over, ty + t.y + max(lb_b0(es, t), 0.0) - rest - rup - ruby_before(es, t) + allow - before);
-                    if after > 0.0 { under = max(under, ty + lb_b1(es, x) + below + after); }
-                } else {
-                    under = max(under, ty + t.y + max(lb_b1(es, t), 0.0) + rest + fs - rup + ruby_after(es, t) + after);
-                    if before > 0.0 { over = min(over, ty + lb_b0(es, x) - above + allow - before); }
-                }
+                if bottom { edge += max(lb_b1(es, t), 0.0) + rest + fs - rup; }
+                else { edge += max(lb_b0(es, t), 0.0) - rest - rup; }
             }
+            if bottom { fall = max(fall, edge + ruby_after(es, t) - lb_b1(es, x)); }
+            else { rise = max(rise, lb_b0(es, x) - edge + ruby_before(es, t)); }
             row = t.next;
         }
+        if before > 0.0 || after > 0.0 {
+            let col = bx_ext_at(es, it.box);
+            es.b_ext[col].ruby_over = rise as f32;
+            es.b_ext[col].ruby_below = fall as f32;
+            if es.boxes[container].ruby == 2 {
+                let outer = bx_ext_at(es, container);
+                es.b_ext[outer].mark_before = max(es.b_ext[outer].mark_before as f64, before) as f32;
+                es.b_ext[outer].mark_after = max(es.b_ext[outer].mark_after as f64, after) as f32;
+            } else {
+                if before > 0.0 { rise = max(rise, above) + before; }
+                if after > 0.0 { fall = max(fall, below) + after; }
+            }
+        }
+        if rise > 0.0 { over = min(over, ty + lb_b0(es, x) - rise + allow); }
+        if fall > 0.0 { under = max(under, ty + lb_b1(es, x) + fall); }
         // Match the rounded em ascent in ruby_position. Its remaining
         // descent occupies the rest of the same em, including at the
         // boundary between inline formatting contexts.
