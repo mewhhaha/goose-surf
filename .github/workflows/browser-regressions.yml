@@ -2683,6 +2683,27 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-gaps.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-gaps.mjs
+      - &compiled_callbacks
+        name: Check callbacks of array methods in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-callbacks.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-callbacks.mjs
+      - &compiled_type_checks
+        name: Check type checks in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-type-checks.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-type-checks.mjs
+      - &compiled_small_arrays
+        name: Check closures and small arrays in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-small-arrays.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-small-arrays.mjs
       - &compiled_elements
         name: Check typed arrays and strings in compiled loops on both hosts
         env:
@@ -3527,6 +3548,9 @@ jobs:
       - *compiled_builtins
       - *compiled_bits
       - *compiled_gaps
+      - *compiled_callbacks
+      - *compiled_type_checks
+      - *compiled_small_arrays
       - *compiled_elements
       - *compiled_dom_calls
       - *forms
