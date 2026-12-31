@@ -64,7 +64,8 @@ class Inventory(unittest.TestCase):
                              variants={'v.py': ['h', ['webdriver/tests/classic/variants/v.py?a', {}], ['webdriver/tests/classic/variants/v.py?b', {}]]}),
                 bidi={'b.py': ['h', [None, {}]]}, interop={'i.py': ['h', [None, {}]]})),
             infrastructure=dict(webdriver=dict(tests={'test_load_file.py': ['h', [None, {}]]})))))
-        self.assertEqual(wdspec.inventory(manifest), {
+        self.assertEqual(wdspec.inventory(manifest, 'bidi'), {'/webdriver/tests/bidi/b.py': None})
+        self.assertEqual(wdspec.inventory(manifest, 'classic'), {
             CLASSIC: None, LONG: 'long', '/webdriver/tests/classic/variants/v.py?a': None, '/webdriver/tests/classic/variants/v.py?b': None,
             wdspec.INFRASTRUCTURE: None})
 
@@ -100,6 +101,7 @@ class Outcomes(unittest.TestCase):
         rows = wdspec.rows(cases, report, {LONG: 'needs HTTPS (#480)'})
         self.assertEqual([(r['url'], r['family'], r['status']) for r in rows],
                          [(CLASSIC, 'classic', 'pass'), (LONG, 'classic', 'unsupported'), (wdspec.INFRASTRUCTURE, 'infrastructure', 'incomplete')])
+        self.assertEqual(wdspec.family('/webdriver/tests/bidi/log/x.py'), 'bidi')
         for bad in (dict(results=report['results'] * 2), dict(results=[result('/webdriver/tests/bidi/x.py')]), dict(results=[result(LONG)])):
             with self.assertRaises(ValueError):
                 wdspec.rows(cases, bad, {LONG: 'deferred'})

@@ -3730,7 +3730,13 @@ K.roam = ({ who:{ id, kind, primary }, key, x, y, type, by }) => {
   fire(to, pointer(type === 'up' ? 'pointerup' : 'pointermove', at, type === 'up' ? null : { movementX:by[0], movementY:by[1] }));
   if (type === 'up') pointerEnds(q, at);
 };
-K.setFiles = (n, files) => { hide(n, FILES, files.map(f => makeFile(f.bytes, f.name, f.type || '', Date.now(), f.path))); toggleInput(n); };
+// Choosing nothing, or the same files again, is the same as closing the picker.
+K.setFiles = (n, files) => {
+  const had = n[FILES] || [];
+  if (!files || had.length === files.length && had.every((f, i) => f[FILE_META].from === files[i].from)) { fireSimple(n, 'cancel', true); return; }
+  hide(n, FILES, files.map(f => { const file = makeFile(f.bytes, f.name, f.type || '', Date.now(), f.path); file[FILE_META].from = f.from; return file; }));
+  toggleInput(n);
+};
 // A desktop pinch is cancellable at the anchor. Deliver one wheel
 // update and finish the gesture synchronously, without a momentum phase.
 K.viewportZoom = ({x=0, y=0, factor, absolute, touch, read}) => {

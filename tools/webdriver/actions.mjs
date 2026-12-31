@@ -14,10 +14,14 @@ const number = (value, name, min = -Infinity, max = Infinity) => {
   return value;
 };
 const optional = (it, name, read, ...range) => it[name] === undefined ? undefined : read(it[name], name, ...range);
-const origin = (it, others) => {
+// How each dialect refers to an element that a place is counted from.
+const classic = value => value[ELEMENT];
+export const bidi = value => value.type === 'element' ? value.element?.sharedId : undefined;
+const origin = (it, others, reference) => {
   const value = it.origin === undefined ? 'viewport' : it.origin;
   if (others.includes(value)) return value;
-  if (isObject(value) && typeof value[ELEMENT] === 'string') return { element: value[ELEMENT] };
+  const element = isObject(value) ? reference(value) : undefined;
+  if (typeof element === 'string') return { element };
   throw invalid('origin is not a place to count from');
 };
 const degrees = angle => angle * 180 / Math.PI;
@@ -53,15 +57,15 @@ const READERS = {
   pointer: {
     pointerDown: it => ({ button: integer(it.button, 'button', 0), ...contact(it) }),
     pointerUp: it => ({ button: integer(it.button, 'button', 0), ...contact(it) }),
-    pointerMove: it => ({
-      duration: optional(it, 'duration', integer, 0), origin: origin(it, ['viewport', 'pointer']),
+    pointerMove: (it, reference) => ({
+      duration: optional(it, 'duration', integer, 0), origin: origin(it, ['viewport', 'pointer'], reference),
       x: number(it.x, 'x'), y: number(it.y, 'y'), ...contact(it),
     }),
     pointerCancel: () => ({}),
   },
   wheel: {
-    scroll: it => ({
-      duration: optional(it, 'duration', integer, 0), origin: origin(it, ['viewport']),
+    scroll: (it, reference) => ({
+      duration: optional(it, 'duration', integer, 0), origin: origin(it, ['viewport'], reference),
       x: integer(it.x, 'x'), y: integer(it.y, 'y'), deltaX: integer(it.deltaX, 'deltaX'), deltaY: integer(it.deltaY, 'deltaY'),
     }),
   },
@@ -76,7 +80,7 @@ export class InputState {
   sources = new Map();
   cancel = [];
   // Reads all of the sequences before anything happens.
-  read(sequences) {
+  read(sequences, reference = classic) {
     if (!Array.isArray(sequences)) throw invalid('actions is not a list');
     const ticks = [], added = new Map();
     for (const sequence of sequences) {
@@ -98,7 +102,7 @@ export class InputState {
         if (!isObject(it)) throw invalid('an action is not an object');
         let action;
         if (it.type === 'pause') action = { duration: optional(it, 'duration', integer, 0) };
-        else if (typeof it.type === 'string' && Object.hasOwn(READERS[type], it.type)) action = READERS[type][it.type](it);
+        else if (typeof it.type === 'string' && Object.hasOwn(READERS[type], it.type)) action = READERS[type][it.type](it, reference);
         else throw invalid(`a ${type} source has no such action`);
         (ticks[i] ??= []).push({ source, type: it.type, ...action });
       });

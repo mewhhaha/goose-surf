@@ -382,6 +382,9 @@
       const box = element.getBoundingClientRect(), css = style(element), n = text => parseFloat(text) || 0;
       return { x: box.x + element.clientLeft + n(css.paddingLeft), y: box.y + element.clientTop + n(css.paddingTop) };
     },
+    // What a BiDi client's own references are asked about.
+    centre(element) { if (element.nodeType !== 1) return false; const at = centre(element); return at && { x: at.x, y: at.y }; },
+    takesFiles: element => element.nodeType !== 1 ? {} : { is: html(element, 'input') ? element.type : element.localName, disabled: disabled(element), multiple: !!element.multiple },
     fullscreen: () => doc.documentElement.requestFullscreen(),
     windowed: () => doc.fullscreenElement ? doc.exitFullscreen() : null,
     run,

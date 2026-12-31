@@ -147,6 +147,7 @@ export class Browser {
     relaunchCount:0, rendererWasmBytes:null, rendererWasmDeltaBytes:null, initialRes:null, partialRaster:true};
   #pages = new Map();
   #workers = new Map();
+  #commonWorkers = new Set();
   #shells = new Set();
   #nextWindow = 1;
   #connectionId = newId();
@@ -204,17 +205,19 @@ export class Browser {
   emit(method, params) {
     for (const [owner, sub] of this.#discover) this.#notifyDiscovery(owner, sub, method, params);
   }
+  // A shared worker or a service worker is a target only for the clients that
+  // name its type in an auto-attach filter. No other client hears of it.
   registerWorker(worker) {
-    this.#workers.set(worker.id, worker);
-    this.emit('Target.targetCreated', { targetInfo: worker.info });
-    for (const [parent, sub] of this.#autoAttach) {
-      if (Array.isArray(sub.filter) && sub.filter.some(e => e?.type === 'worker') && matchesTargetFilter(sub.filter, 'worker')) {
-        this.attach(worker, sub.wait, parent, true, sub.flat !== false);
-      }
-    }
+    const { info } = worker;
+    if (info.type === 'worker') {
+      this.#workers.set(worker.id, worker);
+      this.emit('Target.targetCreated', { targetInfo: info });
+    } else this.#commonWorkers.add(worker);
+    for (const [parent, sub] of this.#autoAttach) if (this.#names(sub.filter, info.type)) this.attach(worker, sub.wait, parent, true, sub.flat !== false);
   }
+  #names(filter, type) { return Array.isArray(filter) && filter.some(e => e?.type === type) && matchesTargetFilter(filter, type); }
   unregisterWorker(worker) {
-    if (!this.#workers.delete(worker.id)) return;
+    if (this.#commonWorkers.delete(worker) || !this.#workers.delete(worker.id)) return;
     this.emit('Target.targetDestroyed', { targetId: worker.id });
   }
   registerJsShell(cleanup) { this.#shells.add(cleanup); }
@@ -903,9 +906,7 @@ export class Browser {
           if (this.#matchesPageAutoAttach(sub.filter)) {
             for (const q of this.#pages.values()) attachExisting(q, true);
           }
-          if (Array.isArray(sub.filter) && sub.filter.some(e => e?.type === 'worker') && matchesTargetFilter(sub.filter, 'worker')) {
-            for (const w of this.#workers.values()) attachExisting(w, true);
-          }
+          for (const w of [...this.#workers.values(), ...this.#commonWorkers]) attachExisting(w, this.#names(sub.filter, w.info.type));
         }
         return {};
       }

@@ -791,7 +791,9 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
     popupPlaces.set(slot,{id, gone:made.gone});
     K.realms = K.docs = true;
   }
-  $.post('open', JSON.stringify({ url: slot && !isBlank(url) && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size, ...sent, ...(by ? {link:true} : {}), policy, gesture:K.userActive(), features:f === undefined ? '' : str(f), ...(lc(t) !== '_blank' && t !== '' ? { name:t } : {}), ...askedBy(true) }));
+  const gesture = K.userActive();
+  K.consumeActivation();
+  $.post('open', JSON.stringify({ url: slot && !isBlank(url) && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size, ...sent, ...(by ? {link:true} : {}), policy, gesture, features:f === undefined ? '' : str(f), ...(lc(t) !== '_blank' && t !== '' ? { name:t } : {}), ...askedBy(true) }));
   if (slot) {
     const inner = made.make(size?.[0], size?.[1]);
     inner.start(isBlank(url) ? url : 'about:blank','',{opener:K.url,csp:K.policyList(),...(lc(t) !== '_blank' ? { windowName:t } : {}),tabHistory:K.tabHistory,referrer:/^https?:/.test(K.url) ? K.url : ''});

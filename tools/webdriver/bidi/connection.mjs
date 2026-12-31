@@ -30,7 +30,10 @@ export class Connection {
       const command = find(method);
       if (!command) throw new BidiError('unknown command', `there is no ${method}`);
       if (!command.free && !this.bidi) throw new BidiError('invalid session id', 'the connection has no session');
-      const result = await command.run(this.bidi, object(command.params ?? {})(params, 'params'), this, then => { after = then; });
+      const known = object(command.params ?? {})(params, 'params');
+      if (this.bidi) await this.bidi.settled();
+      const result = await command.run(this.bidi, known, this, then => { after = then; });
+      await this.bidi?.quiet();
       this.send({ type: 'success', id, result: result ?? {} });
     } catch (error) {
       const known = told(error);

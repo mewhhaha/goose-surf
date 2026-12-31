@@ -82,8 +82,8 @@ export class Worker {
       url, html: '', ctx: CONTEXT, opts: { mediaCluster: this.mediaCluster, hostIDB: !!this.#origin && this.#origin !== 'null', offline: page.network.offline, crossOriginIsolated: this.crossOriginIsolated, worker: { name, shared:!!shared, service:service?.registration }, userAgent: page.userAgent, emulated: page.emulation.for(this.#origin), origin: this.#origin },
       metrics: {}, media: {}, fontFamilies: page.fontFamilies, bindings: [], scripts: [], worldScripts: [],
     });
+    page.browser.registerWorker(this);
     if (!service && !shared) {
-      page.browser.registerWorker(this);
       const host = parent || page;
       for (const [session, sub] of host.autoAttach) {
         if (matchesTargetFilter(sub.filter, this.info.type)) page.browser.attach(this, sub.wait, session, true, sub.flat !== false);
@@ -101,7 +101,7 @@ export class Worker {
   get origin() { return this.#origin; }
   get originKey() { return this.#originKey; }
   get page() { return this.#frame.page; }
-  get info() { return { targetId: this.id, type: 'worker', title: this.name || this.url, url: this.url, attached: this.sessions.size > 0, canAccessOpener: false, browserContextId: this.context.id, parentFrameId: this.#frame.id }; }
+  get info() { return { targetId: this.id, type: this.#service ? 'service_worker' : this.#shared ? 'shared_worker' : 'worker', title: this.name || this.url, url: this.url, attached: this.sessions.size > 0, canAccessOpener: false, browserContextId: this.context.id, parentFrameId: this.#service || this.#shared ? this.page.main.id : this.#frame.id }; }
   *allWorkers() {
     yield this;
     for (const child of this.workers.values()) yield* child.allWorkers();
@@ -273,8 +273,8 @@ export class Worker {
     if (!this.#service && !this.#shared) {
       const workers = (this.#parent || this.#frame).workers;
       if (workers.get(this.#number) === this) workers.delete(this.#number);
-      this.#frame.page.browser.unregisterWorker(this);
     }
+    this.#frame.page.browser.unregisterWorker(this);
   }
   async #hook(name, argument) {
     return JSON.parse((await this.#engine.call('Host.call', { name, argument })).json ?? 'null');

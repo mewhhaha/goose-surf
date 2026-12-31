@@ -185,7 +185,11 @@ recursive fn page_error(es: Es&, e: Val) {
     out_num(es, host_now_ms(es));
     out(es, ",\"exceptionDetails\":");
     out_exception(es, e, A_EMPTY, v_undef());
-    out(es, "}");
+    es.out.resize(es.out.len - 1);
+    out(es, ",\"executionContextId\":");
+    let off = if world_realm(es.world) == es.realm { world_off(es.world) } else { 0 };
+    out_int(es, es.realms[es.realm].ctx + off);
+    out(es, "}}");
     event_close(es);
 }
 

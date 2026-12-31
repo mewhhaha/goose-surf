@@ -18,6 +18,8 @@ export const EVENTS = {
   network: ['authRequired', 'beforeRequestSent', 'fetchError', 'responseCompleted', 'responseStarted'],
   script: ['message', 'realmCreated', 'realmDestroyed'],
 };
+// How long an answer waits for what a page said before it, in milliseconds.
+const SOON = 1000;
 // The names of events that a client gave, with those of whole modules.
 const expand = names => {
   const events = new Set();
@@ -54,6 +56,7 @@ export class Bidi {
   // A page is told about once its window is known, and hears no event before.
   attached(tab) {
     tab.held = [];
+    tab.known = new Promise(resolve => { tab.release = resolve; });
     for (const module of this.modules) module.attached?.(tab);
   }
   // What to do before a page's first script runs.
@@ -64,10 +67,23 @@ export class Bidi {
     this.#release(tab);
     await Promise.all(sending);
   }
+  // What a page did by now is told before the answer to a command. A page that
+  // is stopped has no more to say.
+  quiet() {
+    const busy = this.tabs.filter(tab => tab.logging);
+    return busy.length ? this.soon(Promise.all(busy.map(tab => Promise.race([tab.logging, tab.until(() => tab.prompt || tab.closed, SOON)])))) : undefined;
+  }
+  soon(promise) {
+    let timer;
+    return Promise.race([promise, new Promise(resolve => { timer = setTimeout(resolve, SOON); })]).finally(() => clearTimeout(timer));
+  }
+  // A page that a script opened is there for the command after it.
+  settled() { return Promise.all([...this.session.tabs.values()].filter(tab => tab.held).map(tab => tab.known)); }
   #release(tab) {
     const { held } = tab;
     if (!held) return;
     tab.held = null;
+    tab.release();
     this.context.opened(tab);
     for (const [method, params] of held) this.#tell(tab, method, params);
   }
@@ -79,6 +95,7 @@ export class Bidi {
   // What the browser says that is about no page in particular.
   told(method, params) { for (const module of this.modules) module.told?.(method, params); }
   detached(tab) {
+    tab.release();
     if (tab.held) return;
     for (const module of this.modules) module.detached?.(tab);
   }

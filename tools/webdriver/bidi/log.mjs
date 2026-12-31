@@ -46,7 +46,8 @@ export class LogModule {
   #hear(tab, realm, p, read) {
     if (!realm) return;
     const reading = read(realm).catch(() => null);
-    tab.logging = (tab.logging ?? Promise.resolve()).then(() => reading).then(entry => {
+    const told = tab.logging = (tab.logging ?? Promise.resolve()).then(() => reading).then(entry => {
+      if (tab.logging === told) tab.logging = null;
       if (!entry) return;
       const source = { realm: realm.id, ...realm.frame && { context: realm.frame.id, userContext: tab.userContext } };
       const event = { ...entry, source, timestamp: Math.round(p.timestamp) };

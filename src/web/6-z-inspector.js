@@ -257,9 +257,9 @@ K.deepSerialize = (value, options) => {
       else if (type === 'bigint') v = `"${v}"`;
       return put(type === 'symbol' ? '{"type":"symbol"}' : `{"type":"${type}","value":${v}}`);
     }
-    const win = deepWindow(v);
+    const isNode = $.isNode(v), win = !isNode && deepWindow(v);
     if (win) { open(v, 'window'); return put(`,"value":${JSON.stringify(win)}}`); }
-    if ($.isNode(v)) return node(v, nodeDepth);
+    if (isNode) return node(v, nodeDepth);
     const live = weakGet(treeState.liveBrands, v), brand = $.brandOf(v), close = () => put('}');
     let fixed = -1;
     if (live !== undefined) {

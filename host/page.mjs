@@ -20,7 +20,7 @@ const MIME = { '.txt': 'text/plain', '.html': 'text/html', '.json': 'application
 async function inputFiles(paths, directory) {
   const files = [];
   const add = async (path, relative) => {
-    files.push({name:basename(path), type:MIME[extname(path).toLowerCase()] ?? '',
+    files.push({name:basename(path), type:MIME[extname(path).toLowerCase()] ?? '', from:path,
       path:relative, bytes:await readFile(path, 'latin1')});
   };
   if (directory && paths.length) {
@@ -1096,6 +1096,7 @@ export class Page {
     if (!this.#chooser) return;
     const at = frame.number * NODE_STEP;
     this.emit('Page', 'Page.fileChooserOpened', { frameId: frame.id, ...params, backendNodeId: params.backendNodeId + at });
+    if (this.#chooser === 'cancel') this.#call(frame, 'DOM.setFileInputFiles', { backendNodeId: params.backendNodeId + at, data: null }).catch(() => {});
   }
 
   // ----------------------------------------------------------- dialogs
@@ -2403,7 +2404,7 @@ export class Page {
       }
       case 'Page.resetNavigationHistory': this.tabHistory.reset(); return {};
       case 'Page.handleJavaScriptDialog': this.#closeDialog(p.accept, p.promptText ?? this.#dialog?.defaultPrompt ?? ''); return {};
-      case 'Page.setInterceptFileChooserDialog': this.#chooser = p.enabled; return {};
+      case 'Page.setInterceptFileChooserDialog': this.#chooser = p.enabled && p.cancel ? 'cancel' : p.enabled; return {};
       case 'Page.setFontFamilies':
         if (!p.fontFamilies || typeof p.fontFamilies !== 'object' || Array.isArray(p.fontFamilies))
           throw new Error('Expected fontFamilies');

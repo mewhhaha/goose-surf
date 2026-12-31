@@ -32,7 +32,7 @@ export class Session {
       await session.bidi.start();
     }
     await cdp.send('Target.setDiscoverTargets', { discover: true, filter: [{ type: 'page' }] });
-    await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }] });
+    await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }, ...session.bidi ? [{ type: 'shared_worker' }, { type: 'service_worker' }] : []] });
     session.#tab = await session.open({ newWindow: true });
     return session;
   }
@@ -45,7 +45,8 @@ export class Session {
   #receive({ method, params, sessionId }) {
     if (method === 'closed') { this.end(); return; }
     if (sessionId) { this.#sessions.get(sessionId)?.receive(method, params); return; }
-    if (method === 'Target.attachedToTarget') {
+    if (method === 'Target.attachedToTarget' && params.targetInfo.type !== 'page') this.bidi.script.employ(params);
+    else if (method === 'Target.attachedToTarget') {
       const tab = new Tab(this, params.targetInfo, params.sessionId);
       this.#sessions.set(params.sessionId, tab);
       this.tabs.set(tab.id, tab);
@@ -53,8 +54,8 @@ export class Session {
       tab.ready = tab.start().catch(error => { if (!tab.closed) throw error; });
       tab.ready.catch(() => {});
     } else if (method === 'Target.detachedFromTarget' || method === 'Target.targetDestroyed') {
-      const tab = params.sessionId ? this.#sessions.get(params.sessionId) : this.tabs.get(params.targetId);
-      if (!tab) return;
+      const tab = [...this.tabs.values()].find(it => params.sessionId ? it.cdpSession === params.sessionId : it.id === params.targetId);
+      if (!tab) { this.bidi?.script.dismiss(params.sessionId); return; }
       this.bidi?.detached(tab);
       this.tabs.delete(tab.id);
       this.#sessions.delete(tab.cdpSession);

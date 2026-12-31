@@ -3,7 +3,7 @@
 // https://w3c.github.io/webdriver-bidi/#module-script
 import { randomUUID } from 'node:crypto';
 import { CdpError } from '../cdp.mjs';
-import { any, boolean, either, fail, invalid, isObject, list, maybe, object, one, places, string } from './protocol.mjs';
+import { BidiError, any, boolean, either, fail, invalid, isObject, list, maybe, object, one, places, string } from './protocol.mjs';
 import { BUILD, channel, depths, local, ownership, plainly, readSharedId, remote, serialization } from './values.mjs';
 
 const REALMS = { worker: 'dedicated-worker', shared_worker: 'shared-worker', service_worker: 'service-worker' };
@@ -33,7 +33,7 @@ export class ScriptModule {
     tab.realms = new Map();
     tab.preloads = new Map();
     return Promise.all([
-      tab.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'worker' }, { type: 'shared_worker' }, { type: 'service_worker' }] }),
+      tab.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'worker' }] }),
       ...[...this.#preloads.values()].filter(preload => this.#applies(preload, tab)).map(preload => this.#install(preload, tab)),
     ]);
   }
@@ -43,8 +43,7 @@ export class ScriptModule {
       if (!frame) return;
       const sandbox = auxData.isDefault ? undefined : name;
       const realm = { id: `${tab.id}.${id}`, type: 'window', at: tab, tab, frame, context: id, sandbox, origin: /^https?:/.test(origin) ? origin : 'null', handles: new Set(), known: false };
-      this.#realms.set(realm.id, realm);
-      tab.realms.set(id, realm);
+      this.#add(realm);
       // A world is there in every frame as soon as one frame has it. A client
       // has it where it asked for it, or where a preload script runs in it.
       const preloads = [...tab.preloads.keys()].filter(preload => (preload.sandbox || undefined) === sandbox);
@@ -68,8 +67,15 @@ export class ScriptModule {
     realm.known = true;
     this.bidi.emit('script.realmCreated', this.#info(realm), realm.tab);
   }
+  #add(realm) {
+    realm.gone = new Promise((resolve, reject) => { realm.end = () => reject(new BidiError('no such frame', `the realm ${realm.id} has gone`)); });
+    realm.gone.catch(() => {});
+    this.#realms.set(realm.id, realm);
+    realm.at.realms.set(realm.context, realm);
+  }
   #drop(realm) {
     if (!realm) return;
+    realm.end();
     this.#realms.delete(realm.id);
     realm.at.realms.delete(realm.context);
     for (const handle of realm.handles) this.#handles.delete(handle);
@@ -82,6 +88,14 @@ export class ScriptModule {
   }
   existing(tab) { for (const realm of this.#realms.values()) if (realm.tab === tab && realm.known) this.bidi.emit('script.realmCreated', this.#info(realm), tab); }
 
+  // A shared worker or a service worker belongs to the browser. It is told of
+  // as part of the page that it came with.
+  #common = { workers: new Map(), realms: new Map() };
+  employ(p) {
+    const tab = this.bidi.session.tabs.get(p.targetInfo.parentFrameId);
+    this.#employ(tab, this.#common, p);
+  }
+  dismiss(sessionId) { this.#dismiss(this.#common, sessionId); }
   // Workers hang off a page or off another worker, with a realm each.
   #employ(tab, parent, { sessionId, targetInfo }) {
     const { session } = this.bidi, worker = { tab, cdpSession: sessionId, realms: new Map(), send: (method, params) => session.cdp.send(method, params, sessionId) };
@@ -89,8 +103,7 @@ export class ScriptModule {
       if (method === 'Runtime.executionContextCreated') {
         const owner = [...parent.realms.values()].find(it => !it.sandbox && (parent !== tab || it.frame === (tab.frames.get(targetInfo.parentFrameId) ?? tab.main)));
         const realm = { id: `${targetInfo.targetId}.${p.context.id}`, type: REALMS[targetInfo.type], at: worker, tab, owner, context: p.context.id, origin: targetInfo.url, handles: new Set(), known: false };
-        this.#realms.set(realm.id, realm);
-        worker.realms.set(realm.context, realm);
+        this.#add(realm);
         this.#tell(realm);
       } else if (method === 'Target.attachedToTarget') this.#employ(tab, worker, p);
       else if (method === 'Target.detachedFromTarget') this.#dismiss(worker, p.sessionId);
@@ -187,8 +200,13 @@ export class ScriptModule {
     if (exceptionDetails) return { type: 'exception', exceptionDetails: this.exception(realm, exceptionDetails, own), realm: realm.id };
     return { type: 'success', result: this.value(realm, result, own), realm: realm.id };
   }
+  // A realm that goes takes with it what was still running there.
   async #run(realm, method, params) {
-    try { return await realm.at.send(method, params); } catch (error) {
+    try {
+      const said = await Promise.race([realm.at.send(method, params), realm.gone]);
+      await this.#heard(realm);
+      return said;
+    } catch (error) {
       if (error instanceof CdpError && /serialized/.test(error.message)) fail('unknown error', 'the value cannot be serialized');
       throw error;
     }
@@ -229,11 +247,21 @@ export class ScriptModule {
     const { result } = await realm.at.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { const { send } = this; return message => { send(message); }; }' });
     return result.objectId;
   }
+  // What a call said through a channel is told before the call is answered.
+  async #heard(realm) {
+    if (realm.messages === undefined) return;
+    for (let before; before !== realm.messages;) {
+      before = realm.messages;
+      await this.bidi.soon(realm.at.send('Runtime.evaluate', { expression: '0', contextId: realm.context })).catch(() => {});
+    }
+  }
   // Tells of every message of a channel, for as long as its realm is there.
   async #listen(realm, objectId, { channel, serializationOptions, ownership }) {
+    realm.messages ??= 0;
     try {
       for (;;) {
         const { result, exceptionDetails } = await realm.at.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return this.next(); }', awaitPromise: true, serializationOptions: depths(serializationOptions) });
+        realm.messages++;
         if (exceptionDetails) continue;
         const source = { realm: realm.id, ...realm.frame && { context: realm.frame.id, userContext: realm.tab.userContext } };
         this.bidi.emit('script.message', { channel, data: this.value(realm, result, ownership), source }, realm.tab);
@@ -252,7 +280,7 @@ export class ScriptModule {
   }
   async #install(preload, tab) {
     tab.preloads.set(preload, null);
-    const { identifier } = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: this.#source(preload), ...preload.sandbox && { worldName: preload.sandbox } });
+    const { identifier } = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: this.#source(preload), runImmediately: !!tab.held, ...preload.sandbox && { worldName: preload.sandbox } });
     if (tab.preloads.has(preload)) tab.preloads.set(preload, identifier);
     else await tab.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   }
