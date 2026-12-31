@@ -823,7 +823,7 @@ K.formEntries = (form, submitter, encoding = 'UTF-8') => {
       if (!name || t === 'fieldset' || t === 'output' || t === 'object' || t === 'img' || customs.has(t)) continue;
       if (t === 'select') { for (const o of selectedOptions(c)) if (!$.disabled(o)) add(name, o.value); }
       else if (type === 'checkbox' || type === 'radio') add(name, $.attr(c, 'value') ?? 'on');
-      else if (type === 'file') { const fs = c[FILES] || []; if (!fs.length) add(name, makeFile('', '', 'application/octet-stream')); for (const f of fs) add(name, f); }
+      else if (type === 'file') { const fs = filesOf(c); if (!fs || !fs.length) add(name, makeFile('', '', 'application/octet-stream')); else for (let i = 0; i < fs.length; i++) add(name, fs[i]); }
       else if (type === 'hidden' && lc(name) === '_charset_') add(name, encoding);
       else add(name, t === 'textarea' ? hardWrapped(c) : c.value);
       const dir = $.attr(c, 'dirname');

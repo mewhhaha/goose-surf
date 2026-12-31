@@ -7565,6 +7565,160 @@ T.forms = async ({ page }) => {
   await page.getByRole('button', { name: 'Send' }).click();
   await page.waitForURL('**/echo');
   assert.equal(await page.textContent('#o'), 'POST application/x-www-form-urlencoded\nname=Ada+L+%26+co%21&age=42&ok=on&r=b&s=3&t=line+one%0D%0Aline+two');
+
+  // Cross-frame FileList assignment into a blob application/xml iframe (#514):
+  // matches /html/rendering/widgets/file-type-label-update-crash.https.html over HTTP.
+  await page.goto(base + '/');
+  const xmlFile = await page.evaluate(() => new Promise((resolve, reject) => {
+    const errors = [];
+    window.addEventListener('error', e => errors.push(e.message));
+    document.documentElement.classList.add('test-wait');
+    const xml = `<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>child</title></head>
+<body><div contenteditable="true">edit</div>
+<input type="file" id="file" style="width:200px"/></body></html>`;
+    const frame = document.createElement('iframe');
+    const blobUrl = URL.createObjectURL(new Blob([xml], { type: 'application/xml' }));
+    frame.onload = async () => {
+      try {
+        const doc = frame.contentDocument, cw = frame.contentWindow;
+        if (doc.contentType !== 'application/xml') return resolve({ contentType: doc.contentType });
+        const input = doc.getElementById('file');
+        const rect = input.getBoundingClientRect();
+        const dt = new DataTransfer();
+        const file = new File(['test'], 'a-long-file-name-for-middle-cropping.txt');
+        dt.items.add(file);
+        const parentFiles = dt.files;
+        frame.style.display = 'none';
+        input.files = parentFiles;
+        document.documentElement.classList.remove('test-wait');
+        const throwsChildType = fn => { try { fn(); return false; } catch (e) { return e instanceof cw.TypeError; } };
+        const throwsParentType = fn => { try { fn(); return false; } catch (e) { return e instanceof TypeError; } };
+        const crossLen = Object.getOwnPropertyDescriptor(cw.FileList.prototype, 'length').get.call(parentFiles);
+        const crossItem = cw.FileList.prototype.item.call(parentFiles, 0)?.name;
+        const crossItemEdges = [
+          cw.FileList.prototype.item.call(parentFiles, -1),
+          cw.FileList.prototype.item.call(parentFiles, NaN)?.name,
+          cw.FileList.prototype.item.call(parentFiles, 0x100000000)?.name,
+          cw.FileList.prototype.item.call(parentFiles, 1),
+          throwsChildType(() => cw.FileList.prototype.item.call(parentFiles)),
+        ];
+        // Cross-realm structuredClone preserves FileList alias identity and clones Files into target realm.
+        const clonedPair = cw.structuredClone([parentFiles, parentFiles]);
+        const cloned = clonedPair[0];
+        const clonedText = await cloned.item(0).text();
+        const emptyCloned = cw.structuredClone(new DataTransfer().files);
+        // Cross-realm postMessage into the iframe.
+        const pmCloned = await new Promise(res => {
+          cw.addEventListener('message', async e => {
+            const [a, b] = e.data;
+            res(a === b && a instanceof cw.FileList && a.length === 1 && a[0] instanceof cw.File && await a[0].text() === 'test');
+          }, { once: true });
+          cw.postMessage([parentFiles, parentFiles], '*');
+        });
+        // Cross-realm getter on a fresh child input creates a FileList in the child realm.
+        const freshChildInput = doc.createElementNS('http://www.w3.org/1999/xhtml', 'input');
+        freshChildInput.type = 'file';
+        const freshChildFiles = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files').get.call(freshChildInput);
+        const freshChildRealmOk = freshChildFiles instanceof cw.FileList && !(freshChildFiles instanceof FileList) && freshChildFiles === freshChildInput.files;
+        // FileList entries resist mutation, deletion, out-of-bounds expando inflation, and prototype pollution.
+        const mutStrictFail = throwsParentType(() => { 'use strict'; parentFiles[0] = 'evil'; });
+        const delStrictFail = throwsParentType(() => { 'use strict'; delete parentFiles[0]; });
+        try { parentFiles[0] = parentFiles; } catch {}
+        parentFiles[5] = 'expando';
+        const expandoCloned = structuredClone(parentFiles);
+        const immutableOk = mutStrictFail && delStrictFail &&
+          parentFiles.length === 1 && parentFiles[0] === file && parentFiles.item(0) === file && parentFiles.item(5) === null &&
+          expandoCloned instanceof FileList && expandoCloned.length === 1 && expandoCloned.item(0)?.name === file.name && expandoCloned.item(5) === null;
+        const reprotoEmpty = new DataTransfer().files;
+        Object.setPrototypeOf(reprotoEmpty, { 0: 'polluted' });
+        const pollutedItemNull = cw.FileList.prototype.item.call(reprotoEmpty, 0) === null;
+        // Changing input.type file -> text -> file clears selected files without mutating parentFiles.
+        const toggleInput = doc.createElementNS('http://www.w3.org/1999/xhtml', 'input');
+        toggleInput.type = 'file';
+        toggleInput.files = parentFiles;
+        toggleInput.type = 'text';
+        const nullWhenText = toggleInput.files === null;
+        toggleInput.type = 'file';
+        const typeToggleCleared = nullWhenText && toggleInput.files.length === 0 && toggleInput.files !== parentFiles && parentFiles.length === 1;
+        // Proxy traps never observe any hidden brand symbol.
+        const leakedKeys = [];
+        const spyProxy = new Proxy(parentFiles, {
+          get(t, k, r) { leakedKeys.push(String(k)); return Reflect.get(t, k, r); },
+          has(t, k) { leakedKeys.push(String(k)); return Reflect.has(t, k); },
+          getOwnPropertyDescriptor(t, k) { leakedKeys.push(String(k)); return Reflect.getOwnPropertyDescriptor(t, k); },
+          ownKeys(t) { leakedKeys.push('ownKeys'); return Reflect.ownKeys(t); },
+        });
+        const textInput = doc.createElementNS('http://www.w3.org/1999/xhtml', 'input');
+        const protoFail = throwsChildType(() => { input.files = Object.create(cw.FileList.prototype); });
+        const createFlFail = throwsChildType(() => { input.files = Object.create(parentFiles); });
+        const assignFail = throwsChildType(() => { input.files = Object.assign({}, parentFiles); });
+        const proxyFail = throwsChildType(() => { input.files = spyProxy; });
+        const arrayFail = throwsChildType(() => { input.files = []; });
+        const textTypeFail = throwsChildType(() => { textInput.files = {}; });
+        const proxyLenFail = throwsChildType(() => Object.getOwnPropertyDescriptor(cw.FileList.prototype, 'length').get.call(spyProxy));
+        const proxyItemFail = throwsChildType(() => cw.FileList.prototype.item.call(spyProxy, 0));
+        input.files = null;
+        const afterNull = input.files === parentFiles && input.files.length === 1;
+        input.files = undefined;
+        const afterUndef = input.files === parentFiles && input.files.length === 1;
+        URL.revokeObjectURL(blobUrl);
+        resolve({
+          errors,
+          contentType: doc.contentType,
+          waiting: document.documentElement.classList.contains('test-wait'),
+          hasBox: rect.width > 0 && rect.height > 0,
+          sameList: input.files === parentFiles,
+          len: input.files.length,
+          name: input.files[0]?.name,
+          value: input.value,
+          crossLen,
+          crossItem,
+          crossItemEdges,
+          clonedOk: clonedPair[0] === clonedPair[1] && cloned instanceof cw.FileList && cloned.length === 1 && cloned[0] instanceof cw.File && cloned[0]?.name === file.name && clonedText === 'test',
+          emptyClonedOk: emptyCloned instanceof cw.FileList && emptyCloned.length === 0,
+          pmCloned,
+          freshChildRealmOk,
+          immutableOk,
+          pollutedItemNull,
+          typeToggleCleared,
+          ownSymbols: Object.getOwnPropertySymbols(parentFiles).length,
+          leakedKeys,
+          rejects: [protoFail, createFlFail, assignFail, proxyFail, arrayFail, textTypeFail, proxyLenFail, proxyItemFail],
+          afterNull,
+          afterUndef,
+        });
+      } catch (e) { reject(e); }
+    };
+    frame.src = blobUrl;
+    document.body.append(frame);
+  }));
+  assert.deepEqual(xmlFile, {
+    errors: [],
+    contentType: 'application/xml',
+    waiting: false,
+    hasBox: true,
+    sameList: true,
+    len: 1,
+    name: 'a-long-file-name-for-middle-cropping.txt',
+    value: 'C:\\fakepath\\a-long-file-name-for-middle-cropping.txt',
+    crossLen: 1,
+    crossItem: 'a-long-file-name-for-middle-cropping.txt',
+    crossItemEdges: [null, 'a-long-file-name-for-middle-cropping.txt', 'a-long-file-name-for-middle-cropping.txt', null, true],
+    clonedOk: true,
+    emptyClonedOk: true,
+    pmCloned: true,
+    freshChildRealmOk: true,
+    immutableOk: true,
+    pollutedItemNull: true,
+    typeToggleCleared: true,
+    ownSymbols: 0,
+    leakedKeys: [],
+    rejects: [true, true, true, true, true, true, true, true],
+    afterNull: true,
+    afterUndef: true,
+  });
 };
 T.keyboard = async ({ page }) => {
   await page.setContent('<input id=i value="hello world"><textarea id=t></textarea><script>window.k=[];addEventListener("keydown",e=>k.push(e.key+(e.ctrlKey?"^":"")))</script>');
