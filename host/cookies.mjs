@@ -8,6 +8,27 @@ const defaultPath = path => {
   const i = path.lastIndexOf('/');
   return i <= 0 ? '/' : path.slice(0, i);
 };
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+// The seconds that a cookie's date names, always in UTC, or null when it is
+// none. Each part is the first token that looks like it.
+// https://httpwg.org/specs/rfc6265.html#cookie-dates
+const cookieDate = text => {
+  let time, day, month, year;
+  for (const token of text.split(/[\t\x20-\x2f\x3b-\x40\x5b-\x60\x7b-\x7e]+/)) {
+    let m;
+    if (!time && (m = /^(\d{1,2}):(\d{1,2}):(\d{1,2})(?!\d)/.exec(token))) time = m.slice(1).map(Number);
+    else if (day === undefined && (m = /^(\d{1,2})(?!\d)/.exec(token))) day = Number(m[1]);
+    else if (month === undefined && MONTHS.includes(token.slice(0, 3).toLowerCase())) month = MONTHS.indexOf(token.slice(0, 3).toLowerCase());
+    else if (year === undefined && (m = /^(\d{2,4})(?!\d)/.exec(token))) year = Number(m[1]);
+  }
+  if (!time || day === undefined || month === undefined || year === undefined) return null;
+  if (year < 100) year += year < 70 ? 2000 : 1900;
+  const [hour, minute, second] = time;
+  if (year < 1601 || hour > 23 || minute > 59 || second > 59) return null;
+  const date = new Date(Date.UTC(year, month, day, hour, minute, second));
+  // -1 stands for no date, so all that has long gone by is 0.
+  return date.getUTCDate() === day ? Math.max(0, date.getTime() / 1000) : null;
+};
 const isSecure = url => url.protocol === 'https:' || url.hostname === 'localhost' || url.hostname === '127.0.0.1';
 
 export class CookieJar {
@@ -51,7 +72,7 @@ export class CookieJar {
         cookie.hostOnly = false;
       } else if (key === 'path' && value.startsWith('/')) cookie.path = value;
       else if (key === 'max-age' && /^-?\d+$/.test(value)) maxAge = Number(value);
-      else if (key === 'expires' && !Number.isNaN(Date.parse(value))) cookie.expires = Date.parse(value) / 1000;
+      else if (key === 'expires') cookie.expires = cookieDate(value) ?? cookie.expires;
       else if (key === 'secure') cookie.secure = true;
       else if (key === 'httponly') cookie.httpOnly = true;
       else if (key === 'samesite' && /^(strict|lax|none)$/i.test(value)) cookie.sameSite = value[0].toUpperCase() + value.slice(1).toLowerCase();

@@ -2320,12 +2320,13 @@ export class Page {
       case 'Emulation.setFocusEmulationEnabled': return this.#emulateFocus(sessionId, p.enabled);
       case 'Page.navigate': {
         const frame = p.frameId ? this.#frameById(p.frameId) : this.main;
-        const here = frame.url.split('#')[0];
-        if (URL.canParse(p.url) && p.url.includes('#') && new URL(p.url).href.split('#')[0] === here) {
+        const here = frame.url.split('#')[0], to = URL.canParse(p.url) ? new URL(p.url).href : null;
+        if (to?.includes('#') && to.split('#')[0] === here) {
           await frame.call('Runtime.evaluate', { expression: `location.href = ${JSON.stringify(p.url)}` });
           return { frameId: frame.id };
         }
-        const result = await frame.navigate(p.url, { browserInitiated: true, referer: p.referrer || undefined, committed: loaderId => reply({ frameId: frame.id, loaderId }) });
+        // Going to where a document already is loads it again in its own place.
+        const result = await frame.navigate(p.url, { browserInitiated: true, replace: to === frame.url, referer: p.referrer || undefined, committed: loaderId => reply({ frameId: frame.id, loaderId }) });
         return { frameId: frame.id, ...result };
       }
       case 'Page.reload': this.main.reload(!!p.ignoreCache); return {};
