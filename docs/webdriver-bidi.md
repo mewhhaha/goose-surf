@@ -14,9 +14,10 @@ binary has or starts it.
 | `ws://127.0.0.1:PORT/session/ID` | One that exists. Classic's New Session gives this address as `webSocketUrl` when a client asks for `webSocketUrl: true`. |
 
 Several connections can share a session, and Classic commands work next to
-them. A Classic window handle is the ID of its top-level context. Node
-references are not shared yet: those of one protocol are unknown to the other
-([#490](https://github.com/mewhhaha/goose-surf/issues/490)).
+them. Both protocols have the same names for things: a Classic window handle or
+frame is the ID of its context, and an element or shadow root is a `sharedId`.
+`unhandledPromptBehavior` as a single word, as Classic has it, does not cover
+`beforeunload`, which is then accepted. A map with `default` covers it.
 
 The server refuses a WebSocket whose request has an `Origin` or
 `Sec-Fetch-Site` header or another `Host`, as it does for Classic, so a web page
@@ -70,7 +71,7 @@ prefetched.
 
 | Test | Covers |
 | --- | --- |
-| [`test/webdriver-bidi.mjs`](../test/webdriver-bidi.mjs) | Who may connect, sessions, subscriptions, each module's main commands and events, and refusals, over the wire |
+| [`test/webdriver-bidi.mjs`](../test/webdriver-bidi.mjs) | Who may connect, sessions, subscriptions, each module's main commands and events, a session shared with Classic, and refusals, over the wire |
 | [`test/bidi-contracts.mjs`](../test/bidi-contracts.mjs) | The engine and host defects that the WPT files found, over DevTools |
 | [`test/deep-values.mjs`](../test/deep-values.mjs) | Serialized page values that a page cannot forge |
 
@@ -83,6 +84,7 @@ KS_HOST=out/ks-serve node test/webdriver-bidi.mjs
 
 [`tools/wpt-wdspec.py`](../tools/wpt-wdspec.py) runs the 438 BiDi URLs with
 stock wptrunner, set up as for [Classic](webdriver-classic.md#stock-wpt).
+`--family interop` runs the 6 that use both protocols in one session.
 
 ```sh
 python3 tools/wpt-wdspec.py out/MANIFEST.json out/bidi-node --wpt out/wpt \
