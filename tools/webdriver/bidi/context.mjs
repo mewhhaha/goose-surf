@@ -11,8 +11,9 @@ const ERROR_PAGE = 'chrome-error://chromewebdata/';
 // How long a navigation that nobody waits for may take to be refused once its
 // response has begun, in milliseconds.
 const SLOW = 250;
+// How much of a page its margins leave at least, in inches.
+const LEAST = 1 / 72;
 // The most pixels that a picture may have on a side, and altogether.
-const LEAST = 1 / 72; // inches of a page that margins leave
 const SIDE = 32767, PIXELS = 2 ** 28;
 
 // Of the empty document in a new context nothing is told.
