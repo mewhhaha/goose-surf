@@ -7,7 +7,7 @@ import { answer } from './encoding.mjs';
 
 // The protocol's names for permissions, and the web's.
 const PERMISSION_NAMES = {
-  audioCapture:['microphone'], videoCapture:['camera'], clipboardReadWrite:['clipboard-read', 'clipboard-write'], clipboardSanitizedWrite:['clipboard-write'],
+  audioCapture:['microphone'], videoCapture:['camera'], clipboardReadWrite:['clipboard-read'], clipboardSanitizedWrite:['clipboard-write'],
   durableStorage:['persistent-storage'], sensors:['accelerometer', 'ambient-light-sensor', 'gyroscope', 'magnetometer'],
   midiSysex:['midi'], wakeLockScreen:['screen-wake-lock'], wakeLockSystem:['system-wake-lock'],
 };

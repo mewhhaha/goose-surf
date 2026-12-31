@@ -60,6 +60,8 @@ try {
     const heard = [['geolocation', 'granted', 'change', true, true], ['notifications', 'denied', 'denied']];
     await until(page, 'heard', heard);
     assert.deepEqual(await states(page, 'geolocation', 'camera', 'clipboard-write', 'storage-access'), ['granted', 'denied', 'denied', 'prompt']);
+    await context.grantPermissions(['clipboard-read']);
+    assert.deepEqual(await states(page, 'geolocation', 'clipboard-read', 'clipboard-write'), ['granted', 'granted', 'denied']);
     await context.clearPermissions();
     heard.push(['geolocation', 'prompt', 'change', true, true]);
     await until(page, 'heard', heard);

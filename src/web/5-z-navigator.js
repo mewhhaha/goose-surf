@@ -110,6 +110,7 @@ class PermissionStatus extends EventTarget {
   get state() { return permissionState(navOwn(this, PermissionStatus).name); }
   get name() { return navOwn(this, PermissionStatus).name; }
   addEventListener(type, cb, opts) { navOwn(this, PermissionStatus); super.addEventListener(type, cb, opts); hearStatus(this); }
+  removeEventListener(type, cb, opts) { navOwn(this, PermissionStatus); super.removeEventListener(type, cb, opts); hearStatus(this); }
 }
 tag(PermissionStatus, 'PermissionStatus');
 onHandlers(PermissionStatus.prototype, ['change']);
