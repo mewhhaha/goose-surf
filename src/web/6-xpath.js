@@ -65,7 +65,7 @@ const xpParse = (s, lookup, extraFns = null) => {
     let e = null;
     if (c.lit) { i++; e = { lit: c.t }; }
     else if (c.num) { i++; e = { lit: +c.t }; }
-    else if (eat('$')) { const v = k[i++]; if (!v || !v.name) bad(); const ns = v.prefix ? uri(v.prefix) : ''; e = { varKey: ns + '\0' + v.local }; }
+    else if (eat('$')) { const v = k[i++]; if (!v || !v.name || v.local === '*') bad(); const ns = v.prefix ? uri(v.prefix) : ''; e = { varKey: ns + '\0' + v.local }; }
     else if (eat('(')) { e = bin(0); need(')'); }
     else if (c.name && k[i + 1] && k[i + 1].op && k[i + 1].t === '(' && !XP_KINDS.includes(c.t)) {
       i += 2;
@@ -124,11 +124,11 @@ const xpFits = (n, s) => {
   }
   if (s.axis === 'attribute' || $.kind(n) !== 1) return false;
   const i = $.ns(n);
-  if (s.any) return s.ns === null || NS[i] === s.ns;
+  if (s.any) return s.ns === null || nsOf(i) === s.ns;
   const name = $.name(n);
   // An HTML document's elements go by any case, and need no prefix.
   if (i === 0 && !isXML(docOf(n))) return lc(name) === s.low && (s.ns === null || s.ns === NS[0]);
-  return name === s.local && NS[i] === s.ns;
+  return name === s.local && nsOf(i) === s.ns;
 };
 const xpCmp = (op, a, b) => {
   if (Array.isArray(a) && typeof b === 'boolean') a = xpBool(a);
@@ -178,8 +178,8 @@ const xpSort = l => {
 const xpNarrow = (l, ps, c) => { for (const p of ps) { const size = l.length; l = l.filter((n, i) => { const v = xpEval(p, c ? { ...c, n, pos: i + 1, size } : { n, pos: i + 1, size }); return typeof v === 'number' ? v === i + 1 : xpBool(v); }); } return l; };
 const xpRoot = n => { if (!xpTree(n)) { n = n.ownerElement; if (!n) return []; } return [$.root(n)]; };
 const xpEval = (e, c) => {
-  if ('lit' in e) return e.lit;
-  if ('varKey' in e) return c.vars && c.vars.has(e.varKey) ? c.vars.get(e.varKey) : c.getVar ? c.getVar(e.varKey) : '';
+  if (_hasOwn.call(e, 'lit')) return e.lit;
+  if (_hasOwn.call(e, 'varKey')) return c.vars && c.vars.has(e.varKey) ? c.vars.get(e.varKey) : c.getVar ? c.getVar(e.varKey) : '';
   if (e.bin) {
     if (e.bin === 'or') return xpBool(xpEval(e.a, c)) || xpBool(xpEval(e.b, c));
     if (e.bin === 'and') return xpBool(xpEval(e.a, c)) && xpBool(xpEval(e.b, c));

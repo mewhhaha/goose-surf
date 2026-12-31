@@ -274,7 +274,7 @@ const xmlText = (node, inherited, prefixes, counter, strict = false) => {
     case 9: case 11: return kids(node, inherited, prefixes);
     case 10: { const p = node.publicId, s = node.systemId; return `<!DOCTYPE ${node.name}${p ? ` PUBLIC "${p}"` : s ? ' SYSTEM' : ''}${s ? ` "${s}"` : ''}>`; }
   }
-  const ns = NS[$.ns(node)], local = $.name(node);
+  const ns = nsOf($.ns(node)), local = $.name(node);
   if (strict && (local.includes(':') || !XMLNAME.test(local))) fail('InvalidStateError', `Invalid XML element local name '${local}'.`);
   if (strict && ns === XMLNS) fail('InvalidStateError', 'Reserved element namespace.');
   // One binding per prefix, ordered from outermost to nearest. Repeating

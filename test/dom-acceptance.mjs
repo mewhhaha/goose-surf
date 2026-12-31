@@ -1709,13 +1709,25 @@ export function domAcceptance(base) {
           const d = Object.getOwnPropertyDescriptor(XSLTProcessor.prototype, name);
           return [name, typeof d?.value, d?.value?.length, d?.writable, d?.enumerable, d?.configurable];
         });
-        // Receiver brand checks must fire before argument count or coercion.
-        const badReceivers = [{}, XSLTProcessor.prototype, Object.create(proc), null, undefined];
+        // Receiver brand checks must fire before argument count or coercion (including Proxy without invoking traps).
+        let proxyTrapHit = false;
+        const proxyProc = new Proxy(proc, {
+          getOwnPropertyDescriptor(t, k) { proxyTrapHit = true; return Reflect.getOwnPropertyDescriptor(t, k); },
+          get(t, k, r) { proxyTrapHit = true; return Reflect.get(t, k, r); },
+        });
+        const badReceivers = [{}, XSLTProcessor.prototype, Object.create(proc), proxyProc, null, undefined];
         for (const r of badReceivers) {
           for (const [name] of methods) {
             throws(`brand:${name}`, () => XSLTProcessor.prototype[name].call(r, bad, bad, bad));
           }
         }
+        // Subclassing works with proper brand and prototype chain.
+        class CustomXSLT extends XSLTProcessor {
+          constructor() { super(); this.custom = 'ok'; }
+        }
+        const sub = new CustomXSLT();
+        sub.setParameter(null, 'k', 'sub-v');
+        const subclassOk = [sub instanceof CustomXSLT, sub instanceof XSLTProcessor, sub.custom, sub.getParameter('', 'k')];
         // Too-few-arguments TypeError checks.
         throws('importStylesheet:0', () => proc.importStylesheet());
         throws('transformToFragment:0', () => proc.transformToFragment());
@@ -1734,37 +1746,66 @@ export function domAcceptance(base) {
         throws('toFrag:non-node', () => proc.transformToFragment({}, document));
         throws('toFrag:elem-output', () => proc.transformToFragment(document, document.createElement('div')));
         throws('toFrag:frag-output', () => proc.transformToFragment(document, document.createDocumentFragment()));
-        // LegacyNullToEmptyString parameter API behavior.
+        // LegacyNullToEmptyString parameter API behavior, NUL isolation, and Symbol rejection.
+        throws('setParam:sym-ns', () => proc.setParameter(Symbol('ns'), 'a', 1));
+        throws('setParam:sym-name', () => proc.setParameter(null, Symbol('n'), 1));
         const paramBefore = proc.getParameter(null, 'p');
         proc.setParameter(null, 'p', 'v1');
         const paramNullEqEmpty = [proc.getParameter(null, 'p'), proc.getParameter('', 'p')];
         proc.setParameter(undefined, 'p', 'v-undef');
         const paramUndefDistinct = [proc.getParameter('undefined', 'p'), proc.getParameter('', 'p')];
+        proc.setParameter('a\0b', 'c', 'nul1');
+        const paramNulIsolated = [proc.getParameter('a', 'b\0c'), proc.getParameter('a\0b', 'c')];
+        proc.setParameter(null, 'u', undefined);
+        const paramUndefVal = [proc.getParameter(null, 'u') === undefined, proc.getParameter(null, 'missing') === null];
         proc.removeParameter('', 'p');
         const paramAfterRemove = [proc.getParameter(null, 'p'), proc.getParameter('undefined', 'p')];
         proc.clearParameters();
         const paramAfterClear = proc.getParameter('undefined', 'p');
         // Unimported processor returns null cleanly.
         const unimported = [proc.transformToDocument(document), proc.transformToFragment(document, document)];
-        // Cross-realm borrowing.
+        // Cross-realm borrowing, custom-namespace stylesheet import, and realm-correct outputs.
         const frame = document.body.appendChild(document.createElement('iframe'));
-        const otherProc = new frame.contentWindow.XSLTProcessor();
+        const fw = frame.contentWindow, fd = frame.contentDocument;
+        const otherProc = new fw.XSLTProcessor();
         XSLTProcessor.prototype.setParameter.call(otherProc, null, 'x', 42);
         const borrowedParam = XSLTProcessor.prototype.getParameter.call(otherProc, '', 'x');
+        const parser = new DOMParser();
+        const xsl = parser.parseFromString(
+          '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><box>ok</box></xsl:template></xsl:stylesheet>',
+          'application/xml',
+        );
+        const src = parser.parseFromString('<r/>', 'application/xml');
+        otherProc.importStylesheet(xsl);
+        const directDoc = otherProc.transformToDocument(src);
+        const borrowedDoc = XSLTProcessor.prototype.transformToDocument.call(otherProc, src);
+        proc.importStylesheet(xsl);
+        const crossFrag = proc.transformToFragment(src, fd);
+        const crossRealm = [
+          directDoc instanceof fw.Document,
+          directDoc?.documentElement?.tagName,
+          borrowedDoc instanceof fw.Document,
+          !(borrowedDoc instanceof Document),
+          crossFrag instanceof fw.DocumentFragment,
+          crossFrag?.firstChild instanceof fw.Element,
+          crossFrag?.ownerDocument === fd,
+        ];
         frame.remove();
         return {
-          unexpected,
+          unexpected, proxyTrapHit, subclassOk,
           ctor: [typeof XSLTProcessor, XSLTProcessor.name, XSLTProcessor.length,
             ctorDesc.writable, ctorDesc.enumerable, ctorDesc.configurable],
           proto: [Object.prototype.toString.call(proc), tagDesc.value, tagDesc.writable,
             tagDesc.enumerable, tagDesc.configurable, XSLTProcessor.prototype[Symbol.unscopables] === undefined],
           methodChecks,
-          paramBefore, paramNullEqEmpty, paramUndefDistinct, paramAfterRemove, paramAfterClear,
-          unimported, borrowedParam,
+          paramBefore, paramNullEqEmpty, paramUndefDistinct, paramNulIsolated, paramUndefVal,
+          paramAfterRemove, paramAfterClear, unimported, borrowedParam, crossRealm,
         };
       });
       assert.deepEqual(result, {
         unexpected: [],
+        proxyTrapHit: false,
+        subclassOk: [true, true, 'ok', 'sub-v'],
         ctor: ['function', 'XSLTProcessor', 0, true, false, true],
         proto: ['[object XSLTProcessor]', 'XSLTProcessor', false, false, true, true],
         methodChecks: [
@@ -1780,10 +1821,13 @@ export function domAcceptance(base) {
         paramBefore: null,
         paramNullEqEmpty: ['v1', 'v1'],
         paramUndefDistinct: ['v-undef', 'v1'],
+        paramNulIsolated: [null, 'nul1'],
+        paramUndefVal: [true, true],
         paramAfterRemove: [null, 'v-undef'],
         paramAfterClear: null,
         unimported: [null, null],
         borrowedParam: 42,
+        crossRealm: [true, 'box', true, true, true, true, true],
       });
       // XSLTProcessor is [Exposed=Window] only and must be absent in workers.
       assert.equal(await page.evaluate(async () => {
@@ -1803,7 +1847,14 @@ export function domAcceptance(base) {
     // Issue #497 (F7): In-memory XSLT 1.0 execution, script isolation, and #95 zero-external-fetch controls.
     async xsltProcessorTransformsAndIsolation({page}) {
       await page.goto(base + '/two');
-      const result = await page.evaluate(probeOrigin => {
+      const observedRequests = [];
+      const onReq = req => {
+        if (req.url().includes('xslt-forbidden')) observedRequests.push(req.url());
+      };
+      page.on('request', onReq);
+      let result;
+      try {
+      result = await page.evaluate(probeOrigin => {
         const parser = new DOMParser();
         const ser = new XMLSerializer();
         const xml = s => parser.parseFromString(s, 'application/xml');
@@ -1885,7 +1936,7 @@ export function domAcceptance(base) {
         document.body.appendChild(pFrag.transformToFragment(xml('<x/>'), document));
         const fragScriptVal = window.__xsltFragScript;
 
-        // 5. #95 strict isolation: xsl:import, xsl:include, document() make ZERO network/FS requests.
+        // 5. #95 strict isolation: xsl:import, xsl:include, document(), unparsed-entity-uri() make ZERO network/FS requests.
         const beforeRes = performance.getEntriesByType('resource').length;
         const isoXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
           <xsl:import href="${probeOrigin}/xslt-forbidden-import.xsl"/>
@@ -1893,7 +1944,9 @@ export function domAcceptance(base) {
           <xsl:template match="/">
             <res>
               <ext><xsl:value-of select="count(document('${probeOrigin}/xslt-forbidden-doc.xml')//*)"/></ext>
-              <fs><xsl:value-of select="count(document('/etc/passwd')//*)"/></fs>
+              <rel><xsl:value-of select="count(document('/xslt-forbidden-rel.xml')//*)"/></rel>
+              <fs><xsl:value-of select="count(document('file:///etc/passwd')//*)"/></fs>
+              <ent><xsl:value-of select="unparsed-entity-uri('e')"/></ent>
               <ok>isolated</ok>
             </res>
           </xsl:template>
@@ -1904,12 +1957,14 @@ export function domAcceptance(base) {
         const afterRes = performance.getEntriesByType('resource').length;
         const isoOut = [
           isoDoc.querySelector('ext').textContent,
+          isoDoc.querySelector('rel').textContent,
           isoDoc.querySelector('fs').textContent,
+          isoDoc.querySelector('ent').textContent,
           isoDoc.querySelector('ok').textContent,
           afterRes - beforeRes,
         ];
 
-        // 6. Safety guards: infinite recursion, cyclic top-level vars, invalid stylesheet return null.
+        // 6. Safety guards: recursion, cyclic vars/keys, concat/comment expansion bombs, invalid mode/stylesheet return null.
         const loopXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
           <xsl:template match="*"><xsl:apply-templates select="."/></xsl:template>
         </xsl:stylesheet>`);
@@ -1926,12 +1981,119 @@ export function domAcceptance(base) {
         pCyc.importStylesheet(cycXsl);
         const cycResult = pCyc.transformToDocument(xml('<a/>'));
 
+        const cycKeyXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:key name="k" match="a" use="key('k', 'x')"/>
+          <xsl:template match="/"><r><xsl:value-of select="count(key('k', 'x'))"/></r></xsl:template>
+        </xsl:stylesheet>`);
+        const pCycKey = new XSLTProcessor();
+        pCycKey.importStylesheet(cycKeyXsl);
+        const cycKeyResult = pCycKey.transformToDocument(xml('<r><a/></r>'));
+
+        const bombXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:variable name="v0" select="'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"/>
+          <xsl:variable name="v1" select="concat($v0,$v0,$v0,$v0,$v0,$v0,$v0,$v0,$v0,$v0)"/>
+          <xsl:variable name="v2" select="concat($v1,$v1,$v1,$v1,$v1,$v1,$v1,$v1,$v1,$v1)"/>
+          <xsl:variable name="v3" select="concat($v2,$v2,$v2,$v2,$v2,$v2,$v2,$v2,$v2,$v2)"/>
+          <xsl:variable name="v4" select="concat($v3,$v3,$v3,$v3,$v3,$v3,$v3,$v3,$v3,$v3)"/>
+          <xsl:variable name="v5" select="concat($v4,$v4,$v4,$v4,$v4,$v4,$v4,$v4,$v4,$v4)"/>
+          <xsl:variable name="v6" select="concat($v5,$v5,$v5,$v5,$v5,$v5,$v5,$v5,$v5,$v5)"/>
+          <xsl:template match="/"><r><xsl:value-of select="string-length($v6)"/></r></xsl:template>
+        </xsl:stylesheet>`);
+        const pBomb = new XSLTProcessor();
+        pBomb.importStylesheet(bombXsl);
+        const bombResult = pBomb.transformToDocument(xml('<r/>'));
+
+        const commentBombXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template name="rep"><xsl:param name="n"/><xsl:if test="$n &gt; 0"><xsl:copy-of select="/r/comment()"/><xsl:call-template name="rep"><xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:if></xsl:template>
+          <xsl:template match="/"><r><xsl:call-template name="rep"><xsl:with-param name="n" select="60"/></xsl:call-template></r></xsl:template>
+        </xsl:stylesheet>`);
+        const pCBomb = new XSLTProcessor();
+        pCBomb.importStylesheet(commentBombXsl);
+        const commentBombResult = pCBomb.transformToDocument(xml(`<r><!--${'x'.repeat(200000)}--></r>`));
+
+        const pBadMode = new XSLTProcessor();
+        pBadMode.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="/"><good/></xsl:template>
+          <xsl:template match="/" mode="unbound:m"><bad/></xsl:template>
+        </xsl:stylesheet>`));
+        const badModeResult = pBadMode.transformToDocument(xml('<a/>'));
+
         const pBad = new XSLTProcessor();
         pBad.importStylesheet(xml('<not-xslt/>'));
         const badResult = pBad.transformToFragment(xml('<a/>'), document);
 
-        return { coreOut, afterReset, idXml, docScriptCount, fragScriptVal, isoOut, loopResult, cycResult, badResult };
+        // 7. Edge cases: invalid QNames, DOCTYPE exclusion, strip-space + xml:space="preserve",
+        // HTML <template> attrs & copy-of, forward key predicate vars, HTML/XML document invariants, stylesheet immutability.
+        const edgeProc = new XSLTProcessor();
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="/"><r>
+            <xsl:attribute name=":bad">1</xsl:attribute>
+            <xsl:attribute name="a:b:c" namespace="urn:x">2</xsl:attribute>
+            <xsl:attribute name="ns" namespace="http://www.w3.org/2000/xmlns/">3</xsl:attribute>
+            <xsl:attribute name="xml:lang" namespace="urn:bad">4</xsl:attribute>
+            <xsl:element name=":el"/><xsl:element name="a:b:c" namespace="urn:x"/><xsl:element name="xmlns:x" namespace="urn:x"/>
+            <xsl:processing-instruction name="a:b">d</xsl:processing-instruction>
+          </r></xsl:template>
+        </xsl:stylesheet>`));
+        const badQNameDoc = edgeProc.transformToDocument(xml('<x/>'));
+        const badQNameCounts = [badQNameDoc.documentElement.attributes.length, badQNameDoc.documentElement.childNodes.length];
+
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="/"><r><xsl:apply-templates/></r></xsl:template>
+          <xsl:template match="node()"><k pos="{position()}" last="{last()}" n="{name()}"/></xsl:template>
+        </xsl:stylesheet>`));
+        const doctypeXml = ser.serializeToString(edgeProc.transformToDocument(xml('<!DOCTYPE root><root/>')));
+
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:strip-space elements="*"/>
+          <xsl:template match="/"><r><a len="{string-length(/d/a)}"/><b len="{string-length(/d/b)}"/></r></xsl:template>
+        </xsl:stylesheet>`));
+        const stripPreserveXml = ser.serializeToString(edgeProc.transformToDocument(xml('<d><a>   </a><b xml:space="preserve">   </b></d>')));
+
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:key name="k" match="item[@t = $wanted]" use="@id"/>
+          <xsl:variable name="found" select="count(key('k', '1'))"/>
+          <xsl:variable name="wanted" select="'yes'"/>
+          <xsl:template match="/"><r><xsl:value-of select="$found"/></r></xsl:template>
+        </xsl:stylesheet>`));
+        const forwardKeyPred = edgeProc.transformToDocument(xml('<d><item id="1" t="yes"/><item id="1" t="no"/></d>')).documentElement.textContent;
+
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="html"/>
+          <xsl:template match="/"><template><xsl:attribute name="id">t1</xsl:attribute><span>in</span></template></xsl:template>
+        </xsl:stylesheet>`));
+        const tplNode = edgeProc.transformToFragment(xml('<x/>'), document).firstChild;
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="html"/>
+          <xsl:template match="/"><xsl:copy-of select="/*"/></xsl:template>
+        </xsl:stylesheet>`));
+        const tplCopied = edgeProc.transformToFragment(tplNode, document).firstChild;
+        const templateRoundtrip = [tplNode.getAttribute('id'), tplNode.content.firstChild?.outerHTML, tplCopied.content.firstChild?.outerHTML];
+
+        const mutXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="html"/>
+          <xsl:template match="/"><div>a</div><div>b</div>txt</xsl:template>
+        </xsl:stylesheet>`);
+        edgeProc.importStylesheet(mutXsl);
+        mutXsl.documentElement.innerHTML = '';
+        const htmlWrapped = edgeProc.transformToDocument(xml('<x/>'));
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="xml"/>
+          <xsl:template match="/"><a/><b/></xsl:template>
+        </xsl:stylesheet>`));
+        const xmlMultiRoot = edgeProc.transformToDocument(xml('<x/>'));
+        const docInvariants = [htmlWrapped.childNodes.length, htmlWrapped.documentElement.tagName, htmlWrapped.body.innerHTML, xmlMultiRoot];
+
+        return {
+          coreOut, afterReset, idXml, docScriptCount, fragScriptVal, isoOut,
+          loopResult, cycResult, cycKeyResult, bombResult, commentBombResult, badModeResult, badResult,
+          badQNameCounts, doctypeXml, stripPreserveXml, forwardKeyPred, templateRoundtrip, docInvariants,
+        };
       }, base);
+      } finally {
+        page.off('request', onReq);
+      }
+      assert.deepEqual(observedRequests, []);
       assert.deepEqual(result, {
         coreOut: {
           title: 'ITEMS:',
@@ -1946,10 +2108,20 @@ export function domAcceptance(base) {
         idXml: '<r a="1" b="2"><!--c--><k>ok</k></r>',
         docScriptCount: 0,
         fragScriptVal: 7,
-        isoOut: ['0', '0', 'isolated', 0],
+        isoOut: ['0', '0', '0', '', 'isolated', 0],
         loopResult: null,
         cycResult: null,
+        cycKeyResult: null,
+        bombResult: null,
+        commentBombResult: null,
+        badModeResult: null,
         badResult: null,
+        badQNameCounts: [0, 0],
+        doctypeXml: '<r><k pos="1" last="1" n="root"/></r>',
+        stripPreserveXml: '<r><a len="0"/><b len="3"/></r>',
+        forwardKeyPred: '1',
+        templateRoundtrip: ['t1', '<span>in</span>', '<span>in</span>'],
+        docInvariants: [1, 'HTML', '<div>a</div><div>b</div>txt', null],
       });
     },
   };

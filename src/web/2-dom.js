@@ -1,10 +1,28 @@
 // ------------------------------------------------------------- namespaces
 const NS = ['http://www.w3.org/1999/xhtml', 'http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML', null, 'http://www.w3.org/1999/xlink', 'http://www.w3.org/XML/1998/namespace', 'http://www.w3.org/2000/xmlns/'];
 const XMLNS = NS[6];
-const nsIndex = u => { let i = NS.indexOf(u); if (i < 0) NS[i = $.nsIndex(u)] = u; return i; };
+const nsOf = i => {
+  let u = NS[i];
+  if (u === undefined && i >= 7) {
+    const shared = treeState.ns;
+    if (shared && shared[i] !== undefined) u = NS[i] = shared[i];
+  }
+  return u;
+};
+const nsIndex = u => {
+  let i = NS.indexOf(u);
+  if (i < 0) {
+    i = $.nsIndex(u);
+    NS[i] = u;
+    (treeState.ns ??= [])[i] = u;
+  } else if (i >= 7) {
+    (treeState.ns ??= [])[i] = u;
+  }
+  return i;
+};
 // An attribute's namespace is numbered apart: none is 0, XHTML 3.
 const attrNs = u => (u === null ? 0 : u === NS[0] ? 3 : nsIndex(u));
-const attrNsURI = i => (i === 0 ? null : i === 3 ? NS[0] : NS[i]);
+const attrNsURI = i => (i === 0 ? null : i === 3 ? NS[0] : nsOf(i));
 const nsArg = u => (u === null || u === undefined ? null : str(u) || null);
 const badChar = what => fail('InvalidCharacterError', what);
 const okAttrName = $.validAttrName;
@@ -1466,7 +1484,7 @@ const cachedRect = el => {
 class Element extends Node {
   get customElementRegistry() { return registryFor(this); }
   constructor() { illegal(); }
-  get namespaceURI() { return NS[$.ns(this)]; }
+  get namespaceURI() { return nsOf($.ns(this)); }
   get prefix() { checkElementReceiver(this); return (treeState.prefixes && this[PREFIX]) || null; }
   get localName() { return $.name(this); }
   get tagName() {

@@ -1,6 +1,7 @@
 // XSLT 1.0 in-memory processor (strictly no external resource loading).
 const XSL_NS = 'http://www.w3.org/1999/XSL/Transform';
 const XSLT_STATE = $.symbol('xslt processor');
+const XSLT_REALM = $.symbol('xslt realm');
 const XSL_WS = /^[ \t\r\n]*$/;
 const XSL_MAX_DEPTH = 256;
 const XSL_MAX_STEPS = 200000;
@@ -25,6 +26,35 @@ const XSL_INSTRUCTIONS = new Set([
 
 const xslAbort = msg => { const e = new Error(msg); e.xslAbort = true; throw e; };
 
+const xslIsNCName = s => !!s && !s.includes(':') && XMLNAME.test(s);
+
+const xslStepGuard = xslt => {
+  if (xslt && ++xslt.steps > XSL_MAX_STEPS) xslAbort('XSLT step limit exceeded');
+};
+
+const xslChargeChars = (xslt, n) => {
+  if (!xslt || n <= 0) return;
+  xslt.chars += n;
+  if (xslt.chars > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
+};
+
+const xslParamSet = (params, ns, name, value) => {
+  let bucket = params.get(ns);
+  if (!bucket) { bucket = new Map(); params.set(ns, bucket); }
+  bucket.set(name, value);
+};
+const xslParamHas = (params, ns, name) => !!params.get(ns)?.has(name);
+const xslParamGet = (params, ns, name) => {
+  const bucket = params.get(ns);
+  return bucket && bucket.has(name) ? bucket.get(name) : null;
+};
+const xslParamDelete = (params, ns, name) => {
+  const bucket = params.get(ns);
+  if (!bucket) return;
+  bucket.delete(name);
+  if (!bucket.size) params.delete(ns);
+};
+
 const xslScope = (el, base) => {
   const scope = new Map(base);
   for (const a of attrsOf(el)) {
@@ -36,7 +66,7 @@ const xslScope = (el, base) => {
       }
     }
   }
-  const elNs = NS[$.ns(el)];
+  const elNs = nsOf($.ns(el));
   if (el.prefix && elNs && !scope.has(el.prefix)) scope.set(el.prefix, elNs);
   else if (!el.prefix && elNs && !scope.has('')) scope.set('', elNs);
   return scope;
@@ -48,16 +78,25 @@ const xslResolveQName = (qname, scope, useDefault = false) => {
   if (!qname) return null;
   const colon = qname.indexOf(':');
   if (colon < 0) {
-    if (!XMLNAME.test(qname)) return null;
+    if (!xslIsNCName(qname)) return null;
     const ns = useDefault ? (scope.get('') || '') : '';
     return { prefix: '', local: qname, ns, key: ns + '\0' + qname };
   }
   if (colon === 0 || colon === qname.length - 1 || qname.includes(':', colon + 1)) return null;
   const prefix = qname.slice(0, colon), local = qname.slice(colon + 1);
-  if (!XMLNAME.test(prefix) || !XMLNAME.test(local)) return null;
+  if (!xslIsNCName(prefix) || !xslIsNCName(local)) return null;
   const ns = scope.get(prefix);
   if (!ns) return null;
   return { prefix, local, ns, key: ns + '\0' + local };
+};
+
+const xslResolveMode = (modeAttr, scope) => {
+  if (modeAttr === null) return null;
+  const trimmed = modeAttr.trim();
+  if (!trimmed) xslAbort('Invalid mode QName');
+  const q = xslResolveQName(trimmed, scope, false);
+  if (!q) xslAbort('Invalid mode QName');
+  return q.key;
 };
 
 const xslParseAvt = raw => {
@@ -153,11 +192,15 @@ const xslFormatNumber = (num, pat, dfName, c) => {
   const fixed = val.toFixed(Math.min(maxFrac, 20));
   let [intStr, fracStr = ''] = fixed.split('.');
   if (intStr === '0' && minInt === 0 && (fracStr.replace(/0+$/, '') !== '' || minFrac > 0)) intStr = '';
+  if (minInt > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
   if (intStr.length < minInt) intStr = '0'.repeat(minInt - intStr.length) + intStr;
   if (grpSize > 0 && intStr.length > grpSize) {
     let grouped = '', cnt = 0;
     for (let k = intStr.length - 1; k >= 0; k--) {
-      if (cnt && cnt % grpSize === 0) grouped = grpSep + grouped;
+      if (cnt && cnt % grpSize === 0) {
+        grouped = grpSep + grouped;
+        if (grouped.length > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
+      }
       grouped = intStr[k] + grouped;
       cnt++;
     }
@@ -171,7 +214,9 @@ const xslFormatNumber = (num, pat, dfName, c) => {
     fracStr = remap(fracStr);
   }
   const outNum = fracStr ? intStr + decSep + fracStr : intStr;
-  return (neg && !explicitNeg ? minus : '') + prefix + outNum + suffix;
+  const formatted = (neg && !explicitNeg ? minus : '') + prefix + outNum + suffix;
+  xslChargeChars(c.xslt, formatted.length);
+  return formatted;
 };
 
 const xslNodeId = (c, n) => {
@@ -202,8 +247,14 @@ const xslKeyLookup = (c, name, val) => {
   if (!docMap) { docMap = new Map(); xslt.keyCache.set(root, docMap); }
   let idx = docMap.get(q.key);
   if (!idx) {
+    let active = xslt.buildingKeys.get(root);
+    if (!active) { active = new Set(); xslt.buildingKeys.set(root, active); }
+    if (active.has(q.key)) xslAbort('Cyclic xsl:key reference');
+    active.add(q.key);
     idx = new Map();
     const visit = n => {
+      xslStepGuard(xslt);
+      if (xpTree(n) && $.kind(n) === 10) return;
       for (const def of defs) {
         if (xslMatchAny(def.pats, n, xslt)) {
           const uv = xslEvalExpr(def.useExpr, def.scope, xslt, n, 1, 1, n, xslt.globalVars);
@@ -215,6 +266,7 @@ const xslKeyLookup = (c, name, val) => {
       if (xpTree(n)) {
         if ($.kind(n) === 1) {
           for (const a of xpAxis(n, 'attribute')) {
+            xslStepGuard(xslt);
             for (const def of defs) {
               if (xslMatchAny(def.pats, a, xslt)) {
                 const uv = xslEvalExpr(def.useExpr, def.scope, xslt, a, 1, 1, a, xslt.globalVars);
@@ -228,7 +280,11 @@ const xslKeyLookup = (c, name, val) => {
         for (const ch of $.kids(n, false)) visit(ch);
       }
     };
-    visit(root);
+    try {
+      visit(root);
+    } finally {
+      active.delete(q.key);
+    }
     docMap.set(q.key, idx);
   }
   if (Array.isArray(val)) {
@@ -240,7 +296,18 @@ const xslKeyLookup = (c, name, val) => {
   return hit ? xpSort(hit) : [];
 };
 
-const XSLT_FNS = {
+const XSLT_FNS = Object.assign(Object.create(null), {
+  concat: [2, Infinity, (c, ...a) => {
+    let total = 0;
+    const parts = a.map(x => {
+      const s = xpStr(x);
+      total += s.length;
+      if (total > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
+      return s;
+    });
+    xslChargeChars(c.xslt, total);
+    return parts.join('');
+  }],
   current: [0, 0, c => [c.current || c.n]],
   // #95: Strictly no external network or filesystem loads from XSLT.
   document: [1, 2, () => []],
@@ -260,22 +327,25 @@ const XSLT_FNS = {
   key: [2, 2, (c, name, val) => xslKeyLookup(c, xpStr(name), val)],
   'system-property': [1, 1, (c, a) => xslSystemProperty(c, xpStr(a))],
   'unparsed-entity-uri': [1, 1, () => ''],
-};
+});
 
 const xslEvalExpr = (holder, scope, xslt, n, pos, size, current, vars) => {
+  xslStepGuard(xslt);
   if (!holder.code) holder.code = xpParse(holder.raw, xslLookup(scope), XSLT_FNS);
   return xpEval(holder.code, { n, pos, size, current, vars, scope, xslt, getVar: xslt.getTopVar });
 };
 
 const xslEvalAvt = (parts, scope, xslt, n, pos, size, current, vars) => {
   if (!parts) xslAbort('Invalid attribute value template');
+  xslStepGuard(xslt);
   let out = '';
   for (const p of parts) {
-    if ('lit' in p) out += p.lit;
+    if (_hasOwn.call(p, 'lit')) out += p.lit;
     else {
       if (!p.code) p.code = xpParse(p.expr, xslLookup(scope), XSLT_FNS);
       out += xpStr(xpEval(p.code, { n, pos, size, current, vars, scope, xslt, getVar: xslt.getTopVar }));
     }
+    if (out.length > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
   }
   return out;
 };
@@ -323,7 +393,7 @@ const xslParsePatternAlt = (alt, scope) => {
     let step;
     if (alt[pos] === '*') {
       pos++;
-      step = { axis, any: true, ns: null, preds: [] };
+      step = { axis, kind: null, any: true, ns: null, preds: [] };
     } else {
       const mKind = /^(node|text|comment|processing-instruction)[ \t\r\n]*\(/.exec(alt.slice(pos));
       if (mKind) {
@@ -351,7 +421,7 @@ const xslParsePatternAlt = (alt, scope) => {
         const prefix = tok[5] ? tok[4] : '', local = tok[5] || tok[4];
         const ns = prefix ? uri(prefix) : null;
         if (prefix && ns === null) return null;
-        step = { axis, any: local === '*', local, low: lc(local), ns, preds: [] };
+        step = { axis, kind: null, any: local === '*', local, low: lc(local), ns, preds: [] };
       }
     }
     const preds = parsePredStrings();
@@ -407,7 +477,7 @@ const xslParsePatternAlt = (alt, scope) => {
     else if (s.any) priority = s.ns === null ? -0.5 : -0.25;
     else priority = 0;
   }
-  return { anchor, idKey, steps, scope, priority };
+  return { rootOnly: false, anchor, idKey, steps, scope, priority };
 };
 
 const xslStepFits = (n, s) => {
@@ -416,13 +486,14 @@ const xslStepFits = (n, s) => {
     if (s.axis === 'attribute') return !tree && s.kind === 'node';
     if (!tree) return false;
     const k = $.kind(n);
-    if (s.kind === 'node') return k !== 9 && k !== 11;
+    if (s.kind === 'node') return k !== 9 && k !== 11 && k !== 10;
     return s.kind === 'text' ? k === 3 || k === 4 : s.kind === 'comment' ? k === 8 : k === 7 && (s.target === undefined || n.target === s.target);
   }
   return xpFits(n, s);
 };
 
 const xslStepMatches = (n, s, scope, xslt) => {
+  xslStepGuard(xslt);
   if (!xslStepFits(n, s)) return false;
   if (!s.preds.length) return true;
   const parent = xpUp(n);
@@ -431,7 +502,8 @@ const xslStepMatches = (n, s, scope, xslt) => {
     if (!pred.code) pred.code = xpParse(pred.raw, xslLookup(scope), XSLT_FNS);
     const size = list.length;
     list = list.filter((cand, idx) => {
-      const v = xpEval(pred.code, { n: cand, pos: idx + 1, size, current: cand, vars: xslt.globalVars, scope, xslt });
+      xslStepGuard(xslt);
+      const v = xpEval(pred.code, { n: cand, pos: idx + 1, size, current: cand, vars: xslt.globalVars, scope, xslt, getVar: xslt.getTopVar });
       return typeof v === 'number' ? v === idx + 1 : xpBool(v);
     });
     if (!list.includes(n)) return false;
@@ -472,18 +544,21 @@ const xslMatchPattern = (pat, n, xslt) => {
 const xslMatchAny = (pats, n, xslt) => pats.some(p => xslMatchPattern(p, n, xslt));
 
 const xslCompileNameTest = (tok, scope) => {
+  if (!tok) return null;
   if (tok === '*') return { any: true, ns: null, local: null, priority: -0.5 };
   const colon = tok.indexOf(':');
-  if (colon < 0) return { any: false, ns: null, local: tok, priority: 0 };
+  if (colon < 0) return xslIsNCName(tok) ? { any: false, ns: null, local: tok, priority: 0 } : null;
+  if (colon === 0 || colon === tok.length - 1 || tok.includes(':', colon + 1)) return null;
   const prefix = tok.slice(0, colon), local = tok.slice(colon + 1);
+  if (!xslIsNCName(prefix)) return null;
   const ns = scope.get(prefix);
-  if (ns === undefined) return null;
+  if (!ns) return null;
   if (local === '*') return { any: true, ns, local: null, priority: -0.25 };
-  return { any: false, ns, local, priority: 0 };
+  return xslIsNCName(local) ? { any: false, ns, local, priority: 0 } : null;
 };
 
 const xslNameTestFits = (el, t) => {
-  const ns = NS[$.ns(el)];
+  const ns = nsOf($.ns(el));
   if (t.any) return t.ns === null || ns === t.ns;
   return $.name(el) === t.local && ns === t.ns;
 };
@@ -502,14 +577,14 @@ const xslCompile = styleNode => {
   let root = styleNode;
   if ($.kind(root) === 9) root = $.kids(root, true)[0] || null;
   if (!root || $.kind(root) !== 1) return null;
-  if (NS[$.ns(root)] === XML_ERROR && $.name(root) === 'parsererror') return null;
+  if (nsOf($.ns(root)) === XML_ERROR && $.name(root) === 'parsererror') return null;
 
   let baseScope = new Map([['xml', NS[5]]]);
   const ancestors = [];
   for (let p = $.parent(root); p && $.kind(p) === 1; p = $.parent(p)) ancestors.push(p);
   for (let i = ancestors.length - 1; i >= 0; i--) baseScope = xslScope(ancestors[i], baseScope);
 
-  const rootNs = NS[$.ns(root)], rootLocal = $.name(root);
+  const rootNs = nsOf($.ns(root)), rootLocal = $.name(root);
   const isStd = rootNs === XSL_NS && (rootLocal === 'stylesheet' || rootLocal === 'transform');
   const isSimplified = !isStd && rootNs !== XSL_NS && root.getAttributeNS(XSL_NS, 'version') !== null;
   if (!isStd && !isSimplified) return null;
@@ -548,7 +623,7 @@ const xslCompile = styleNode => {
     const scope = xslScope(node, parentScope);
     const spAttr = node.getAttributeNS(NS[5], 'space');
     const nextSpace = spAttr === 'preserve' || spAttr === 'default' ? spAttr : xmlSpace;
-    const ns = NS[$.ns(node)], local = $.name(node);
+    const ns = nsOf($.ns(node)), local = $.name(node);
     const nextExcl = new Set(excluded);
     if (ns === XSL_NS) {
       if (local === 'text') {
@@ -570,7 +645,7 @@ const xslCompile = styleNode => {
         const whens = [];
         let otherwise = null;
         for (const ch of $.kids(node, true)) {
-          if (NS[$.ns(ch)] !== XSL_NS) continue;
+          if (nsOf($.ns(ch)) !== XSL_NS) continue;
           const cl = $.name(ch);
           const cs = xslScope(ch, scope);
           const csp = ch.getAttributeNS(NS[5], 'space');
@@ -589,18 +664,17 @@ const xslCompile = styleNode => {
         if (sel === null) return null;
         const sorts = [], body = [];
         for (const ch of $.kids(node, false)) {
-          if ($.kind(ch) === 1 && NS[$.ns(ch)] === XSL_NS && $.name(ch) === 'sort') sorts.push(compileSort(ch, scope));
+          if ($.kind(ch) === 1 && nsOf($.ns(ch)) === XSL_NS && $.name(ch) === 'sort') sorts.push(compileSort(ch, scope));
           else { const c = compileNode(ch, scope, nextSpace, nextExcl); if (c) body.push(c); }
         }
         return { op: 'for-each', select: { raw: sel, code: null }, sorts, body, scope };
       }
       if (local === 'apply-templates') {
         const sel = $.attr(node, 'select');
-        const modeAttr = $.attr(node, 'mode');
-        const mode = modeAttr ? (xslResolveQName(modeAttr.trim(), scope, false)?.key ?? null) : null;
+        const mode = xslResolveMode($.attr(node, 'mode'), scope);
         const sorts = [], withParams = [];
         for (const ch of $.kids(node, true)) {
-          if (NS[$.ns(ch)] !== XSL_NS) continue;
+          if (nsOf($.ns(ch)) !== XSL_NS) continue;
           const cl = $.name(ch);
           if (cl === 'sort') sorts.push(compileSort(ch, scope));
           else if (cl === 'with-param') {
@@ -616,7 +690,7 @@ const xslCompile = styleNode => {
         if (!q) return null;
         const withParams = [];
         for (const ch of $.kids(node, true)) {
-          if (NS[$.ns(ch)] === XSL_NS && $.name(ch) === 'with-param') {
+          if (nsOf($.ns(ch)) === XSL_NS && $.name(ch) === 'with-param') {
             const wp = compileVar(ch, scope, nextSpace, nextExcl);
             if (wp) withParams.push(wp);
           }
@@ -728,6 +802,8 @@ const xslCompile = styleNode => {
     return {
       op: $.name(el),
       key: q.key,
+      ns: q.ns,
+      local: q.local,
       select: sel !== null ? { raw: sel, code: null } : null,
       body: sel === null ? compileChildren(el, scope, nextSpace, excluded) : null,
       scope,
@@ -759,7 +835,7 @@ const xslCompile = styleNode => {
 
   let order = 0;
   for (const ch of $.kids(root, true)) {
-    if (NS[$.ns(ch)] !== XSL_NS) continue;
+    if (nsOf($.ns(ch)) !== XSL_NS) continue;
     const cl = $.name(ch);
     const scope = xslScope(ch, rootScope);
     const csp = ch.getAttributeNS(NS[5], 'space');
@@ -787,6 +863,7 @@ const xslCompile = styleNode => {
       const elems = $.attr(ch, 'elements');
       if (elems) {
         for (const tok of elems.trim().split(/[ \t\r\n]+/)) {
+          if (!tok) continue;
           const nt = xslCompileNameTest(tok, scope);
           if (nt) sheet.spaceRules.push({ ...nt, strip: cl === 'strip-space' });
         }
@@ -829,7 +906,7 @@ const xslCompile = styleNode => {
         const useSets = parseUseSets($.attr(ch, 'use-attribute-sets'), scope);
         const attrs = [];
         for (const a of $.kids(ch, true)) {
-          if (NS[$.ns(a)] === XSL_NS && $.name(a) === 'attribute') {
+          if (nsOf($.ns(a)) === XSL_NS && $.name(a) === 'attribute') {
             const c = compileNode(a, scope, cSpace, rootExcl);
             if (c) attrs.push(c);
           }
@@ -854,11 +931,11 @@ const xslCompile = styleNode => {
       const match = $.attr(ch, 'match'), nm = $.attr(ch, 'name');
       const prioAttr = $.attr(ch, 'priority'), modeAttr = $.attr(ch, 'mode');
       const explicitPrio = prioAttr !== null && prioAttr.trim() !== '' ? Number(prioAttr) : null;
-      const mode = modeAttr ? (xslResolveQName(modeAttr.trim(), scope, false)?.key ?? null) : null;
+      const mode = xslResolveMode(modeAttr, scope);
       const params = [], body = [];
       let inParams = true;
       for (const node of $.kids(ch, false)) {
-        if (inParams && $.kind(node) === 1 && NS[$.ns(node)] === XSL_NS && $.name(node) === 'param') {
+        if (inParams && $.kind(node) === 1 && nsOf($.ns(node)) === XSL_NS && $.name(node) === 'param') {
           const p = compileVar(node, scope, cSpace, rootExcl);
           if (p) params.push(p);
         } else {
@@ -886,6 +963,7 @@ const xslCompile = styleNode => {
 };
 
 const xslRoman = (n, upper) => {
+  n = Math.floor(n);
   if (!Number.isFinite(n) || n < 1 || n >= 4000) return String(n);
   const vals = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
   const syms = ['M', 'CM', 'D', 'CD', 'C', 'XC', 'L', 'XL', 'X', 'IX', 'V', 'IV', 'I'];
@@ -895,6 +973,7 @@ const xslRoman = (n, upper) => {
 };
 
 const xslAlpha = (n, upper) => {
+  n = Math.floor(n);
   if (!Number.isFinite(n) || n < 1) return String(n);
   const base = upper ? 65 : 97;
   let out = '';
@@ -904,15 +983,16 @@ const xslAlpha = (n, upper) => {
 
 const xslFormatCounter = (nums, fmt, grpSep, grpSize) => {
   if (!nums.length) return '';
+  grpSize = Math.floor(grpSize);
   const tokens = [];
   const re = /([0-9]+|[aAiI])|([^0-9aAiI]+)/g;
   let m;
   while ((m = re.exec(fmt))) tokens.push(m[1] ? { tok: m[1] } : { sep: m[2] });
   let prefix = '', suffix = '';
-  if (tokens.length && 'sep' in tokens[0]) prefix = tokens.shift().sep;
-  if (tokens.length && 'sep' in tokens[tokens.length - 1]) suffix = tokens.pop().sep;
+  if (tokens.length && _hasOwn.call(tokens[0], 'sep')) prefix = tokens.shift().sep;
+  if (tokens.length && _hasOwn.call(tokens[tokens.length - 1], 'sep')) suffix = tokens.pop().sep;
   const fmts = [], seps = [];
-  for (const t of tokens) { if ('tok' in t) fmts.push(t.tok); else seps.push(t.sep); }
+  for (const t of tokens) { if (_hasOwn.call(t, 'tok')) fmts.push(t.tok); else seps.push(t.sep); }
   if (!fmts.length) fmts.push('1');
   const formatOne = (n, tok) => {
     let s;
@@ -922,11 +1002,15 @@ const xslFormatCounter = (nums, fmt, grpSep, grpSize) => {
     else if (tok === 'I') s = xslRoman(n, true);
     else {
       s = String(Math.round(n));
+      if (tok.length > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
       if (tok.length > 1 && s.length < tok.length) s = '0'.repeat(tok.length - s.length) + s;
       if (grpSep && grpSize > 0 && s.length > grpSize) {
         let g = '', cnt = 0;
         for (let k = s.length - 1; k >= 0; k--) {
-          if (cnt && cnt % grpSize === 0) g = grpSep + g;
+          if (cnt && cnt % grpSize === 0) {
+            g = grpSep + g;
+            if (g.length > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
+          }
           g = s[k] + g;
           cnt++;
         }
@@ -939,6 +1023,7 @@ const xslFormatCounter = (nums, fmt, grpSep, grpSize) => {
   for (let i = 0; i < nums.length; i++) {
     if (i > 0) out += seps[Math.min(i - 1, seps.length - 1)] ?? '.';
     out += formatOne(nums[i], fmts[Math.min(i, fmts.length - 1)]);
+    if (out.length > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
   }
   return out + suffix;
 };
@@ -952,10 +1037,7 @@ const xslSetPrefix = (el, prefix) => {
 
 const xslAppendText = (parent, doc, s, xslt) => {
   if (!s) return;
-  if (xslt) {
-    xslt.chars += s.length;
-    if (xslt.chars > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
-  }
+  xslChargeChars(xslt, s.length);
   const last = $.last(parent);
   if (last && $.kind(last) === 3) $.setData(last, $.data(last) + s);
   else {
@@ -964,15 +1046,22 @@ const xslAppendText = (parent, doc, s, xslt) => {
   }
 };
 
-const xslPutAttr = (el, name, local, ns, val, htmlMode, xslt) => {
-  if (!el || $.kind(el) !== 1 || $.first(el)) return;
-  if (!name || name === 'xmlns' || name.startsWith('xmlns:')) return;
-  if (xslt) {
-    xslt.chars += val.length;
-    if (xslt.chars > XSL_MAX_CHARS) xslAbort('XSLT text limit exceeded');
-  }
+const xslPutAttr = (el, name, local, ns, val, htmlMode, xslt, childContainer = el) => {
+  const targetEl = el && $.kind(el) === 11 && el[THOST] ? el[THOST] : el;
+  if (!targetEl || $.kind(targetEl) !== 1 || $.first(childContainer)) return;
+  if (!name || name === 'xmlns' || name.startsWith('xmlns:') || ns === XMLNS) return;
+  xslChargeChars(xslt, val.length);
   if (htmlMode && ns === null) { name = lc(name); local = lc(local); }
-  $.putAttr(el, name, val, attrNs(ns), local);
+  const i = attrNs(ns);
+  if (i) treeState.namesTwice = true;
+  $.putAttr(targetEl, name, val, i, local);
+};
+
+const xslElemTarget = el => {
+  if ($.ns(el) !== 0 || $.name(el) !== 'template') return el;
+  const c = $.content(el);
+  if (!c[THOST]) { K.docs = true; hide(c, THOST, el); }
+  return c;
 };
 
 const xslMakeElem = (doc, local, prefix, ns, htmlMode, xslt) => {
@@ -987,7 +1076,7 @@ const xslMakeElem = (doc, local, prefix, ns, htmlMode, xslt) => {
 const xslMarkScripts = root => {
   const walk = n => {
     if ($.kind(n) === 1) {
-      if (($.ns(n) === 0 || $.ns(n) === 1) && lc($.name(n)) === 'script') $.setState(n, $.state(n) | 16);
+      if (($.ns(n) === 0 || $.ns(n) === 1) && $.name(n) === 'script') $.setState(n, $.state(n) | 16);
       if ($.ns(n) === 0 && $.name(n) === 'template') walk($.content(n));
     }
     for (let c = $.first(n); c; c = $.next(c)) walk(c);
@@ -995,41 +1084,53 @@ const xslMarkScripts = root => {
   walk(root);
 };
 
-const xslStripClone = (root, sheet) => {
-  const walk = el => {
-    const stripHere = $.kind(el) === 1 && xslShouldStrip(el, sheet);
+const xslStripClone = (root, sheet, initSpace = 'default') => {
+  const walk = (el, xmlSpace) => {
+    let nextSpace = xmlSpace;
+    if ($.kind(el) === 1) {
+      const sp = el.getAttributeNS(NS[5], 'space');
+      if (sp === 'preserve' || sp === 'default') nextSpace = sp;
+    }
+    const stripHere = $.kind(el) === 1 && nextSpace !== 'preserve' && xslShouldStrip(el, sheet);
     const kids = $.kids(el, false);
     for (const c of kids) {
       const k = $.kind(c);
-      if (k === 1) walk(c);
+      if (k === 1) walk(c, nextSpace);
       else if (stripHere && (k === 3 || k === 4) && XSL_WS.test($.data(c))) removeNode(c);
     }
   };
-  walk(root);
+  walk(root, initSpace);
 };
 
 const xslPrepareSource = (source, sheet) => {
   const k = $.kind(source);
   if (k === 2) return { root: source, start: source };
   if (k === 9 && !sheet.spaceRules.length) return { root: source, start: source };
+  let initSpace = 'default';
+  if (sheet.spaceRules.length) {
+    for (let p = $.parent(source); p && $.kind(p) === 1; p = $.parent(p)) {
+      const sp = p.getAttributeNS(NS[5], 'space');
+      if (sp === 'preserve' || sp === 'default') { initSpace = sp; break; }
+    }
+  }
   const srcXml = isXML(docOf(source));
   const tmpDoc = srcXml
     ? newDocument(XMLDocument.prototype, { xml: true, type: 'application/xml', url: 'about:blank' })
     : newDocument(HTMLDocument.prototype, { xml: false, type: 'text/html', url: 'about:blank', quirks: false });
   if (k === 9) {
     for (const ch of $.kids(source, false)) rawInsert(tmpDoc, cloneNode(ch, true, tmpDoc), null);
-    if (sheet.spaceRules.length) xslStripClone(tmpDoc, sheet);
+    if (sheet.spaceRules.length) xslStripClone(tmpDoc, sheet, initSpace);
     return { root: tmpDoc, start: tmpDoc };
   }
   if (k === 11) {
     const frag = fragmentIn(tmpDoc);
     for (const ch of $.kids(source, false)) rawInsert(frag, cloneNode(ch, true, tmpDoc), null);
-    if (sheet.spaceRules.length) xslStripClone(frag, sheet);
+    if (sheet.spaceRules.length) xslStripClone(frag, sheet, initSpace);
     return { root: frag, start: frag };
   }
   if (k === 1) {
     rawInsert(tmpDoc, cloneNode(source, true, tmpDoc), null);
-    if (sheet.spaceRules.length) xslStripClone(tmpDoc, sheet);
+    if (sheet.spaceRules.length) xslStripClone(tmpDoc, sheet, initSpace);
     return { root: tmpDoc, start: tmpDoc };
   }
   const frag = fragmentIn(tmpDoc);
@@ -1054,6 +1155,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
     globalVars: new Map(),
     getTopVar: null,
     keyCache: new WeakMap(),
+    buildingKeys: new WeakMap(),
     ids: new WeakMap(),
     idSeq: 0,
     steps: 0,
@@ -1062,11 +1164,10 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
     chars: 0,
   };
 
-  const stepGuard = () => {
-    if (++xslt.steps > XSL_MAX_STEPS) xslAbort('XSLT step limit exceeded');
-  };
+  const stepGuard = () => xslStepGuard(xslt);
 
   const evalVarValue = (v, n, pos, size, current, vars) => {
+    stepGuard();
     if (v.select) return xslEvalExpr(v.select, v.scope, xslt, n, pos, size, current, vars);
     if (!v.body || !v.body.length) return '';
     const rtf = fragmentIn(outDoc);
@@ -1074,21 +1175,21 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
     return [rtf];
   };
 
-  const sortNodes = (nodes, sorts, current, vars) => {
+  const sortNodes = (nodes, sorts, n, pos, size, current, vars) => {
     if (!sorts.length || nodes.length < 2) return nodes;
     const specs = sorts.map(s => ({
       select: s.select,
       scope: s.scope,
-      num: xslEvalAvt(s.dataType, s.scope, xslt, current, 1, 1, current, vars).trim() === 'number',
-      desc: xslEvalAvt(s.order, s.scope, xslt, current, 1, 1, current, vars).trim() === 'descending',
-      caseOrder: s.caseOrder ? xslEvalAvt(s.caseOrder, s.scope, xslt, current, 1, 1, current, vars).trim() : null,
+      num: xslEvalAvt(s.dataType, s.scope, xslt, n, pos, size, current, vars).trim() === 'number',
+      desc: xslEvalAvt(s.order, s.scope, xslt, n, pos, size, current, vars).trim() === 'descending',
+      caseOrder: s.caseOrder ? xslEvalAvt(s.caseOrder, s.scope, xslt, n, pos, size, current, vars).trim() : null,
     }));
-    const size = nodes.length;
+    const listSize = nodes.length;
     const keyed = nodes.map((node, idx) => ({
       node,
       idx,
       keys: specs.map(sp => {
-        const v = xslEvalExpr(sp.select, sp.scope, xslt, node, idx + 1, size, node, vars);
+        const v = xslEvalExpr(sp.select, sp.scope, xslt, node, idx + 1, listSize, node, vars);
         return sp.num ? xpNum(v) : xpStr(v);
       }),
     }));
@@ -1115,6 +1216,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
 
   const applyAttrSets = (setKeys, target, n, pos, size, current, vars, seen = new Set()) => {
     for (const k of setKeys) {
+      stepGuard();
       if (seen.has(k)) continue;
       seen.add(k);
       const defs = sheet.attrSets.get(k);
@@ -1134,22 +1236,40 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
       return;
     }
     const k = $.kind(src);
+    if (k === 10) return;
     if (k === 9 || k === 11) {
       for (const ch of $.kids(src, false)) copySubtree(ch, target);
       return;
     }
     if (k === 3 || k === 4) { xslAppendText(target, outDoc, $.data(src), xslt); return; }
-    if (k === 8) { if (++xslt.nodes > XSL_MAX_NODES) xslAbort('XSLT node limit exceeded'); const c = own2($.create(8), outDoc); $.setData(c, $.data(src)); rawInsert(target, c, null); return; }
-    if (k === 7) { if (++xslt.nodes > XSL_MAX_NODES) xslAbort('XSLT node limit exceeded'); const p = own2($.create(7, $.name(src)), outDoc); $.setData(p, $.data(src)); rawInsert(target, p, null); return; }
+    if (k === 8) {
+      if (++xslt.nodes > XSL_MAX_NODES) xslAbort('XSLT node limit exceeded');
+      const data = $.data(src);
+      xslChargeChars(xslt, data.length);
+      const c = own2($.create(8), outDoc);
+      $.setData(c, data);
+      rawInsert(target, c, null);
+      return;
+    }
+    if (k === 7) {
+      if (++xslt.nodes > XSL_MAX_NODES) xslAbort('XSLT node limit exceeded');
+      const name = $.name(src), data = $.data(src);
+      xslChargeChars(xslt, name.length + data.length);
+      const p = own2($.create(7, name), outDoc);
+      $.setData(p, data);
+      rawInsert(target, p, null);
+      return;
+    }
     if (k === 1) {
-      const el = xslMakeElem(outDoc, $.name(src), src.prefix || '', NS[$.ns(src)], htmlMode, xslt);
+      const el = xslMakeElem(outDoc, $.name(src), src.prefix || '', nsOf($.ns(src)), htmlMode, xslt);
       for (const a of attrsOf(src)) {
         if (a.ns === XMLNS || (a.ns === null && (a.name === 'xmlns' || a.name.startsWith('xmlns:')))) continue;
         xslPutAttr(el, a.name, a.local, a.ns, a.value, htmlMode, xslt);
       }
       rawInsert(target, el, null);
-      const inner = $.ns(el) === 0 && $.name(el) === 'template' ? $.content(el) : el;
-      for (const ch of $.kids(src, false)) copySubtree(ch, inner);
+      const srcInner = $.ns(src) === 0 && $.name(src) === 'template' ? $.content(src) : src;
+      const dstInner = xslElemTarget(el);
+      for (const ch of $.kids(srcInner, false)) copySubtree(ch, dstInner);
     }
   };
 
@@ -1161,6 +1281,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
 
   const applyTemplateTo = (node, pos, size, mode, passedParams) => {
     stepGuard();
+    if (xpTree(node) && $.kind(node) === 10) return;
     if (++xslt.depth > XSL_MAX_DEPTH) xslAbort('XSLT recursion depth exceeded');
     try {
       let best = null;
@@ -1182,7 +1303,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
       if (!xpTree(node)) { xslAppendText(currentTarget, outDoc, node.value, xslt); return; }
       const k = $.kind(node);
       if (k === 9 || k === 11 || k === 1) {
-        const kids = $.kids(node, false);
+        const kids = $.kids(node, false).filter(ch => $.kind(ch) !== 10);
         for (let i = 0; i < kids.length; i++) applyTemplateTo(kids[i], i + 1, kids.length, mode, null);
       } else if (k === 3 || k === 4) {
         xslAppendText(currentTarget, outDoc, $.data(node), xslt);
@@ -1202,6 +1323,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
       for (let i = 0; i < list.length; i++) {
         const inst = list[i];
         if (inst.op === 'variable' || inst.op === 'param') {
+          stepGuard();
           const val = evalVarValue(inst, n, pos, size, current, scopeVars);
           if (scopeVars === vars) scopeVars = new Map(vars);
           scopeVars.set(inst.key, val);
@@ -1239,7 +1361,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
         return;
       case 'for-each': {
         let nodes = xpSet(xslEvalExpr(inst.select, inst.scope, xslt, n, pos, size, current, vars));
-        nodes = sortNodes(nodes, inst.sorts, current, vars);
+        nodes = sortNodes(nodes, inst.sorts, n, pos, size, current, vars);
         for (let i = 0; i < nodes.length; i++) {
           execList(inst.body, target, nodes[i], i + 1, nodes.length, nodes[i], vars);
         }
@@ -1248,8 +1370,8 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
       case 'apply-templates': {
         let nodes = inst.select
           ? xpSet(xslEvalExpr(inst.select, inst.scope, xslt, n, pos, size, current, vars))
-          : (xpTree(n) ? $.kids(n, false) : []);
-        nodes = sortNodes(nodes, inst.sorts, current, vars);
+          : (xpTree(n) ? $.kids(n, false).filter(ch => $.kind(ch) !== 10) : []);
+        nodes = sortNodes(nodes, inst.sorts, n, pos, size, current, vars);
         let passed = null;
         if (inst.withParams.length) {
           passed = new Map();
@@ -1296,8 +1418,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
           xslPutAttr(el, aName, a.local, aNs, val, htmlMode, xslt);
         }
         rawInsert(target, el, null);
-        const inner = $.ns(el) === 0 && $.name(el) === 'template' ? $.content(el) : el;
-        execList(inst.body, inner, n, pos, size, current, vars);
+        execList(inst.body, xslElemTarget(el), n, pos, size, current, vars);
         return;
       }
       case 'element': {
@@ -1305,7 +1426,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
         let ns = null, prefix = '', local = qn;
         const colon = qn.indexOf(':');
         if (colon >= 0) { prefix = qn.slice(0, colon); local = qn.slice(colon + 1); }
-        if (!local || !XMLNAME.test(local) || (prefix && !XMLNAME.test(prefix))) {
+        if (colon === 0 || !xslIsNCName(local) || (prefix && !xslIsNCName(prefix)) || prefix === 'xmlns') {
           execList(inst.body, target, n, pos, size, current, vars);
           return;
         }
@@ -1316,21 +1437,25 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
           ns = prefix ? (inst.scope.get(prefix) || null) : (inst.scope.get('') || null);
           if (prefix && ns === null) { execList(inst.body, target, n, pos, size, current, vars); return; }
         }
+        if (ns === XMLNS || (prefix === 'xml' && ns !== NS[5]) || (ns === NS[5] && prefix && prefix !== 'xml')) {
+          execList(inst.body, target, n, pos, size, current, vars);
+          return;
+        }
         const el = xslMakeElem(outDoc, local, prefix, ns, htmlMode, xslt);
         if (inst.useSets.length) applyAttrSets(inst.useSets, el, n, pos, size, current, vars);
         rawInsert(target, el, null);
-        const inner = $.ns(el) === 0 && $.name(el) === 'template' ? $.content(el) : el;
-        execList(inst.body, inner, n, pos, size, current, vars);
+        execList(inst.body, xslElemTarget(el), n, pos, size, current, vars);
         return;
       }
       case 'attribute': {
-        if (!target || $.kind(target) !== 1 || $.first(target)) return;
+        const attrTarget = target && $.kind(target) === 11 && target[THOST] ? target[THOST] : target;
+        if (!attrTarget || $.kind(attrTarget) !== 1 || $.first(target)) return;
         const qn = xslEvalAvt(inst.nameAvt, inst.scope, xslt, n, pos, size, current, vars).trim();
         if (!qn || qn === 'xmlns' || qn.startsWith('xmlns:')) return;
         let ns = null, prefix = '', local = qn;
         const colon = qn.indexOf(':');
         if (colon >= 0) { prefix = qn.slice(0, colon); local = qn.slice(colon + 1); }
-        if (!local || !XMLNAME.test(local) || (prefix && !XMLNAME.test(prefix))) return;
+        if (colon === 0 || !xslIsNCName(local) || (prefix && !xslIsNCName(prefix))) return;
         if (inst.nsAvt !== null) {
           ns = xslEvalAvt(inst.nsAvt, inst.scope, xslt, n, pos, size, current, vars) || null;
           if (ns === null) prefix = '';
@@ -1338,9 +1463,11 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
           ns = inst.scope.get(prefix) || null;
           if (ns === null) return;
         }
+        if (ns === XMLNS || (prefix === 'xml' && ns !== NS[5])) return;
+        if (ns === NS[5]) prefix = 'xml';
         const val = evalToText(inst.body, n, pos, size, current, vars);
         const fullName = prefix ? prefix + ':' + local : local;
-        xslPutAttr(target, fullName, local, ns, val, htmlMode, xslt);
+        xslPutAttr(attrTarget, fullName, local, ns, val, htmlMode, xslt, target);
         return;
       }
       case 'copy': {
@@ -1350,15 +1477,32 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
           return;
         }
         const k = $.kind(n);
+        if (k === 10) return;
         if (k === 9 || k === 11) { execList(inst.body, target, n, pos, size, current, vars); return; }
         if (k === 3 || k === 4) { xslAppendText(target, outDoc, $.data(n), xslt); return; }
-        if (k === 8) { if (++xslt.nodes > XSL_MAX_NODES) xslAbort('XSLT node limit exceeded'); const c = own2($.create(8), outDoc); $.setData(c, $.data(n)); rawInsert(target, c, null); return; }
-        if (k === 7) { if (++xslt.nodes > XSL_MAX_NODES) xslAbort('XSLT node limit exceeded'); const p = own2($.create(7, $.name(n)), outDoc); $.setData(p, $.data(n)); rawInsert(target, p, null); return; }
+        if (k === 8) {
+          if (++xslt.nodes > XSL_MAX_NODES) xslAbort('XSLT node limit exceeded');
+          const data = $.data(n);
+          xslChargeChars(xslt, data.length);
+          const c = own2($.create(8), outDoc);
+          $.setData(c, data);
+          rawInsert(target, c, null);
+          return;
+        }
+        if (k === 7) {
+          if (++xslt.nodes > XSL_MAX_NODES) xslAbort('XSLT node limit exceeded');
+          const name = $.name(n), data = $.data(n);
+          xslChargeChars(xslt, name.length + data.length);
+          const p = own2($.create(7, name), outDoc);
+          $.setData(p, data);
+          rawInsert(target, p, null);
+          return;
+        }
         if (k === 1) {
-          const el = xslMakeElem(outDoc, $.name(n), n.prefix || '', NS[$.ns(n)], htmlMode, xslt);
+          const el = xslMakeElem(outDoc, $.name(n), n.prefix || '', nsOf($.ns(n)), htmlMode, xslt);
           if (inst.useSets.length) applyAttrSets(inst.useSets, el, n, pos, size, current, vars);
           rawInsert(target, el, null);
-          const inner = $.ns(el) === 0 && $.name(el) === 'template' ? $.content(el) : el;
+          const inner = $.ns(el) === 0 && $.name(el) === 'template' ? el.content : el;
           execList(inst.body, inner, n, pos, size, current, vars);
         }
         return;
@@ -1382,7 +1526,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
       case 'pi': {
         if (++xslt.nodes > XSL_MAX_NODES) xslAbort('XSLT node limit exceeded');
         const nm = xslEvalAvt(inst.nameAvt, inst.scope, xslt, n, pos, size, current, vars).trim();
-        if (!nm || !XMLNAME.test(nm) || /^xml$/i.test(nm)) return;
+        if (!xslIsNCName(nm) || /^xml$/i.test(nm)) return;
         const data = evalToText(inst.body, n, pos, size, current, vars).replace(/\?>/g, '? >');
         const p = own2($.create(7, nm), outDoc);
         $.setData(p, data);
@@ -1410,6 +1554,8 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
             let count = 0;
             const list = [];
             const walk = cur => {
+              stepGuard();
+              if ($.kind(cur) === 10) return false;
               list.push(cur);
               if (cur === n) return true;
               for (const ch of $.kids(cur, false)) if (walk(ch)) return true;
@@ -1417,6 +1563,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
             };
             walk(prepared.root);
             for (let i = list.length - 1; i >= 0; i--) {
+              stepGuard();
               if (i < list.length - 1 && matchesFrom(list[i])) break;
               if (matchesCount(list[i])) count++;
             }
@@ -1430,7 +1577,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
             chain.reverse();
             for (const a of chain) {
               let idx = 1;
-              for (let p = $.prev(a); p; p = $.prev(p)) if (matchesCount(p)) idx++;
+              for (let p = $.prev(a); p; p = $.prev(p)) { stepGuard(); if (matchesCount(p)) idx++; }
               nums.push(idx);
             }
           } else {
@@ -1441,7 +1588,7 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
             }
             if (targetNode) {
               let idx = 1;
-              for (let p = $.prev(targetNode); p; p = $.prev(p)) if (matchesCount(p)) idx++;
+              for (let p = $.prev(targetNode); p; p = $.prev(p)) { stepGuard(); if (matchesCount(p)) idx++; }
               nums = [idx];
             }
           }
@@ -1466,8 +1613,8 @@ const xslRun = (sheet, procParams, source, outDoc, htmlMode) => {
     if (visiting.has(key)) xslAbort('Cyclic top-level XSLT variable reference');
     visiting.add(key);
     try {
-      const val = v.op === 'param' && procParams.has(key)
-        ? xslCoerceParam(procParams.get(key))
+      const val = v.op === 'param' && xslParamHas(procParams, v.ns, v.local)
+        ? xslCoerceParam(xslParamGet(procParams, v.ns, v.local))
         : evalVarValue(v, prepared.root, 1, 1, prepared.root, xslt.globalVars);
       xslt.globalVars.set(key, val);
       return val;
@@ -1493,14 +1640,14 @@ const xslConvertHtmlTree = (frag, htmlDoc) => {
     if (k === 8) { const c = own2($.create(8), htmlDoc); $.setData(c, $.data(node)); rawInsert(target, c, null); return; }
     if (k === 7) { const p = own2($.create(7, $.name(node)), htmlDoc); $.setData(p, $.data(node)); rawInsert(target, p, null); return; }
     if (k === 1) {
-      const el = xslMakeElem(htmlDoc, $.name(node), node.prefix || '', NS[$.ns(node)], true);
+      const el = xslMakeElem(htmlDoc, $.name(node), node.prefix || '', nsOf($.ns(node)), true);
       for (const a of attrsOf(node)) {
         if (a.ns === XMLNS || (a.ns === null && (a.name === 'xmlns' || a.name.startsWith('xmlns:')))) continue;
         xslPutAttr(el, a.name, a.local, a.ns, a.value, true);
       }
       rawInsert(target, el, null);
       const srcInner = $.ns(node) === 0 && $.name(node) === 'template' ? $.content(node) : node;
-      const dstInner = $.ns(el) === 0 && $.name(el) === 'template' ? $.content(el) : el;
+      const dstInner = xslElemTarget(el);
       for (const ch of $.kids(srcInner, false)) copy(ch, dstInner);
     }
   };
@@ -1508,8 +1655,133 @@ const xslConvertHtmlTree = (frag, htmlDoc) => {
   return out;
 };
 
+const xslPopulateHtmlDocument = (doc, frag, out) => {
+  if (out.doctypePublic !== null || out.doctypeSystem !== null) {
+    const dt = own2($.create(10, 'html'), doc);
+    $.doctype(dt, out.doctypePublic || '', out.doctypeSystem || '');
+    rawInsert(doc, dt, null);
+  }
+  const kids = $.kids(frag, false);
+  let htmlEl = null, elemCount = 0, hasNonWsText = false;
+  for (const ch of kids) {
+    const k = $.kind(ch);
+    if (k === 1) {
+      elemCount++;
+      if (elemCount === 1 && $.ns(ch) === 0 && lc($.name(ch)) === 'html') htmlEl = ch;
+    } else if ((k === 3 || k === 4) && !XSL_WS.test($.data(ch))) {
+      hasNonWsText = true;
+    }
+  }
+  if (htmlEl && elemCount === 1 && !hasNonWsText) {
+    for (const ch of kids) {
+      const k = $.kind(ch);
+      if (k === 3 || k === 4) continue;
+      rawInsert(doc, ch, null);
+    }
+  } else {
+    const html = own2($.create(1, 'html', 0), doc);
+    const head = own2($.create(1, 'head', 0), doc);
+    const body = own2($.create(1, 'body', 0), doc);
+    for (const ch of kids) rawInsert(body, ch, null);
+    rawInsert(html, head, null);
+    rawInsert(html, body, null);
+    rawInsert(doc, html, null);
+  }
+  xslMarkScripts(doc);
+  return doc;
+};
+
+const xsltToFragment = (st, source, output) => {
+  const w = peerRealm(output);
+  if (w && w[XSLT_REALM]) return w[XSLT_REALM].toFrag(st, source, output);
+  if (!st.sheet) return null;
+  try {
+    const method = st.sheet.output.method;
+    const htmlMode = method === 'html' || (method === null && !isXML(output));
+    const frag = xslRun(st.sheet, st.params, source, output, htmlMode);
+    if (method === 'text') {
+      const textFrag = fragmentIn(output);
+      const text = $.text(frag);
+      if (text) rawInsert(textFrag, textIn(output, text), null);
+      return textFrag;
+    }
+    if (!K.left && customs.size && output === G.document) upgradeTree(frag);
+    return frag;
+  } catch {
+    return null;
+  }
+};
+
+const xsltToDocument = (self, st, source) => {
+  const w = peerRealm(self);
+  if (w && w[XSLT_REALM]) return w[XSLT_REALM].toDoc(self, st, source);
+  if (!st.sheet) return null;
+  try {
+    const out = st.sheet.output;
+    const method = out.method;
+    if (method === 'text') {
+      const doc = newDocument(HTMLDocument.prototype, { xml: false, type: out.mediaType || 'text/html', url: 'about:blank', quirks: false });
+      const frag = xslRun(st.sheet, st.params, source, doc, false);
+      const html = own2($.create(1, 'html', 0), doc);
+      const head = own2($.create(1, 'head', 0), doc);
+      const body = own2($.create(1, 'body', 0), doc);
+      const pre = own2($.create(1, 'pre', 0), doc);
+      const text = $.text(frag);
+      if (text) rawInsert(pre, textIn(doc, text), null);
+      rawInsert(body, pre, null);
+      rawInsert(html, head, null);
+      rawInsert(html, body, null);
+      rawInsert(doc, html, null);
+      return doc;
+    }
+    if (method === 'html') {
+      const doc = newDocument(HTMLDocument.prototype, { xml: false, type: out.mediaType || 'text/html', url: 'about:blank', quirks: false });
+      const frag = xslRun(st.sheet, st.params, source, doc, true);
+      return xslPopulateHtmlDocument(doc, frag, out);
+    }
+    const xmlDoc = newDocument(XMLDocument.prototype, { xml: true, type: out.mediaType || 'application/xml', url: 'about:blank' });
+    const frag = xslRun(st.sheet, st.params, source, xmlDoc, false);
+    // XSLT 1.0 §16: default output method is HTML if first element is unnamespaced <html>.
+    if (method === null) {
+      let firstEl = null, hasNonWsText = false;
+      for (const ch of $.kids(frag, false)) {
+        const k = $.kind(ch);
+        if (k === 1) { firstEl = ch; break; }
+        if ((k === 3 || k === 4) && !XSL_WS.test($.data(ch))) { hasNonWsText = true; break; }
+      }
+      if (!hasNonWsText && firstEl && nsOf($.ns(firstEl)) === null && lc($.name(firstEl)) === 'html') {
+        const htmlDoc = newDocument(HTMLDocument.prototype, { xml: false, type: out.mediaType || 'text/html', url: 'about:blank', quirks: false });
+        const converted = xslConvertHtmlTree(frag, htmlDoc);
+        return xslPopulateHtmlDocument(htmlDoc, converted, out);
+      }
+    }
+    let rootEl = null, elemCount = 0;
+    for (const ch of $.kids(frag, false)) {
+      if ($.kind(ch) === 1) {
+        if (!rootEl) rootEl = ch;
+        elemCount++;
+      }
+    }
+    if (elemCount > 1) return null;
+    if (rootEl && (out.doctypePublic !== null || out.doctypeSystem !== null)) {
+      const dt = own2($.create(10, $.name(rootEl)), xmlDoc);
+      $.doctype(dt, out.doctypePublic || '', out.doctypeSystem || '');
+      rawInsert(xmlDoc, dt, null);
+    }
+    for (const ch of $.kids(frag, false)) {
+      const k = $.kind(ch);
+      if (k === 3 || k === 4) continue;
+      rawInsert(xmlDoc, ch, null);
+    }
+    xslMarkScripts(xmlDoc);
+    return xmlDoc;
+  } catch {
+    return null;
+  }
+};
+
 const checkXslt = t => {
-  if (!t || !_hasOwn.call(t, XSLT_STATE)) throw new TypeError('Illegal invocation');
+  if (!t || typeof t !== 'object' || $.classOf(t) === 21 || !_hasOwn.call(t, XSLT_STATE)) throw new TypeError('Illegal invocation');
   return t[XSLT_STATE];
 };
 
@@ -1532,120 +1804,34 @@ class XSLTProcessor {
     need(2, arguments, "'transformToFragment' on 'XSLTProcessor'");
     if (!$.isNode(source)) throw new TypeError("Failed to execute 'transformToFragment' on 'XSLTProcessor': parameter 1 is not of type 'Node'.");
     if (!$.isNode(output) || $.kind(output) !== 9) throw new TypeError("Failed to execute 'transformToFragment' on 'XSLTProcessor': parameter 2 is not of type 'Document'.");
-    if (!st.sheet) return null;
-    try {
-      const method = st.sheet.output.method;
-      const htmlMode = method === 'html' || (method === null && !isXML(output));
-      const frag = xslRun(st.sheet, st.params, source, output, htmlMode);
-      if (method === 'text') {
-        const textFrag = fragmentIn(output);
-        const text = $.text(frag);
-        if (text) rawInsert(textFrag, textIn(output, text), null);
-        return textFrag;
-      }
-      if (customs.size && output === G.document) upgradeTree(frag);
-      return frag;
-    } catch {
-      return null;
-    }
+    return xsltToFragment(st, source, output);
   }
   transformToDocument(source) {
     const st = checkXslt(this);
     need(1, arguments, "'transformToDocument' on 'XSLTProcessor'");
     if (!$.isNode(source)) throw new TypeError("Failed to execute 'transformToDocument' on 'XSLTProcessor': parameter 1 is not of type 'Node'.");
-    if (!st.sheet) return null;
-    try {
-      const out = st.sheet.output;
-      const method = out.method;
-      if (method === 'text') {
-        const doc = newDocument(HTMLDocument.prototype, { xml: false, type: out.mediaType || 'text/html', url: 'about:blank', quirks: false });
-        const frag = xslRun(st.sheet, st.params, source, doc, false);
-        const html = own2($.create(1, 'html', 0), doc);
-        const head = own2($.create(1, 'head', 0), doc);
-        const body = own2($.create(1, 'body', 0), doc);
-        const pre = own2($.create(1, 'pre', 0), doc);
-        const text = $.text(frag);
-        if (text) rawInsert(pre, textIn(doc, text), null);
-        rawInsert(body, pre, null);
-        rawInsert(html, head, null);
-        rawInsert(html, body, null);
-        rawInsert(doc, html, null);
-        return doc;
-      }
-      if (method === 'html') {
-        const doc = newDocument(HTMLDocument.prototype, { xml: false, type: out.mediaType || 'text/html', url: 'about:blank', quirks: false });
-        const frag = xslRun(st.sheet, st.params, source, doc, true);
-        if (out.doctypePublic !== null || out.doctypeSystem !== null) {
-          const dt = own2($.create(10, 'html'), doc);
-          $.doctype(dt, out.doctypePublic || '', out.doctypeSystem || '');
-          rawInsert(doc, dt, null);
-        }
-        for (const ch of $.kids(frag, false)) rawInsert(doc, ch, null);
-        xslMarkScripts(doc);
-        return doc;
-      }
-      const xmlDoc = newDocument(XMLDocument.prototype, { xml: true, type: out.mediaType || 'application/xml', url: 'about:blank' });
-      const frag = xslRun(st.sheet, st.params, source, xmlDoc, false);
-      // XSLT 1.0 §16: default output method is HTML if first element is unnamespaced <html>.
-      if (method === null) {
-        let firstEl = null, hasNonWsText = false;
-        for (const ch of $.kids(frag, false)) {
-          const k = $.kind(ch);
-          if (k === 1) { firstEl = ch; break; }
-          if ((k === 3 || k === 4) && !XSL_WS.test($.data(ch))) { hasNonWsText = true; break; }
-        }
-        if (!hasNonWsText && firstEl && NS[$.ns(firstEl)] === null && lc($.name(firstEl)) === 'html') {
-          const htmlDoc = newDocument(HTMLDocument.prototype, { xml: false, type: out.mediaType || 'text/html', url: 'about:blank', quirks: false });
-          const converted = xslConvertHtmlTree(frag, htmlDoc);
-          if (out.doctypePublic !== null || out.doctypeSystem !== null) {
-            const dt = own2($.create(10, 'html'), htmlDoc);
-            $.doctype(dt, out.doctypePublic || '', out.doctypeSystem || '');
-            rawInsert(htmlDoc, dt, null);
-          }
-          for (const ch of $.kids(converted, false)) rawInsert(htmlDoc, ch, null);
-          xslMarkScripts(htmlDoc);
-          return htmlDoc;
-        }
-      }
-      let rootEl = null;
-      for (const ch of $.kids(frag, false)) if ($.kind(ch) === 1) { rootEl = ch; break; }
-      if (rootEl && (out.doctypePublic !== null || out.doctypeSystem !== null)) {
-        const dt = own2($.create(10, $.name(rootEl)), xmlDoc);
-        $.doctype(dt, out.doctypePublic || '', out.doctypeSystem || '');
-        rawInsert(xmlDoc, dt, null);
-      }
-      for (const ch of $.kids(frag, false)) {
-        const k = $.kind(ch);
-        if (k === 3 || k === 4) continue;
-        rawInsert(xmlDoc, ch, null);
-      }
-      xslMarkScripts(xmlDoc);
-      return xmlDoc;
-    } catch {
-      return null;
-    }
+    return xsltToDocument(this, st, source);
   }
   setParameter(namespaceURI, localName, value) {
     const st = checkXslt(this);
     need(3, arguments, "'setParameter' on 'XSLTProcessor'");
     const ns = namespaceURI === null ? '' : str(namespaceURI);
     const name = str(localName);
-    st.params.set(ns + '\0' + name, value);
+    xslParamSet(st.params, ns, name, value);
   }
   getParameter(namespaceURI, localName) {
     const st = checkXslt(this);
     need(2, arguments, "'getParameter' on 'XSLTProcessor'");
     const ns = namespaceURI === null ? '' : str(namespaceURI);
     const name = str(localName);
-    const key = ns + '\0' + name;
-    return st.params.has(key) ? st.params.get(key) : null;
+    return xslParamGet(st.params, ns, name);
   }
   removeParameter(namespaceURI, localName) {
     const st = checkXslt(this);
     need(2, arguments, "'removeParameter' on 'XSLTProcessor'");
     const ns = namespaceURI === null ? '' : str(namespaceURI);
     const name = str(localName);
-    st.params.delete(ns + '\0' + name);
+    xslParamDelete(st.params, ns, name);
   }
   clearParameters() {
     checkXslt(this).params.clear();
@@ -1657,3 +1843,5 @@ class XSLTProcessor {
   }
 }
 tag(XSLTProcessor, 'XSLTProcessor');
+hide(XSLTProcessor.prototype, REALM_WIN, G);
+hide(G, XSLT_REALM, { toFrag: xsltToFragment, toDoc: xsltToDocument });
