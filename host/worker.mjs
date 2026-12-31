@@ -16,6 +16,8 @@ export class Worker {
   sessions = new Map(); // sessionId -> Set of enabled domains
   parents = new Map(); // sessionId -> session of the page or parent worker that it hangs off
   workers = new Map(); // nested worker number -> Worker
+  sharedMemory = null;
+  closedSharedWorkers = null;
   autoAttach = new Map(); // worker session -> pause new nested workers
   #frame;
   #parent = null;
@@ -67,6 +69,8 @@ export class Worker {
     this.#origin = isData ? 'null' : creator.origin;
     this.#creatorOrigin = shared ? frame.creatorOrigin : creator.origin;
     this.crossOriginIsolated = !isData && !!creator.crossOriginIsolated;
+    if (!service && !shared && this.crossOriginIsolated && this.#origin === creator.origin)
+      this.sharedMemory = creator.sharedMemory;
     this.#originKey = isData ? 'opaque:' + this.id : (creator.originKey ?? creator.origin);
     this.#number = id;
     const { page } = frame;
@@ -190,9 +194,12 @@ export class Worker {
     else if (m.dialog) this.#engine.answerDialog(false, '');
   }
   async #answer(o) {
+    if (o.what === 'shared') {
+      if (this.sharedMemory) return this.sharedMemory.answer(this, this.#parent || this.#frame, o);
+      return o.op === 'bytes' ? this.#engine.answerDialog(false, '') : this.#engine.answerDialog(true, 'null');
+    }
     if (o.what === 'atomicsWait') {
-      // Shared buffers are currently local to one engine. No other agent
-      // can notify this wait, so only timeout or termination can end it.
+      // A local-only buffer cannot be notified by another agent.
       // Hold the worker's synchronous reply without blocking the host.
       if (o.timeout === null) return;
       const sleep = remaining => {
@@ -237,6 +244,15 @@ export class Worker {
     if (this.#closed) return;
     this.#closed = true;
     clearTimeout(this.#waitTimer);
+    if (this.sharedMemory) {
+      const creator = this.#parent || this.#frame;
+      const closed = creator.closedSharedWorkers ??= new Set();
+      if (closed.size >= 4096) closed.delete(closed.values().next().value);
+      closed.add(this.#number);
+      this.sharedMemory.release(this);
+      this.sharedMemory = null;
+    }
+    this.closedSharedWorkers = null;
     if (this.#paused) this.#resumeDebugger();
     for (const child of [...this.workers.values()]) child.close();
     this.workers.clear();

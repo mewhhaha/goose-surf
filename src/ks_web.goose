@@ -4036,6 +4036,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.bytes[at + i] = (got & 255) as! u8;
             got = got >> 8;
         }
+        if n > 0 { shared_access(es, a0.r, at, n, true); }
         return a0, true;
     }
     if id == 1539 { // systemColor(name, dark): 0xRRGGBBAA or -1
@@ -4755,6 +4756,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let n = typed_len(es, dst.r);
         let start = if n > 0 { es.objs[v.b].a + v.c } else { 0 };
         let read, written = utf8_into(str_units(es, a0.r), es.bytes[start..start + n]);
+        if written > 0 { shared_access(es, v.b, start, written, true); }
         let result = plain_obj(es);
         let r = atom(es, "read");
         let w = atom(es, "written");
@@ -4777,11 +4779,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if bytes.k != VK_OBJ { return v_null(), true; }
         let v = es.objs[bytes.r];
         var s = TextInput { start: 0, len: 0, state: state, buffer: true };
-        if v.cls == OC_BUFFER { s.start = v.a; s.len = v.b; }
+        var buf: i64 = -1;
+        if v.cls == OC_BUFFER { buf = bytes.r; s.start = v.a; s.len = v.b; }
         else if v.cls == OC_HOST {
+            buf = v.b;
             s.start = es.objs[v.b].a + v.c;
             s.len = typed_len(es, bytes.r) * typed_size(v.a);
         } else { return v_null(), true; }
+        if s.len > 0 { shared_access(es, buf, s.start, s.len, false); }
         let text, ok = charset_read(es, kind, s, fatal, stream);
         return text, ok;
     }

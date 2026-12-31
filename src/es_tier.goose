@@ -32,7 +32,7 @@ fn series(es: const Es&, env: i64, pc: i64, index: i64) -> Series {
         var key: i64 = -1;
         if es.code[pc + 3] == OP_GET_PROP { key = code_operand(es, pc + 4); }
         if es.objs[a.r].cls == OC_HOST {
-            if key >= 0 || es.objs[a.r].a == TK_I64 || es.objs[a.r].a == TK_U64 { return Series { start: 0 }; }
+            if key >= 0 || (buffer_flags(es, es.objs[a.r].b) & BF_SHARED) != 0 || es.objs[a.r].a == TK_I64 || es.objs[a.r].a == TK_U64 { return Series { start: 0 }; }
             let vbase, vlen, vkind, vsize = typed_span(es, a.r);
             return Series { start: vbase, len: vlen, view_kind: vkind, view_size: vsize };
         }
@@ -52,7 +52,7 @@ fn series(es: const Es&, env: i64, pc: i64, index: i64) -> Series {
     let after = next + nlen + 1;
     if es.code[after] == OP_GET_PROP { key = code_operand(es, after + 1); }
     if es.objs[a.r].cls == OC_HOST {
-        if key >= 0 || es.objs[a.r].a == TK_I64 || es.objs[a.r].a == TK_U64 { return Series { start: 0 }; }
+        if key >= 0 || (buffer_flags(es, es.objs[a.r].b) & BF_SHARED) != 0 || es.objs[a.r].a == TK_I64 || es.objs[a.r].a == TK_U64 { return Series { start: 0 }; }
         let vbase, vlen, vkind, vsize = typed_span(es, a.r);
         return Series { start: vbase, len: vlen, view_kind: vkind, view_size: vsize };
     }
@@ -407,7 +407,7 @@ fn scan_truthy_loop(es: Es&, env: i64, top: i64, body: i64, exit: i64) -> i64 {
         if i >= end_excl { return exit; }
         return top;
     }
-    if cls == OC_HOST && es.objs[o].a != TK_I64 && es.objs[o].a != TK_U64 {
+    if cls == OC_HOST && (buffer_flags(es, es.objs[o].b) & BF_SHARED) == 0 && es.objs[o].a != TK_I64 && es.objs[o].a != TK_U64 {
         let vbase, vlen, vkind, vsize = typed_span(es, o);
         if start_i >= vlen { return top; }
         let lim = min(end_excl, min(vlen, start_i + 16384));
@@ -502,7 +502,7 @@ fn fill_strided_loop(es: Es&, env: i64, top: i64, upd_pc: i64, exit: i64) -> i64
         if idx >= end_excl { return exit; }
         return top;
     }
-    if cls == OC_HOST && vu < PV_TAG && es.objs[o].a != TK_I64 && es.objs[o].a != TK_U64 {
+    if cls == OC_HOST && (buffer_flags(es, es.objs[o].b) & BF_SHARED) == 0 && vu < PV_TAG && es.objs[o].a != TK_I64 && es.objs[o].a != TK_U64 {
         let vbase, vlen, vkind, vsize = typed_span(es, o);
         let hi = min(end_excl, vlen);
         if start_i >= hi { return top; }

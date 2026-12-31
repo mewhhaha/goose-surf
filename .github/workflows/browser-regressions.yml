@@ -152,6 +152,8 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/worker-bytes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/worker-bytes.mjs
+          KS_HOST= timeout 60s node test/worker-atomics.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/worker-atomics.mjs
       - &message_events
         name: Check the events of small messages on both hosts
         env:

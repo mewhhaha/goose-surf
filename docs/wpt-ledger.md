@@ -437,3 +437,21 @@ Across IDs 35, 36 and 169, each Surf host recorded three failed assertions, one 
 - **ID 35** tests the same host and shadow root twice. Subtest 2 expects both targets to be the host. Subtest 5 expects both to be null, which Surf passes. Subtest 6 expects both targets to clear before checkbox activation even though the light-DOM checkbox and the retargeted host are outside the shadow tree. See [DOM dispatch steps 6.9–6.12](https://dom.spec.whatwg.org/#concept-event-dispatch). `shadowBoundaryRetargetAndActivation` checks clearing and activation across shadow roots and slots, including label forwarding when a listener moves the target.
 - **ID 36** passes touch drag and times out waiting for a scrollbar click. The fixture counts both 1 px borders as a scrollbar (`offsetWidth - clientWidth = 202 - 200`). It sends child coordinates (201, 182) to the top viewport. With the iframe’s 2 px border, that lands at (199, 180) on the child’s inner spacer. `iframeChildScrollAndGutter` checks the hit, overlay and stable gutter geometry, touch drag, child wheel and keyboard scrolling, and iframe viewport scrolling.
 - **ID 169** puts the spacer’s CSS in `id` and uses a center-relative wheel offset of (10, 10). Surf already hits the host on the first event. Chromium reports a null `relatedTarget`. `shadowWheelBoundaryAndRemoval` starts above the host, crosses open and closed roots, and checks when removal ends a wheel transaction.
+
+## Cross-worker Atomics.waitAsync (#509)
+
+[Build `0cae8846`](https://github.com/mewhhaha/goose-surf/commit/0cae88469a40f31310a5783f24d79b15027ac07b)
+ran the [two exact URLs](wpt-ledger-509.json) at WPT
+`ed5a113c628a2fe255aad1861b2b6e6c230b1817` with `ONCE=1`, two workers
+and the default 12-second deadline. Node passed both on attempt 1 with
+zero retries and zero lost contexts. Before the fix each notification
+failed with `DataCloneError` while both timeouts passed.
+
+| Variant | Node timeout | Node notification | Native HTTPS |
+|---|---|---|---|
+| `atomics-wait-async.https.any.html` | Pass | Pass | Unrun (#480) |
+| `atomics-wait-async.https.any.worker.html` | Pass | Pass | Unrun (#480) |
+
+The isolated same-origin HTTP equivalents passed all four assertions on
+each host. Only the Node HTTPS results count toward the pinned ledger.
+Replay them with `--receipts docs/wpt-ledger-509.json` in a fresh directory.

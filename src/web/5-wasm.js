@@ -375,9 +375,10 @@ const wasmBuffer = (id, most) => {
 };
 // A buffer that follows a memory is resized by growing the memory.
 $.resizeMemory = (b, n) => {
-  const id = b[MEMORY_ID];
-  if (id !== undefined && wasmBuffer(id) === b) {
-    const now = $.bufferLength(b);
+  const root = $.bufferInfo(b, 4);
+  const id = root[MEMORY_ID];
+  if (id !== undefined && wasmBuffer(id) === root) {
+    const now = $.bufferLength(root);
     if (n < now || n % 65536 || $.wasmMemoryGrow(id, (n - now) / 65536) < 0) throw new RangeError('ArrayBuffer.prototype.resize: Invalid length parameter');
   }
 };

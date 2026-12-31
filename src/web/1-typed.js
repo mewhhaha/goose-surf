@@ -194,7 +194,10 @@ class TypedArray {
       $.bytesCopy(a, start, b, dest, n * size);
       return;
     }
-    if (a === b && start < dest + n * KINDS[to][1] && dest < start + n * size) {
+    const sameBacking = a === b || ($.bufferInfo(a, 1) && $.bufferInfo(b, 1) &&
+      ($.bufferInfo(a, 4) === $.bufferInfo(b, 4) ||
+       ($.bufferInfo(a, 5) !== undefined && $.bufferInfo(a, 5) === $.bufferInfo(b, 5))));
+    if (sameBacking && start < dest + n * KINDS[to][1] && dest < start + n * size) {
       const copy = $.buffer(n * size, ArrayBuffer.prototype);
       $.bytesCopy(a, start, copy, 0, n * size);
       src = $.typed(from, copy, 0, n, MAKERS[from].prototype);

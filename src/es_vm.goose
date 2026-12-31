@@ -5750,7 +5750,8 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                                 }
                             }
                         } else if cls == OC_HOST {
-                            es.stack[es.sp - 1] = typed_get(es, o, idx);
+                            let element = typed_get(es, o, idx);
+                            es.stack[es.sp - 1] = element;
                             continue;
                         }
                     }

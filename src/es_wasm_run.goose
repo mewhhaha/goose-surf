@@ -250,7 +250,10 @@ fn w_mem_buffers(es: Es&, x: i64) {
     // must continue to alias the first bytes even after relocation.
     if m.shared {
         for v in es.w_shared_views {
-            if v.memory == x { es.objs[v.buffer].a = m.start; }
+            if v.memory == x {
+                es.objs[v.buffer].a = m.start;
+                if es.objs[v.buffer].c >= 0 { es.objs[v.buffer].b = m.len; }
+            }
         }
     }
     if m.buf < 0 { return; }

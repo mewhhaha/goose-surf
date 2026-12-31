@@ -3,6 +3,7 @@
 import { Engine, Seat, sendAnswer } from './engine.mjs';
 import { site } from './cookies.mjs';
 import { displayable, isMedia, refererFor, referrerPolicyOf } from './network.mjs';
+import { SharedMemory } from './shared-memory.mjs';
 import { Worker, SharedWorkers, workerWish } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
@@ -96,6 +97,8 @@ export class Frame {
   serviceWorker = undefined;
   controller = undefined;
   crossOriginIsolated = false;
+  sharedMemory = null;
+  closedSharedWorkers = null;
   allowAttr = undefined;
   allowFullscreenAttr = undefined;
   ancestors = undefined;
@@ -333,6 +336,11 @@ export class Frame {
       this.page.context.cacheStorage.release(engine);
       this.page.context.opfs.release(engine);
       if (this._closed || engine !== this.engine) return;
+      for (const w of this.workers.values()) w.close();
+      this.workers.clear();
+      this.sharedMemory?.release(this);
+      this.sharedMemory = null;
+      this.closedSharedWorkers = null;
       this.engine = null;
       this.page.crashed(this);
     };
@@ -418,6 +426,9 @@ export class Frame {
     this.parent?.setChildSight(this.key, false);
     for (const w of this.workers.values()) w.close();
     this.workers.clear();
+    this.sharedMemory?.release(this);
+    this.sharedMemory = null;
+    this.closedSharedWorkers = null;
     for (const c of [...this.children.values()]) this.#remove(c, reason);
   }
   // Would this document or one in it hear that it goes away?
@@ -746,6 +757,10 @@ export class Frame {
   }
   async _answer(o) {
     const { engine } = this;
+    if (o.what === 'shared') {
+      if (this.sharedMemory) return this.sharedMemory.answer(this, null, o);
+      return o.op === 'bytes' ? engine?.answerDialog(false, '') : engine?.answerDialog(true, 'null');
+    }
     if (o.what === 'siblingOwner') {
       // Only a live sibling may be queried. No attributes, documents or
       // storage cross processes, even after explicit domain relaxation.
@@ -1554,6 +1569,13 @@ export class Frame {
       originAgentCluster = crossOriginIsolated || clusters.get(this.origin);
     }
     this.#start(lazy);
+    if (crossOriginIsolated && this.origin !== 'null') {
+      const peer = this.engine instanceof Seat
+        ? (this.#localRoot ? this.parent.parent : this.main ? this.page.openerFrame : this.parent)
+        : null;
+      this.sharedMemory = peer?.sharedMemory && peer.origin === this.origin &&
+        peer.engine?.owner === this.engine.owner ? peer.sharedMemory : new SharedMemory();
+    }
     this.toolsAllowed = this.#evalToolsAllowed(permPolicy);
     this.#fullscreenHeaders = permPolicy;
     this.fullscreenAllowed = this.#evalFullscreenAllowed();

@@ -4100,7 +4100,7 @@ fn jit_typed_at(objs: const Obj[:], o: i64, ku: u64) -> i64 {
     if idx < 0 { return -1; }
     let buffer = objs[o].b;
     let flags = objs[buffer].d;
-    if flags >= 0 && (flags & BF_DETACHED) != 0 { return -1; }
+    if flags >= 0 && (flags & (BF_DETACHED | BF_SHARED)) != 0 { return -1; }
     let size = typed_size(kind);
     let count = objs[o].d;
     let end = if count < 0 { objs[buffer].b } else { objs[o].c + count * size };
@@ -15093,7 +15093,7 @@ recursive fn jit_exec(
                                     }
                                 }
                             }
-                        } else if cls == OC_HOST && vu < PV_TAG && es.objs[o].a != TK_I64 && es.objs[o].a != TK_U64 {
+                        } else if cls == OC_HOST && (buffer_flags(es, es.objs[o].b) & BF_SHARED) == 0 && vu < PV_TAG && es.objs[o].a != TK_I64 && es.objs[o].a != TK_U64 {
                             let vbase, vlen, vkind, vsize = typed_span(es, o);
                             let hi = min(end_excl, vlen);
                             if start_i < hi {

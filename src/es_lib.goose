@@ -3879,7 +3879,8 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                         }
                     }
                 } else if mapper.k == VK_UNDEF && a0.k == VK_OBJ && es.objs[a0.r].cls == OC_HOST &&
-                    im_id == 338 + TYPED_METHOD_OFFSET && !typed_lost(es, a0.r) {
+                    im_id == 338 + TYPED_METHOD_OFFSET && !typed_lost(es, a0.r) &&
+                    (buffer_flags(es, es.objs[a0.r].b) & BF_SHARED) == 0 {
                     let aip = intrinsic_in(es, iter_r, P_ARRAY_ITER);
                     let nextp = own_prop(es, aip, A_NEXT);
                     if nextp >= 0 && (es.props[nextp].flags & PF_ACCESSOR) == 0 {
@@ -4383,7 +4384,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                     if x < 0.0 { i = ((len as f64) + x) as! i64; }
                     else if x < (len as f64) { i = x as! i64; }
                 }
-                if view {
+                if view && (buffer_flags(es, es.objs[o.r].b) & BF_SHARED) == 0 {
                     let sbase, slen, skind, ssize = typed_span(es, o.r);
                     i = min(i, slen - 1);
                     if a0.k == VK_NUM && skind != TK_I64 && skind != TK_U64 {
@@ -4447,7 +4448,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 if !converted { return v_undef(), false; }
                 i = rel_index(n, len);
             }
-            if view && a0.k == VK_NUM {
+            if view && a0.k == VK_NUM && (buffer_flags(es, es.objs[o.r].b) & BF_SHARED) == 0 {
                 let sbase, slen, skind, ssize = typed_span(es, o.r);
                 if skind != TK_I64 && skind != TK_U64 {
                     let bound = min(len, slen);
@@ -4848,7 +4849,8 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                         }
                     }
                 }
-                if view && leaf_fast && cb_plain_fn {
+                if view && leaf_fast && cb_plain_fn && (buffer_flags(es, es.objs[o.r].b) & BF_SHARED) == 0 &&
+                    (!mapping || es.objs[out].cls != OC_HOST || (buffer_flags(es, es.objs[out].b) & BF_SHARED) == 0) {
                     let tier: i64 = es.tmpl_tier[es.objs[a0.r].a];
                     if tier >= HOT_CALLS && leaf_is_pure(es, tier - HOT_CALLS) {
                         let src_base, src_len, src_kind, src_size = typed_span(es, o.r);
@@ -5157,7 +5159,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                         }
                     }
                 }
-                if view && have && leaf_fast && cb_plain_fn {
+                if view && have && leaf_fast && cb_plain_fn && (buffer_flags(es, es.objs[o.r].b) & BF_SHARED) == 0 {
                     let tier: i64 = es.tmpl_tier[es.objs[a0.r].a];
                     if tier >= HOT_CALLS && leaf_is_pure(es, tier - HOT_CALLS) {
                         let src_base, src_len, src_kind, src_size = typed_span(es, o.r);

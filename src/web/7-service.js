@@ -17,7 +17,7 @@
     return u.href;
   };
   const send = (target, message, options) => {
-    const data = wire(serialize(message,transferOf(options),"'postMessage'"));
+    const data = wire(serialize(message, transferOf(options), "'postMessage'", false, false, false));
     if (K.inServiceWorker) $.post('service',JSON.stringify({type:'message',id:target.id,data}));
     else $.post('serviceMessage',JSON.stringify({id:target.id,scope:target.scope,data}));
   };
