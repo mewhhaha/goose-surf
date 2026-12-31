@@ -320,7 +320,7 @@ export async function iframeChildScrollAndGutter({page, context}) {
     const frame = document.getElementById('frame'), doc = frame.contentDocument;
     const div = doc.getElementById('scroller'), bounds = div.getBoundingClientRect();
     const width = div.offsetWidth - div.clientWidth;
-    const x = Math.round(bounds.right - width / 2), y = Math.round(bounds.bottom - 20);
+    const x = bounds.right - width / 2, y = bounds.bottom - 20;
     const childX = x - frame.getBoundingClientRect().left - frame.clientLeft;
     const childY = y - frame.getBoundingClientRect().top - frame.clientTop;
     return [width, x, y, childX, childY, doc.elementFromPoint(childX, childY).id];

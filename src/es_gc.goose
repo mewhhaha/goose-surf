@@ -392,7 +392,7 @@ fn gc_leave_text(es: Es&, end: i64) {
 fn gc_text_at(es: const Es&, at: i64, cut: i64) -> i64 {
     if at < cut { return at; }
     let gone = popcount(es.gc_drop[at / 64] & gc_low_bits(at % 64));
-    return es.gc_index[at / 64] + at % 64 - (gone as! i64);
+    return es.gc_places[at / 64] + at % 64 - (gone as! i64);
 }
 // A running script goes on adding to its strings. Without their room each
 // would be copied at the next addition, and all of them together can be enough
@@ -680,11 +680,12 @@ fn gc_text(es: Es&) {
         }
         let b0 = drop_min / 64;
         var n: i64 = b0 * 64;
-        es.gc_index.resize(es.gc_drop.len, 0);
+        es.gc_places.clear();
+        es.gc_places.resize(es.gc_drop.len, 0);
         var b: i64 = b0;
         while b < es.gc_drop.len {
             let mask = es.gc_drop[b];
-            es.gc_index[b] = n;
+            es.gc_places[b] = n as i32;
             let start = b * 64;
             let len = min(64, es.units.len - start);
             if mask == 0 {
@@ -694,7 +695,7 @@ fn gc_text(es: Es&) {
                 n += len;
                 b += 1;
                 while b < es.gc_drop.len && es.gc_drop[b] == 0 {
-                    es.gc_index[b] = n;
+                    es.gc_places[b] = n as i32;
                     let blen = min(64, es.units.len - b * 64);
                     n += blen;
                     b += 1;
@@ -719,7 +720,7 @@ fn gc_text(es: Es&) {
                     let sb = s.start / 64;
                     let before = s.start % 64;
                     let gone = popcount(es.gc_drop[sb] & gc_low_bits(before));
-                    let start = es.gc_index[sb] + before - (gone as! i64);
+                    let start = es.gc_places[sb] + before - (gone as! i64);
                     if start != s.start { es.strs[id].start = start; }
                 }
             }
@@ -2589,7 +2590,7 @@ fn gc_idle(es: Es&) {
     let _collected = gc_collect(es);
 }
 fn gc_scratch(es: Es&) {
-    es.gc_index.clear(); es.gc_live.clear(); es.gc_env.clear(); es.gc_tables.clear();
+    es.gc_index.clear(); es.gc_places.clear(); es.gc_live.clear(); es.gc_env.clear(); es.gc_tables.clear();
     es.gc_strings.clear(); es.gc_str_min = 1; es.gc_str_max = 0;
     es.gc_big_live.clear();
     es.gc_susp.clear(); es.gc_await.clear(); es.gc_drop.clear();
@@ -2620,6 +2621,11 @@ fn gc_collect(es: Es&, force: bool = false) -> bool {
     if es.gc_finish || before - gc_weight(es) >= trim_at {
         es.gc_finish = false;
         gc_scratch(es);
+    }
+    // What a lot of text has left behind is for something else now.
+    if es.text_top - es.units.len > TEXT_FREELY {
+        host_discard_text(es, true);
+        es.text_top = 0;
     }
     es.gc_started = true;
     gc_budget(es);
@@ -2671,10 +2677,13 @@ fn task_limit(es: const Es&) -> i64 {
     let used = gc_weight(es);
     return used + task_slack(used);
 }
-// One operation can add megabytes of limbs, so a script can't wait for its turns
-// or calls to run out before it looks at them.
-fn limbs_due(es: const Es&) -> bool { return es.big_limbs.len >= es.gc_limb_due; }
-fn limbs_seen(es: Es&) { es.gc_limb_due = es.big_limbs.len + task_slack(es.big_limbs.len * 4) / 4; }
+// One operation can add megabytes of limbs or text, so a script can't wait for its
+// turns or calls to run out before it looks at them.
+fn limbs_due(es: const Es&) -> bool { return es.big_limbs.len >= es.gc_limb_due || es.units.len >= es.gc_text_due; }
+fn limbs_seen(es: Es&) {
+    es.gc_limb_due = es.big_limbs.len + task_slack(es.big_limbs.len * 4) / 4;
+    es.gc_text_due = es.units.len + max(min(TEXT_FREELY, (TEXT_FREELY * 6 - es.units.len) / 3), TASK_SLACK / 8);
+}
 fn gc_unpin(es: Es&, base: HeapMark) {
     limbs_seen(es);
     es.gc_pinned = false;
@@ -2720,7 +2729,7 @@ fn gc_after_sweep(before: i64, used: i64, spare: i64) -> i64 {
     return used + max(TASK_SLACK / 4, slack - cut - spare);
 }
 // Answers the weight at which to come again.
-fn gc_task(es: Es&, since: HeapMark) -> i64 {
+fn gc_task(es: Es&, since: HeapMark, force: bool = false) -> i64 {
     es.heap_peak = max(es.heap_peak, gc_weight(es));
     jit_flush_spares(es);
     let base = HeapMark { props: es.gc_base_props, accessors: es.gc_base_accessors, els: es.gc_base_els, envs: es.gc_base_envs,
@@ -2738,7 +2747,7 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     let ended = es.free_realms.len;
     gc_trace(es, v_undef());
     let weight = gc_weight(es);
-    let budget = if es.free_realms.len == ended { gc_skip_budget(es, since, weight) } else { 0 };
+    let budget = if force || es.free_realms.len != ended { 0 } else { gc_skip_budget(es, since, weight) };
     if budget > 0 {
         es.gc_tight = false;
         gc_unpin(es, base);
@@ -2766,10 +2775,26 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     let used = gc_weight(es);
     return gc_after_sweep(weight, used, es.gc_spare);
 }
-fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es), limbs: es.big_limbs.len }; }
+// Controlled synchronous GC hook for CDP-authorized test bindings.
+fn gc_force_sync(es: Es&) {
+    if es.gc_host || es.loading_prelude || es.gc_floor == 0 || es.gc_inside || es.gc_pinned { return; }
+    if es.fp == 0 && es.jit_fp == 0 && es.depth == 0 && es.sp == 0 && !es.in_jobs && es.w_fp == 0 && es.w_sp == 0 {
+        let _collected = gc_collect(es, true);
+        return;
+    }
+    if es.w_fp != 0 || es.w_sp != 0 { return; }
+    var pin = es.gc_active_mark;
+    if pin.epoch == 0 { pin = heap_mark(es); }
+    pin.envs = es.envs.len;
+    pin.env_vals = es.env_vals.len;
+    es.gc_inside = true;
+    let _next = gc_task(es, pin, true);
+    es.gc_inside = false;
+}
+fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es), limbs: es.big_limbs.len, units: es.units.len }; }
 fn between_calls(es: Es&, pace: CallPace&) {
     pace.left -= 1;
-    if pace.left > 0 && objs_len(es) - pace.objs < 16384 && els_len(es) - pace.els < 131072 && es.big_limbs.len - pace.limbs < 1048576 { return; }
+    if pace.left > 0 && objs_len(es) - pace.objs < 16384 && els_len(es) - pace.els < 131072 && es.big_limbs.len - pace.limbs < 1048576 && es.units.len - pace.units < 8388608 { return; }
     pace_check(es, pace);
 }
 // New values take the places of dead ones. Before a mark that would make them
@@ -2807,6 +2832,7 @@ fn pace_check(es: Es&, pace: CallPace&) {
     pace.objs = objs_len(es);
     pace.els = els_len(es);
     pace.limbs = es.big_limbs.len;
+    pace.units = es.units.len;
 }
 const RE_ROOM: i64 = 65536;
 // A page can make a new pattern for every search. Drop all compiled patterns

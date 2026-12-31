@@ -15,9 +15,12 @@ on:
   pull_request:
     paths:
       - '.github/workflows/browser-regressions.yml'
+      - '.github/workflows/browser-aot.yml'
       - 'build.sh'
       - 'tools/check-aot.py'
       - 'tools/toolchain.sh'
+      - 'tools/check-runtime'
+      - 'tools/test-browser-package.py'
       - 'tools/engine_layout.py'
       - 'tools/pack-assets.py'
       - 'src/**'
@@ -40,16 +43,12 @@ on:
       - 'tools/probe-browser-aot.sh'
       - 'test/retained.mjs'
       - 'test-engine-gc.py'
+      - 'test-engine-wasm.py'
       - 'tools/browser-issues.py'
       - 'docs/worker-script-checks.tsv'
       - 'docs/issue-wpt-6b154a0.tsv'
       - 'docs/dom-acceptance.tsv'
       - 'docs/text-decoration.tsv'
-  workflow_call:
-    inputs:
-      engine_backend:
-        required: true
-        type: string
   workflow_dispatch:
     inputs:
       cold_pr_baseline:
@@ -78,7 +77,7 @@ on:
         default: false
 
 env:
-  KS_ENGINE_BACKEND: ${{ inputs.engine_backend || 'static' }}
+  KS_ENGINE_BACKEND: static
 
 permissions:
   contents: read
@@ -88,10 +87,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Main, manual diagnostics, forks and Dependabot keep the single-runner
-  # path. Both modes use the same step definitions and the same final gate.
+  # Manual diagnostics, forks and Dependabot keep the single-runner path.
+  # Both modes use the same step definitions and the same final gate.
   serial:
-    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && vars.GOOSE_SURF_SERIAL_BROWSER != '1') }}
+    if: ${{ !(vars.GOOSE_SURF_SERIAL_BROWSER != '1' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -658,6 +657,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/long-repeats.mjs
           KS_HOST=out/ks-serve timeout 60s node test/long-repeats.mjs
+      - &long_strings
+        name: Check that text that is too long throws and the page goes on, on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 120s node test/long-strings.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/long-strings.mjs
       - &repeated_formats
         name: Check repeated prices, dates and comparisons for a language on both hosts
         env:
@@ -1890,26 +1896,38 @@ jobs:
           for check in "${experimental[@]}"; do grep -Eq "^ok +$check " out/pr-wpt/canvas-experimental.log; done
           timeout 60s node test/grid-references.mjs --check-grid --node | tee out/pr-wpt/grid-node.tsv
           KS_HOST=out/ks-serve timeout 60s node test/grid-references.mjs --check-grid | tee out/pr-wpt/grid-native.tsv
-          timeout 100s node test-engine-grid-baselines.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-grid.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-grid-fractions.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-grid-ratios.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test/decoration.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-ruby.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-overflow-scroll.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-column-insets.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-column-clones.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-sizes.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-animated-sums.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test/emphasis.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-inline-continuations.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-layout-restyles.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-motion-paths.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-math.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-fonts.mjs examples/node_modules/playwright-core "$CHROMIUM"
+          # These compare geometry and pixels, not time, so three run at once.
+          compare() {
+            local log code=0
+            log="$(mktemp)"
+            timeout 100s node "$1" examples/node_modules/playwright-core "$CHROMIUM" > "$log" 2>&1 || code=$?
+            flock "$RUNNER_TEMP/compare.lock" cat "$log"
+            if [ "$code" != 0 ]; then echo "$1 exited $code"; fi
+            return "$code"
+          }
+          export -f compare
+          xargs -P 3 -I{} bash -c 'compare {}' <<'LIST'
+          test-engine-grid-baselines.mjs
+          test-engine-grid.mjs
+          test-engine-grid-fractions.mjs
+          test-engine-grid-ratios.mjs
+          test/decoration.mjs
+          test-engine-ruby.mjs
+          test-engine-overflow-scroll.mjs
+          test-engine-column-insets.mjs
+          test-engine-column-clones.mjs
+          test-engine-sizes.mjs
+          test-engine-animated-sums.mjs
+          test/emphasis.mjs
+          test-engine-inline-continuations.mjs
+          test-engine-layout-restyles.mjs
+          test-engine-motion-paths.mjs
+          test-engine-math.mjs
+          test-engine-fonts.mjs
+          test-engine-vertical-insets.mjs
+          test-engine-written-axes.mjs
+          LIST
           timeout 60s node test-engine-strips.mjs
-          timeout 100s node test-engine-vertical-insets.mjs examples/node_modules/playwright-core "$CHROMIUM"
-          timeout 100s node test-engine-written-axes.mjs examples/node_modules/playwright-core "$CHROMIUM"
       - &smooth_steps
         name: Check smooth scrolls that get a new destination on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2054,7 +2072,7 @@ jobs:
           checks+=(nestedActivation nestedEventGlobals eventTimeAndHandlers shadowEventActivation shadowBoundaryRetargetAndActivation pseudoTargets clicks)
           checks+=(parsedDocuments parsedNamespaces templateInstructions writtenPages)
           checks+=(namespaceCollections namespaceReceivers adoptedTagQueries slottedTextChanges detachedObservations collapsedRanges)
-          checks+=(frameMoves frameReplacement frameFragment frameNodeAdoption frameDocumentLifetime frameDisposal navigationDuringFrameCreation lazyFrame popupAdoption)
+          checks+=(frameMoves frameReplacement frameFragment frameNodeAdoption frameDocumentLifetime frameDisposal navigationDuringFrameCreation lazyFrame popupAdoption competingFrameNavigations frameScriptBatch initialFrameTurns competingFormTargets canceledFrameRequests ancestorFrameTargets namedFormWindows)
           checks+=(storage storageProtocol storageFrames storageContexts)
           checks+=(slotLifecycle manualSlotTransfer shadowGeometry shadowRelatedTargets shadowRoundTrip shadowScrollRestore shadowKeys shadowTabOrder shadowWheelHits shadowWheelOrigin shadowWheelBoundaryAndRemoval shadowReflection shadowReflectionPages shadow locators)
           checks+=(caretLines liveTextSelection composedRemoval selectionVisibility inlineMovement backwardDrag selectionColors)
@@ -2631,7 +2649,8 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/dom-members.mjs
           KS_HOST=out/ks-serve timeout 60s node test/dom-members.mjs
-      - name: Baseline blended repaint and backdrop workloads (diagnostic)
+      - &bench_repaint
+        name: Baseline blended repaint and backdrop workloads (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
@@ -2659,7 +2678,8 @@ jobs:
                       assert all(t[key] > 0 for key in keys), t
                   print(name, row['kind'], {key: round(row['median'][key], 2) for key in keys})
           PY
-      - name: Measure native live capture against Chromium (diagnostic)
+      - &bench_capture
+        name: Measure native live capture against Chromium (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
@@ -2686,7 +2706,8 @@ jobs:
               cpu_per_image = statistics.median(t['cpuMs'] / t['distinct'] for t in trials)
               print(row['kind'], 'median CPU ms/distinct image', round(cpu_per_image, 3))
           PY
-      - name: Measure the same animation without screen capture (diagnostic)
+      - &bench_clock
+        name: Measure the same animation without screen capture (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
@@ -2700,7 +2721,8 @@ jobs:
         run: |
           set -o pipefail
           timeout 150s node tools/bench-browser.mjs stock stream | tee out/pr-wpt/live-capture-clock-only.jsonl
-      - name: Split animation and forced geometry costs (diagnostic)
+      - &bench_parts
+        name: Split animation and forced geometry costs (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
@@ -2728,7 +2750,8 @@ jobs:
                   assert len(trials) == 3 and all(t['callbacks'] == 90 and t['cpuMs'] > 0 and t['pss'] > 0 for t in trials)
                   print(variant, row['kind'], 'CPU ms per callback', round(statistics.median(t['cpuMs'] / 90 for t in trials), 3))
           PY
-      - name: Attribute native screencast time (diagnostic)
+      - &bench_stages
+        name: Attribute native screencast time (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
@@ -3068,6 +3091,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/effect-extremes.mjs
           KS_HOST=out/ks-serve timeout 90s node test/effect-extremes.mjs
+      - &hostile_files
+        name: Open damaged and oversized files on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/hostile-files.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/hostile-files.mjs
       - &playwright_source
         name: Check out the scorecard Playwright tests
         if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' && steps.build.outcome == 'success' }}
@@ -3139,6 +3170,15 @@ jobs:
           timeout 60s node test/containment.mjs
           KS_HOST=out/ks-serve timeout 60s node test/containment.mjs
           timeout 150s node test/playwright-refusal.mjs
+      - &borders
+        name: Keep pages from other sites and other processes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 100s node test/borders.mjs
+          KS_HOST=out/ks-serve timeout 100s node test/borders.mjs
+          sudo timeout 60s python3 test/page-syscalls.py
       - &tab_stops
         name: Compare where Tab goes with the order of the whole page on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3155,6 +3195,11 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/tab-groups.mjs
           KS_HOST=out/ks-serve timeout 90s node test/tab-groups.mjs
+      - &wasm_reach
+        name: Check what page code can reach of buffers and Wasm calls
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          timeout 120s python3 test-engine-wasm.py
       - &tab_and_selection_edge_cases
         name: Check popover shadow-opener Tab fallback, tabindex radix and outside-body selection on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3172,7 +3217,7 @@ jobs:
           retention-days: 7
 
   compile:
-    if: &parallel ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && vars.GOOSE_SURF_SERIAL_BROWSER != '1' }}
+    if: &parallel ${{ vars.GOOSE_SURF_SERIAL_BROWSER != '1' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
@@ -3222,6 +3267,8 @@ jobs:
     timeout-minutes: 35
     outputs:
       attempt: ${{ steps.publish.outputs.attempt }}
+      key: ${{ steps.chromium_key.outputs.key }}
+      seed: ${{ steps.seed.outcome == 'success' }}
     steps:
       - *source
       - *node_setup
@@ -3247,6 +3294,16 @@ jobs:
           path: out/pr-wpt/
           if-no-files-found: error
           retention-days: 7
+      # The final job saves it once the three reports have been compared.
+      - name: Hand over a new Chromium reference from the default branch
+        id: seed
+        if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.chromium_oracle.outcome == 'success' && steps.chromium_key.outputs.key != '' && steps.chromium_cache.outputs.cache-hit != 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: chromium-reference-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/surf-oracle/chromium.json
+          if-no-files-found: error
+          retention-days: 1
 
   node:
     if: *parallel
@@ -3372,13 +3429,6 @@ jobs:
       - *timer_clock
       - *idle_input
       - *data_pictures
-      - *shrunk_pictures
-      - *layout
-      - *grid_placement
-      - *grid_named_lines
-      - *grid_track_sizes
-      - *gradients
-      - *paper
       - *html_parser
       - *font_files
       - *pdf_text
@@ -3389,12 +3439,7 @@ jobs:
       - *cross_frame_face_svg_text
       - *narrow_lookups
       - *building_ways
-      - *unshown_styles
       - *parent_class_rules
-      - *quirks_names
-      - *quirks_restyles
-      - *quirks_lookups
-      - *quirks_ids
       - *has_answers
       - *sibling_places
       - *compiled_results
@@ -3412,21 +3457,6 @@ jobs:
       - *listboxes
       - *modules
       - *module_exports
-      - *paint_only_changes
-      - *kept_scrolled
-      - *kept_layout
-      - *kept_features
-      - *sticky_scrolling
-      - *skipped_sections
-      - *percent_margins
-      - *kept_margins
-      - *kept_fill
-      - *kept_styles
-      - *quirks_flow
-      - *quirks_keep
-      - *letter_paint
-      - *measured_edges
-      - *kept_positioned
       - *webaudio_samples
       - *video_seeking
       - *webm_files
@@ -3442,12 +3472,131 @@ jobs:
       - *host_survives
       - *webgl
       - *kept_nodes
-      - *computed_reads
       - *dom_members
       - *report_attempt
       - *send_report
 
+  layout:
+    if: *parallel
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      attempt: ${{ steps.publish.outputs.attempt }}
+    steps:
+      - *source
+      - *node_setup
+      - *runtime
+      - *download
+      - *verify
+      - *wpt
+      - *upstream
+      - *runner_deps
+      - *shell_setup
+      - *shrunk_pictures
+      - *layout
+      - *grid_placement
+      - *grid_named_lines
+      - *grid_track_sizes
+      - *gradients
+      - *paper
+      - *unshown_styles
+      - *quirks_names
+      - *quirks_restyles
+      - *quirks_lookups
+      - *quirks_ids
+      - *paint_only_changes
+      - *kept_scrolled
+      - *kept_layout
+      - *sticky_scrolling
+      - *skipped_sections
+      - *percent_margins
+      - *kept_margins
+      - *kept_fill
+      - *kept_styles
+      - *quirks_flow
+      - *quirks_keep
+      - *letter_paint
+      - *measured_edges
+      - *kept_positioned
+      - *computed_reads
+      - *report_attempt
+      - *send_report
+
   rendering:
+    if: *parallel
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      attempt: ${{ steps.publish.outputs.attempt }}
+    steps:
+      - *source
+      - *node_setup
+      - *runtime
+      - *download
+      - *verify
+      - *wpt
+      - *upstream
+      - *runner_deps
+      - *select_tests
+      - *load_transitions
+      - *transform_toggles
+      - *transition_lists
+      - *transition_events
+      - *many_variables
+      - *adopted_sheets
+      - *restyle_less
+      - *shadow_states
+      - *shadow_restyles
+      - *adopter_lifetime
+      - *scene_stream
+      - *long_captures
+      - *opacity_repaints
+      - *unchanged_pictures
+      - *transparent_captures
+      - *svg_layers
+      - *svg_file_text
+      - *svg_file_encodings
+      - *svg_image_steps
+      - *svg_file_names
+      - *svg_boxes_frames
+      - *kept_drawings
+      - *repeated_svg
+      - *animation_frames
+      - *animation_cancels
+      - *timeline_ranges
+      - *focus_scrolled
+      - *has_focus_restyles
+      - *has_focus_empty
+      - *selection_depth
+      - *hover_leaves
+      - *fragment_ranges
+      - *animation_effect_changes
+      - *theme_transitions
+      - *lato
+      - *counters
+      - *decorations
+      - *retained
+      - *shell_setup
+      - *smooth_steps
+      - *style_writes
+      - *changed_only
+      - *jpeg_images
+      - *shadow_replaced
+      - *values_from_parts
+      - *canvas_shortcuts
+      - *png_unpacking
+      - *canvas_runs
+      - *enlarged_canvas
+      - *canvas_drawing
+      - *canvas_extremes
+      - *effect_extremes
+      - *hostile_files
+      - *report_attempt
+      - *send_report
+
+  scripts:
     if: *parallel
     needs: compile
     runs-on: ubuntu-24.04
@@ -3472,32 +3621,9 @@ jobs:
       - *class_static_order
       - *many_properties
       - *node_regressions
-      - *load_transitions
-      - *transform_toggles
-      - *transition_lists
-      - *transition_events
-      - *many_variables
       - *native_regressions
       - *data_views
       - *typed_elements
-      - *adopted_sheets
-      - *restyle_less
-      - *shadow_states
-      - *shadow_restyles
-      - *adopter_lifetime
-      - *scene_stream
-      - *long_captures
-      - *opacity_repaints
-      - *unchanged_pictures
-      - *transparent_captures
-      - *svg_layers
-      - *svg_file_text
-      - *svg_file_encodings
-      - *svg_image_steps
-      - *svg_file_names
-      - *svg_boxes_frames
-      - *kept_drawings
-      - *repeated_svg
       - *attribute_places
       - *attribute_names
       - *kept_attributes
@@ -3506,20 +3632,9 @@ jobs:
       - *leaving_requests
       - *window_find
       - *observed_building
-      - *animation_frames
-      - *animation_cancels
-      - *timeline_ranges
       - *element_questions
-      - *focus_scrolled
-      - *has_focus_restyles
-      - *has_focus_empty
-      - *selection_depth
       - *isolated_members
       - *node_getters
-      - *hover_leaves
-      - *fragment_ranges
-      - *animation_effect_changes
-      - *theme_transitions
       - *startup
       - *input_labels
       - *launchers
@@ -3528,7 +3643,6 @@ jobs:
       - *network_lists
       - *http_cache_size
       - *legacy_encodings
-      - *lato
       - *lazy_patterns
       - *language_results
       - *json_text
@@ -3536,46 +3650,60 @@ jobs:
       - *pattern_starts
       - *bytes_as_text
       - *long_repeats
+      - *long_strings
       - *repeated_formats
       - *bigints
-      - *counters
       - *control_watchers
-      - *decorations
       - *sheet_rules
       - *rich_text_edits
       - *paste_blocks
-      - *retained
       - *editor_text
       - *word_steps
       - *selection_steps
       - *shell_setup
-      - *smooth_steps
       - *crypto_many_bytes
       - *crypto_raw_bytes
       - *curve_keys
-      - *style_writes
-      - *changed_only
       - *playwright_source
-      - *jpeg_images
       - *playwright_fill
       - *form_lookups
       - *form_image_names
       - *small_dom_calls
-      - *shadow_replaced
       - *radio_groups
       - *frame_switch
-      - *values_from_parts
       - *playwright_frames
+      - *borders
       - *tab_stops
       - *tab_groups
+      - *wasm_reach
       - *tab_and_selection_edge_cases
-      - *canvas_shortcuts
-      - *png_unpacking
-      - *canvas_runs
-      - *enlarged_canvas
-      - *canvas_drawing
-      - *canvas_extremes
-      - *effect_extremes
+      - *kept_features
+      - *report_attempt
+      - *send_report
+
+  # The longer measurements of main, on a runner of their own.
+  benchmarks:
+    if: ${{ vars.GOOSE_SURF_SERIAL_BROWSER != '1' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      attempt: ${{ steps.publish.outputs.attempt }}
+    steps:
+      - *source
+      - *node_setup
+      - *runtime
+      - *download
+      - *verify
+      - *wpt
+      - *upstream
+      - *runner_deps
+      - *shell_setup
+      - *bench_repaint
+      - *bench_capture
+      - *bench_clock
+      - *bench_parts
+      - *bench_stages
       - *report_attempt
       - *send_report
 
@@ -3584,23 +3712,26 @@ jobs:
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [serial, compile, chromium, node, native, contracts, rendering]
+    needs: [serial, compile, chromium, node, native, contracts, layout, rendering, scripts, benchmarks]
     if: always()
     steps:
       - name: Require every job in the selected mode
         if: always()
         env:
           PARALLEL: *parallel
+          BENCHMARKS: &benchmarks ${{ vars.GOOSE_SURF_SERIAL_BROWSER != '1' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           python3 - <<'PY'
           import json, os
           jobs = json.loads(os.environ['RESULTS'])
           parallel = os.environ['PARALLEL'].lower() == 'true'
-          workers = {'compile', 'chromium', 'node', 'native', 'contracts', 'rendering'}
-          if set(jobs) != workers | {'serial'}:
+          workers = {'compile', 'chromium', 'node', 'native', 'contracts', 'layout', 'rendering', 'scripts'}
+          if set(jobs) != workers | {'serial', 'benchmarks'}:
               raise SystemExit('Incomplete producer list')
           active = workers if parallel else {'serial'}
+          if os.environ['BENCHMARKS'].lower() == 'true':
+              active = active | {'benchmarks'}
           for name, job in jobs.items():
               print(name, job['result'])
               if job['result'] != ('success' if name in active else 'skipped'):
@@ -3648,8 +3779,26 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: *parallel
         with:
+          name: reports-layout-${{ github.run_id }}-${{ needs.layout.outputs.attempt }}
+          path: reports/layout
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: *parallel
+        with:
           name: reports-rendering-${{ github.run_id }}-${{ needs.rendering.outputs.attempt }}
           path: reports/rendering
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: *parallel
+        with:
+          name: reports-scripts-${{ github.run_id }}-${{ needs.scripts.outputs.attempt }}
+          path: reports/scripts
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: *benchmarks
+        with:
+          name: reports-benchmarks-${{ github.run_id }}-${{ needs.benchmarks.outputs.attempt }}
+          path: reports/benchmarks
 
       - name: Require identical selections, commit, executable hashes and complete coverage
         if: *parallel
@@ -3663,9 +3812,11 @@ jobs:
           from pathlib import Path
           root = Path('out/pr-wpt')
           root.mkdir(parents=True)
-          for role in ('chromium', 'node', 'native', 'contracts', 'rendering'):
+          for role in ('chromium', 'node', 'native', 'contracts', 'layout', 'rendering', 'scripts', 'benchmarks'):
               folder = Path('reports') / role
-              if role != 'contracts':
+              if role == 'benchmarks' and not folder.exists():
+                  continue  # Only main runs them.
+              if role not in ('contracts', 'layout', 'benchmarks'):
                   selection = (folder / 'tests.json').read_bytes()
                   if role == 'chromium':
                       expected = selection
@@ -3696,6 +3847,17 @@ jobs:
       - name: Compare all three complete reports
         if: *parallel
         run: *compare_reports
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: &new_reference ${{ needs.chromium.outputs.seed == 'true' }}
+        with:
+          name: chromium-reference-${{ github.run_id }}-${{ needs.chromium.outputs.attempt }}
+          path: ${{ runner.temp }}/surf-oracle
+      - name: Save the Chromium reference from the default branch
+        if: *new_reference
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/surf-oracle/chromium.json
+          key: ${{ needs.chromium.outputs.key }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: *parallel
         with:

@@ -101,12 +101,15 @@ fn adjacent_cased(es: const Es&, s: i64, pos: i64, step: i64, ignore: i64[>..]&,
     }
     return false;
 }
+// Answers -1 when the text would be too long.
 fn string_case(es: Es&, s: i64, lower: bool) -> i64 {
     let st = es.units.len;
     var ignore: i64[>..] = [];
     var cased: i64[>..] = [];
     var i: i64 = 0;
+    var look: i64 = 0;
     while i < es.strs[s].len {
+        if !text_goes_on(es, look) { return text_done(es, st, false); }
         let c = case_point(es, s, i);
         if c < 128 {
             if lower { es.units.push(lower_unit(c) as! u16); }
@@ -118,7 +121,7 @@ fn string_case(es: Es&, s: i64, lower: bool) -> i64 {
         i += 1;
         if c > 0xffff { i += 1; }
     }
-    return js_tail(es, st);
+    return text_done(es, st, true);
 }
 
 // A mapping to one other UTF-16 unit. Longer ones keep the character.
@@ -216,6 +219,7 @@ recursive fn string_replace(es: Es&, this: Val, pat: Val, rep: Val, all: bool) -
             if !all {
                 let total = ss.len - plen + rs_st.len;
                 if total == 0 { return v_str(A_EMPTY), true; }
+                if !text_fits(es, total) { return v_undef(), throw_length(es); }
                 let st = es.units.len;
                 es.units.resize(st + total, 0);
                 if p0 > 0 { es.units[st..st + p0].copy_from(es.units[ss.start..ss.start + p0]); }
@@ -225,22 +229,23 @@ recursive fn string_replace(es: Es&, this: Val, pat: Val, rep: Val, all: bool) -
                 if tlen > 0 { es.units[st + p0 + rs_st.len..st + total].copy_from(es.units[ss.start + tail..ss.start + ss.len]); }
                 return v_str(js_tail(es, st)), true;
             }
+            let st = es.units.len;
             es.ubuf.clear();
+            var whole = true;
             var last: i64 = 0;
             var p = p0;
             let step = max(plen, 1);
             loop {
-                if p > last { es.ubuf.append(es.units[ss.start + last..ss.start + p]); }
-                if rs_st.len > 0 { es.ubuf.append(es.units[rs_st.start..rs_st.start + rs_st.len]); }
+                whole = text_put(es, ss.start + last, ss.start + p) && text_put(es, rs_st.start, rs_st.start + rs_st.len);
+                if !whole { break; }
                 last = p + plen;
                 let from = p + step;
                 if from > ss.len { break; }
                 p = str_find(es, s, ps, from);
                 if p < 0 { break; }
             }
-            if last < ss.len { es.ubuf.append(es.units[ss.start + last..ss.start + ss.len]); }
-            if es.ubuf.len == 0 { return v_str(A_EMPTY), true; }
-            return v_str(js_units(es, es.ubuf[..])), true;
+            whole = whole && text_put(es, ss.start + last, ss.start + ss.len);
+            return text_result(es, text_put_done(es, st, whole));
         }
     }
     let mark = es.ktmp.len;
@@ -294,10 +299,10 @@ recursive fn string_replace(es: Es&, this: Val, pat: Val, rep: Val, all: bool) -
     es.ktmp.push(str_slice(es, s, last, es.strs[s].len));
     let r = concat_ktmp(es, mark + npos);
     es.ktmp.resize(mark);
-    return v_str(r), true;
+    return text_result(es, r);
 }
 
-// Concatenate strings es.ktmp[mark..] and pop them.
+// Concatenate strings es.ktmp[mark..] and pop them. Answers -1 if that is too long.
 fn concat_ktmp(es: Es&, mark: i64) -> i64 {
     let n = es.ktmp.len;
     if n == mark { return A_EMPTY; }
@@ -309,6 +314,7 @@ fn concat_ktmp(es: Es&, mark: i64) -> i64 {
     var total: i64 = 0;
     for i in mark..n { total += es.strs[es.ktmp[i]].len; }
     if total == 0 { es.ktmp.resize(mark); return A_EMPTY; }
+    if !text_fits(es, total) { es.ktmp.resize(mark); return -1; }
     let st = es.units.len;
     es.units.resize(st + total, 0);
     var dst = st;
@@ -326,6 +332,7 @@ fn concat_parts(es: Es&, parts: const i64[:]) -> i64 {
     var total: i64 = 0;
     for p in parts { total += es.strs[p].len; }
     if total == 0 { return A_EMPTY; }
+    if !text_fits(es, total) { return -1; }
     let st = es.units.len;
     es.units.resize(st + total, 0);
     var dst = st;
@@ -399,6 +406,7 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         if argc > 0 {
             if a0.k == VK_SYM && !construct {
                 let d = es.syms[a0.r].desc;
+                if d >= 0 && !text_fits(es, es.strs[d].len * 2) { return v_undef(), throw_length(es); }
                 es.buf.clear();
                 es.buf.append("Symbol(");
                 if d >= 0 { str_utf8(es, d, es.buf); }
@@ -460,7 +468,7 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 es.ktmp.push(s2);
             }
         }
-        return v_str(concat_ktmp(es, mark)), true;
+        return text_result(es, concat_ktmp(es, mark));
     }
     if id == 440 || id == 441 {
         if this.k == VK_STR { return this, true; }
@@ -604,7 +612,7 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             if a1.k != VK_UNDEF { let m, ok3 = to_number(es, a1); if !ok3 { return v_undef(), false; } let mi = to_integer_f(m); if mi < (cnt as f64) { if mi < 0.0 { cnt = 0; } else { cnt = mi as! i64; } } }
             return v_str(str_slice(es, s, start, start + cnt)), true;
         },
-        421, 422 => { return v_str(string_case(es, s, id == 421)), true; },
+        421, 422 => { return text_result(es, string_case(es, s, id == 421)); },
         423 => { return v_str(str_trim(es, s, true, true)), true; },
         424 => { return v_str(str_trim(es, s, true, false)), true; },
         425 => { return v_str(str_trim(es, s, false, true)), true; },
@@ -617,7 +625,7 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             let fl = es.strs[fill].len;
             if fl == 0 { return v_str(s), true; }
             let need = (target as! i64) - len;
-            if need > 100000000 { throw_range(es, "Invalid string length"); return v_undef(), false; }
+            if need > 100000000 || !text_fits(es, need + len) { return v_undef(), throw_length(es); }
             let st = es.units.len;
             if id == 433 { for i in len { es.units.push(es.units[es.strs[s].start + i]); } }
             for k in need { es.units.push(es.units[es.strs[fill].start + (k % fl)]); }
@@ -638,7 +646,7 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 if !ok2 { es.ktmp.resize(mark); return v_undef(), false; }
                 es.ktmp.push(x);
             }
-            return v_str(concat_ktmp(es, mark)), true;
+            return text_result(es, concat_ktmp(es, mark));
         },
         437 => {
             let t, ok2 = to_string(es, a0);
@@ -650,6 +658,7 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             if plain { return v_int(locale_compare(es, s, t)), true; }
             let left = normalized_string(es, s, false, true);
             let right = normalized_string(es, t, false, true);
+            if left < 0 || right < 0 { return v_undef(), throw_length(es); }
             return v_int(locale_compare(es, left, right)), true;
         },
         438 => {
@@ -665,10 +674,11 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                     return v_undef(), false;
                 }
             }
-            return v_str(normalized_string(es, s, compatible, compose)), true;
+            return text_result(es, normalized_string(es, s, compatible, compose));
         },
         445 => {
             var lone = false;
+            if !text_fits(es, len) { return v_undef(), throw_length(es); }
             let u0 = es.units.len;
             var i: i64 = 0;
             while i < len {
@@ -1111,6 +1121,8 @@ recursive fn native_number(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             if id == 534 { return v_sym(sy), true; }
             let d = es.syms[sy].desc;
             if id == 535 { if d < 0 { return v_undef(), true; } return v_str(d), true; }
+            // Twice, see below.
+            if d >= 0 && !text_fits(es, es.strs[d].len * 2) { return v_undef(), throw_length(es); }
             es.ubuf.clear();
             push_ascii(es.ubuf, "Symbol(");
             if d >= 0 { for i in es.strs[d].len { es.ubuf.push(es.units[es.strs[d].start + i]); } }
@@ -1749,6 +1761,7 @@ fn json_no_tojson_protos(es: Es&, arr_p: i64, obj_p: i64) -> bool {
 
 fn json_quote(es: Es&, s: i64) {
     let st = es.strs[s];
+    if !json_fits(es, st.len + 2) { es.text_full = true; return; }
     es.jout.push(34);
     var i: i64 = 0;
     while i < st.len {
@@ -1757,6 +1770,7 @@ fn json_quote(es: Es&, s: i64) {
         if i > from_ { es.jout.append(es.units[(st.start + from_)..(st.start + i)]); }
         if i >= st.len { break; }
         let end = min(st.len, i + 64);
+        if !json_fits(es, st.len - i + 384) { es.text_full = true; return; }
         let from = es.jout.len;
         es.jout.resize(from + (end - i) * 6, 0);
         let n = json_escape(es, s, i, end, es.jout[from..]);
@@ -1765,9 +1779,10 @@ fn json_quote(es: Es&, s: i64) {
     }
     es.jout.push(34);
 }
-// The same at the end of es.units.
+// The same at the end of es.units. Text that does not fit is left out.
 fn json_quote_units(es: Es&, s: i64) {
     let st = es.strs[s];
+    if !text_fits(es, st.len + 2) { es.text_full = true; return; }
     var from = es.units.len;
     es.units.resize(from + st.len + 2, 34);
     var i: i64 = 0;
@@ -1782,6 +1797,7 @@ fn json_quote_units(es: Es&, s: i64) {
     es.units.resize(from + 1 + i);
     while i < st.len {
         let end = min(st.len, i + 64);
+        if !text_fits(es, st.len - i + 384) { es.text_full = true; return; }
         from = es.units.len;
         es.units.resize(from + (end - i) * 6, 0);
         let n = json_escape(es, s, i, end, es.units[from..]);
@@ -1838,6 +1854,7 @@ fn paired_surrogate(es: const Es&, s: i64, i: i64) -> bool {
 }
 
 fn json_newline(es: Es&) {
+    if !json_fits(es, es.jind.len + 1) { es.text_full = true; return; }
     es.jout.push(10);
     if es.jind.len > 0 { es.jout.append(es.jind[..]); }
 }
@@ -1876,6 +1893,7 @@ recursive fn json_ser(es: Es&, replacer: Val, allow: i64, gap: i64, holder: Val,
         let cls = es.objs[v.r].cls;
         if !protocol && cls == OC_RAW_JSON {
             let raw = es.strs[pv_r(es.objs[v.r].pv)];
+            if !json_fits(es, raw.len) { return false, throw_length(es); }
             es.jout.append(es.units[raw.start..raw.start + raw.len]);
             return true, true;
         }
@@ -1895,6 +1913,7 @@ recursive fn json_ser(es: Es&, replacer: Val, allow: i64, gap: i64, holder: Val,
     // value. Its 300-level wire limit is independent of JSON.stringify.
     if protocol && es.jstk.len >= 297 { return false, false; }
     if es.jstk.len > 3000 { throw_range(es, "Maximum call stack size exceeded"); return false, false; }
+    if es.text_full || !json_fits(es, 0) { return false, throw_length(es); }
     es.jstk.push(v.r);
     let gl = es.strs[gap].len;
     let ind_len = es.jind.len;
@@ -1908,6 +1927,7 @@ recursive fn json_ser(es: Es&, replacer: Val, allow: i64, gap: i64, holder: Val,
         for i in len {
             if i > 0 { es.jout.push(44); }
             if gl > 0 { json_newline(es); }
+            if es.text_full || (i & 1023) == 1023 && !json_fits(es, 65536) { return false, throw_length(es); }
             let ev, ok2 = get_index(es, v, i as f64);
             if !ok2 { return false, false; }
             // Only a replacer or toJSON can observe the string index.
@@ -1935,6 +1955,7 @@ recursive fn json_ser(es: Es&, replacer: Val, allow: i64, gap: i64, holder: Val,
         let kend = es.ktmp.len;
         var any = false;
         for kix in kmark..kend {
+            if es.text_full { return false, throw_length(es); }
             let k = es.ktmp[kix];
             let ev, ok2 = get(es, v, k);
             if !ok2 { return false, false; }
@@ -1991,6 +2012,7 @@ fn json_dense_numbers(es: Es&, obj: i64, protocol: bool) -> i64 {
 
     // Fill backwards so each remainder goes straight to its final position.
     let pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+    if !text_fits(es, size) { return -1; }
     let st = es.units.len;
     es.units.resize(st + size, 0);
     let dst = es.units[st..st + size];
@@ -2068,6 +2090,7 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
     if obj.seed_idx >= 0 { return -1; }
     let cls = obj.cls;
     if cls != OC_PLAIN && cls != OC_ARRAY { return -1; }
+    if es.text_full || !text_fits(es, 65536) { return -1; }
     for x in es.jstk { if x == o { return -1; } }
     if (protocol && es.jstk.len >= 297) || es.jstk.len > 3000 { return -1; }
     if cls == OC_ARRAY {
@@ -2099,6 +2122,8 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
         let el_start: i64 = obj.el_start;
         let el_len: i64 = obj.el_len;
         for i in el_len {
+            if (i & 1023) == 1023 && !text_fits(es, 65536) { es.text_full = true; }
+            if es.text_full { es.jstk.pop(); return -1; }
             if i > 0 { es.units.push(44); }
             let eu = es.els[el_start + i];
             if eu < PV_TAG { json_number(es.units, binary::f64_of_bits(eu), es.json_num_scratch); }
@@ -2189,6 +2214,7 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool, 
 }
 
 fn json_stringify_fast_view(es: Es&, v_u: u64, protocol: bool, is_pre: bool) -> u64, bool {
+    es.text_full = false;
     if (es.kept_any && is_pre) || es.jstk.len != 0 { return PV_UNDEF, false; }
     var arr_p = P_ARRAY;
     var obj_p = P_OBJECT;
@@ -2225,7 +2251,10 @@ fn json_stringify_fast_view(es: Es&, v_u: u64, protocol: bool, is_pre: bool) -> 
     let plain_arr_ok = object && plain_array_proto_for(es, arr_p);
     let st = es.units.len;
     let jsk = es.jstk.len;
-    let rc = json_ser_fast(es, v_u, protocol, plain_arr_ok, arr_p, obj_p);
+    var rc = json_ser_fast(es, v_u, protocol, plain_arr_ok, arr_p, obj_p);
+    // Leave text_full set: json_stringify throws then, as the other way would.
+    if es.units.len - st > TEXT_MAX { es.text_full = true; }
+    if es.text_full { rc = -1; }
     if rc <= 0 {
         es.units.resize(st);
         es.jstk.resize(jsk);
@@ -2299,6 +2328,7 @@ recursive fn json_stringify(es: Es&, v: Val, replacer_in: Val, space: Val, proto
     if replacer.k == VK_UNDEF && allow < 0 && gap == A_EMPTY {
         let fast_u, fast_ok = json_stringify_fast(es, val_pack(v), protocol);
         if fast_ok { return val_unpack(fast_u), true; }
+        if es.text_full { es.text_full = false; return v_undef(), throw_length(es); }
     }
     // Only the replacer function can observe the root holder as its this value.
     var holder = v_undef();
@@ -2310,8 +2340,11 @@ recursive fn json_stringify(es: Es&, v: Val, replacer_in: Val, space: Val, proto
     let ji = es.jind.len;
     let jsk = es.jstk.len;
     let keys = es.ktmp.len;
-    let wrote, ok = json_ser(es, replacer, allow, gap, holder, A_EMPTY, v, protocol);
+    es.text_full = false;
+    var wrote, ok = json_ser(es, replacer, allow, gap, holder, A_EMPTY, v, protocol);
     es.ktmp.resize(keys);
+    if ok && wrote && (es.text_full || !text_fits(es, es.jout.len - jo)) { ok = throw_length(es); }
+    es.text_full = false;
     var res = v_undef();
     if ok && wrote {
         let st = es.units.len;
@@ -2490,100 +2523,108 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             let s, ok = to_string(es, a0);
             if !ok { return v_undef(), false; }
             let len = es.strs[s].len;
-            var out: u16[>..] = [];
+            let u0 = es.units.len;
+            var look: i64 = 0;
             var i: i64 = 0;
             let hex = "0123456789ABCDEF";
             while i < len {
+                if !text_goes_on(es, look) { return text_result(es, text_done(es, u0, false)); }
                 let c = unit_at(es, s, i);
-                if c < 128 && uri_unreserved(c, id == 704) { out.push(c as! u16); i += 1; continue; }
+                if c < 128 && uri_unreserved(c, id == 704) { es.units.push(c as! u16); i += 1; continue; }
                 var cp = c;
-                if c >= 0xDC00 && c < 0xE000 { throw_uri(es); return v_undef(), false; }
+                if c >= 0xDC00 && c < 0xE000 { es.units.resize(u0); return v_undef(), throw_uri(es); }
                 if c >= 0xD800 && c < 0xDC00 {
-                    if i + 1 >= len { throw_uri(es); return v_undef(), false; }
+                    if i + 1 >= len { es.units.resize(u0); return v_undef(), throw_uri(es); }
                     let d = unit_at(es, s, i + 1);
-                    if d < 0xDC00 || d >= 0xE000 { throw_uri(es); return v_undef(), false; }
+                    if d < 0xDC00 || d >= 0xE000 { es.units.resize(u0); return v_undef(), throw_uri(es); }
                     cp = ((c - 0xD800) << 10) + (d - 0xDC00) + 0x10000;
                     i += 1;
                 }
                 var b: u8[>..] = [];
                 push_utf8_cp(b, cp);
-                for x in b { out.push(37); out.push(hex[(x >> 4) & 15] as u16); out.push(hex[x & 15] as u16); }
+                for x in b { es.units.push(37); es.units.push(hex[(x >> 4) & 15] as u16); es.units.push(hex[x & 15] as u16); }
                 i += 1;
             }
-            return v_str(js_units(es, out[..])), true;
+            return text_result(es, text_done(es, u0, true));
         },
         705, 707 => {
             let s, ok = to_string(es, a0);
             if !ok { return v_undef(), false; }
             let len = es.strs[s].len;
             var bytes: u8[>..] = [];
-            var out: u16[>..] = [];
+            let u0 = es.units.len;
+            var look: i64 = 0;
             var i: i64 = 0;
             while i < len {
+                if !text_goes_on(es, look) { return text_result(es, text_done(es, u0, false)); }
                 let c = unit_at(es, s, i);
-                if c != 37 { out.push(c as! u16); i += 1; continue; }
+                if c != 37 { es.units.push(c as! u16); i += 1; continue; }
                 // decode a run of %XX bytes
                 bytes.clear();
                 let run_start = i;
                 while i < len && unit_at(es, s, i) == 37 {
-                    if i + 2 >= len { throw_uri(es); return v_undef(), false; }
+                    if i + 2 >= len { es.units.resize(u0); return v_undef(), throw_uri(es); }
                     let h = digit_val(unit_at(es, s, i + 1));
                     let l = digit_val(unit_at(es, s, i + 2));
-                    if h < 0 || h > 15 || l < 0 || l > 15 { throw_uri(es); return v_undef(), false; }
+                    if h < 0 || h > 15 || l < 0 || l > 15 { es.units.resize(u0); return v_undef(), throw_uri(es); }
                     bytes.push((h * 16 + l) as! u8);
                     i += 3;
                     if (bytes[0] & 0x80) == 0 { break; }
                     if utf8_complete(bytes[..]) { break; }
                 }
-                if bytes.len == 0 { throw_uri(es); return v_undef(), false; }
+                if bytes.len == 0 { es.units.resize(u0); return v_undef(), throw_uri(es); }
                 if bytes.len == 1 && bytes[0] < 128 {
                     let ch = bytes[0] as i64;
                     if id == 707 && uri_unreserved(ch, false) && !uri_unreserved(ch, true) {
-                        for k in run_start..i { out.push(unit_at(es, s, k) as! u16); }
-                    } else { out.push(ch as! u16); }
+                        for k in run_start..i { es.units.push(unit_at(es, s, k) as! u16); }
+                    } else { es.units.push(ch as! u16); }
                     continue;
                 }
-                if !utf8_complete(bytes[..]) { throw_uri(es); return v_undef(), false; }
-                utf8_to_units(out, bytes[..]);
+                if !utf8_complete(bytes[..]) { es.units.resize(u0); return v_undef(), throw_uri(es); }
+                utf8_to_units(es.units, bytes[..]);
             }
-            return v_str(js_units(es, out[..])), true;
+            return text_result(es, text_done(es, u0, true));
         },
         708 => {
             let s, ok = to_string(es, a0);
             if !ok { return v_undef(), false; }
-            var out: u16[>..] = [];
+            let u0 = es.units.len;
+            var look: i64 = 0;
             let hex = "0123456789ABCDEF";
             for i in es.strs[s].len {
+                if !text_goes_on(es, look) { return text_result(es, text_done(es, u0, false)); }
                 let c = unit_at(es, s, i);
-                if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 64 || c == 42 || c == 95 || c == 43 || c == 45 || c == 46 || c == 47 { out.push(c as! u16); }
-                else if c < 256 { out.push(37); out.push(hex[(c >> 4) & 15] as u16); out.push(hex[c & 15] as u16); }
-                else { out.push(37); out.push(117); for k in 4 { out.push(hex[(c >> (12 - k * 4)) & 15] as u16); } }
+                if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 64 || c == 42 || c == 95 || c == 43 || c == 45 || c == 46 || c == 47 { es.units.push(c as! u16); }
+                else if c < 256 { es.units.push(37); es.units.push(hex[(c >> 4) & 15] as u16); es.units.push(hex[c & 15] as u16); }
+                else { es.units.push(37); es.units.push(117); for k in 4 { es.units.push(hex[(c >> (12 - k * 4)) & 15] as u16); } }
             }
-            return v_str(js_units(es, out[..])), true;
+            return text_result(es, text_done(es, u0, true));
         },
         709 => {
             let s, ok = to_string(es, a0);
             if !ok { return v_undef(), false; }
-            var out: u16[>..] = [];
+            let u0 = es.units.len;
+            var look: i64 = 0;
             let len = es.strs[s].len;
             var i: i64 = 0;
             while i < len {
+                if !text_goes_on(es, look) { return text_result(es, text_done(es, u0, false)); }
                 let c = unit_at(es, s, i);
                 if c == 37 && i + 5 < len && unit_at(es, s, i + 1) == 117 {
                     var v: i64 = 0;
                     var good = true;
                     for k in 4 { let d = digit_val(unit_at(es, s, i + 2 + k)); if d < 0 || d > 15 { good = false; } v = v * 16 + d; }
-                    if good { out.push(v as! u16); i += 6; continue; }
+                    if good { es.units.push(v as! u16); i += 6; continue; }
                 }
                 if c == 37 && i + 2 < len {
                     let h = digit_val(unit_at(es, s, i + 1));
                     let l = digit_val(unit_at(es, s, i + 2));
-                    if h >= 0 && h < 16 && l >= 0 && l < 16 { out.push((h * 16 + l) as! u16); i += 3; continue; }
+                    if h >= 0 && h < 16 && l >= 0 && l < 16 { es.units.push((h * 16 + l) as! u16); i += 3; continue; }
                 }
-                out.push(c as! u16);
+                es.units.push(c as! u16);
                 i += 1;
             }
-            return v_str(js_units(es, out[..])), true;
+            return text_result(es, text_done(es, u0, true));
         },
         710 => {
             if !is_callable(es, a0) { throw_type(es, "The callback provided as parameter 1 is not a function."); return v_undef(), false; }
@@ -2636,6 +2677,7 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             var out: u16[>..] = [];
             var acc: i64 = 0;
             var bits: i64 = 0;
+            if !text_fits(es, es.strs[s].len / 4 * 6) { return v_undef(), throw_length(es); }
             let whole = base64_units(es, s, out);
             for i in whole..es.strs[s].len {
                 let c = unit_at(es, s, i);
@@ -2663,6 +2705,7 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             for c in es.units[from..from + len] { seen = seen | c; }
             if seen > 255 { es.exc = make_error(es, P_ERROR, "Invalid character"); return v_undef(), false; }
             // Goes to the end of the texts at once. A large one is not copied.
+            if !text_fits(es, (len + 2) / 3 * 4) { return v_undef(), throw_length(es); }
             let u0 = es.units.len;
             es.units.resize(u0 + (len + 2) / 3 * 4, 61);
             var at = u0;
@@ -2731,7 +2774,7 @@ recursive fn error_title(es: Es&, this: Val, nv: Val, original: i64) -> Val, boo
     if es.strs[name].len == 0 { return v_str(msg), true; }
     if es.strs[msg].len == 0 { return v_str(name), true; }
     let parts: i64[3] = [name, atom(es, ": "), msg];
-    return v_str(concat_parts(es, parts[..])), true;
+    return text_result(es, concat_parts(es, parts[..]));
 }
 
 // Keep the original constructor message separate from the captured frames.
@@ -2759,7 +2802,8 @@ recursive fn read_trace(es: Es&, receiver: Val, holder: i64) -> Val, bool {
         if got { title, ok = error_title(es, receiver, nv, original); }
         es.exc = saved;
         let name = if ok { title.r } else { atom(es, "<error>") };
-        es.objs[holder].pv = val_pack(v_str(str_concat(es, name, frames)));
+        let stack = str_concat(es, name, frames);
+        es.objs[holder].pv = val_pack(v_str(if stack < 0 { name } else { stack }));
     }
     return val_unpack(es.objs[holder].pv), true;
 }
@@ -2854,7 +2898,9 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
             let p = own_prop(es, fast_proto, A_NAME);
             if p >= 0 && (es.props[p].flags & PF_ACCESSOR) == 0 && pv_k(es.props[p].v) == VK_STR {
                 let name = pv_r(es.props[p].v);
-                if es.strs[name].len > 0 {
+                // A message is here twice before it is a part of the stack.
+                let long = es.strs[name].len + (if own_msg >= 0 { es.strs[own_msg].len } else { 0 });
+                if es.strs[name].len > 0 && text_fits(es, long * 2) {
                     es.objs[o].d = name;
                     es.ubuf.append(str_units(es, name));
                     if own_msg >= 0 && es.strs[own_msg].len > 0 {
@@ -2938,6 +2984,7 @@ recursive fn native_iter(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if st == 1 { es.sp = base; return v_undef(), false; }
             let v = pop(es);
             es.sp = base;
+            if es.susp[sid].state == GEN_DELEGATE { return v, true; }
             return iter_result(es, v, st != 2), true;
         },
         876, 877, 878 => {

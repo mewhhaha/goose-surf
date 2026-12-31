@@ -205,10 +205,10 @@ return {
       const fast = fastSimpleSelector(s);
       if (fast !== null) return fast;
     }
-    const T = tokenize(s);
+    const T = tokenize(s, null, true);
     return T.some(t => t.t === '!') ? null : list(T, o);
   },
-  complex: (s, o = {}) => complex(tokenize(s), o),
+  complex: (s, o = {}) => complex(tokenize(s, null, true), o),
 };
 })();
 

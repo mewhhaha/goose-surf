@@ -272,6 +272,7 @@ fn charset_run(es: Es&, s: TextInput, i: i64) -> i64 {
     let end = s.start + s.len;
     let n = if s.buffer { ascii_run(es.bytes[from..end]) } else { ascii_run(es.units[from..end]) };
     if n < RUN_MIN { return n; }
+    if !text_fits(es, n) { es.text_full = true; return n; }
     let at = es.units.len;
     es.units.resize(at + n, 0);
     let out = es.units[at..at + n];
@@ -279,17 +280,18 @@ fn charset_run(es: Es&, s: TextInput, i: i64) -> i64 {
     else { out.copy_from(es.units[from..from + n]); }
     return n;
 }
-fn charset_decode(es: Es&, kind: i64, bytes: i64, fatal: bool, stream: bool, state: i64) -> Val {
+fn charset_decode(es: Es&, kind: i64, bytes: i64, fatal: bool, stream: bool, state: i64) -> Val, bool {
     if !stream && state == 0 && kind != ENC_LE && kind != ENC_BE && kind != ENC_ISO && kind != ENC_REPLACE && kind != -1 {
         let u = str_units(es, bytes);
-        if ascii_run(u) == u.len { return v_str(bytes); }
+        if ascii_run(u) == u.len { return v_str(bytes), true; }
     }
     let input = es.strs[bytes];
     let s = TextInput { start: input.start, len: input.len, state: state };
-    return charset_read(es, kind, s, fatal, stream);
+    let value, ok = charset_read(es, kind, s, fatal, stream);
+    return value, ok;
 }
-fn charset_read(es: Es&, kind: i64, s: TextInput, fatal: bool, stream: bool) -> Val {
-    if !charset_ready(es, kind) { return v_null(); }
+fn charset_read(es: Es&, kind: i64, s: TextInput, fatal: bool, stream: bool) -> Val, bool {
+    if !charset_ready(es, kind) { return v_null(), true; }
     var i = -((s.state >> 24) & 3);
     var mode = s.state >> 26;
     let at = es.units.len;
@@ -301,7 +303,11 @@ fn charset_read(es: Es&, kind: i64, s: TextInput, fatal: bool, stream: bool) -> 
     // Where to look for a run next: never among carried bytes, and only RUN_MIN
     // characters after another one, as most runs in accented text are short.
     var run_at: i64 = 0;
+    var look: i64 = 0;
+    es.text_full = false;
     while i < s.len {
+        if !text_goes_on(es, look) { es.text_full = true; }
+        if es.text_full { break; }
         let a = charset_byte(es, s, i);
         if a < 0x80 && ascii {
             if i >= run_at {
@@ -330,7 +336,7 @@ fn charset_read(es: Es&, kind: i64, s: TextInput, fatal: bool, stream: bool) -> 
         run_at = i + RUN_MIN;
         if cp == -2 { continue; }
         if cp == -1 {
-            if fatal { es.units.resize(at); return v_null(); }
+            if fatal { es.units.resize(at); return v_null(), true; }
             cp = 0xFFFD;
         } else if cp < -2 {
             push_cp(es.units, if cp == -1133 || cp == -1135 { 0xCA } else { 0xEA });
@@ -338,11 +344,16 @@ fn charset_read(es: Es&, kind: i64, s: TextInput, fatal: bool, stream: bool) -> 
         }
         push_cp(es.units, cp);
     }
+    if es.text_full {
+        es.text_full = false;
+        es.units.resize(at);
+        return v_undef(), throw_length(es);
+    }
     let value = v_str(js_tail(es, at));
-    if !stream { return value; }
+    if !stream { return value, true; }
     let pending = charset_wait(es, s, i, mode);
     let result: Val[2] = [value, v_int(pending)];
-    return v_obj(array_from_vals(es, result[..]));
+    return v_obj(array_from_vals(es, result[..])), true;
 }
 
 // A form or URL normally uses a single encoding. Keep one inverse map
@@ -454,24 +465,27 @@ fn charset_bytes(es: Es&, code: i64) {
 }
 // Group adjacent bytes in one string. A number between runs is a
 // character that the URL or form encoder must escape as a reference.
-fn charset_encode(es: Es&, name: Val, text: Val) -> Val {
-    if name.k != VK_STR || text.k != VK_STR { return v_null(); }
+fn charset_encode(es: Es&, name: Val, text: Val) -> Val, bool {
+    if name.k != VK_STR || text.k != VK_STR { return v_null(), true; }
     let kind = charset_kind(es, name.r);
-    if !charset_ready(es, kind) { return v_null(); }
+    if !charset_ready(es, kind) { return v_null(), true; }
     let out = array_new(es);
     var at = es.units.len;
     if kind == ENC_UTF8 || kind == ENC_LE || kind == ENC_BE || kind == ENC_REPLACE {
-        var b: u8[>..] = [];
-        str_utf8(es, text.r, b);
-        for c in b { es.units.push(c as u16); }
-        let piece = js_tail(es, at);
+        let piece = utf8_of(es, text.r);
+        if piece < 0 { return v_undef(), throw_length(es); }
         el_push(es, out, v_str(piece));
-        return v_obj(out);
+        return v_obj(out), true;
     }
     let len = es.strs[text.r].len;
     var mode = JP_ASCII;
     var i: i64 = 0;
+    var look: i64 = 0;
     while i < len {
+        if !text_goes_on(es, look) {
+            es.units.resize(at);
+            return v_undef(), throw_length(es);
+        }
         let scalar, width = utf16_scalar(str_units(es, text.r), i);
         i += width;
         var cp = scalar;
@@ -509,7 +523,7 @@ fn charset_encode(es: Es&, name: Val, text: Val) -> Val {
         let piece = js_tail(es, at);
         el_push(es, out, v_str(piece));
     }
-    return v_obj(out);
+    return v_obj(out), true;
 }
 
 // TextEncoder.encodeInto leaves the next scalar untouched when only

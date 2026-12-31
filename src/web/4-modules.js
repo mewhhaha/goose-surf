@@ -781,3 +781,4 @@ const sourceImporter = script => async spec => {
 Object.defineProperty(K, '%import', { value: importer(runningScript) });
 Object.defineProperty(K, '%import_source', { value: sourceImporter(runningScript) });
 K.fetchModule = fetchModule;
+K.reportModulePhase = (url, phase) => { if (watchingScripts) $.post('modulePhase', JSON.stringify({url, phase})); };

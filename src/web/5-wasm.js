@@ -31,7 +31,7 @@ const wasmClass = (C, name) => {
   Object.defineProperty(C, 'prototype', { writable: false });
   hide(WebAssembly, name, C);
 };
-const wasmIs = (v, kind) => v !== null && (typeof v === 'object' || typeof v === 'function') && hasOwn(v, WASM) && v[WASM].kind === kind;
+const wasmIs = (v, kind) => v !== null && (typeof v === 'object' || typeof v === 'function') && !$.isProxy(v) && hasOwn(v, WASM) && v[WASM].kind === kind;
 const wasmOf = (v, kind) => { if (!wasmIs(v, kind)) throw new TypeError(`WebAssembly: Argument 0 must be a WebAssembly.${kind}`); return v[WASM]; };
 const wasmThis = (v, kind, what) => { if (!wasmIs(v, kind)) throw new TypeError(`WebAssembly.${kind}.${what}: Receiver is not a WebAssembly.${kind}`); return v[WASM].id; };
 // The objects there are for tables, memories, globals and tags, by number.
@@ -179,7 +179,7 @@ const compileModuleMeta = (l, what, options) => {
 CLONES.WasmModule = [v => pack($.wasmBytes($.wasmInfo(6, v[WASM].id, 0), $.wasmInfo(6, v[WASM].id, 1), G.ArrayBuffer.prototype)), s => { const a = unpack(s); return makeModule($.wasmModule(a.buffer, 0, a.length)); }];
 const KIND_NAMES = ['function', 'table', 'memory', 'global', 'tag'];
 const AbstractModuleSource = class AbstractModuleSource { constructor() { throw new TypeError('Illegal constructor'); } };
-Object.defineProperty(AbstractModuleSource.prototype, Symbol.toStringTag, { get: { toStringTag() { return wasmIs(this, 'Module') ? 'WebAssembly.Module' : undefined; } }.toStringTag, configurable: true });
+Object.defineProperty(AbstractModuleSource.prototype, Symbol.toStringTag, { get: Object.getOwnPropertyDescriptor({ get [Symbol.toStringTag]() { return wasmIs(this, 'Module') ? 'WebAssembly.Module' : undefined; } }, Symbol.toStringTag).get, enumerable: false, configurable: true });
 const Module = class Module extends AbstractModuleSource {
   constructor(bytes, compileOptions = undefined) {
     const l = moduleInput(bytes, compileOptions, 'WebAssembly.Module()');
@@ -300,24 +300,23 @@ wasmClass(Instance, 'Instance');
 const descriptor = (d, what) => { if (d === null || (typeof d !== 'object' && typeof d !== 'function')) throw new TypeError(`${what}: Argument 0 must be a descriptor`); return d; };
 // A number of pages or elements, or where one is.
 const toAddress = (v, big, what) => {
-  if (big) {
-    v = G.BigInt(typeof v === 'number' ? fail0(what) : v);
-    if (v < 0n || v > 18446744073709551615n) throw new TypeError(`${what} must be in the unsigned 64-bit range`);
-    return Number(v);
-  }
-  if (typeof v === 'bigint' || typeof v === 'symbol') throw new TypeError(`${what} must be convertible to a valid number`);
-  v = Number(v);
+  // ToBigInt and ToNumber check the primitive *after* object coercion.
+  if (big) return $.wasmInfo(10, v);
+  v = +v;
   if (!Number.isFinite(v)) throw new TypeError(`${what} must be convertible to a valid number`);
   v = Math.trunc(v);
   if (v < 0 || v > 4294967295) throw new TypeError(`${what} must be in the unsigned long range`);
   return v;
 };
-const fail0 = what => { throw new TypeError(`${what} must be a BigInt`); };
 const addressType = (v, what) => { if (v === undefined) return false; v = str(v); if (v !== 'i32' && v !== 'i64') throw new TypeError(`${what}: Address type must be "i32" or "i64"`); return v === 'i64'; };
 const VALUE_TYPES = { i32: 1, i64: 2, f32: 3, f64: 4, v128: 5, anyfunc: 17, funcref: 17, externref: 21, anyref: 25, eqref: 27, i31ref: 29, structref: 31, arrayref: 33, nullref: 35, nullfuncref: 19, nullexternref: 23, exnref: 37, nullexnref: 39 };
 const VALUE_TYPE_NAMES = { 1: 'i32', 2: 'i64', 3: 'f32', 4: 'f64', 5: 'v128', 17: 'funcref', 19: 'nullfuncref', 21: 'externref', 23: 'nullexternref', 25: 'anyref', 27: 'eqref', 29: 'i31ref', 31: 'structref', 33: 'arrayref', 35: 'nullref', 37: 'exnref', 39: 'nullexnref' };
 const valueType = (v, what) => { v = str(v); if (!hasOwn(VALUE_TYPES, v)) throw new TypeError(`${what}: Invalid value type "${v}"`); return VALUE_TYPES[v]; };
-const givenBack = (n, big) => (big ? G.BigInt(n) : n);
+const addressBigInt = G.BigInt;
+const givenBack = (n, big) => {
+  if (big) return addressBigInt(n);
+  return n;
+};
 
 const Memory = class Memory {
   constructor(descriptor_) {
@@ -326,7 +325,8 @@ const Memory = class Memory {
     let initial = d.initial;
     const hasInit = initial !== undefined;
     if (hasInit) initial = toAddress(initial, address, `${what}: Property 'initial'`);
-    const m = d.maximum, maximum = m === undefined ? -1 : toAddress(m, address, `${what}: Property 'maximum'`);
+    const m = d.maximum, hasMax = m !== undefined;
+    const maximum = hasMax ? toAddress(m, address, `${what}: Property 'maximum'`) : -1;
     const min = d.minimum;
     if (hasInit && min !== undefined) throw new TypeError(`${what}: Cannot specify both 'initial' and 'minimum'`);
     if (!hasInit) {
@@ -334,11 +334,11 @@ const Memory = class Memory {
       initial = toAddress(min, address, `${what}: Property 'minimum'`);
     }
     const shared = !!d.shared;
-    const most = address ? 281474976710656 : 65536;
-    if (initial > most || maximum > most) throw new (address ? RangeError : TypeError)(`${what}: Property value is above the upper bound`);
-    if (maximum >= 0 && maximum < initial) throw new RangeError(`${what}: Property 'maximum': value ${maximum} is below the lower bound ${initial}`);
-    if (shared && maximum < 0) throw new TypeError(`${what}: If shared is true, maximum property should be specified.`);
-    if (initial > 32768) throw new RangeError(`${what}: could not allocate memory`);
+    const most = address ? 281474976710656n : 65536;
+    if (initial > most || (hasMax && maximum > most)) throw new (address ? RangeError : TypeError)(`${what}: Property value is above the upper bound`);
+    if (hasMax && maximum < initial) throw new RangeError(`${what}: Property 'maximum': value ${maximum} is below the lower bound ${initial}`);
+    if (shared && !hasMax) throw new TypeError(`${what}: If shared is true, maximum property should be specified.`);
+    if (initial > (address ? 32768n : 32768)) throw new RangeError(`${what}: could not allocate memory`);
     const memory = Object.create(new.target.prototype);
     const id = $.wasmMemory(initial, maximum, address, shared, memory);
     hide(memory, WASM, {kind:'Memory',id});
@@ -355,14 +355,15 @@ const Memory = class Memory {
   type() {
     const id = wasmThis(this, 'Memory', 'type()'), big = $.wasmInfo(2, id, 2), max = $.wasmInfo(2, id, 1);
     const out = { minimum: givenBack($.wasmInfo(2, id, 0) / 65536, big), shared: !!$.wasmInfo(2, id, 3) };
-    if (max >= 0) out.maximum = givenBack(max, big);
+    if (max !== -1) out.maximum = max;
     return out;
   }
   toFixedLengthBuffer() { return wasmBuffer(wasmThis(this, 'Memory', 'toFixedLengthBuffer()'), -1); }
   toResizableBuffer() {
     const id = wasmThis(this, 'Memory', 'toResizableBuffer()'), most = $.wasmInfo(2, id, 1);
-    if (most < 0) throw new TypeError('WebAssembly.Memory.toResizableBuffer(): Memory must have a maximum');
-    return wasmBuffer(id, Math.min(most, 65536) * 65536);
+    if (most === -1) throw new TypeError('WebAssembly.Memory.toResizableBuffer(): Memory must have a maximum');
+    const pages = typeof most === 'bigint' ? (most > 65536n ? 65536 : Number(most)) : Math.min(most, 65536);
+    return wasmBuffer(id, pages * 65536);
   }
 };
 const MEMORY_ID = $.symbol('memory id');
@@ -393,15 +394,16 @@ const Table = class Table {
     let initial = d.initial;
     const hasInit = initial !== undefined;
     if (hasInit) initial = toAddress(initial, address, `${what}: Property 'initial'`);
-    const m = d.maximum, maximum = m === undefined ? -1 : toAddress(m, address, `${what}: Property 'maximum'`);
+    const m = d.maximum, hasMax = m !== undefined;
+    const maximum = hasMax ? toAddress(m, address, `${what}: Property 'maximum'`) : -1;
     const min = d.minimum;
     if (hasInit && min !== undefined) throw new TypeError(`${what}: Cannot specify both 'initial' and 'minimum'`);
     if (!hasInit) {
       if (min === undefined) throw new TypeError(`${what}: Property 'initial' is required`);
       initial = toAddress(min, address, `${what}: Property 'minimum'`);
     }
-    if (maximum >= 0 && maximum < initial) throw new RangeError(`${what}: Property 'maximum': value ${maximum} is below the lower bound ${initial}`);
-    if (initial > 10000000) throw new RangeError(`${what}: Property 'initial': value ${initial} is above the upper bound 10000000`);
+    if (hasMax && maximum < initial) throw new RangeError(`${what}: Property 'maximum': value ${maximum} is below the lower bound ${initial}`);
+    if (initial > (address ? 10000000n : 10000000)) throw new RangeError(`${what}: Property 'initial': value ${initial} is above the upper bound 10000000`);
     const v = arguments.length < 2 || (value === undefined && type !== 21) ? (type === 21 ? undefined : null) : value;
     return wasmMark(Object.create(new.target.prototype), 'Table', $.wasmTable(type, initial, maximum, address, v));
   }
@@ -409,7 +411,7 @@ const Table = class Table {
   type() {
     const id = wasmThis(this, 'Table', 'type()'), big = $.wasmInfo(1, id, 2), max = $.wasmInfo(1, id, 1);
     const out = { element: VALUE_TYPE_NAMES[$.wasmInfo(1, id, 3)] || 'funcref', minimum: givenBack($.wasmInfo(1, id, 0), big) };
-    if (max >= 0) out.maximum = givenBack(max, big);
+    if (max !== -1) out.maximum = max;
     return out;
   }
   grow(delta, value) {
@@ -420,13 +422,11 @@ const Table = class Table {
     return givenBack(was, big);
   }
   get(index) {
-    const id = wasmThis(this, 'Table', 'get()'), i = toAddress(index, $.wasmInfo(1, id, 2), 'WebAssembly.Table.get(): Argument 0');
-    if (i >= $.wasmInfo(1, id, 0)) throw new RangeError(`WebAssembly.Table.get(): invalid address ${i} in table`);
+    const id = wasmThis(this, 'Table', 'get()'), big = $.wasmInfo(1, id, 2), i = toAddress(index, big, 'WebAssembly.Table.get(): Argument 0');
     return $.wasmTableDo(id, 0, i);
   }
   set(index, value) {
-    const id = wasmThis(this, 'Table', 'set()'), i = toAddress(index, $.wasmInfo(1, id, 2), 'WebAssembly.Table.set(): Argument 0'), type = $.wasmInfo(1, id, 3);
-    if (i >= $.wasmInfo(1, id, 0)) throw new RangeError(`WebAssembly.Table.set(): invalid address ${i} in table`);
+    const id = wasmThis(this, 'Table', 'set()'), big = $.wasmInfo(1, id, 2), i = toAddress(index, big, 'WebAssembly.Table.set(): Argument 0'), type = $.wasmInfo(1, id, 3);
     $.wasmTableDo(id, 1, i, arguments.length < 2 ? (type === 21 ? undefined : null) : value);
   }
 };
@@ -548,12 +548,14 @@ const Suspending = class Suspending {
   }
 };
 wasmClass(Suspending, 'Suspending');
-const driveJSPI = r => {
+// A suspended call is only a number. What waits for it holds the function,
+// which keeps its instance and memory from being collected and reused.
+const driveJSPI = (r, fn) => {
   if (r[0] === 0) return Promise.resolve(r[1]);
   if (r[0] === 1) return Promise.reject(r[1]);
   return Promise.resolve(r[1]).then(
-    v => driveJSPI($.wasmCall(r[2], v, 2)),
-    e => driveJSPI($.wasmCall(r[2], e, 3)),
+    v => driveJSPI($.wasmCall(r[2], v, 2), fn),
+    e => driveJSPI($.wasmCall(r[2], e, 3), fn),
   );
 };
 const promising = {
@@ -563,7 +565,7 @@ const promising = {
     if (fid < 0) throw new TypeError('WebAssembly.promising(): Argument 0 must be a WebAssembly exported function');
     const info = $.wasmInfo(7, $.wasmInfo(8, fid), 0);
     const w = { promising(...args) {
-      try { return driveJSPI($.wasmCall(fid, args, 1)); } catch (e) { return Promise.reject(e); }
+      try { return driveJSPI($.wasmCall(fid, args, 1), fn); } catch (e) { return Promise.reject(e); }
     } }.promising;
     Object.defineProperty(w, 'length', { value: info[0], configurable: true });
     return w;

@@ -312,8 +312,10 @@ fn host_parse_fast_http(es: Es&, input_id: i64, base_v: Val) -> Val {
             orig_id = str_slice(es, input_id, 0, if path_start >= 0 { path_start } else if q_start >= 0 { q_start - 1 } else if f_start >= 0 { f_start - 1 } else { slen });
         } else {
             let base_o = str_slice(es, input_id, 0, h_end);
-            let colon_p = str_concat_num(es, str_concat(es, base_o, atom(es, ":")), pv as f64);
-            orig_id = colon_p;
+            let colon_p = str_concat(es, base_o, atom(es, ":"));
+            if colon_p < 0 { return v_undef(); }
+            orig_id = str_concat_num(es, colon_p, pv as f64);
+            if orig_id < 0 { return v_undef(); }
         }
         let href_v = if path_start >= 0 && path_end > path_start && (p_start < 0 || (has_port && es.units[u0 + p_start] as i64 != '0')) { v_str(input_id) } else { v_undef() };
         return host_make_url_obj(es, v_str(sch_id), v_str(A_EMPTY), v_str(A_EMPTY), v_str(host_s), port_v, v_str(p_s), q_v, f_v, v_str(orig_id), href_v);
@@ -364,7 +366,8 @@ fn host_parse_fast_http(es: Es&, input_id: i64, base_v: Val) -> Val {
         let q_v = if q_start >= 0 { v_str(str_slice(es, input_id, q_start, q_end)) } else { v_null() };
         let f_v = if f_start >= 0 { v_str(str_slice(es, input_id, f_start, f_end)) } else { v_null() };
         let no_auth = user_v.k == VK_STR && es.strs[user_v.r].len == 0 && pass_v.k == VK_STR && es.strs[pass_v.r].len == 0;
-        let href_v = if no_auth { v_str(str_concat(es, orig_v.r, input_id)) } else { v_undef() };
+        let href = if no_auth { str_concat(es, orig_v.r, input_id) } else { -1 };
+        let href_v = if href >= 0 { v_str(href) } else { v_undef() };
         return host_make_url_obj(es, sch_v, user_v, pass_v, host_v, port_v, v_str(p_s), q_v, f_v, orig_v, href_v);
     }
     return v_undef();
@@ -1088,13 +1091,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let base_v = if channel != 0 && argc > 3 { arg(es, ab, argc, 3) } else { v_null() };
         return host_parse_fast_http(es, data.r, base_v), true;
     }
-    if op == 29 { return charset_encode(es, data, arg(es, ab, argc, 3)), true; }
+    if op == 29 { return charset_encode(es, data, arg(es, ab, argc, 3)); }
     if op == 28 {
         let bytes = arg(es, ab, argc, 3);
         if data.k != VK_STR || bytes.k != VK_STR { return v_null(), true; }
         let kind = charset_kind(es, data.r);
         let state = if argc > 4 { arg(es, ab, argc, 4).n as! i64 } else { 0 };
-        return charset_decode(es, kind, bytes.r, (channel & 1) != 0, (channel & 2) != 0, state), true;
+        let text, ok = charset_decode(es, kind, bytes.r, (channel & 1) != 0, (channel & 2) != 0, state);
+        return text, ok;
     }
     if op == 44 && argc >= 17 {
         // Zero-UTF16-allocation emission of the 5 fast disk-cache Network.* CDP frames.
