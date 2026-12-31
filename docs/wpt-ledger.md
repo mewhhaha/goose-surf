@@ -487,3 +487,36 @@ python3 -B tools/wpt-conformance.py --manifest "$MANIFEST" --current-tree \
 Replay reproduced the original coverage, receipts and summary byte for
 byte. The normalized receipt SHA-256 is
 `44a9ca8b9844ec62fb68efb141aa5293631d89b8f85a963a4195202fdeae6153`.
+
+## WebDriver Classic first attempts (#487)
+
+[Build `55c030a2`](https://github.com/mewhhaha/goose-surf/commit/55c030a281a7fc425c903391bc6912c3da6b0344)
+(tree `2555b338f1addbd6670c41ee43b1ec18f1591668`) ran the 253 Classic URLs and
+`/infrastructure/webdriver/tests/test_load_file.py` through
+[stock wptrunner](webdriver-classic.md#stock-wpt) at the pinned WPT revision,
+with WPT's own deadlines. The [508 normalized receipts](wpt-ledger-487.json)
+are the only attempts at this build. Earlier builds of the branch ran the same
+files while the defects they showed were being fixed.
+
+| Host | URLs | Pass | Fail | Setup error | Unsupported | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | 254 | 227 | 21 | 6 | 0 | 0 |
+| Native | 254 | 36 | 13 | 6 | 199 | 0 |
+
+The 199 native URLs have at least one test that loads a document over HTTPS
+and wait for [#480](https://github.com/mewhhaha/goose-surf/issues/480). They
+were not attempted. The [WebDriver page](webdriver-classic.md#results) gives the reason
+for each failure. Both hosts used engine
+`7e2d1f633302ec74f174ff6730839fdf3fa97c7d882f6fe47577b744e0f37722`. The host
+digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
+(Node) and `5a4f552b39b1a861b9328cc41d0a6f014f3d6c9a103ac16ffde56fcfe3ebc3c1`
+(native).
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-487 \
+  --receipts docs/wpt-ledger-487.json
+```
+
+Replay reproduced the original coverage, receipts and summary byte for byte.
+The normalized receipt SHA-256 is
+`83661c3809103ea1cd5288f5f944f9d84478fe93228083c59914d97427bd29af`.

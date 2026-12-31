@@ -87,6 +87,33 @@ certificates. The native host has no TLS until
 [#480](https://github.com/mewhhaha/goose-surf/issues/480), so there each file
 that loads such a document stays `unsupported` with that reason: 199 of the 254.
 
+### Results
+
+[Build `55c030a2`](https://github.com/mewhhaha/goose-surf/commit/55c030a281a7fc425c903391bc6912c3da6b0344)
+ran all 254 URLs once per host. The
+[ledger](wpt-ledger.md#webdriver-classic-first-attempts-487) has the receipts.
+
+| Host | Pass | Fail | Setup error | Unsupported |
+| --- | ---: | ---: | ---: | ---: |
+| Node | 227 | 21 | 6 | 0 |
+| Native | 36 | 13 | 6 | 199 |
+
+Every file that ran on native had the same outcome as on Node. The 27 files
+that did not pass on Node:
+
+| Files | Native | Reason |
+| --- | --- | --- |
+| `external/webauthn/` (10 fail, 6 setup error) | Same | No virtual authenticators, so the commands are unknown. |
+| `external/global_privacy_control/` (2) | Same | No Global Privacy Control, so the commands are unknown. |
+| `new_session/websocket_url.py` | Same | `test_bidi_upgrade` needs BiDi (#488). |
+| `navigate_to/file.py`, `get_current_url/file.py` | Unsupported | They load `file:` URLs, which the loading policy refuses. |
+| `element_click/single_tick.py` | Unsupported | Surf runs a due timer between the mouse press and release of one click. |
+| `element_send_keys/interactability.py` | Unsupported | The keys arrive, but `<html>` is not focusable in Surf and `<body>` stays active. |
+| `element_click/interactability.py` | Unsupported | The test expects an input clipped by `overflow: hidden` to be out of reach. Scrolling it into view scrolls that box. |
+| `get_active_element/get.py` | Unsupported | The test expects no active element once the body is gone. [HTML](https://html.spec.whatwg.org/multipage/interaction.html#dom-documentorshadowroot-activeelement) returns the root element. |
+| `perform_actions/pointer_mouse_drag.py` | Unsupported | The test expects `dragover` right after `dragstart`. Surf fires `dragenter` first, as [HTML](https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model) does. The drop point is also on the outer edge of the target, so there is no `drop`. |
+| `perform_actions/pointer_pen.py` | Unsupported | The test expects a second `pointerover` and `pointerenter` with no `pointerout` between. Surf sends one pair. |
+
 ## Local navigation and accessibility smoke
 
 Run from the repository root with Node 24 or later on Linux.
