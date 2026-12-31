@@ -390,7 +390,23 @@ adds(G.Math, {
 // The host makes the formats: it has the world's locale data.
 (() => {
   const Intl = {}, STATE = $.symbol('intl'), { RangeError, BigInt, isNaN } = G;
-  const speak = () => (G.navigator && G.navigator.language) || 'en-US';
+  // The controller's locale decides, not navigator.language, which can differ from it.
+  let spokenFor, spoken = 'en-US';
+  const speak = () => {
+    const wanted = K.emulated?.locale;
+    if (wanted !== spokenFor) {
+      // As a default, the POSIX locale is plain American English.
+      spoken = wanted ? languageTag(wanted).replace(/^en-US-u-va-posix$/, 'en-US') : 'en-US';
+      spokenFor = wanted;
+    }
+    return spoken;
+  };
+  // The locales to try: those asked for, and the default when the host knows none of them.
+  const candidates = list => {
+    if (!list.length) return [speak()];
+    if (K.emulated?.locale) { const own = speak(); if (!list.includes(own)) return [...list, own]; }
+    return list;
+  };
   const ask = o => {
     const r = K.ask('intl', o);
     if (!r || r.error !== undefined) throw new (r && r.name === 'RangeError' ? RangeError : TypeError)(r ? r.error : 'Intl is not available');
@@ -911,16 +927,25 @@ adds(G.Math, {
   // Formats alike share what they worked out.
   const shared = new Map();
   const sharedOf = s => {
-    const { cls } = s, key = JSON.stringify([cls, s.locales, s.options]);
+    const { cls } = s, listed = K.emulated?.locale && s.listed, key = JSON.stringify([cls, s.locales, s.options, listed]);
     let m = shared.get(key);
     if (!m) {
       const resolved = ask({ ...head(s), method: 'resolvedOptions' });
+      if (K.emulated?.locale) nameDefault(s, resolved);
       const known = cls === 'NumberFormat' ? numberShapes(resolved) : cls === 'DateTimeFormat' ? dateFields(resolved) : undefined;
       m = { resolved, known, memo: new Map() };
       if (shared.size > 200) shared.clear();
       shared.set(key, m);
     }
     return m;
+  };
+  // The default locale keeps its whole name, also where the locale data has only its language.
+  // Only some formats have a use for its keywords, such as the digits of de-u-nu-arab.
+  const WITH_KEYWORDS = new Set(['NumberFormat', 'DateTimeFormat', 'RelativeTimeFormat', 'DurationFormat', 'Collator']);
+  const nameDefault = (s, resolved) => {
+    const others = s.listed && ask({ cls: s.cls, locales: s.listed, options: {}, method: 'supportedLocalesOf' });
+    if (others?.length) return;
+    resolved.locale = speak().replace(/-[a-z0-9]-.*/, '') + (WITH_KEYWORDS.has(s.cls) && /-u-.*/.exec(resolved.locale)?.[0] || '');
   };
   const setUp = (self, cls, l, o) => {
     const list = locales(l);
@@ -930,7 +955,7 @@ adds(G.Math, {
       : cls === 'DateTimeFormat' ? dateOptions(o)
       : cls === 'DurationFormat' ? durationOptions(o)
       : otherOptions(cls, o);
-    const s = { cls, locales: list.length ? list : [speak()], options, raw: options?.[RAW_OPTS] || null, memo: null, resolved: null };
+    const s = { cls, locales: candidates(list), listed: list.length ? list : undefined, options, raw: options?.[RAW_OPTS] || null, memo: null, resolved: null };
     s.shared = sharedOf(s);
     s.memo = s.shared.memo;
     s.resolved = s.shared.resolved;
@@ -1230,9 +1255,7 @@ adds(G.Math, {
   K.intlSpeak = speak;
   expose('Intl', Intl);
 
-  // Intrinsic prototypes are shared. Replacing localeCompare twice
-  // would capture the previous frame's wrapper as the fast path.
-  if (embedder) return;
+  // Each document has prototypes of its own, a frame's too.
   const replace = (o, methods) => { for (const k of Object.keys(methods)) hide(o, k, methods[k]); };
   const made = new Map();
   const same = (C, l, o) => {
@@ -1249,7 +1272,7 @@ adds(G.Math, {
   const local = (t, method, l, o) => {
     if (t !== t) return 'Invalid Date';
     const list = locales(l), options = dateOptions(o, method);
-    const s = { cls: 'DateTimeFormat', locales: list.length ? list : [speak()], options }, format = method + JSON.stringify(s);
+    const s = { cls: 'DateTimeFormat', locales: candidates(list), listed: list.length ? list : undefined, options }, format = method + JSON.stringify(s);
     // Many pages show a single date, so learn a format when it comes again.
     if (seen.has(format)) {
       s.shared = sharedOf(s);
@@ -1296,10 +1319,12 @@ adds(G.Math, {
     toLocaleUpperCase(l = undefined) { return mapCase(this,l,true); },
   });
   const simple = String.prototype.localeCompare;
+  // The languages that sort plain letters and digits as English does.
+  const plainOrder = /^(?:a[fmr]|b[gn]|ca|de|e[lns]|f[ir]|gu|h[ei]|i[dt]|ja|k[no]|m[lrs]|nl|p[lt]|r[ou]|s[lvw]|t[ae]|u[kr]|vi|zh)(?:-(?:[A-Z]{2}|\d{3}))?$/;
   replace(String.prototype, { localeCompare(that, l = undefined, o = undefined) {
     if (this === null || this === undefined) throw new TypeError('String.prototype.localeCompare called on null or undefined');
     const a = str(this), b = str(that);
-    if (l === undefined && o === undefined) {
+    if (l === undefined && o === undefined && plainOrder.test(speak())) {
       const order = simple.call(a, b, true);
       if (order !== undefined) return order;
     }
