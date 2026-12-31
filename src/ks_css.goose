@@ -628,33 +628,37 @@ fn css_math_same(a0: i64, b0: i64) -> i64 {
     if b == MT_PCT && (a == MT_LEN || a == MT_ANGLE || a == MT_TIME) { return a; }
     return MT_BAD;
 }
-fn css_math_type_ident(es: const Es&, s: i64, allow_size: bool = false) -> i64 {
-    if str_eq_ascii(es, s, "size") { return if allow_size { MT_LEN } else { MT_BAD }; }
-    // channels of a relative colour, and e
-    if es.strs[s].len == 1 { return 0; }
-    for name in ["pi", "infinity", "-infinity", "nan", "alpha"] { if str_eq_ascii(es, s, name) { return 0; } }
+// Relative colour channels are not constants in sizing or cursor math.
+const MATH_GENERAL: i64 = 0;
+const MATH_PLAIN: i64 = 1;
+const MATH_SIZE: i64 = 2;
+const MATH_LENGTH: i64 = 3;
+fn css_math_type_ident(es: const Es&, s: i64, scope: i64) -> i64 {
+    if str_eq_ascii(es, s, "size") { return if scope == MATH_SIZE { MT_LEN } else { MT_BAD }; }
+    if scope == MATH_GENERAL && (es.strs[s].len == 1 || str_eq_ascii(es, s, "alpha")) { return 0; }
+    for name in ["e", "pi", "infinity", "-infinity", "nan"] { if str_eq_ascii(es, s, name) { return 0; } }
     return MT_BAD;
 }
-recursive fn css_math_type_unit(es: Es&, i: i64, end: i64, depth: i64, allow_size: bool = false) -> i64, i64 {
+recursive fn css_math_type_unit(es: Es&, i: i64, end: i64, depth: i64, scope: i64) -> i64, i64 {
     if i >= end { return MT_BAD, end; }
     let t = es.vt[i];
     if t.t == VT_CHAR && t.s == '(' {
-        let v, k = css_math_type_sum(es, i + 1, end, depth + 1, allow_size);
+        let v, k = css_math_type_sum(es, i + 1, end, depth + 1, scope);
         if k >= end || es.vt[k].t != VT_CHAR || es.vt[k].s != ')' { return MT_BAD, end; }
         return v, k + 1;
     }
-    return css_math_type(es, t, depth, allow_size), i + 1;
+    return css_math_type(es, t, depth, scope), i + 1;
 }
-recursive fn css_math_type_sum(es: Es&, lo: i64, end: i64, depth: i64, allow_size: bool = false) -> i64, i64 {
+recursive fn css_math_type_sum(es: Es&, lo: i64, end: i64, depth: i64, scope: i64) -> i64, i64 {
     if depth > 100 { return MT_ANY, end; }
     var i = lo;
     var sum = MT_ANY;
     loop {
-        var v, k = css_math_type_unit(es, i, end, depth, allow_size);
+        var v, k = css_math_type_unit(es, i, end, depth, scope);
         i = k;
         while i < end && es.vt[i].t == VT_CHAR && (es.vt[i].s == '*' || es.vt[i].s == '/') {
             let by = es.vt[i].s == '/';
-            let w, k2 = css_math_type_unit(es, i + 1, end, depth, allow_size);
+            let w, k2 = css_math_type_unit(es, i + 1, end, depth, scope);
             i = k2;
             if v == MT_BAD || w == MT_BAD { v = MT_BAD; }
             else if v == MT_ANY || w == MT_ANY { v = MT_ANY; }
@@ -663,26 +667,33 @@ recursive fn css_math_type_sum(es: Es&, lo: i64, end: i64, depth: i64, allow_siz
         }
         sum = css_math_same(sum, v);
         if i >= end || es.vt[i].t != VT_CHAR || (es.vt[i].s != '+' && es.vt[i].s != '-') { return sum, i; }
+        if scope != MATH_GENERAL {
+            let op = es.vt[i];
+            if op.lo == 0 || op.hi >= es.units.len || !is_css_space(es.units[op.lo - 1]) || !is_css_space(es.units[op.hi]) { return MT_BAD, end; }
+        }
         i += 1;
     }
 }
-recursive fn css_math_type(es: Es&, t: VTok, depth: i64, allow_size: bool = false) -> i64 {
+recursive fn css_math_type(es: Es&, t: VTok, depth: i64, scope: i64 = MATH_GENERAL) -> i64 {
     if t.t == VT_NUM { return 0; }
-    if t.t == VT_IDENT { return css_math_type_ident(es, t.s, allow_size); }
+    if t.t == VT_IDENT { return css_math_type_ident(es, t.s, scope); }
     if t.t == VT_DIM {
-        if t.s == U_PCT { return MT_PCT; }
+        if t.s == U_PCT { return if scope == MATH_LENGTH { MT_BAD } else { MT_PCT }; }
         if css_angle(t.s) { return MT_ANGLE; }
         if t.s == U_S || t.s == U_MS { return MT_TIME; }
         if css_len_unit(t.s) { return MT_LEN; }
         if t.s == U_FR { return MT_FLEX; }
-        if cq_resolution(es, t) > 0.0 { return MT_RES; }
-        return MT_ANY;
+        if css_res_unit(t.s) { return MT_RES; }
+        return if scope == MATH_GENERAL { MT_ANY } else { MT_BAD };
     }
     if t.t != VT_FUNC { return MT_BAD; }
     let f = css_math_at(es, t.s);
-    if f == 22 || f == 23 { return 0; }
+    if f == 22 || f == 23 {
+        var sp = SelP { pos: t.lo, end: t.hi };
+        sp_ws(es, sp);
+        return if sp.pos == t.hi { 0 } else { MT_BAD };
+    }
     if f < 0 {
-        if str_eq_ascii(es, t.s, "calc-size") { return MT_BAD; }
         if str_eq_ascii(es, t.s, "anchor") || str_eq_ascii(es, t.s, "anchor-size") { return MT_LEN; }
         if str_eq_ascii(es, t.s, "var") || str_eq_ascii(es, t.s, "env") || str_eq_ascii(es, t.s, "attr") || str_eq_ascii(es, t.s, "if") || str_eq_ascii(es, t.s, "ident") { return MT_ANY; }
         return MT_BAD;
@@ -702,7 +713,7 @@ recursive fn css_math_type(es: Es&, t: VTok, depth: i64, allow_size: bool = fals
     loop {
         if f == 4 && i < end && es.vt[i].t == VT_IDENT && str_eq_ascii(es, es.vt[i].s, "none") { i += 1; }
         else {
-            let v, k = css_math_type_sum(es, i, end, depth + 1, allow_size);
+            let v, k = css_math_type_sum(es, i, end, depth + 1, scope);
             all = css_math_same(all, v);
             i = k;
         }
@@ -777,7 +788,7 @@ recursive fn css_size_basis(es: Es&, t: VTok, depth: i64) -> i64 {
         } else if sep == m + 1 && first.t == VT_FUNC && str_eq_ascii(es, first.s, "calc-size") {
             k = css_size_basis(es, first, depth + 1);
         } else {
-            let bt, bi = css_math_type_sum(es, m, sep, depth + 1, false);
+            let bt, bi = css_math_type_sum(es, m, sep, depth + 1, MATH_PLAIN);
             let btw = css_math_whole(bt);
             if bi == sep && (btw == MT_LEN || btw == MT_PCT || btw == MT_ANY) {
                 k = SIZE_LENGTH;
@@ -785,7 +796,7 @@ recursive fn css_size_basis(es: Es&, t: VTok, depth: i64) -> i64 {
             }
         }
         if k != SIZE_INVALID {
-            let et, ei = css_math_type_sum(es, sep + 1, end, depth + 1, !direct_any);
+            let et, ei = css_math_type_sum(es, sep + 1, end, depth + 1, if direct_any { MATH_PLAIN } else { MATH_SIZE });
             let etw = css_math_whole(et);
             if ei != end || !(etw == MT_LEN || etw == MT_PCT || etw == MT_ANY) { k = SIZE_INVALID; }
         }
@@ -794,6 +805,14 @@ recursive fn css_size_basis(es: Es&, t: VTok, depth: i64) -> i64 {
     return k;
 }
 
+// Line widths and outline offsets take lengths, with no percentage basis.
+fn css_line_length(es: Es&, t: VTok) -> bool {
+    if t.t == VT_DIM { return css_len_unit(t.s); }
+    if t.t != VT_FUNC { return true; }
+    if !css_is_math(es, t.s) { return false; }
+    let ty = css_math_whole(css_math_type(es, t, 0, MATH_LENGTH));
+    return ty == MT_LEN || ty == MT_ANY;
+}
 // One token as a value of the given property type. CV_NONE when it does not fit.
 fn css_value(es: Es&, t: VTok, ty: u8) -> CVal {
     if ty == 'c' {
@@ -815,6 +834,7 @@ fn css_value(es: Es&, t: VTok, ty: u8) -> CVal {
         es.units.push(')');
         return CVal { k: CV_STR, s: str_from_tail(es, u0) as i32 };
     }
+    if ty == 'w' && !css_line_length(es, t) { return CVal {}; }
     let sizing = t.t == VT_FUNC && ty == 'l' && str_eq_ascii(es, t.s, "calc-size");
     let anchoring = css_value_anchor_check(es, t, ty);
     if t.t == VT_FUNC && (sizing || anchoring || css_is_math(es, t.s)) && ty != 'k' {
@@ -845,7 +865,6 @@ fn css_value(es: Es&, t: VTok, ty: u8) -> CVal {
         return CVal {};
     }
     if ty == 'h' && t.t == VT_NUM { return CVal { k: CV_NUM, a: t.a }; }
-    if ty == 'w' && t.t == VT_DIM && t.s == U_PCT { return CVal {}; }
     if ty == 'w' && (t.t == VT_DIM || t.t == VT_NUM) && t.a < 0.0 { return CVal {}; }
     if ty == 'w' && t.t == VT_IDENT {
         if t.s == W_THIN { return CVal { k: CV_DIM, a: 1.0, s: U_PX as i32 }; }
@@ -1803,7 +1822,8 @@ fn css_longhand(es: Es&, id: i64, m: i64, n: i64, lo: i64, hi: i64, imp: bool) {
     if id == X_IMAGE_ORIENTATION && (n != 1 || t.t != VT_IDENT || t.s != W_NONE && !str_eq_ascii(es, t.s, "from-image")) { return; }
     if id == X_OUTLINE_COLOR && n == 1 && t.t == VT_IDENT && t.s == W_AUTO { css_push(es, id, cv_kw(W_AUTO), imp); return; }
     // Only what is a share of something can be a percentage.
-    if n == 1 && t.t == VT_DIM && t.s == U_PCT && (id == X_Z_INDEX || id == X_ORDER || id == X_FLEX_GROW || id == X_FLEX_SHRINK || id == X_COLUMN_COUNT || id == X_MAX_LINES || id == X_FONT_WEIGHT || id == X_OUTLINE_OFFSET || id == X_OUTLINE_WIDTH) { return; }
+    if n == 1 && t.t == VT_DIM && t.s == U_PCT && (id == X_Z_INDEX || id == X_ORDER || id == X_FLEX_GROW || id == X_FLEX_SHRINK || id == X_COLUMN_COUNT || id == X_MAX_LINES || id == X_FONT_WEIGHT) { return; }
+    if id == X_OUTLINE_OFFSET && !css_line_length(es, t) { return; }
     let ty = es.css_types[id];
     if id == X_TEXT_DECORATION_LINE {
         var line: i64 = 0;
@@ -1889,7 +1909,7 @@ fn css_longhand(es: Es&, id: i64, m: i64, n: i64, lo: i64, hi: i64, imp: bool) {
         if (id == X_BOX_SHADOW || id == X_TEXT_SHADOW || id == X_FILL || id == X_STROKE || id == X_ACCENT_COLOR) && !(n == 1 && t.t == VT_IDENT && t.s == W_NONE) { es.col_any = true; }
         if (id == X_ANIMATION_NAME || id == X_CONTAINER_NAME) && !(n == 1 && t.t == VT_IDENT && t.s == W_NONE) { css_push(es, id, CVal { k: CV_STR, s: css_text(es, lo, hi) as i32 }, imp); return; }
         if id == X_CURSOR && !css_cursor_ok(es, m, n) { return; }
-        if id == X_BACKGROUND_IMAGE || id == X_MASK_IMAGE || id == X_LIST_STYLE_IMAGE || id == X_BORDER_IMAGE_SOURCE { if !css_images_ok(es, m, n) { return; } }
+        if (id == X_BACKGROUND_IMAGE || id == X_MASK_IMAGE || id == X_LIST_STYLE_IMAGE || id == X_BORDER_IMAGE_SOURCE) && !css_images_ok(es, m, n) { return; }
         if id == X_GRID_TEMPLATE_COLUMNS || id == X_GRID_TEMPLATE_ROWS {
             var ok = true;
             var tracks: i64 = 0;
@@ -2216,7 +2236,6 @@ fn css_two(es: Es&, p0: i64, p1: i64, ty: u8, m: i64, n: i64, imp: bool) {
     css_push(es, p0, a, imp);
     css_push(es, p1, b, imp);
 }
-fn css_is_bstyle(s: i64) -> bool { return s == W_NONE || s == W_HIDDEN || s == W_SOLID || s == W_DASHED || s == W_DOTTED || s == W_DOUBLE; }
 // "width style color" in any order for properties (pw, ps, pc).
 fn css_line(es: Es&, pw: i64, ps: i64, pc: i64, m: i64, n: i64, imp: bool) {
     let is_outline = ps == X_OUTLINE_STYLE;
@@ -2233,8 +2252,8 @@ fn css_line(es: Es&, pw: i64, ps: i64, pc: i64, m: i64, n: i64, imp: bool) {
             autos += 1;
             continue;
         }
-        if t.t == VT_IDENT && ((css_is_bstyle(t.s) && !(t.s == W_HIDDEN && is_outline)) || str_eq_ascii(es, t.s, "inset") || str_eq_ascii(es, t.s, "outset") || str_eq_ascii(es, t.s, "groove") || str_eq_ascii(es, t.s, "ridge")) {
-            if has_s { return; }
+        if t.t == VT_IDENT && rule_style(es, t.s) {
+            if has_s || is_outline && t.s == W_HIDDEN { return; }
             s = cv_kw(t.s); has_s = true; continue;
         }
         let col = css_value(es, t, 'c');
@@ -2243,8 +2262,8 @@ fn css_line(es: Es&, pw: i64, ps: i64, pc: i64, m: i64, n: i64, imp: bool) {
         if x.k != CV_NONE { if has_w { return; } w = x; has_w = true; }
         else { return; }
     }
-    if autos > 0 && !has_s { s = cv_kw(W_AUTO); has_s = true; autos -= 1; }
-    if autos > 0 && !has_c { c = cv_kw(W_AUTO); has_c = true; autos -= 1; }
+    if autos > 0 && !has_s { s = cv_kw(W_AUTO); autos -= 1; }
+    if autos > 0 && !has_c { autos -= 1; }
     if autos > 0 { return; }
     css_push(es, pw, w, imp);
     css_push(es, ps, s, imp);
@@ -2485,17 +2504,6 @@ fn css_valid_set(es: Es&, t: VTok) -> bool {
     return ok;
 }
 const CSS_CURSOR_WORDS = "auto default none context-menu help pointer progress wait cell crosshair text vertical-text alias copy move no-drop not-allowed e-resize n-resize ne-resize nw-resize s-resize se-resize sw-resize w-resize ew-resize ns-resize nesw-resize nwse-resize col-resize row-resize all-scroll zoom-in zoom-out grab grabbing -webkit-grab -webkit-grabbing -webkit-zoom-in -webkit-zoom-out";
-fn css_is_cursor_kw(es: const Es&, name: i64) -> bool {
-    let t = CSS_CURSOR_WORDS;
-    var i: i64 = 0;
-    while i < t.len {
-        var e = i;
-        while e < t.len && t[e] != ' ' { e += 1; }
-        if str_eq_ascii(es, name, t[i..e]) { return true; }
-        i = e + 1;
-    }
-    return false;
-}
 fn css_is_cursor_url(es: Es&, t: VTok) -> bool {
     if t.t != VT_FUNC { return false; }
     if str_eq_ascii(es, t.s, "src") {
@@ -2543,10 +2551,10 @@ fn css_cursor_set_ok(es: Es&, t: VTok) -> bool {
         var has_type = false;
         for k in seg + 1..next {
             let u = es.vt[k];
-            if u.t == VT_DIM && u.a >= 0.0 && cq_resolution(es, u) > 0.0 {
+            if u.t == VT_DIM && u.a >= 0.0 && css_res_unit(u.s) {
                 if has_res { ok = false; break; }
                 has_res = true;
-            } else if u.t == VT_FUNC && css_is_math(es, u.s) && css_math_whole(css_math_type(es, u, 0)) == MT_RES {
+            } else if u.t == VT_FUNC && css_is_math(es, u.s) && css_math_whole(css_math_type(es, u, 0, MATH_PLAIN)) == MT_RES {
                 if has_res { ok = false; break; }
                 has_res = true;
             } else if u.t == VT_FUNC && str_eq_ascii(es, u.s, "type") {
@@ -2582,7 +2590,7 @@ fn css_cursor_ld_ok(es: Es&, t: VTok) -> bool {
 }
 fn css_is_cursor_num(es: Es&, t: VTok) -> bool {
     if t.t == VT_NUM { return true; }
-    return t.t == VT_FUNC && css_is_math(es, t.s) && css_math_whole(css_math_type(es, t, 0)) == 0;
+    return t.t == VT_FUNC && css_is_math(es, t.s) && css_math_whole(css_math_type(es, t, 0, MATH_PLAIN)) == 0;
 }
 // CSS UI 4 §6.1.1: [ [ <url> | <cursor-set> | <cursor-ld> ] [ <number>{2} ]? , ]* <cursor-keyword>
 fn css_cursor_ok(es: Es&, m: i64, n: i64) -> bool {
@@ -2594,7 +2602,7 @@ fn css_cursor_ok(es: Es&, m: i64, n: i64) -> bool {
         while next < end && !(es.vt[next].t == VT_CHAR && es.vt[next].s == ',') { next += 1; }
         if next == seg { return false; }
         if next == end {
-            return next == seg + 1 && es.vt[seg].t == VT_IDENT && css_is_cursor_kw(es, es.vt[seg].s);
+            return next == seg + 1 && es.vt[seg].t == VT_IDENT && word_of(es, es.vt[seg].s, CSS_CURSOR_WORDS);
         }
         if next == end - 1 { return false; }
         let cnt = next - seg;

@@ -1377,7 +1377,10 @@ const finish = (el, p, v, pe, keyframe = false) => {
     case 'position-area': return finishPositionArea(v);
     case 'clip': return v && v.startsWith('rect(') && v.endsWith(')') ? 'rect(' + v.slice(5, -1).split(/[,\s]+/).filter(Boolean).join(', ') + ')' : v;
     case 'clip-path': case 'shape-outside': case 'offset-path': case 'border-shape': return insetsOf(v);
-    case 'background-image': case 'list-style-image': case 'border-image-source': case 'mask-image': case 'content': case 'cursor': return v.includes('image-set(') ? imageSets(v) : v;
+    case 'cursor':
+      v = v.replace(/-webkit-(grab|grabbing|zoom-in|zoom-out)$/, '$1');
+      return v.includes('image-set(') ? imageSets(v) : v;
+    case 'background-image': case 'list-style-image': case 'border-image-source': case 'mask-image': case 'content': return v.includes('image-set(') ? imageSets(v) : v;
     case 'filter': case 'backdrop-filter': return v === 'none' || !v ? v : finishFilter(el, v, pe);
     case 'box-shadow': case 'text-shadow': return v === 'none' || !v ? v : finishShadow(el, p, v, pe);
     case 'fill-opacity': case 'stroke-opacity': case 'stop-opacity': case 'flood-opacity': case 'shape-image-threshold': return /^-/.test(v) ? '0' : +v > 1 ? '1' : v;

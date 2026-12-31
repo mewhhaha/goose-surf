@@ -1715,8 +1715,9 @@ pairShort('contain-intrinsic-size', ...CI);
 pairShort('place-content', 'align-content', 'justify-content', x => (/baseline/.test(x) ? 'start' : x));
 pairShort('place-items', 'align-items', 'justify-items', x => x);
 pairShort('place-self', 'align-self', 'justify-self', x => x);
-anyShort('outline', 'outline-color outline-style outline-width');
-Object.assign(SHORTS.get('outline'), { parse: T => { const o = {}; if (T.length < 1 || T.length > 3) return null; let autos = 0; for (const t of T) { if (t.t === 'i' && t.l === 'auto') { autos++; continue; } let hit = false; for (const k of ['outline-style', 'outline-width', 'outline-color']) if (!(k in o)) { const s = value(k, [t]); if (s !== null) { o[k] = s; hit = true; break; } } if (!hit) return null; } if (autos > 0 && !('outline-style' in o)) { o['outline-style'] = 'auto'; autos--; } if (autos > 0 && !('outline-color' in o)) { o['outline-color'] = 'auto'; autos--; } if (autos > 0) return null; for (const k of ['outline-style', 'outline-width', 'outline-color']) if (!(k in o)) o[k] = initial(k); return o; }, text: g => { const v = ['outline-width', 'outline-style', 'outline-color'].filter(l => g(l) !== initial(l)).map(g); return v.length ? v.join(' ') : g('outline-style'); } });
+// Try style before color for a lone auto. The || matcher backtracks
+// when a later explicit style requires auto to fill the color slot.
+anyShort('outline', 'outline-width outline-style outline-color');
 // Both spellings participate in the same cascade. Only the two sets of
 // longhands expressible in the legacy syntax can serialize that way.
 short('-webkit-line-clamp', 'max-lines block-ellipsis continue', T => {

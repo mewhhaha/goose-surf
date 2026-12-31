@@ -1223,7 +1223,8 @@ fn pdf_sheet(es: Es&, name: i64, index: i64, top: f64) -> PrintSheet {
     frame.background = pdf_ink(es, page, X_BACKGROUND_COLOR, current);
     for i in 5 { frame.layers[i] = pdf_value(es, page, PDF_BG_PROPS[i]); }
     frame.outline = pdf_line_width(es, page, X_OUTLINE_STYLE, X_OUTLINE_WIDTH);
-    frame.offset = pdf_length(es, page, X_OUTLINE_OFFSET, 0.0, 0.0);
+    let offset = pdf_value(es, page, X_OUTLINE_OFFSET);
+    frame.offset = if offset.k == CV_KW && offset.s == W_INSET { -frame.outline } else { pdf_length(es, page, X_OUTLINE_OFFSET, 0.0, 0.0) };
     frame.ink = pdf_ink(es, page, X_OUTLINE_COLOR, current);
     var m = [settings.top, settings.right, settings.bottom, settings.left];
     var edge = [0.0; 4];

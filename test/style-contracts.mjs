@@ -1,6 +1,7 @@
 // Page checks for the cascade: container queries, scopes, shadow trees,
 // registered properties, functions, schemes, and what they come to on screen.
 import assert from 'node:assert/strict';
+import { cssSizing } from './css-sizing.mjs';
 import { colors } from '../tools/reference-png.mjs';
 
 const RESET = '<!doctype html><style>body{margin:0;font:10px/10px monospace}</style>';
@@ -302,11 +303,13 @@ export const quickRoutes = async ({ page }) => {
     return [names, layer.cssRules[0].constructor.name, wrong];
   }), [['color:red', 'one', 'two'], 'CSSViewTransitionRule', []]);
 };
+
 // #494: outline canonical order and auto color, cursor stylesheet validation and
 // computed URL/image-set/light-dark resolution, and calc-size() controls.
 export const outlineCursorCalcSize = async ({ page, reference }, base) => {
+  await page.setViewportSize({width: 320, height: 240});
   await page.goto(`${base}/`);
-  const res = await page.evaluate(origin => {
+  const res = await page.evaluate(() => {
     document.body.innerHTML = '';
     const style = document.head.appendChild(document.createElement('style'));
     style.textContent = `
@@ -333,12 +336,14 @@ export const outlineCursorCalcSize = async ({ page, reference }, base) => {
       .c-bogus { cursor: pointer; cursor: en-resize; }
       .c-units { cursor: pointer; cursor: url("https://example.com/") 1px 2px, copy; }
       .c-nofallback { cursor: pointer; cursor: url("https://example.com/"); }
-      .c-onecoord { cursor: pointer; cursor: url("https://example.com/") 1, pointer; }
-      .c-threecoord { cursor: pointer; cursor: url("https://example.com/") 1 2 3, pointer; }
-      .c-setgrad { cursor: pointer; cursor: image-set(linear-gradient(red) 1x), pointer; }
-      .c-ldgrad { cursor: pointer; cursor: light-dark(url("https://example.com/"), linear-gradient(red)), pointer; }
+      .c-onecoord { cursor: pointer; cursor: url("https://example.com/") 1, help; }
+      .c-threecoord { cursor: pointer; cursor: url("https://example.com/") 1 2 3, help; }
+      .c-setgrad { cursor: pointer; cursor: image-set(linear-gradient(red) 1x), help; }
+      .c-ldgrad { cursor: pointer; cursor: light-dark(url("https://example.com/"), linear-gradient(red)), help; }
       .c-parent { cursor: crosshair; }
       .c-child { cursor: linear-gradient(red, blue), auto; }
+      .c-multi { cursor: url(a.png), url(b.png) 2 -3, copy; }
+      .c-prefix { cursor: url(a.png), -webkit-grab; }
       .c-rel { cursor: url("foo.png") 1 2, pointer; }
       .c-calc { cursor: url("https://example.com/a.png") calc(1 + 2) calc(3 + 4), grab; }
       .c-set { cursor: image-set("a.png" 1x, "b.png" 2x) 5 6, grab; }
@@ -408,7 +413,7 @@ export const outlineCursorCalcSize = async ({ page, reference }, base) => {
     cc.className = 'c-child';
     cursorInvalid.inherited = getComputedStyle(cc).cursor;
     cursorInvalid.inlineAttr = getComputedStyle(make('', 'cursor: pointer; cursor: linear-gradient(red, blue), auto')).cursor;
-    const cursorValid = Object.fromEntries(['c-rel', 'c-calc', 'c-set', 'c-ld-l', 'c-ld-d', 'c-lds-l', 'c-lds-d'].map(c => [c, getComputedStyle(make(c)).cursor]));
+    const cursorValid = Object.fromEntries(['c-multi', 'c-prefix', 'c-rel', 'c-calc', 'c-set', 'c-ld-l', 'c-ld-d', 'c-lds-l', 'c-lds-d'].map(c => [c, getComputedStyle(make(c)).cursor]));
     const supports = [
       CSS.supports('outline-color', 'invert'),
       CSS.supports('outline', '4px solid invert'),
@@ -437,9 +442,29 @@ export const outlineCursorCalcSize = async ({ page, reference }, base) => {
       String(make('cs-nested').computedStyleMap().get('width')),
       String(make('cs-sign').computedStyleMap().get('width')),
     ];
-    return { origin, perms, expectedPerms: outlinePerms.map(([, e]) => e), outlineCommon, outlineAuto, inlineAuto, cursorInvalid, cursorValid, supports, calcSizeBad, sizes, calcSizeOk };
-  }, base);
-
+    const unexpected = [];
+    for (const [property, fallback, values] of [
+      ['outline', '7px dotted green', ['calc(20%) solid red', 'calc(2) solid red', 'fit-content(2px) solid red', 'inherit solid']],
+      ['outline-width', '7px', ['calc(1px + 10%)', 'calc(3deg)', 'fit-content(2px)']],
+      ['outline-offset', '7px', ['calc(20%)', 'calc(1px + 10%)', 'calc(1deg)']],
+      ['cursor', 'pointer', ['url(a), wait, help', 'url(a) calc(x) 1, help', 'url(a), url(b) 1, help']],
+    ]) {
+      probe.setAttribute('style', property + ':' + fallback);
+      const before = getComputedStyle(probe).getPropertyValue(property);
+      for (const value of values) {
+        probe.setAttribute('style', property + ':' + fallback + ';' + property + ':' + value);
+        if (CSS.supports(property, value) || getComputedStyle(probe).getPropertyValue(property) !== before)
+          unexpected.push([property, value]);
+      }
+    }
+    const wide = ['initial', 'inherit', 'unset', 'revert', 'revert-layer'].map(keyword => {
+      probe.style.outline = keyword;
+      return probe.style.outline;
+    });
+    return { unexpected, wide, perms, expectedPerms: outlinePerms.map(([, e]) => e), outlineCommon, outlineAuto, inlineAuto, cursorInvalid, cursorValid, supports, calcSizeBad, sizes, calcSizeOk };
+  });
+  assert.deepEqual(res.unexpected, [], 'invalid declaration accepted or replaced a valid fallback');
+  assert.deepEqual(res.wide, ['initial', 'inherit', 'unset', 'revert', 'revert-layer']);
   assert.deepEqual(res.perms, res.expectedPerms, 'canonical outline permutations');
   assert.deepEqual(res.supports, [false, false, false, false, false, false], 'rejected invalid controls');
   assert.deepEqual(res.outlineCommon, {
@@ -482,6 +507,8 @@ export const outlineCursorCalcSize = async ({ page, reference }, base) => {
     'c-setgrad': 'pointer', 'c-ldgrad': 'pointer', inherited: 'crosshair', inlineAttr: 'pointer',
   });
   assert.deepEqual(res.cursorValid, {
+    'c-multi': `url("${base}/a.png"), url("${base}/b.png") 2 -3, copy`,
+    'c-prefix': `url("${base}/a.png"), grab`,
     'c-rel': `url("${base}/foo.png") 1 2, pointer`,
     'c-calc': 'url("https://example.com/a.png") 3 7, grab',
     'c-set': `image-set(url("${base}/a.png") 1dppx, url("${base}/b.png") 2dppx) 5 6, grab`,
@@ -508,4 +535,11 @@ export const outlineCursorCalcSize = async ({ page, reference }, base) => {
     'calc-size(calc-size(any, 30px), size)',
     'calc-size(10px, sign(size) * size)',
   ]);
+
+  if (!reference) {
+    await page.setContent(`${RESET}<div style="margin:20px;width:40px;height:40px;color:red;outline:4px solid;outline-offset:inset"></div>`);
+    assert.deepEqual(await seen(page, [[19, 40], [20, 40], [23, 40], [24, 40], [59, 40], [60, 40]]),
+      ['#ffffff', '#ff0000', '#ff0000', '#ffffff', '#ff0000', '#ffffff']);
+  }
+  await cssSizing(page, reference);
 };
