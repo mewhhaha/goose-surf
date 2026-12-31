@@ -1,4 +1,93 @@
-# Local WebDriver Classic navigation and accessibility smoke
+# WebDriver Classic
+
+Two test tools speak WebDriver Classic. [`tools/webdriver.mjs`](../tools/webdriver.mjs)
+is a server for stock clients and the pinned WPT `wdspec` tests. The smaller
+[bridge](#local-navigation-and-accessibility-smoke) checks navigation and
+accessible names over Playwright. No released binary has or starts either.
+
+## Server
+
+```sh
+bash build.sh --browser
+node tools/webdriver.mjs --host node --port 9000 --fixture-origin http://127.0.0.1:9100
+node tools/webdriver.mjs --host native --port 9000 --fixture-origin http://127.0.0.1:9100
+```
+
+The server starts a browser host of its own, drives it over DevTools and
+listens on `127.0.0.1` only. A request with an `Origin` header or another
+`Host` is refused, so a web page cannot use it. Loopback does not isolate
+other local users. There is one session at a time. Each has its own browser
+context, cookies and storage, and ending it closes its windows.
+
+### What pages can reach
+
+Name each fixture server with `--fixture-origin`, always with its port. The
+server does not start without one. It takes only `http`, `https`, `ws` and
+`wss` origins on loopback addresses or names of the reserved `test` domain,
+which may begin with `*.`.
+
+| Host | How it is confined |
+| --- | --- |
+| Node | [`loopback.mjs`](../tools/webdriver/loopback.mjs) is preloaded. Designated names resolve to `127.0.0.1`, no other name resolves, and no socket connects to another host or port. |
+| Native | The origins become `KS_FIXTURE_ORIGINS`, and the host enforces its own [loading policy](loading-policy.md). It has loopback HTTP origins only. |
+
+This confines the driver's own browser. The preload guards test fixtures and is
+no sandbox. The tool adds no permission to the released
+hosts and does not stand in for the independent review in
+[#95](https://github.com/mewhhaha/goose-surf/issues/95). TLS certificates are
+always checked. `--certificates FILE` adds one authority to Node's own.
+`acceptInsecureCerts: true` gives `session not created`. `file:` URLs keep
+failing to load.
+
+### Commands
+
+The server has every endpoint of the
+[WebDriver standard](https://w3c.github.io/webdriver/#endpoints): sessions,
+timeouts, navigation, windows, frames, elements, shadow roots, scripts, cookies,
+actions, prompts, screenshots and print, plus
+[Set Permission](https://w3c.github.io/permissions/#automation). Commands of
+other standards give `unknown command`.
+
+A window handle is the DevTools target ID. `webSocketUrl: true` gives
+`session not created` until there is a BiDi endpoint
+([#488](https://github.com/mewhhaha/goose-surf/issues/488)). Windows are
+headless: positions, sizes and minimized, maximized and fullscreen states are
+what the page sees on a screen of 1920 by 1080.
+
+[`test/webdriver-server.mjs`](../test/webdriver-server.mjs) checks the commands
+and the refusals over the wire. [`test/automation-contracts.mjs`](../test/automation-contracts.mjs)
+covers the engine and host defects that the WPT files found.
+
+## Stock WPT
+
+[`tools/wpt-product`](../tools/wpt-product) registers the product `goose_surf`
+through wptrunner's `wptrunner.products` entry point, without a change to WPT.
+[`tools/wpt-wdspec.py`](../tools/wpt-wdspec.py) runs the 253 Classic URLs and
+`/infrastructure/webdriver/tests/test_load_file.py` with it, on one host.
+
+```sh
+export WPT_SRC="$PWD/out/wpt"   # a clean checkout at the pin
+python3 -m venv out/venv
+out/venv/bin/pip install -r out/wpt/tools/wptrunner/requirements.txt
+python3 tools/wpt-wdspec.py out/MANIFEST.json out/wd-node --wpt out/wpt \
+    --python out/venv/bin/python --host node --port 9000
+python3 tools/wpt-wdspec.py out/MANIFEST.json out/wd-native --wpt out/wpt \
+    --python out/venv/bin/python --host native --port 9000
+```
+
+It uses the 50 loopback ports from `--port`. The manifest is the one in the
+[ledger](wpt-ledger.md). The runner checks the pin, the manifest and that both
+checkouts are clean, keeps WPT's own 25 and 180 second deadlines, retries
+nothing and reads no expectations. `receipt.json` has one row per URL for
+`tools/wpt-ledger.py --wdspec`, next to the wptrunner report and logs.
+`--include URL-PREFIX` runs fewer URLs and writes no receipt.
+
+The test documents come over HTTPS. The Node host checks the pinned WPT
+certificates. The native host has no TLS until
+[#480](https://github.com/mewhhaha/goose-surf/issues/480), so there each file
+that loads such a document stays `unsupported` with that reason: 199 of the 254.
+
+## Local navigation and accessibility smoke
 
 Run from the repository root with Node 24 or later on Linux.
 
@@ -31,7 +120,7 @@ The optional Chromium control runs the same bridge over a local Chromium
 browser. It checks the bridge against a second CDP implementation and
 keeps the same test capabilities. It does not invoke ChromeDriver.
 
-## Classic commands
+### Bridge commands
 
 | HTTP request | Result in `value` |
 | --- | --- |
@@ -68,7 +157,7 @@ immediately. The bridge preserves large values on read and caps the
 underlying Node timer at 2³¹ − 1 ms. The smoke client allows 15 seconds
 per request. A stalled fixture exercises HTTP 500 `timeout` and recovery.
 
-## Evidence and limits
+### Evidence and limits
 
 The smoke adapts the [pinned Get Current URL case](https://github.com/web-platform-tests/wpt/blob/ed5a113c628a2fe255aad1861b2b6e6c230b1817/webdriver/tests/classic/get_current_url/get.py#L26)
 to a local HTTP copy of the encoded `<p>frame` fixture. It checks the
@@ -78,6 +167,4 @@ Closing the tab out of band returns `no such window`. Unknown and ended
 sessions return `invalid session id`. Both errors use HTTP 404.
 
 These are local wire checks, separate from the [offline checks](webdriver-classic-offline.md).
-They produce no official WPT results. Stock pytest fixtures, WPT HTTPS,
-frame switching and the closed-frame case, prompts, other Classic
-commands, full WebDriver conformance and BiDi are outside this smoke.
+They produce no official WPT results. For those use the [stock files](#stock-wpt).

@@ -1,0 +1,2 @@
+[wptrunner.products]
+goose_surf = goose_surf_product:product
