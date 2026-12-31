@@ -347,11 +347,38 @@ export class Page {
     return frame.call(method, p);
   }
   #runtimeCall(sessionId,frame,method,p) {
+    if (p.serializationOptions?.serialization === 'deep') return this.#deepCall(sessionId, frame, method, p);
     if (!this.#paused.size && !this.#formatters.size) return frame.call(method, p);
     const state = this.#formatters.get(sessionId), base = frame.base;
     const request = this.#callMaybePaused(frame, method, p);
     if (!state) return request;
     return this.#preview(request, state, frame, base, method, p);
+  }
+  // A page can't tell which frame a node or window in a deep value belongs to
+  // for the client, so say it here.
+  async #deepCall(sessionId, frame, method, p) {
+    const { serializationOptions, ...rest } = p, { serialization, ...options } = serializationOptions;
+    const { maxDepth, additionalParameters: more = {} } = options;
+    if (maxDepth !== undefined && !Number.isInteger(maxDepth) || more.maxNodeDepth !== undefined && !Number.isInteger(more.maxNodeDepth) ||
+        more.includeShadowTree !== undefined && !['none', 'open', 'all'].includes(more.includeShadowTree))
+      throw new Error('Invalid serialization options');
+    const state = this.#formatters.get(sessionId), base = frame.base;
+    const request = this.#paused.size || this.#formatters.size ? this.#callMaybePaused(frame, method, p) : frame.call(method, p);
+    const result = await (state ? this.#preview(request, state, frame, base, method, rest) : request);
+    for (const object of [result.result, result.exceptionDetails?.exception]) this.#placeDeep(frame, object?.deepSerializedValue);
+    return result;
+  }
+  #placeDeep(frame, deep) {
+    const { type, value } = deep ?? {};
+    if (value === null || typeof value !== 'object') return;
+    if (type === 'window') deep.value = { context: (value.self ? frame : value.window ? frame.windowAt(value.window) : this.frame(value.frame))?.id ?? '' };
+    else if (type === 'node') {
+      const { frame: home, ...rest } = value, owner = home !== undefined && this.frame(home) || frame;
+      deep.value = { ...rest, backendNodeId: rest.backendNodeId + owner.number * NODE_STEP, frameId: owner.id, loaderId: owner.loaderId };
+      for (const child of rest.children ?? []) this.#placeDeep(frame, child);
+      this.#placeDeep(frame, rest.shadowRoot);
+    } else if (type === 'object' || type === 'map') for (const [key, item] of value) { if (typeof key !== 'string') this.#placeDeep(frame, key); this.#placeDeep(frame, item); }
+    else if (Array.isArray(value)) for (const item of value) this.#placeDeep(frame, item);
   }
   #preview(request, state, frame, base, method, p) {
     return request.then(async result => {

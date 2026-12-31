@@ -2702,7 +2702,9 @@ struct WFrame { pc: i64 = 0, base: i64 = 0, inst: i64 = 0, code: i64 = 0 }
 struct WCtl { op: i64 = 0, ps: i64 = 0, pn: i64 = 0, rs: i64 = 0, rn: i64 = 0, h: i64 = 0, sh: i64 = 0, dead: bool = false, patch: i64 = -1, alt: i64 = -1, pc: i64 = 0, trail: i64 = 0, clauses: i64 = 0, nclauses: i64 = 0 }
 
 // A CDP call waiting for a promise.
-struct Await { id: i64, by_value: bool, group: i64, world: i64 = 0, preview: bool = false }
+struct Await { id: i64, by_value: bool, group: i64, world: i64 = 0, preview: bool = false, deep: Deep = Deep {} }
+// What a call wants to know of a value besides its type, see deep_of.
+struct Deep { on: bool = false, depth: i64 = -1, node_depth: i64 = 0, shadow: i64 = 0 }
 
 // Well-known atoms and prototypes are registered into this table.
 var P_OBJECT: i64 = -1;

@@ -862,6 +862,7 @@ export class Frame {
       case 'top-opener': return this.page.openerFrame;
     }
   }
+  windowAt(to) { return this.#windowAt(to); }
   #nameOf(other) {
     if (other === this.parent) return 'parent';
     if (other.parent === this) return `frame:${other.key}`;

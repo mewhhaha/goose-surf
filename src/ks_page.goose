@@ -184,7 +184,7 @@ recursive fn page_error(es: Es&, e: Val) {
     out(es, "{\"timestamp\":");
     out_num(es, host_now_ms(es));
     out(es, ",\"exceptionDetails\":");
-    out_exception(es, e, A_EMPTY);
+    out_exception(es, e, A_EMPTY, v_undef());
     out(es, "}");
     event_close(es);
 }
@@ -482,8 +482,8 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             let aw = es.awaits[w];
             es.awaits[w].id = -1;
             es.world = aw.world;
-            if id == 1497 { reply_result(es, aw.id, a0, aw.by_value, aw.group, aw.preview); }
-            else { reply_exception(es, aw.id, a0, aw.group); }
+            if id == 1497 { reply_result(es, aw.id, a0, aw.by_value, aw.group, aw.preview, aw.deep); }
+            else { reply_exception(es, aw.id, a0, aw.group, aw.deep); }
             return v_undef(), true;
         },
         1601, 1602 => {
@@ -510,6 +510,7 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             event_close(es);
             return v_undef(), true;
         },
+        2411 => { return v_int(brand_of(es, a0)), true; },
         2168 => {
             // A controlled GC binding installed only via CDP Kitesurf.setGcBinding.
             if es.objs[f].d > 0 { gc_force_sync(es); }
@@ -531,6 +532,31 @@ fn page_natives(es: Es&, o: i64) {
     web_fn(es, o, "debugMask", 1608);
     web_fn(es, o, "inspectedValue", 1601);
     web_fn(es, o, "previewRemote", 1602);
+    web_fn(es, o, "brandOf", 2411);
+}
+// Who made an object: 1 for a proxy of a page and 2 for one of the prelude,
+// 4 if the prelude keeps something in it, 0 otherwise.
+fn brand_of(es: Es&, v: Val) -> i64 {
+    if v.k != VK_OBJ { return 0; }
+    if es.objs[v.r].cls == OC_PROXY {
+        let handler = es.objs[v.r].b;
+        if handler < 0 { return 1; }
+        var p = es.objs[handler].first as i64;
+        while p >= 0 {
+            let f = es.props[p].v;
+            if pv_k(f) == VK_OBJ && es.objs[pv_r(f)].cls == OC_FUNC { return if is_prelude(es, es.objs[pv_r(f)].a) { 2 } else { 1 }; }
+            p = es.props[p].next;
+        }
+        return 1;
+    }
+    if es.objs[v.r].seed_idx >= 0 { seed_materialize_all_props(es, v.r); }
+    var p = es.objs[v.r].first as i64;
+    while p >= 0 {
+        let key = es.props[p].key;
+        if key_is_sym(key) && es.syms[key_sym_id(key)].private_kind == 3 { return 4; }
+        p = es.props[p].next;
+    }
+    return 0;
 }
 
 // ------------------------------------------------------------------ coverage
@@ -1068,7 +1094,7 @@ recursive fn cdp_eval_on_frame(es: Es&, id: i64, p: Val) {
     es.eval_sites.resize(es_mark);
     es.eval_binds.resize(eb_mark);
     let group = group_of(es, p);
-    reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), false, group, param_true(es, p, "generatePreview"));
+    reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), false, group, param_true(es, p, "generatePreview"), deep_of(es, p));
     es.debug_silent = saved_silent;
     es.realm = saved_realm;
     es.world = saved_world;
@@ -1845,7 +1871,43 @@ fn out_async_parents(es: Es&) {
     }
     for _ in n { out(es, "}"); }
 }
-recursive fn out_exception(es: Es&, e: Val, group: i64) {
+// The deep serialization that a caller asked for. `depth` and `node_depth` are
+// -1 without a limit, `shadow` is 0 for none, 1 for open and 2 for all roots.
+fn deep_of(es: Es&, p: Val) -> Deep {
+    var d = Deep {};
+    let o = param(es, p, "serializationOptions");
+    let kind = param_str(es, o, "serialization");
+    if kind < 0 || !str_eq_ascii(es, kind, "deep") { return d; }
+    d.on = true;
+    d.depth = param_num(es, o, "maxDepth", -1.0) as! i64;
+    let more = param(es, o, "additionalParameters");
+    d.node_depth = param_num(es, more, "maxNodeDepth", 0.0) as! i64;
+    let tree = param_str(es, more, "includeShadowTree");
+    if tree >= 0 && str_eq_ascii(es, tree, "open") { d.shadow = 1; }
+    if tree >= 0 && str_eq_ascii(es, tree, "all") { d.shadow = 2; }
+    return d;
+}
+// The deep value as text, undefined if it can't be serialized. A getter can log
+// or change the page, so this comes before any of the reply is written.
+recursive fn deep_text(es: Es&, v: Val, d: Deep) -> Val {
+    let o = array_new(es);
+    el_push(es, o, v_int(d.depth));
+    el_push(es, o, v_int(d.node_depth));
+    el_push(es, o, v_str(js_new(es, if d.shadow == 2 { "all" } else if d.shadow == 1 { "open" } else { "none" })));
+    let world = es.world;
+    let thrown = es.thrown_pos;
+    let text, ok = hook_call(es, hook_at(es, world_realm(world), "deepSerialize"), v, v_obj(o));
+    es.world = world;
+    es.thrown_pos = thrown;
+    return if ok { text } else { v_undef() };
+}
+// Adds a deep value to the RemoteObject just written.
+fn out_deep(es: Es&, text: Val) {
+    if text.k != VK_STR { return; }
+    es.out.resize(es.out.len - 1);
+    out(es, ",\"deepSerializedValue\":"); out_raw(es, text.r); out(es, "}");
+}
+recursive fn out_exception(es: Es&, e: Val, group: i64, deep: Val) {
     es.exc_seq += 1;
     out(es, "{\"exceptionId\":"); out_int(es, es.exc_seq);
     out(es, ",\"text\":\"Uncaught\"");
@@ -1869,6 +1931,7 @@ recursive fn out_exception(es: Es&, e: Val, group: i64) {
     out(es, ",\"exception\":");
     if e.k == VK_OBJ && es.objs[e.r].cls == OC_ERROR { out_remote_preview(es, e, group); }
     else { out_remote(es, e, group); }
+    out_deep(es, deep);
     out(es, "}");
 }
 
@@ -1881,7 +1944,15 @@ fn reply_error(es: Es&, id: i64, msg: const u8[:]) {
     out_bytes_q(es, msg);
     out(es, "}}\n");
 }
-recursive fn reply_result(es: Es&, id: i64, v: Val, by_value: bool, group: i64, preview: bool) {
+recursive fn reply_result(es: Es&, id: i64, v: Val, by_value: bool, group: i64, preview: bool, deep: Deep) {
+    let sp = es.sp;
+    var told = v_undef();
+    if deep.on {
+        push(es, v);
+        told = deep_text(es, v, deep);
+        push(es, told);
+        if told.k != VK_STR { es.sp = sp; reply_error(es, id, "Object couldn't be serialized"); return; }
+    }
     let at = es.out.len;
     reply_open(es, id);
     out(es, "{\"result\":");
@@ -1893,22 +1964,34 @@ recursive fn reply_result(es: Es&, id: i64, v: Val, by_value: bool, group: i64, 
         }
     } else if preview { out_remote_preview(es, v, group); }
     else { out_remote(es, v, group); }
+    out_deep(es, told);
+    es.sp = sp;
     out(es, "}");
     reply_close(es);
 }
-recursive fn reply_exception(es: Es&, id: i64, e: Val, group: i64) {
+recursive fn reply_exception(es: Es&, id: i64, e: Val, group: i64, deep: Deep) {
+    let sp = es.sp;
+    var told = v_undef();
+    if deep.on {
+        // What can't be serialized still tells its type.
+        push(es, e);
+        told = deep_text(es, e, deep);
+        if told.k != VK_STR { let shallow = Deep { on: true, depth: 0 }; told = deep_text(es, e, shallow); }
+        push(es, told);
+    }
     reply_open(es, id);
     out(es, "{\"result\":"); out_remote(es, e, group);
-    out(es, ",\"exceptionDetails\":"); out_exception(es, e, group);
+    out(es, ",\"exceptionDetails\":"); out_exception(es, e, group, told);
+    es.sp = sp;
     out(es, "}");
     reply_close(es);
 }
 // Reply now, or once the promise settles when `awaiting`.
-recursive fn reply_value(es: Es&, id: i64, v: Val, ok: bool, by_value: bool, awaiting: bool, group: i64, preview: bool) {
-    if !ok { let e = es.exc; reply_exception(es, id, e, group); return; }
+recursive fn reply_value(es: Es&, id: i64, v: Val, ok: bool, by_value: bool, awaiting: bool, group: i64, preview: bool, deep: Deep) {
+    if !ok { let e = es.exc; reply_exception(es, id, e, group, deep); return; }
     if awaiting && v.k == VK_OBJ {
         let p = to_promise(es, v);
-        es.awaits.push(Await { id: id, by_value: by_value, group: group, world: es.world, preview: preview });
+        es.awaits.push(Await { id: id, by_value: by_value, group: group, world: es.world, preview: preview, deep: deep });
         let w = es.awaits.len - 1;
         let fa = make_native_anon(es, 1497, 1);
         es.objs[fa].b = w;
@@ -1917,7 +2000,7 @@ recursive fn reply_value(es: Es&, id: i64, v: Val, ok: bool, by_value: bool, awa
         promise_then(es, p, v_obj(fa), v_obj(fb), -1);
         return;
     }
-    reply_result(es, id, v, by_value, group, preview);
+    reply_result(es, id, v, by_value, group, preview, deep);
 }
 
 // -------------------------------------------------------------- CDP helpers
@@ -2080,7 +2163,7 @@ recursive fn cdp_compile_script(es: Es&, id: i64, p: Val) {
     if t < 0 {
         let e = es.exc;
         reply_open(es, id);
-        out(es, "{\"exceptionDetails\":"); out_exception(es, e, A_EMPTY); out(es, "}");
+        out(es, "{\"exceptionDetails\":"); out_exception(es, e, A_EMPTY, v_undef()); out(es, "}");
         reply_close(es);
         return;
     }
@@ -2103,7 +2186,7 @@ recursive fn cdp_run_script(es: Es&, id: i64, p: Val) {
     }
     es.cdp_scripts.remove(t);
     let v, ok = run_template(es, p, t);
-    reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group_of(es, p), param_true(es, p, "generatePreview"));
+    reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group_of(es, p), param_true(es, p, "generatePreview"), deep_of(es, p));
 }
 recursive fn cdp_evaluate_impl(es: Es&, id: i64, p: Val, has_raw: bool, raw: const u8[:]) {
     if stale_context(es, p, "contextId") { reply_error(es, id, "Cannot find context with specified id"); return; }
@@ -2177,7 +2260,7 @@ recursive fn cdp_evaluate_impl(es: Es&, id: i64, p: Val, has_raw: bool, raw: con
             remove_prop(es, target, slot);
         }
     }
-    reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group_of(es, p), param_true(es, p, "generatePreview"));
+    reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group_of(es, p), param_true(es, p, "generatePreview"), deep_of(es, p));
 }
 recursive fn cdp_evaluate(es: Es&, id: i64, p: Val) {
     let empty: u8[0] = [];
@@ -2213,7 +2296,7 @@ recursive fn cdp_call_function(es: Es&, id: i64, p: Val) {
     // compile_repeated can share bytecode. A client may embed new arguments
     // in every declaration, so do not intern the source or root the closure.
     let f, compiled = eval_str(es, decl, "(", "\n)");
-    if !compiled { let e = es.exc; reply_exception(es, id, e, group); return; }
+    if !compiled { let e = es.exc; reply_exception(es, id, e, group, deep_of(es, p)); return; }
     if !is_callable(es, f) { reply_error(es, id, "Given expression does not evaluate to a function"); return; }
     let args = param(es, p, "arguments");
     let arr = array_new(es);
@@ -2227,7 +2310,7 @@ recursive fn cdp_call_function(es: Es&, id: i64, p: Val) {
     es.eval_free = true;
     let v, ok = call_command(es, p, f, this, arr);
     es.eval_free = false;
-    reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group, param_true(es, p, "generatePreview"));
+    reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group, param_true(es, p, "generatePreview"), deep_of(es, p));
 }
 recursive fn cdp_get_properties(es: Es&, id: i64, p: Val) {
     let source = handle_index(es, param_str(es, p, "objectId"));
@@ -2921,7 +3004,7 @@ recursive fn cdp_call(es: Es&, id: i64, m: i64, p: Val) {
         let source = handle_index(es, param_str(es, p, "promiseObjectId"));
         if source < 0 { reply_error(es, id, "Could not find promise with given id"); return; }
         es.world = es.handles[source].world;
-        reply_value(es, id, es.handles[source].value, true, param_true(es, p, "returnByValue"), true, es.handles[source].group, param_true(es, p, "generatePreview"));
+        reply_value(es, id, es.handles[source].value, true, param_true(es, p, "returnByValue"), true, es.handles[source].group, param_true(es, p, "generatePreview"), deep_of(es, p));
         return;
     }
     if str_eq_ascii(es, m, "Runtime.globalLexicalScopeNames") {
