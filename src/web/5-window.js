@@ -134,7 +134,9 @@ const vpIn = () => {
 };
 getter('innerWidth', () => vpIn()[0]); getter('innerHeight', () => vpIn()[1]); getter('outerWidth', () => vpDim()[0]); getter('outerHeight', () => vpDim()[1]);
 getter('scrollX', () => vp()[2]); getter('scrollY', () => vp()[3]); getter('pageXOffset', () => vp()[2]); getter('pageYOffset', () => vp()[3]); getter('devicePixelRatio', () => vpDim()[4]);
-getter('screenX', () => 0); getter('screenY', () => 0); getter('screenLeft', () => 0); getter('screenTop', () => 0); getter('length', () => K.frameCount()); roGetter('closed', () => !!K.left || !!K.closing);
+// Where the window is on the screen is only ever what a controller says.
+const windowX = () => K.emulated.place?.x ?? 0, windowY = () => K.emulated.place?.y ?? 0;
+getter('screenX', windowX); getter('screenY', windowY); getter('screenLeft', windowX); getter('screenTop', windowY); getter('length', () => K.frameCount()); roGetter('closed', () => !!K.left || !!K.closing);
 getter('event', () => K.currentEvent);
 getter('origin', () => K.originHere());
 const secureContext = () => {
@@ -456,7 +458,8 @@ exposeEnum('focus', function focus() { checkGlobal(this); K.focusWindow(); });
 exposeEnum('blur', function blur() { checkGlobal(this); });
 K.closeTop = () => {
   if (K.frameParent) return K.frameParent.closeTop();
-  if (localPopup || K.opener) K.closing = true;
+  // A script may close what a script opened, and a tab that never showed anything else.
+  if (localPopup || K.opener || K.historyGroup.length === 1) K.closing = true;
   $.post('close', '{}');
 };
 exposeEnum('close', function close() {

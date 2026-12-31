@@ -78,8 +78,8 @@ export class Emulation {
   }
   setAcceptLanguage(value) { return this.#set({ acceptLanguage:value || undefined }); }
   setScreen(p) {
-    const { screenWidth:width, screenHeight:height } = p;
-    return this.#set({ screen:width > 0 && height > 0 ? { width, height } : undefined });
+    const { screenWidth:width, screenHeight:height, positionX:x, positionY:y } = p;
+    return this.#set({ screen:width > 0 && height > 0 ? { width, height } : undefined, place:x || y ? { x:x || 0, y:y || 0 } : undefined });
   }
   // The host's locale data knows which names are real.
   async #knows(question) {

@@ -686,7 +686,7 @@ export class Frame {
       case 'window': this.#toWindow(data); break;
       case 'drawFrames': page.drawFrames(this).finally(() => this.hook('framesDrawn').catch(() => {})); break;
       case 'resizeWindow': if (this.main) page.resizeWindow(data.width, data.height); break;
-      case 'close': if (page.opener && this.main) this.unloadTree().finally(() => page.browser.closePage(page)); break;
+      case 'close': if (this.main && (page.opener || page.tabHistory.steps.length === 1)) this.unloadTree().finally(() => page.browser.closePage(page)); break;
       case 'cookie': if (this.opaque) break; page.context.cookies.setHeader(this.site, data.cookie, true); page.cookiesChanged(this); break;
       case 'storage': if (this.opaque) break; page.browser.changeStorage(page.context, data.kind === 'sessionStorage' ? page : null, this.origin, data, this); break;
       case 'download': this.#download({ url: data.url, name: data.name }); break;

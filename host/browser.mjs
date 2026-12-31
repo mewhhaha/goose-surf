@@ -50,18 +50,25 @@ class Ports {
 class Tabs {
   pages = [];
   active = null;
+  minimized = false;
   constructor(id) { this.id = id; }
   add(page) {
     this.pages.push(page);
     if (!page.background) this.activate(page);
   }
   activate(page) {
+    this.minimized = false;
     if (page !== this.active) {
       this.active?.setBackground(true);
       this.active = page;
-      page.setBackground(false);
     }
+    page.setBackground(false);
     return {};
+  }
+  // Not even the active page of a minimized window is in sight.
+  minimize(minimized) {
+    this.minimized = minimized;
+    this.active?.setBackground(minimized);
   }
   remove(page) {
     const index = this.pages.indexOf(page);
@@ -824,10 +831,16 @@ export class Browser {
           ? (p.targetId ? this.#page(p.targetId) : page)?.tabs
           : [...this.#contexts.values()].flatMap(c=>c.windows).find(w=>w.id===p.windowId);
         if (!window) throw new Error('Browser window not found');
-        const bounds = {left:0, top:0, width:1280, height:720, windowState:'normal'};
+        const bounds = {left:0, top:0, width:1280, height:720, windowState:window.minimized ? 'minimized' : 'normal'};
         return method === 'Browser.getWindowBounds' ? {bounds} : {windowId:window.id, bounds};
       }
-      case 'Browser.setWindowBounds': case 'Browser.setContentsSize': return {};
+      // There is no screen, so of a window's bounds only being minimized shows.
+      case 'Browser.setWindowBounds': {
+        const state = p.bounds?.windowState;
+        if (state) [...this.#contexts.values()].flatMap(c=>c.windows).find(w=>w.id===p.windowId)?.minimize(state === 'minimized');
+        return {};
+      }
+      case 'Browser.setContentsSize': return {};
       case 'Browser.grantPermissions': case 'Browser.resetPermissions': case 'Browser.setPermission': {
         const context = this.#context(p.browserContextId);
         if (method === 'Browser.grantPermissions') context.permissions.grant(p.origin, p.permissions);

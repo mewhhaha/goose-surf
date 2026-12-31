@@ -151,6 +151,7 @@ export class Page {
   #interceptDrags = new Set();
   #hoverFrame = null;
   #mouseQueue = null;
+  #waitingPress = null;
   #pendingMouse = 0;
   #mouseDone = () => { if (--this.#pendingMouse === 0) this.#mouseQueue = null; };
   #mouseReleased = () => {
@@ -1169,8 +1170,14 @@ export class Page {
   // Clients pipeline move, down and up. A frame crossing may need more
   // round trips than the next event, which must not overtake it.
   #mouse(p) {
+    if (p.release !== undefined) return this.#wholeClick(p);
     let next;
-    if (this.#mouseQueue) next = this.#queueMouse(p);
+    const press = this.#waitingPress;
+    this.#waitingPress = null;
+    if (press && p.type === 'mouseReleased' && p.button === press.p.button && p.x === press.p.x && p.y === press.p.y) {
+      press.release = p;
+      next = press.next;
+    } else if (this.#mouseQueue) next = this.#queueMouse(p);
     else next = this.#routeMouse(p);
     this.#pendingMouse++;
     let completed = this.#mouseDone;
@@ -1178,7 +1185,34 @@ export class Page {
     this.#mouseQueue = next.then(completed, this.#mouseDone);
     return next;
   }
-  #queueMouse(p) { return this.#mouseQueue.then(() => this.#routeMouse(p)); }
+  // A press that asks for its release as well, for clients that need both in
+  // one turn of the page. Sent apart, the release can come too late for that.
+  #wholeClick({ release, ...p }) {
+    if (p.type !== 'mousePressed' || release !== true) throw Error('release is only for a press');
+    const click = () => this.#routeClick(p, { ...p, type: 'mouseReleased', buttons: 0 });
+    this.#waitingPress = null;
+    const next = this.#mouseQueue ? this.#mouseQueue.then(click) : click();
+    this.#pendingMouse++;
+    this.#mouseQueue = next.then(this.#mouseReleased, this.#mouseDone);
+    return next;
+  }
+  #queueMouse(p) {
+    const turn = { p, release: null, next: null };
+    if (p.type === 'mousePressed') this.#waitingPress = turn;
+    return turn.next = this.#mouseQueue.then(() => {
+      if (this.#waitingPress === turn) this.#waitingPress = null;
+      return turn.release ? this.#routeClick(p, turn.release) : this.#routeMouse(p);
+    });
+  }
+  // Input that already waits goes before timers. A press goes to the page
+  // together with its release, so no timer has a turn between the two.
+  async #routeClick(press, release) {
+    const { released } = await this.#routeMouse({ ...press, release });
+    // The press took its own frame away. The release is for what is there now.
+    if (!released) await this.#routeMouse(release);
+    else this.#grab = null;
+    return {};
+  }
   async #routeDrag(p) {
     const old = this.#dragFrame;
     if (p.type === 'dragCancel') {
@@ -1253,7 +1287,7 @@ export class Page {
     if (p.type === 'mousePressed') { this.#grab = frame; this.focusFrame(frame); }
     if (p.type === 'mouseReleased') this.#grab = null;
     try {
-      const local = frame.main ? p : { ...p, x, y };
+      const local = frame.main ? p : { ...p, x, y, ...p.release && { release: { ...p.release, x, y } } };
       if (grabbed && p.type === 'mouseMoved') {
         const data = await frame.hook('heldMove',local);
         if (data) this.#dragSource = {frame, engine:frame.engine, data};
@@ -2320,12 +2354,13 @@ export class Page {
       case 'Emulation.setFocusEmulationEnabled': return this.#emulateFocus(sessionId, p.enabled);
       case 'Page.navigate': {
         const frame = p.frameId ? this.#frameById(p.frameId) : this.main;
-        const here = frame.url.split('#')[0];
-        if (URL.canParse(p.url) && p.url.includes('#') && new URL(p.url).href.split('#')[0] === here) {
+        const here = frame.url.split('#')[0], to = URL.canParse(p.url) ? new URL(p.url).href : null;
+        if (to?.includes('#') && to.split('#')[0] === here) {
           await frame.call('Runtime.evaluate', { expression: `location.href = ${JSON.stringify(p.url)}` });
           return { frameId: frame.id };
         }
-        const result = await frame.navigate(p.url, { browserInitiated: true, referer: p.referrer || undefined, committed: loaderId => reply({ frameId: frame.id, loaderId }) });
+        // Going to where a document already is loads it again in its own place.
+        const result = await frame.navigate(p.url, { browserInitiated: true, replace: to === frame.url, referer: p.referrer || undefined, committed: loaderId => reply({ frameId: frame.id, loaderId }) });
         return { frameId: frame.id, ...result };
       }
       case 'Page.reload': this.main.reload(!!p.ignoreCache); return {};

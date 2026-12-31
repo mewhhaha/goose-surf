@@ -2939,7 +2939,18 @@ recursive fn cdp_call(es: Es&, id: i64, m: i64, p: Val) {
         reply_close(es);
         return;
     }
-    if str_eq_ascii(es, m, "Input.dispatchMouseEvent") { hook1(es, "mouse", p); reply_empty(es, id); return; }
+    if str_eq_ascii(es, m, "Input.dispatchMouseEvent") {
+        let realm = es.realm;
+        hook1(es, "mouse", p);
+        // The host sends a release along that was already waiting.
+        let release = param(es, p, "release");
+        if release.k != VK_OBJ { reply_empty(es, id); return; }
+        run_microtasks(es);
+        let here = !es.realms[realm].gone;
+        if here { hook1(es, "mouse", release); }
+        reply_open(es, id); out(es, "{\"released\":"); out_bool(es, here); out(es, "}"); reply_close(es);
+        return;
+    }
     if str_eq_ascii(es, m, "Input.dispatchKeyEvent") { hook1(es, "key", p); reply_empty(es, id); return; }
     if str_eq_ascii(es, m, "Input.insertText") { hook1(es, "insertText", param(es, p, "text")); reply_empty(es, id); return; }
     if str_eq_ascii(es, m, "Input.dispatchTouchEvent") { hook1(es, "touch", p); reply_empty(es, id); return; }
