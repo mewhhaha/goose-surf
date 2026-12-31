@@ -25,7 +25,15 @@ const handler = (value, name) => {
   if (!PROMPT_HANDLERS.includes(value)) throw invalid(`${name} is not a user prompt handler`);
   return value;
 };
-const proxy = value => {
+export const promptHandlers = value => {
+  if (!isObject(value)) throw invalid('unhandledPromptBehavior is not an object');
+  for (const [key, it] of Object.entries(value)) {
+    if (!PROMPT_TYPES.includes(key)) throw invalid(`unhandledPromptBehavior has no prompt type ${key}`);
+    handler(it, `unhandledPromptBehavior ${key}`);
+  }
+  return value;
+};
+export const proxy = value => {
   if (!isObject(value)) throw invalid('proxy is not an object');
   const { proxyType, ...rest } = value;
   if (!['pac', 'direct', 'autodetect', 'system', 'manual'].includes(proxyType)) throw invalid('proxyType is not a proxy type');
@@ -47,14 +55,7 @@ const KNOWN = {
   setWindowRect: boolean,
   timeouts: value => timeouts(value),
   strictFileInteractability: boolean,
-  unhandledPromptBehavior(value) {
-    if (!isObject(value)) return handler(value, 'unhandledPromptBehavior');
-    for (const [key, it] of Object.entries(value)) {
-      if (!PROMPT_TYPES.includes(key)) throw invalid(`unhandledPromptBehavior has no prompt type ${key}`);
-      handler(it, `unhandledPromptBehavior ${key}`);
-    }
-    return value;
-  },
+  unhandledPromptBehavior: value => isObject(value) ? promptHandlers(value) : handler(value, 'unhandledPromptBehavior'),
   webSocketUrl: boolean,
 };
 
@@ -103,7 +104,6 @@ const mismatch = (one, browser) => {
   // Certificates are always checked, and no proxy can leave loopback.
   if (one.acceptInsecureCerts) return 'acceptInsecureCerts is not supported';
   if (one.proxy && one.proxy.proxyType !== 'direct') return 'a proxy is not supported';
-  if (one.webSocketUrl) return 'webSocketUrl is not supported';
   return null;
 };
 const settle = (one, browser) => {
