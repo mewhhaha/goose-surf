@@ -184,7 +184,7 @@ const OP_SET_FN_NAME: i64 = 168;  // fn key -> fn key  (sets name if anonymous)
 const OP_SET_HOME_OBJ: i64 = 169;   // obj fn -> obj fn (home = obj)
 const OP_SET_HOME_OBJ_K: i64 = 170; // obj key fn -> obj key fn
 const OP_SET_PROTO_LIT: i64 = 171;  // obj proto -> obj
-const OP_DELEGATE_YIELD: i64 = 172; // (internal) unused
+const OP_DELEGATE_YIELD: i64 = 172; // yield* iterator step
 const OP_TYPEOF_VAR_DONE: i64 = 173;
 const OP_CHECK_TDZ_THIS: i64 = 174;
 const OP_PROLOGUE_DONE: i64 = 175;
@@ -2020,12 +2020,19 @@ recursive fn compile_yield_star(c: Cs&, p: const Ps&, es: Es&, x: i64) {
     // loop { r = iter.next(received); if r.done break r.value; received = yield r.value }
     let async_gen = (c.fctx[c.fctx.len - 1].flags & FN_ASYNC) != 0;
     compile_expr(c, p, es, x);
-    if async_gen { emit(c, OP_GET_ASYNC_ITER); } else { emit(c, OP_GET_ITER); }
+    if !async_gen {
+        emit(c, OP_GET_ITER);
+        emit(c, OP_UNDEF); // initial received value
+        emit(c, OP_UNDEF); // initial completion is normal
+        emit(c, OP_DELEGATE_YIELD);
+        return;
+    }
+    emit(c, OP_GET_ASYNC_ITER);
     emit(c, OP_UNDEF);
     let top = here(c);
     // stack: iter next received -> iter next result
     emit(c, OP_DELEGATE_YIELD);
-    if async_gen { emit(c, OP_AWAIT); }
+    emit(c, OP_AWAIT);
     emit(c, OP_CHECK_OBJ);
     emit(c, OP_DUP);
     emit1(c, OP_GET_PROP, A_DONE);
@@ -4197,7 +4204,7 @@ recursive fn compile_function(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
     if (fr.flags & FN_SETTER) != 0 { tf = tf | TF_SETTER; }
     if (fr.flags & (FN_METHOD | FN_GETTER | FN_SETTER)) != 0 && (fr.flags & FN_CTOR) == 0 { tf = tf | TF_METHOD; }
     let parent_strict = c.fctx.len > 0 && (es.tmpls[c.fctx[c.fctx.len - 1].tmpl].flags & TF_STRICT) != 0;
-    if (fr.flags & FN_STRICT) != 0 || parent_strict || (fr.flags & (FN_METHOD | FN_CTOR)) != 0 { tf = tf | TF_STRICT; }
+    if (fr.flags & FN_STRICT) != 0 || parent_strict { tf = tf | TF_STRICT; }
     let mark = c.code.len;
     let marks = c.mark_pc.len;
     c.nfns += 1;

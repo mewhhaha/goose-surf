@@ -771,6 +771,7 @@ fn font_add(es: Es&) -> i64 {
     let at = es.fdata.len;
     if es.isrc.len < 12 { return -1; }
     if src_is(es, 0, "wOFF") {
+        if es.isrc.len < 44 { return -1; }
         let n = be16(es, 12);
         if es.isrc.len < 44 + n * 20 { return -1; }
         for i in 4 { es.fdata.push(es.isrc[4 + i]); }
@@ -780,18 +781,20 @@ fn font_add(es: Es&) -> i64 {
         for i in n {
             let e = 44 + i * 20;
             let from = be32(es, e + 4); let size = be32(es, e + 8); let full = be32(es, e + 12);
-            if from < 0 || size < 0 || from + size > es.isrc.len || full > 30000000 { return -1; }
+            if from < 0 || size < 0 || from + size > es.isrc.len || full > 30000000 { es.fdata.resize(at, 0); return -1; }
             let d = at + 12 + i * 16;
             for j in 4 { let x = es.isrc[e + j]; es.fdata[d + j] = x; }
             put_be32(es, d + 8, es.fdata.len - at);
             put_be32(es, d + 12, full);
             if size < full {
                 es.idat.clear();
-                if !inflate(es, from + 2, from + size) { return -1; }
+                if !inflate(es, from + 2, from + size) || es.idat.len > full { es.idat.clear(); es.fdata.resize(at, 0); return -1; }
                 for x in es.idat { es.fdata.push(x); }
                 es.idat.clear();
             } else { for j in size { let x = es.isrc[from + j]; es.fdata.push(x); } }
             while es.fdata.len % 4 != 0 { es.fdata.push(0); }
+            // Tables can all name the same bytes, so a small file can say a lot.
+            if es.fdata.len - at > 100000000 { es.fdata.resize(at, 0); return -1; }
         }
     } else if src_is(es, 0, "wOF2") {
         if es.isrc.len < 48 || !font_woff2(es) { es.fdata.resize(at, 0); return -1; }

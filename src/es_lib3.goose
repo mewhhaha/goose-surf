@@ -1193,6 +1193,13 @@ recursive fn proxy_get(es: Es&, p: i64, key: i64, receiver: Val) -> Val, bool {
     if es.objs[p].c == LIST_TOKENS && receiver.k == VK_OBJ && receiver.r == p && (key_is_sym(key) || str_index(es, key) < 0) {
         return get_from(es, es.objs[p].a, key, receiver);
     }
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return v_undef(), throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = proxy_get_inner(es, p, key, receiver);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn proxy_get_inner(es: Es&, p: i64, key: i64, receiver: Val) -> Val, bool {
     if es.dom_watch >= 0 && receiver.k == VK_OBJ && receiver.r == p {
         let v, known = host_style_get(es, p, key);
         if known { return v, true; }
@@ -1212,6 +1219,13 @@ recursive fn proxy_get(es: Es&, p: i64, key: i64, receiver: Val) -> Val, bool {
     return r, proxy_check_value(es, target, key, r, false);
 }
 recursive fn proxy_set(es: Es&, p: i64, key: i64, v: Val, receiver: Val) -> bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return throw_range(es, "Maximum call stack size exceeded"); }
+    let r = proxy_set_inner(es, p, key, v, receiver);
+    es.depth -= 1;
+    return r;
+}
+recursive fn proxy_set_inner(es: Es&, p: i64, key: i64, v: Val, receiver: Val) -> bool {
     let handler = es.objs[p].b;
     let t, ok = proxy_key_trap(es, p, atom(es, "set"), key);
     if !ok { return false; }
@@ -1229,6 +1243,13 @@ recursive fn proxy_set(es: Es&, p: i64, key: i64, v: Val, receiver: Val) -> bool
     return proxy_check_value(es, target, key, v, true);
 }
 recursive fn proxy_has(es: Es&, p: i64, key: i64) -> bool, bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return false, throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = proxy_has_inner(es, p, key);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn proxy_has_inner(es: Es&, p: i64, key: i64) -> bool, bool {
     let handler = es.objs[p].b;
     let t, ok = proxy_key_trap(es, p, atom(es, "has"), key);
     if !ok { return false, false; }
@@ -1245,6 +1266,13 @@ recursive fn proxy_has(es: Es&, p: i64, key: i64) -> bool, bool {
 }
 
 recursive fn delete_result(es: Es&, p: i64, key: i64) -> bool, bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return false, throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = delete_result_inner(es, p, key);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn delete_result_inner(es: Es&, p: i64, key: i64) -> bool, bool {
     if es.objs[p].cls == OC_WASM_OBJ { return false, throw_type(es, "Cannot delete property of WebAssembly object"); }
     if es.objs[p].cls != OC_PROXY { return delete_prop(es, p, key), true; }
     let handler = es.objs[p].b;
@@ -1284,6 +1312,13 @@ fn proxy_includes_keys(es: Es&, start: i64, base: i64, end: i64) -> bool {
 }
 
 recursive fn proxy_own_keys(es: Es&, p: i64, strings: bool, symbols: bool, enum_only: bool) -> bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return throw_range(es, "Maximum call stack size exceeded"); }
+    let r = proxy_own_keys_inner(es, p, strings, symbols, enum_only);
+    es.depth -= 1;
+    return r;
+}
+recursive fn proxy_own_keys_inner(es: Es&, p: i64, strings: bool, symbols: bool, enum_only: bool) -> bool {
     let handler = es.objs[p].b;
     let target = es.objs[p].a;
     let t, ok = proxy_trap(es, p, atom(es, "ownKeys"));
@@ -1351,6 +1386,13 @@ recursive fn proxy_own_keys(es: Es&, p: i64, strings: bool, symbols: bool, enum_
 }
 
 recursive fn proxy_call(es: Es&, p: i64, argbase: i64, argc: i64, construct: bool, newtarget: Val) -> bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; es.sp = argbase - 2; return throw_range(es, "Maximum call stack size exceeded"); }
+    let r = proxy_call_inner(es, p, argbase, argc, construct, newtarget);
+    es.depth -= 1;
+    return r;
+}
+recursive fn proxy_call_inner(es: Es&, p: i64, argbase: i64, argc: i64, construct: bool, newtarget: Val) -> bool {
     var name = atom(es, "apply");
     if construct { name = atom(es, "construct"); }
     let handler = es.objs[p].b;
@@ -1380,6 +1422,13 @@ recursive fn proxy_call(es: Es&, p: i64, argbase: i64, argc: i64, construct: boo
     return true;
 }
 recursive fn proxy_get_own_descriptor(es: Es&, p: i64, key: i64) -> Val, bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return v_undef(), throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = proxy_get_own_descriptor_inner(es, p, key);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn proxy_get_own_descriptor_inner(es: Es&, p: i64, key: i64) -> Val, bool {
     let handler = es.objs[p].b;
     let target = es.objs[p].a;
     let t, ok = proxy_key_trap(es, p, atom(es, "getOwnPropertyDescriptor"), key);
@@ -1429,6 +1478,13 @@ recursive fn proxy_get_proto(es: Es&, p: i64) -> Val, bool {
 }
 
 recursive fn object_prototype(es: Es&, o: i64) -> Val, bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return v_undef(), throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = object_prototype_inner(es, o);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn object_prototype_inner(es: Es&, o: i64) -> Val, bool {
     if es.objs[o].cls == OC_PROXY { return proxy_get_proto(es, o); }
     let proto = es.objs[o].proto;
     if proto < 0 { return v_null(), true; }
@@ -1438,6 +1494,13 @@ recursive fn object_prototype(es: Es&, o: i64) -> Val, bool {
 // The result and the completion are separate. Reflect exposes rejection
 // as false. Object turns it into a TypeError. Either can propagate a throw.
 recursive fn is_extensible(es: Es&, o: i64) -> bool, bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return false, throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = is_extensible_inner(es, o);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn is_extensible_inner(es: Es&, o: i64) -> bool, bool {
     if es.objs[o].cls != OC_PROXY { return es.objs[o].extensible, true; }
     let target = es.objs[o].a;
     let handler = es.objs[o].b;
@@ -1453,6 +1516,13 @@ recursive fn is_extensible(es: Es&, o: i64) -> bool, bool {
 }
 
 recursive fn prevent_extensions(es: Es&, o: i64) -> bool, bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return false, throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = prevent_extensions_inner(es, o);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn prevent_extensions_inner(es: Es&, o: i64) -> bool, bool {
     if es.objs[o].cls == OC_WASM_OBJ { return false, true; }
     if es.objs[o].cls != OC_PROXY { es.objs[o].extensible = false; return true, true; }
     let target = es.objs[o].a;
@@ -1469,6 +1539,13 @@ recursive fn prevent_extensions(es: Es&, o: i64) -> bool, bool {
 }
 
 recursive fn set_prototype(es: Es&, o: i64, v: Val) -> bool, bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return false, throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = set_prototype_inner(es, o, v);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn set_prototype_inner(es: Es&, o: i64, v: Val) -> bool, bool {
     if v.k != VK_OBJ && v.k != VK_NULL { return false, throw_type(es, "Object prototype may only be an object or null"); }
     if es.objs[o].cls == OC_PROXY {
         let target = es.objs[o].a;
@@ -1558,6 +1635,7 @@ fn init_date(es: Es&) {
     def_fn(es, P_DATE, "getSeconds", 1021, 0);
     def_fn(es, P_DATE, "getMilliseconds", 1022, 0);
     def_fn(es, P_DATE, "getTimezoneOffset", 1023, 0);
+    def_fn(es, P_DATE, "getYear", 1024, 0);
     def_fn(es, P_DATE, "getUTCFullYear", 1015, 0);
     def_fn(es, P_DATE, "getUTCMonth", 1016, 0);
     def_fn(es, P_DATE, "getUTCDate", 1017, 0);
@@ -1645,18 +1723,18 @@ fn date_parts(t: f64) -> DateParts {
     if wd < 0 { wd += 7; }
     return DateParts { y: y, mo: m - 1, d: d, h: msday / 3600000, mi: (msday / 60000) % 60, s: (msday / 1000) % 60, ms: msday % 1000, wd: wd };
 }
-// What the getters 1010 to 1023 answer for a time.
+// What the getters 1010 to 1024 answer for a time.
 fn date_get(id: i64, t: f64) -> f64 {
     if id <= 1011 || t != t { return t; }
     if id == 1023 { return 0.0; }
     let p = date_parts(t);
     let part = match id {
         1015 => p.y, 1016 => p.mo, 1017 => p.d, 1018 => p.wd,
-        1019 => p.h, 1020 => p.mi, 1021 => p.s, _ => p.ms,
+        1019 => p.h, 1020 => p.mi, 1021 => p.s, 1024 => p.y - 1900, _ => p.ms,
     };
     return part as f64;
 }
-fn date_getter(id: i64) -> bool { return id == 1010 || id == 1011 || (id >= 1015 && id <= 1023); }
+fn date_getter(id: i64) -> bool { return id == 1010 || id == 1011 || (id >= 1015 && id <= 1024); }
 fn pad_num(out: u8[>..]&, v: i64, w: i64) {
     var sc: u8[>..] = [];
     format(sc, abs(v));

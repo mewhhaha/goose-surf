@@ -7520,7 +7520,8 @@ fn jit_truthy_u(es: const Es&, u: u64) -> bool {
     let k = ((u >> 32) & 0xFFFF) as! i64;
     if k == VK_BOOL { return pv_r(u) != 0; }
     if k == VK_UNDEF || k == VK_NULL { return false; }
-    if k == VK_OBJ || k == VK_SYM { return true; }
+    if k == VK_OBJ { return !es.objs[pv_r(u)].html_dda; }
+    if k == VK_SYM { return true; }
     if k == VK_STR { return es.strs[pv_r(u)].len > 0; }
     return !big_zero(es, pv_r(u));
 }
@@ -8481,6 +8482,7 @@ recursive fn jit_try_native_fast(
                     if c >= 65 && c <= 90 { first_up = i; break; }
                 }
                 if first_up < 0 { return a0_u, true, true; }
+                if !text_fits(es, s.len) { return PV_UNDEF, false, true; }
                 let st = es.units.len;
                 es.units.resize(st + s.len, 0);
                 for i in s.len {
@@ -8575,7 +8577,11 @@ recursive fn jit_try_native_fast(
             return PV_UNDEF, false, true;
         }
         if es.objs[re].cls == OC_REGEXP && !(es.kept_any && is_pre && es.objs[re].seed_idx == (SEED_KEPT as i32)) {
-            if nid == 954 { return pv_tag(VK_STR, regexp_source_escaped(es, es.objs[re].a) as i32), true, true; }
+            if nid == 954 {
+                let id = regexp_source_escaped(es, es.objs[re].a);
+                if id < 0 { return PV_UNDEF, false, true; }
+                return pv_tag(VK_STR, id as i32), true, true;
+            }
             let bits = es.objs[re].b;
             var bit: i64 = 0;
             if nid == 956 { bit = RE_GLOBAL; }
@@ -9156,6 +9162,7 @@ recursive fn jit_try_native_fast(
         }
         if ascii {
             if !changed { return recv_u, true, true; }
+            if !text_fits(es, s.len) { return PV_UNDEF, false, true; }
             let st = es.units.len;
             es.units.resize(st + s.len, 0);
             for i in s.len {
@@ -9211,7 +9218,7 @@ recursive fn jit_try_native_fast(
                 if nid == 427 {
                     let total = ss.len - plen + rs_st.len;
                     if total == 0 { return pv_tag(VK_STR, A_EMPTY as i32), true, true; }
-                    if total <= 200000000 {
+                    if total <= 200000000 && text_fits(es, total) {
                         let st = es.units.len;
                         es.units.resize(st + total, 0);
                         if p0 > 0 { es.units[st..st + p0].copy_from(es.units[ss.start..ss.start + p0]); }
@@ -9222,26 +9229,24 @@ recursive fn jit_try_native_fast(
                         return pv_tag(VK_STR, js_tail(es, st) as i32), true, true;
                     }
                 } else {
-                    es.ubuf.clear();
+                    let st = es.units.len;
                     var last: i64 = 0;
                     var p = p0;
                     let step = max(plen, 1);
                     var ok_len = true;
+                    es.ubuf.clear();
                     loop {
-                        if p > last { es.ubuf.append(es.units[ss.start + last..ss.start + p]); }
-                        if rs_st.len > 0 { es.ubuf.append(es.units[rs_st.start..rs_st.start + rs_st.len]); }
-                        if es.ubuf.len > 200000000 { ok_len = false; break; }
+                        ok_len = text_put(es, ss.start + last, ss.start + p) && text_put(es, rs_st.start, rs_st.start + rs_st.len);
+                        if !ok_len { break; }
                         last = p + plen;
                         let from = p + step;
                         if from > ss.len { break; }
                         p = str_find(es, s, ps, from);
                         if p < 0 { break; }
                     }
-                    if ok_len {
-                        if last < ss.len { es.ubuf.append(es.units[ss.start + last..ss.start + ss.len]); }
-                        if es.ubuf.len == 0 { return pv_tag(VK_STR, A_EMPTY as i32), true, true; }
-                        return pv_tag(VK_STR, js_units(es, es.ubuf[..]) as i32), true, true;
-                    }
+                    ok_len = ok_len && text_put(es, ss.start + last, ss.start + ss.len);
+                    let id = text_put_done(es, st, ok_len);
+                    if id >= 0 { return pv_tag(VK_STR, id as i32), true, true; }
                 }
             } else {
                 let rv, ok = string_replace(es, val_unpack(recv_u), val_unpack(a0_u), val_unpack(a1_u), nid == 428);
@@ -9397,7 +9402,7 @@ recursive fn jit_try_native_fast(
                         all_str = false;
                     } else { all_str = false; all_prim = false; break; }
                 }
-                if all_str && total_len <= 200000000 {
+                if all_str && total_len <= 200000000 && text_fits(es, total_len) {
                     let sep_start: i64 = es.strs[sep].start;
                     let st = es.units.len;
                     es.units.resize(st + total_len, 0);
@@ -9418,7 +9423,7 @@ recursive fn jit_try_native_fast(
                     }
                     return pv_tag(VK_STR, js_tail(es, st) as i32), true, true;
                 }
-                if all_prim && total_len <= 200000000 {
+                if all_prim && total_len <= 200000000 && text_fits(es, total_len * 2) {
                     es.ubuf.clear();
                     var ok_len = true;
                     for k in len {
@@ -10263,7 +10268,8 @@ fn jit_cond_reduce_fast(
                 else if u1 < PV_TAG { let n = binary::f64_of_bits(u1); tr = !(n == 0.0 || n != n); }
                 else {
                     let k = (u1 >> 32) & 0xFFFF;
-                    if k == VK_OBJ || k == VK_SYM { tr = true; }
+                    if k == VK_OBJ { tr = !objs[pv_r(u1)].html_dda; }
+                    else if k == VK_SYM { tr = true; }
                     else if k == VK_STR { tr = strs[((u1 as! u32) as! i32) as i64].len > 0; }
                     else { break; }
                 }
@@ -10302,7 +10308,8 @@ fn jit_cond_reduce_fast(
                     else if u2 < PV_TAG { let n = binary::f64_of_bits(u2); tr = !(n == 0.0 || n != n); }
                     else {
                         let k = (u2 >> 32) & 0xFFFF;
-                        if k == VK_OBJ || k == VK_SYM { tr = true; }
+                        if k == VK_OBJ { tr = !objs[pv_r(u2)].html_dda; }
+                        else if k == VK_SYM { tr = true; }
                         else if k == VK_STR { tr = strs[((u2 as! u32) as! i32) as i64].len > 0; }
                         else { break; }
                     }
@@ -10745,9 +10752,11 @@ recursive fn jit_run_cb_fast(
     let cb_base_jfp = es.jit_fp;
     if es.jit_ret_stack.len < 512 { es.jit_ret_stack.resize(512, 0); }
     let cb_base_jhp = es.jit_ret_stack[382] as! i64;
-    if ctx.gc_gen != (es.jit_gc_gen as i32) || ctx.base_lver != ((es.proto_ver * 2) as! i32) ||
+    if es.has_html_dda || ctx.gc_gen != (es.jit_gc_gen as i32) || ctx.base_lver != ((es.proto_ver * 2) as! i32) ||
        ctx.kept_any != es.kept_any || ctx.base_jfp != cb_base_jfp || ctx.base_jhp != cb_base_jhp {
-        let nctx, okc = jit_init_cb_ctx(es, fw, cb_base_jfp, cb_base_jhp);
+        var nctx = JCallCtx {};
+        var okc = false;
+        if !es.has_html_dda { nctx, okc = jit_init_cb_ctx(es, fw, cb_base_jfp, cb_base_jhp); }
         if !okc {
             if coll_co >= 0 {
                 var io = if es.jit_regs[coll_iter_slot] >= PV_TAG && ((es.jit_regs[coll_iter_slot] >> 32) & 0xFFFF) == VK_OBJ { pv_r(es.jit_regs[coll_iter_slot]) as i64 } else { -1 };
@@ -11509,7 +11518,9 @@ fn jit_regexp_getter_u(es: Es&, o: i64, gnid: i64) -> u64, bool {
         return PV_UNDEF, false;
     }
     if gnid == 954 {
-        return pv_tag(VK_STR, regexp_source_escaped(es, es.objs[o].a) as i32), true;
+        let id = regexp_source_escaped(es, es.objs[o].a);
+        if id < 0 { return PV_UNDEF, false; }
+        return pv_tag(VK_STR, id as i32), true;
     }
     if (gnid >= 956 && gnid <= 962) || gnid == 970 {
         let bits = es.objs[o].b;
@@ -11664,6 +11675,9 @@ recursive fn jit_exec(
     var cur_osr_base = init_osr_base;
     var limit = limit_in;
     let before = heap_mark(es);
+    let prev_gc_mark = es.gc_active_mark;
+    es.gc_active_mark = before;
+    defer { es.gc_active_mark = prev_gc_mark; }
     var turns: i64 = JIT_LOOP_TURNS;
     var cached_fn_id: i64 = -1;
     var cached_world: i64 = -1;
@@ -11737,7 +11751,9 @@ recursive fn jit_exec(
         let peek_w = es.jit_ops[jpc];
         let peek_op = peek_w & 255;
         let peek_aux = ((peek_w >> 32) as! i32) as i64;
-        var skip_kernel = false;
+        // The narrow kernels assume all objects are truthy and all callable
+        // objects have typeof "function". Keep running the general JIT ops.
+        var skip_kernel = es.has_html_dda;
         if rfp == 0 && no_trap {
             if peek_op == 62 {
                 if peek_aux >= 0 && peek_aux < es.jit_ic.len && es.jit_ic[peek_aux].kind == 20 { skip_kernel = true; }
@@ -12080,20 +12096,21 @@ recursive fn jit_exec(
                         let sb: i64 = pv_r(ub);
                         if es.strs[sa].len == 0 { es.jit_regs[rbase + a] = ub; continue; }
                         if es.strs[sb].len == 0 { es.jit_regs[rbase + a] = ua; continue; }
-                        es.jit_regs[rbase + a] = pv_tag(VK_STR, str_concat(es, sa, sb) as i32);
-                        continue;
+                        // Text that is too long is for op_add, which throws.
+                        let id = str_concat(es, sa, sb);
+                        if id >= 0 { es.jit_regs[rbase + a] = pv_tag(VK_STR, id as i32); continue; }
                     }
                     if ka == VK_BIG && kb == VK_BIG {
                         es.jit_regs[rbase + a] = val_pack(big_add(es, pv_r(ua), pv_r(ub), false));
                         continue;
                     }
                 } else if ua >= PV_TAG && ((ua >> 32) & 0xFFFF) == VK_STR && ub < PV_TAG {
-                    es.jit_regs[rbase + a] = pv_tag(VK_STR, str_concat_num(es, pv_r(ua), binary::f64_of_bits(ub)) as i32);
-                    continue;
+                    let id = str_concat_num(es, pv_r(ua), binary::f64_of_bits(ub));
+                    if id >= 0 { es.jit_regs[rbase + a] = pv_tag(VK_STR, id as i32); continue; }
                 } else if ua < PV_TAG && ub >= PV_TAG && ((ub >> 32) & 0xFFFF) == VK_STR {
                     let sa = number_text(es, binary::f64_of_bits(ua), es.gc_floor != 0);
-                    es.jit_regs[rbase + a] = pv_tag(VK_STR, str_concat(es, sa, pv_r(ub)) as i32);
-                    continue;
+                    let id = str_concat(es, sa, pv_r(ub));
+                    if id >= 0 { es.jit_regs[rbase + a] = pv_tag(VK_STR, id as i32); continue; }
                 }
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                 let res, ok = op_add(es, val_unpack(ua), val_unpack(ub));
@@ -12105,13 +12122,12 @@ recursive fn jit_exec(
                 let ux = es.jit_regs[rbase + b];
                 if ux >= PV_TAG && ((ux >> 32) & 0xFFFF) == VK_STR {
                     let kf = es.jit_f64s[aux];
+                    var id: i64 = -1;
                     if c == 1 {
                         let sk = number_text(es, kf, es.gc_floor != 0);
-                        es.jit_regs[rbase + a] = pv_tag(VK_STR, str_concat(es, sk, pv_r(ux)) as i32);
-                    } else {
-                        es.jit_regs[rbase + a] = pv_tag(VK_STR, str_concat_num(es, pv_r(ux), kf) as i32);
-                    }
-                    continue;
+                        id = str_concat(es, sk, pv_r(ux));
+                    } else { id = str_concat_num(es, pv_r(ux), kf); }
+                    if id >= 0 { es.jit_regs[rbase + a] = pv_tag(VK_STR, id as i32); continue; }
                 }
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                 let x = val_unpack(ux);
@@ -13916,6 +13932,14 @@ recursive fn jit_exec(
                 let cb = rbase + b;
                 var total: i64 = 0;
                 for k in c { total += es.strs[pv_r(es.jit_regs[cb + k])].len; }
+                if !text_fits(es, total) {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    throw_length(es);
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                    jit_unwind(es, base_jfp, base_jsp, init_top);
+                    return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                }
                 let st = es.units.len;
                 es.units.resize(st + total, 0);
                 var at = st;

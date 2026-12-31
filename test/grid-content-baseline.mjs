@@ -363,7 +363,7 @@ try {
         g: [gr.width, gr.height],
         cols: getComputedStyle(g).gridTemplateColumns,
         a: box('.a'), ai: box('.a i'), b: box('.b'), bi: box('.b i'),
-        aAbs: [Math.round(aAbs.x), Math.round(aAbs.y), Math.round(aAbs.width), Math.round(aAbs.height)],
+        aAbs: [aAbs.x, aAbs.y, aAbs.width, aAbs.height],
       };
     }
     return out;
@@ -381,6 +381,7 @@ try {
       }
     }
     if (want.paintRel) {
+      assert.ok(got.aAbs.every(Number.isInteger), `${id}: fractional paint bounds ${got.aAbs}`);
       const [ax, ay, aw, ah] = got.aAbs;
       let minX = 9999, maxX = -1, minY = 9999, maxY = -1, cnt = 0;
       for (let y = ay; y < ay + ah; y++) {

@@ -1,0 +1,429 @@
+name: Scheduled WPT Test262 sweep
+
+on:
+  schedule:
+    # Weekly full 423-shard sweep across Node and native hosts (never runs on pull_request).
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      start_shard:
+        description: Zero-based first Test262 shard index (0..422)
+        type: string
+        default: '0'
+      shard_count:
+        description: Number of Test262 shards to execute (1..423)
+        type: string
+        default: '423'
+      batch_size:
+        description: Disjoint shards per parallel matrix batch (1..423)
+        type: string
+        default: '36'
+      hosts:
+        description: Hosts to execute
+        type: choice
+        default: both
+        options:
+          - both
+          - node
+          - native
+      workers:
+        description: Isolated parallel worker processes per batch job (1..8)
+        type: string
+        default: '4'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wpt-test262-scheduled-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WPT_PIN: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+  KITESURF_PIN: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+  MANIFEST_SHA256: eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4
+  PLAN_SHA256: 37bed5adea85d457f319bb4b913da8b6b07346fb29949aa220ab06dabf4d1bf6
+  KS_ENGINE_BACKEND: static
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      commit: ${{ steps.plan.outputs.commit }}
+      tree: ${{ steps.plan.outputs.tree }}
+      workers: ${{ steps.plan.outputs.workers }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install build dependencies and PyYAML
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1 python3-venv python3-yaml
+      - name: Check out pinned WPT into gitignored out/wpt
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: out/wpt
+          persist-credentials: false
+      - name: Check out pinned Kitesurf into gitignored out/kitesurf
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: out/kitesurf
+          persist-credentials: false
+      - name: Build Surf browser and verify adapter unit tests
+        run: |
+          bash build.sh --browser
+          node --test tools/test-wpt-test262.mjs
+          python3 -B tools/test-wpt-ledger.py
+      - name: Generate and verify pinned WPT v9 manifest and Test262 plan
+        id: plan
+        env:
+          INPUT_START: ${{ inputs.start_shard || '0' }}
+          INPUT_COUNT: ${{ inputs.shard_count || '423' }}
+          INPUT_BATCH: ${{ inputs.batch_size || '36' }}
+          INPUT_HOSTS: ${{ inputs.hosts || 'both' }}
+          INPUT_WORKERS: ${{ inputs.workers || '4' }}
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          here="$PWD"
+          export WPT_SRC="$here/out/wpt"
+          export KITESURF_SRC="$here/out/kitesurf"
+          (cd "$WPT_SRC" && python3 wpt manifest --no-download -p "$here/out/MANIFEST.json" \
+            --tests-root "$PWD" --cache-root "$here/out/manifest-cache")
+          git -C "$WPT_SRC" diff --quiet HEAD --
+          printf '%s  out/MANIFEST.json\n' "$MANIFEST_SHA256" | sha256sum --check --
+          node tools/wpt-test262.mjs --full out/MANIFEST.json > out/test262-full.json
+          printf '%s  out/test262-full.json\n' "$PLAN_SHA256" | sha256sum --check --
+          node tools/wpt-test262.mjs --verify out/MANIFEST.json out/test262-full.json
+          sha256sum out/ks-engine out/ks-serve out/assets/web.js out/MANIFEST.json out/test262-full.json > out/build-digests.sha256
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "tree=$(git rev-parse 'HEAD^{tree}')"
+          } >> "$GITHUB_OUTPUT"
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          total_shards = 423
+          start = int(os.environ['INPUT_START'])
+          count = int(os.environ['INPUT_COUNT'])
+          batch_size = int(os.environ['INPUT_BATCH'])
+          hosts_choice = os.environ['INPUT_HOSTS']
+          workers = int(os.environ['INPUT_WORKERS'])
+
+          if not (0 <= start < total_shards):
+              raise SystemExit(f'start_shard out of range: {start}')
+          if not (1 <= count <= total_shards):
+              raise SystemExit(f'shard_count out of range: {count}')
+          if not (1 <= batch_size <= total_shards):
+              raise SystemExit(f'batch_size out of range: {batch_size}')
+          if not (1 <= workers <= 8):
+              raise SystemExit(f'workers out of range: {workers}')
+          if hosts_choice == 'both':
+              hosts = ['node', 'native']
+          elif hosts_choice in ('node', 'native'):
+              hosts = [hosts_choice]
+          else:
+              raise SystemExit(f'invalid hosts choice: {hosts_choice}')
+
+          end = start + count
+          if end > total_shards:
+              raise SystemExit('Requested range extends past shard 422')
+          include = []
+          batch_index = 0
+          for lo in range(start, end, batch_size):
+              hi = min(end, lo + batch_size) - 1
+              batch_id = f'{batch_index:02d}'
+              for host in hosts:
+                  include.append({'host': host, 'batch': batch_id, 'range': f'{lo}..{hi}'})
+              batch_index += 1
+          if len(include) > 256:
+              raise SystemExit('More than 256 matrix jobs. Increase batch_size or reduce shard_count.')
+          print('workers=' + str(workers))
+          print('matrix=' + json.dumps({'include': include}, separators=(',', ':')))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test262-build-and-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          path: |
+            out/ks-engine
+            out/ks-serve
+            out/assets/**
+            out/MANIFEST.json
+            out/test262-full.json
+            out/build-digests.sha256
+
+  run-batches:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install runtime dependencies and Playwright Core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core liblz4-1 python3-yaml
+          npm ci --prefix examples
+      - name: Check out pinned WPT into gitignored out/wpt
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: out/wpt
+          persist-credentials: false
+      - name: Check out pinned Kitesurf into gitignored out/kitesurf
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: out/kitesurf
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test262-build-and-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out
+      - name: Execute disjoint Test262 shard batch
+        env:
+          BATCH_HOST: ${{ matrix.host }}
+          BATCH_ID: ${{ matrix.batch }}
+          BATCH_RANGE: ${{ matrix.range }}
+          WORKERS: ${{ needs.prepare.outputs.workers }}
+        run: |
+          set -euo pipefail
+          chmod +x out/ks-engine out/ks-serve
+          sha256sum --check out/build-digests.sha256
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          export WPT_SRC="$PWD/out/wpt"
+          export KITESURF_SRC="$PWD/out/kitesurf"
+          export KITESURF_TEST_DEPS="$PWD/examples"
+          export MANIFEST="$PWD/out/MANIFEST.json"
+          mkdir -p out/batches
+          receipt="out/batches/${BATCH_HOST}-${BATCH_ID}.json"
+          errlog="out/batches/${BATCH_HOST}-${BATCH_ID}.err"
+          if [ "$BATCH_HOST" = "native" ]; then
+            export KS_HOST="out/ks-serve"
+          else
+            export KS_HOST=""
+          fi
+          rc=0
+          node tools/wpt-test262.mjs --run "$MANIFEST" out/test262-full.json \
+            --workers "$WORKERS" "$BATCH_RANGE" > "$receipt" 2> "$errlog" || rc=$?
+          cat "$errlog" >&2
+          # Exit 1 is expected for genuine failures and unsupported rows.
+          if (( rc > 1 )); then exit "$rc"; fi
+          test -s "$receipt"
+          python3 - "$receipt" "$BATCH_HOST" "$BATCH_RANGE" "$GITHUB_RUN_ATTEMPT" "$rc" <<'PYTHON'
+          import json, sys
+          path, host, span, attempt, rc = sys.argv[1:]
+          with open(path) as f:
+              data = json.load(f)
+          lo, hi = map(int, span.split('..'))
+          if data['host'] != host or data['indexes'] != list(range(lo, hi + 1)) or data['runAttempt'] != int(attempt):
+              raise SystemExit('Receipt does not match the requested host, shards or workflow attempt')
+          if int(rc) != int(data['totals']['pass'] != len(data['rows'])):
+              raise SystemExit('Receipt disagrees with process exit code')
+          PYTHON
+          sha=$(sha256sum "$receipt" | awk '{print $1}')
+          printf '%s  %s\n' "$sha" "$(basename "$receipt")" > "${receipt}.sha256"
+          node tools/wpt-test262.mjs --audit "$MANIFEST" out/test262-full.json \
+            "$receipt" "$sha" > /dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: test262-batch-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.host }}-${{ matrix.batch }}
+          retention-days: 30
+          if-no-files-found: error
+          path: out/batches/${{ matrix.host }}-${{ matrix.batch }}.*
+
+  publish-ledger:
+    needs: [prepare, run-batches]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install PyYAML
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+      - name: Check out pinned WPT into gitignored out/wpt
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: out/wpt
+          persist-credentials: false
+      - name: Check out pinned Kitesurf into gitignored out/kitesurf
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: out/kitesurf
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test262-build-and-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: test262-batch-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: out/batches
+          merge-multiple: true
+      - name: Merge disjoint batch receipts, audit, and publish unified ledger
+        env:
+          SURF_COMMIT: ${{ needs.prepare.outputs.commit }}
+          SURF_TREE: ${{ needs.prepare.outputs.tree }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_MATRIX: ${{ needs.prepare.outputs.matrix }}
+          BATCH_RESULT: ${{ needs.run-batches.result }}
+        run: |
+          set -euo pipefail
+          chmod +x out/ks-engine out/ks-serve
+          sha256sum --check out/build-digests.sha256
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          export WPT_SRC="$PWD/out/wpt"
+          export KITESURF_SRC="$PWD/out/kitesurf"
+          export MANIFEST="$PWD/out/MANIFEST.json"
+          mkdir -p out/merged
+
+          # A successful job must account for every scheduled batch, including
+          # both hosts. Never infer completeness from the files that arrived.
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          expected = {f"{job['host']}-{job['batch']}.json": job['range']
+                      for job in json.loads(os.environ['EXPECTED_MATRIX'])['include']}
+          found = set()
+          for path in Path('out/batches').glob('*.json'):
+              data = json.loads(path.read_bytes())
+              lo, hi = map(int, expected[path.name].split('..'))
+              if (data['indexes'] != list(range(lo, hi + 1)) or data['host'] != path.name.split('-')[0]
+                      or data['runAttempt'] != int(os.environ['RUN_ATTEMPT'])):
+                  raise SystemExit(f'Wrong host, shards or workflow attempt in {path}')
+              found.add(path.name)
+          if os.environ['BATCH_RESULT'] == 'success' and found != set(expected):
+              raise SystemExit(f'Missing batch receipts: {sorted(set(expected) - found)}')
+          PY
+
+          audit_args=()
+          ledger_args=()
+          for host in node native; do
+            mapfile -t files < <(find out/batches -maxdepth 2 -type f -name "${host}-*.json" | sort)
+            if [ "${#files[@]}" -eq 0 ]; then
+              continue
+            fi
+            merge_args=()
+            for f in "${files[@]}"; do
+              (cd "$(dirname "$f")" && sha256sum --check "$(basename "$f").sha256")
+              sha=$(awk '{print $1}' "${f}.sha256")
+              merge_args+=("$f" "$sha")
+            done
+            merged="out/merged/262-${host}.json"
+            node tools/wpt-test262.mjs --merge "$MANIFEST" out/test262-full.json \
+              "${merge_args[@]}" > "$merged"
+            msha=$(sha256sum "$merged" | awk '{print $1}')
+            printf '%s  %s\n' "$msha" "$(basename "$merged")" > "${merged}.sha256"
+            audit_args+=("$merged" "$msha")
+            ledger_args+=(--test262 "$merged")
+          done
+
+          test "${#audit_args[@]}" -gt 0
+          node tools/wpt-test262.mjs --audit "$MANIFEST" out/test262-full.json \
+            "${audit_args[@]}" > out/merged/test262-ledger.json
+          sha256sum out/merged/test262-ledger.json > out/merged/test262-ledger.json.sha256
+
+          python3 - <<'PY' > out/merged/snapshot.json
+          import json, os
+          print(json.dumps({
+              'pin': os.environ['WPT_PIN'],
+              'commit': os.environ['SURF_COMMIT'],
+              'tree': os.environ['SURF_TREE'],
+              'run': str(os.environ['RUN_ID']),
+              'runAttempt': int(os.environ['RUN_ATTEMPT']),
+          }, sort_keys=True, separators=(',', ':')))
+          PY
+
+          python3 -B tools/wpt-ledger.py "$MANIFEST" out/merged/wpt-ledger \
+            --snapshot out/merged/snapshot.json \
+            --test262-plan out/test262-full.json \
+            "${ledger_args[@]}"
+          python3 -B tools/wpt-conformance.py --manifest "$MANIFEST" \
+            --current-tree --ledger out/merged/wpt-ledger \
+            > out/merged/wpt-conformance-current.json
+          python3 -B tools/wpt-conformance.py --manifest "$MANIFEST" \
+            --current-tree --ledger out/merged/wpt-ledger \
+            --verify out/merged/wpt-conformance-current.json
+
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+
+          conf = json.loads(Path('out/merged/wpt-conformance-current.json').read_bytes())
+          snap = conf['snapshot']
+          print('## WPT Test262 Scheduled Sweep\n')
+          print(f"- Commit: `{snap['commit']}` · Tree: `{snap['tree']}` · Run: `{snap['run']}` (attempt {snap['runAttempt']})")
+          print(f"- WPT pin: `{conf['wpt']}` · Manifest SHA-256: `{conf['manifestSha256']}`\n")
+          if snap['runAttempt'] > 1:
+              print('Rerun results below count as retries only. First-attempt coverage remains incomplete.\n')
+          print('| Host | Shards | Attempted | Pass | Fail | Timeout | Setup error | Unsupported | Unrun | Receipt SHA-256 |')
+          print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---|')
+          for host in ('node', 'native'):
+              path = Path(f'out/merged/262-{host}.json')
+              if not path.is_file():
+                  continue
+              data = json.loads(path.read_bytes())
+              t = data['totals']
+              sha = Path(f'out/merged/262-{host}.json.sha256').read_text().split()[0]
+              print(f"| {host} | {len(data['indexes'])}/423 | {t['attempted']} | {t['pass']} | {t['fail']} | {t['timeout']} | {t['harness_setup']} | {t['unsupported']} | {t['unrun']} | `{sha}` |")
+          PY
+
+          if [ "$BATCH_RESULT" != "success" ]; then
+            echo "One or more Test262 batch jobs did not succeed (result=$BATCH_RESULT); partial merged receipts preserved." >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: test262-merged-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          path: out/merged/**

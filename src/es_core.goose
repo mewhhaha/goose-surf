@@ -132,6 +132,7 @@ struct Obj {
     callable: bool = false,
     ctor: bool = false,
     indexed: bool = false, // named properties have entries in pmap
+    html_dda: bool = false, // [[IsHTMLDDA]] Annex B emulates-undefined slot
     first: i32 = -1,
     last: i32 = -1,
     count: i32 = 0,
@@ -657,7 +658,7 @@ struct HeapMark { objs: i64 = 0, props: i64 = 0, accessors: i64 = 0, els: i64 = 
 // that it still holds then has to be on the stack. Where the older data ends is
 // only noted once the calls have added something, as most natives are done
 // before that.
-struct CallPace { objs: i64, els: i64, limbs: i64, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
+struct CallPace { objs: i64, els: i64, limbs: i64, units: i64 = 0, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
 const PACE_CALLS: i64 = 64; // look at the memory after so many calls, or up to 8 times as many when little is added
 struct TextRange { lo: i64, hi: i64 }
 // A BigInt with len limbs of 32 bits, below zero if it is negative. mag is the
@@ -1033,23 +1034,30 @@ struct PrintSheet {
 struct PrintSettings {
     width: f64 = 0.0, height: f64 = 0.0, scale: f64 = 1.0, prefer: bool = false,
     left: f64 = 0.0, right: f64 = 0.0, top: f64 = 0.0, bottom: f64 = 0.0,
+    safe_inset: f64 = 0.0,
     first_left: bool = false, invalid: bool = false, changed: bool = false,
 }
 // Information carried from break selection into the next layout pass.
-struct PageConstraint { width_delta: f64 = 0.0, has_floats: bool = false, clear_floats: bool = false, float_floor: f64 = -1.0 }
+struct PageConstraint {
+    width_delta: f64 = 0.0, has_floats: bool = false, clear_floats: bool = false,
+    float_floor: f64 = -1.0, float_growth: f64 = 0.0
+}
 struct PageBox {
     // End of preceding left floats, relative to this float's border top.
     left_exclusion_end: f64 = 0.0, float_owner: i64 = -1,
     fixed: bool = false, first_name: i64 = -1, last_name: i64 = -1,
     start: f64 = 0.0, end: f64 = 0.0, band: i64 = -1, group: i64 = -1,
     first_item: i64 = -1, next_item: i64 = -1, line: i64 = -1,
-    force_before: bool = false, force_after: bool = false
+    // Distance from the border top to the first forced break inside.
+    first_break: f64 = -1.0, force_before: bool = false, force_after: bool = false
 }
 struct PageBand {
     box: i64, clone: bool, sliced: bool = false,
     head: i64 = -1, foot: i64 = -1, before: f64 = 0.0, after: f64 = 0.0,
     // Source edge and sheet range for a continuous vertical block.
-    strip: f64 = 0.0, first_top: f64 = -1.0, last_top: f64 = -1.0
+    strip: f64 = 0.0, first_top: f64 = -1.0, last_top: f64 = -1.0,
+    // Source cut and document-space resume offset after a tall monolithic child.
+    resume_src: f64 = -1.0, resume_y: f64 = 0.0, resume_page: i64 = -1
 }
 struct FlexI { box: i64, strut: f64 = 0.0, base: f64, main: f64, cross: f64, lo: f64, hi: f64, grow: f64, shrink: f64, frozen: bool, column_group: bool = false, column_end: bool = false, column_line: f64 = 0.0, mm: f64, line: i64, order: f64 }
 struct LaneSlot { start: f64 = 0.0, end: f64, previous: i64 = -1, next: i64 = -1 }
@@ -1449,17 +1457,18 @@ root struct Es {
     collections: i64 = 0, heap_peak: i64 = 0, heap_initial: i64 = 0,
     // The most that the large arrays have held since memory was last given back,
     // how much that was, and when it can be again, see tidy_arrays.
+    text_full: bool = false, text_memory: i64 = 0, text_step: i64 = 0, text_top: i64 = 0, // see text_fits
     held_peak: i64 = 0, tidied: i64 = 0, tidy_at: i64 = 0, tidy_wait: i64 = 0,
     gc_retired: i64 = 0, gc_finish: bool = false,
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,
     gc_free: i64 = -1, gc_holes: i64 = 0, gc_epoch: u32 = 1,
-    gc_base_bigs: i64 = 0, gc_big_live: bool[>..] = [], gc_limb_next: i64 = 0, gc_limb_due: i64 = 8388608,
+    gc_base_bigs: i64 = 0, gc_big_live: bool[>..] = [], gc_limb_next: i64 = 0, gc_limb_due: i64 = 8388608, gc_text_due: i64 = TEXT_FREELY,
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0, gc_text_end: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
-    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
+    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_active_mark: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false, has_html_dda: bool = false,
     // Strings from here on, and the recycled IDs in text_given from
     // text_given_at on, can come from compiled code. See text_adopt.
     text_seen: i64 = 0, text_given: i64[>..] = [], text_given_at: i64 = 0,
@@ -1494,7 +1503,7 @@ root struct Es {
     free_seed_dir: i32 = -1, free_seed_chunk: i32 = -1,
     clean_json: i64 = -1, clean_math: i64 = -1, clean_reflect: i64 = -1,
     gc_templates: TemplateSite[>..] = [], gc_work: i64[>..] = [],
-    gc_live: bool[>..] = [], gc_index: i64[>..] = [],
+    gc_live: bool[>..] = [], gc_index: i64[>..] = [], gc_places: i32[>..] = [],
     // What gc_trace notes for the passes after it: the slots of properties and
     // of elements in use, a bit each, and how many there are before each 64.
     gc_prop_kept: u64[>..] = [], gc_prop_before: i64[>..] = [], gc_props_from: i64 = 0,
@@ -2403,7 +2412,7 @@ root struct Es {
     cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [], cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [],
     cnt_root: i64 = -1, cnt_st: i64 = -1,
     any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, letter_boxes: bool = false, has_zoom: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
-    ascii1_atom: i32[128] = [-1; 128], kw_atom: i32[52] = [-1; 52],
+    ascii1_atom: i32[128] = [-1; 128], kw_atom: i32[58] = [-1; 58],
     parse_id_gen: u32 = 0,
     parse_id_g: u32[1024] = [0; 1024],
     parse_id_hash: u64[1024] = [0; 1024],
@@ -2585,6 +2594,7 @@ root struct Es {
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
     jit_depth: i64 = 0,      // how many jit_exec run, one within the other
+    gen_depth: i64 = 0,      // how many generators run, one resumed within the other
     jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
     jit_ret_kept: u64[>..] = [],
     jit_pre_tmpls: i64 = 0,
@@ -2820,11 +2830,14 @@ fn fresh_text_result(es: Es&, id: i64) -> Val {
     if es.gc_floor > 0 { return v_str(js_text(es, id)); }
     return v_str(id);
 }
-// Reuse a dead slot before publishing a freshly created JS string.
+// Reuse a dead slot before publishing a freshly created JS string. Not if it adds
+// much text: in an old slot it would count as older than the script that made it,
+// and the text would stay until that script ends.
 fn manage_result(es: Es&, id: i64) -> i64 {
     if es.strs[id].atom == id { return id; }
     var slot = id;
-    if id == strs_len(es) - 1 && es.gc_text_free.len > 0 {
+    if id == strs_len(es) - 1 && es.gc_text_free.len > 0 &&
+       (es.strs[id].len < 65536 || es.strs[id].start + es.strs[id].len - es.gc_text_end < 65536) {
         slot = es.gc_text_free[es.gc_text_free.len - 1];
         es.gc_text_free.pop();
         es.strs[slot] = es.strs[id];
@@ -3186,6 +3199,112 @@ fn str_cmp(es: const Es&, a: i64, b: i64) -> i64 {
     if sa.len > sb.len { return 1; }
     return 0;
 }
+// The longest string of V8.
+const TEXT_MAX: i64 = 536870888;
+// Units that need no look at the rest of the memory.
+const TEXT_FREELY: i64 = 67108864;
+// Whether n more units fit at the end of es.units. Ask before taking them: a
+// script can catch the RangeError, but nothing helps a page out of memory.
+inline fn text_fits(es: Es&, n: i64) -> bool {
+    return es.units.len + n <= TEXT_FREELY || text_grows(es, n, n);
+}
+// A page may use text_memory bytes in all. Text takes two for each unit, and the
+// collector needs up to a tenth more for its marks.
+fn text_room(es: const Es&) -> i64 {
+    var most: i64 = 1073676288; // what one growable array can hold
+    if es.text_memory > 0 {
+        // Its count of values is a little low, and leaves out what the values need while in use.
+        let rest = (arrays_held(es) - es.units.len * 2) / 8 * 9 + (es.stack.len + es.rooms.len) * 32 +
+            es.ktmp.len * 8 + (es.jout.len + es.ubuf.len) * 2;
+        most = min(most, (es.text_memory - rest) / 35 * 16);
+    }
+    return max(0, min(TEXT_MAX, most - es.units.len));
+}
+// Whether need units fit, of which n come next. An array keeps the pages past its
+// end, and text_room cannot see those. So the ones of the arrays that text is made
+// in go back each time that there is a lot more text than before, or a lot less.
+// Those of text itself are for the next text, unless there is no room for them.
+fn text_grows(es: Es&, n: i64, need: i64) -> bool {
+    let room = text_room(es);
+    if need > room { return false; }
+    if es.text_memory <= 0 { return true; }
+    let len = es.units.len + n;
+    if es.text_top - es.units.len > room - need + n {
+        host_discard_text(es, true);
+        es.text_top = 0;
+        es.text_step = len + TEXT_FREELY;
+    } else if len > es.text_step || len + TEXT_FREELY * 2 < es.text_step {
+        host_discard_text(es, false);
+        es.text_step = len + TEXT_FREELY;
+    }
+    es.text_top = max(es.text_top, len);
+    return true;
+}
+// The same for es.jout, which is copied to es.units in the end.
+fn json_fits(es: Es&, n: i64) -> bool {
+    let len = es.jout.len + n;
+    return len <= 1048576 || text_grows(es, len, len * 2);
+}
+// Copies the units from lo to hi to the end of es.units, if they fit.
+fn units_copy(es: Es&, lo: i64, hi: i64) -> bool {
+    let n = hi - lo;
+    if n <= 0 { return true; }
+    if !text_fits(es, n) { return false; }
+    es.units.append(es.units[lo..hi]);
+    return true;
+}
+// The same for text of many short pieces, by way of es.ubuf: that takes 128 KB
+// before they are moved, so most pieces only cost a comparison. Begins with an
+// empty es.ubuf and ends with text_put_done.
+inline fn text_put(es: Es&, lo: i64, hi: i64) -> bool {
+    if es.ubuf.len + hi - lo > 65536 { return text_put_on(es, lo, hi); }
+    if hi > lo { es.ubuf.append(es.units[lo..hi]); }
+    return true;
+}
+fn text_put_on(es: Es&, lo: i64, hi: i64) -> bool {
+    if !text_fits(es, es.ubuf.len + max(hi - lo, 0)) { return false; }
+    es.units.append(es.ubuf[..]);
+    es.ubuf.clear();
+    if hi > lo { es.units.append(es.units[lo..hi]); }
+    return true;
+}
+fn text_put_done(es: Es&, start: i64, whole: bool) -> i64 {
+    let all = whole && text_put_on(es, 0, 0);
+    es.ubuf.clear();
+    return text_done(es, start, all);
+}
+// For a loop that adds a few units in each round: looks once in a while, and
+// begins with look at zero.
+inline fn text_goes_on(es: Es&, look: i64&) -> bool {
+    if es.units.len < look { return true; }
+    look = es.units.len + 4096;
+    return text_fits(es, 65536);
+}
+// The text from start on, if no string would be too long for it. Takes it back otherwise.
+fn text_done(es: Es&, start: i64, whole: bool) -> i64 {
+    if whole && es.units.len - start <= TEXT_MAX { return if es.units.len == start { A_EMPTY } else { js_tail(es, start) }; }
+    es.units.resize(start);
+    return -1;
+}
+// Whether there is room for its UTF-8 bytes, and for them once more as a string.
+fn utf8_fits(es: Es&, t: i64) -> bool {
+    let len = es.strs[t].len;
+    if len < 1048576 { return true; }
+    var n: i64 = 0;
+    for c in str_units(es, t) { n += if c < 0x80 { 1 } else if c < 0x800 { 2 } else { 3 }; }
+    return text_fits(es, n + n / 2);
+}
+// A string's UTF-8 bytes as a string with one unit per byte.
+// Answers -1 when the text would be too long.
+fn utf8_of(es: Es&, t: i64) -> i64 {
+    if !utf8_fits(es, t) { return -1; }
+    var b: u8[>..] = [];
+    str_utf8(es, t, b);
+    let start = es.units.len;
+    for c in b { es.units.push(c as u16); }
+    return js_tail(es, start);
+}
+// Answers -1 when the text would be too long, like all that join texts.
 fn str_concat(es: Es&, a: i64, b: i64) -> i64 {
     // concat_units may return either input or a cached short string.
     // Only the newly allocated result belongs to this JS addition.
@@ -3245,6 +3364,13 @@ fn room_for(es: const Es&, at: i64) -> i64 {
     }
     return -1;
 }
+// Whether the last text can get n units more. Its room never gets longer than a
+// string can be, so that what fits in a room needs no other look.
+fn text_extends(es: Es&, start: i64, n: i64) -> bool {
+    let last = es.rooms.len - 1;
+    let from: i64 = if last >= 0 && es.rooms[last].hi as i64 == es.units.len { es.rooms[last].lo0 } else { start };
+    return es.units.len + n - from <= TEXT_MAX && text_grows(es, n, n);
+}
 fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
     let alen = es.strs[a].len;
     if alen == 0 { return b; }
@@ -3256,6 +3382,7 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
     // for the front of a long one.
     if astart + alen == es.units.len && blen <= max(alen, 64) {
         let old_len = es.units.len;
+        if old_len + blen > TEXT_FREELY && !text_extends(es, astart, blen) { return -1; }
         es.units.resize(old_len + blen, 0);
         jit_memmove_u16(es.units[old_len..old_len + blen], es.units[bstart..bstart + blen]);
         let id = str_appended(es, astart, old_len, true);
@@ -3306,8 +3433,13 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
         grown = if blen > alen { r.lo == bstart && (r.hi < r.hi0 || r.lo == r.lo0) }
             else { r.hi == astart + alen && (r.lo > r.lo0 || r.hi == r.hi0) };
     }
-    let before = if blen > alen || grown { n } else { 0 };
-    let after = if blen > alen && !grown { 0 } else { n };
+    var before = if blen > alen || grown { n } else { 0 };
+    var after = if blen > alen && !grown { 0 } else { n };
+    if !text_fits(es, before + n + after) {
+        if !text_fits(es, n) { return -1; }
+        before = 0;
+        after = 0;
+    }
     let lo = lo0 + before;
     es.units.resize(lo + n + after, 0);
     jit_memmove_u16(es.units[lo..lo + alen], es.units[astart..astart + alen]);

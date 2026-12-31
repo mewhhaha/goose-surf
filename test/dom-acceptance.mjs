@@ -1247,6 +1247,883 @@ export function domAcceptance(base) {
         assert.deepEqual(values, ['aXYdefghi', ...offsets[mode], 'aXYdefghi'], type + ' ' + mode);
       }
     },
+
+    // Issue #498 (F8): XML namespace identity regression & independent controls
+    // for #206 ID 39 (XMLSerializer-serializeToString.html).
+    async xmlNamespaceIdentity({page}) {
+      await page.goto(base + '/two');
+      const result = await page.evaluate(() => {
+        const parser = new DOMParser(), ser = new XMLSerializer();
+        const XMLNS = 'http://www.w3.org/2000/xmlns/';
+        const parse = s => parser.parseFromString(s, 'text/xml').documentElement;
+
+        // Regression: an element whose own prefix matches an explicit local xmlns:*
+        // declaration that is also inherited from an ancestor must generate a fresh
+        // prefix rather than clobbering the local xmlns:* binding.
+        const r1 = parse('<root xmlns:p="uri2"/>');
+        const c1 = r1.ownerDocument.createElementNS('uri1', 'p:child');
+        c1.setAttributeNS(XMLNS, 'xmlns:p', 'uri2');
+        const g1 = r1.ownerDocument.createElementNS('uri2', 'p:grand');
+        c1.appendChild(g1);
+        r1.appendChild(c1);
+        const s1 = ser.serializeToString(r1);
+        const rt1 = parse(s1);
+
+        // Local unbinding xmlns:p="" with an inherited xmlns:p="uri2" must stay distinct
+        // from a child element using prefix p in another namespace.
+        const r2 = parse('<root xmlns:p="uri2"/>');
+        const c2 = r2.ownerDocument.createElementNS('uri1', 'p:child');
+        c2.setAttributeNS(XMLNS, 'xmlns:p', '');
+        r2.appendChild(c2);
+        const s2 = ser.serializeToString(r2);
+
+        // Explicit redundant xmlns:p="uri2" attribute on a child element is preserved.
+        const sRedundant = ser.serializeToString(parse('<root xmlns:p="uri2"><child xmlns:p="uri2"/></root>'));
+
+        // WPT #206 ID 39 controls (w3c/DOM-Parsing issues #44, #45, #29):
+        // 1. Avoid duplicate xmlns:ns1 attributes (well-formed XML).
+        const r44 = parse('<root xmlns:ns2="uri2"><child xmlns:ns1="uri1"/></root>');
+        r44.firstChild.setAttributeNS('uri3', 'attr1', 'value1');
+        const s44 = ser.serializeToString(r44);
+        const rt44 = parse(s44);
+
+        // 2. Shadowed prefix q on el2 must not corrupt u1 attribute into u2; pick p.
+        const r45 = parse('<el1 xmlns:p="u1" xmlns:q="u1"><el2 xmlns:q="u2"/></el1>');
+        r45.firstChild.setAttributeNS('u1', 'name', 'v');
+        const s45 = ser.serializeToString(r45);
+        const rt45 = parse(s45);
+
+        // 3. Unused explicit attribute prefix is preserved consistently (p:name and xl:type).
+        const r29 = parse('<r xmlns:xx="uri"/>');
+        r29.setAttributeNS('uri2', 'p:name', 'value');
+        const s29 = ser.serializeToString(r29);
+        const rXlink = (new Document()).createElement('root');
+        rXlink.setAttributeNS('http://www.w3.org/1999/xlink', 'xl:type', 'v');
+        const sXlink = ser.serializeToString(rXlink);
+
+        return {
+          conflictInherited: [s1, rt1.firstChild.namespaceURI, rt1.firstChild.lookupNamespaceURI('p'),
+            rt1.firstChild.firstChild.namespaceURI],
+          localUnbind: s2,
+          redundantXmlnsPrefix: sRedundant,
+          issue44: [s44, rt44.firstChild.lookupNamespaceURI('ns1'), rt44.firstChild.getAttributeNS('uri3', 'attr1')],
+          issue45: [s45, rt45.firstChild.getAttributeNS('u1', 'name'), rt45.firstChild.getAttributeNS('u2', 'name')],
+          issue29: [s29, sXlink],
+        };
+      });
+      assert.deepEqual(result, {
+        conflictInherited: [
+          '<root xmlns:p="uri2"><ns1:child xmlns:ns1="uri1" xmlns:p="uri2"><p:grand/></ns1:child></root>',
+          'uri1', 'uri2', 'uri2',
+        ],
+        localUnbind: '<root xmlns:p="uri2"><ns1:child xmlns:ns1="uri1" xmlns:p=""/></root>',
+        redundantXmlnsPrefix: '<root xmlns:p="uri2"><child xmlns:p="uri2"/></root>',
+        issue44: [
+          '<root xmlns:ns2="uri2"><child xmlns:ns1="uri1" xmlns:ns3="uri3" ns3:attr1="value1"/></root>',
+          'uri1', 'value1',
+        ],
+        issue45: [
+          '<el1 xmlns:p="u1" xmlns:q="u1"><el2 xmlns:q="u2" p:name="v"/></el1>',
+          'v', null,
+        ],
+        issue29: [
+          '<r xmlns:xx="uri" xmlns:p="uri2" p:name="value"/>',
+          '<root xmlns:xl="http://www.w3.org/1999/xlink" xl:type="v"/>',
+        ],
+      });
+    },
+
+    async xmlNamespaceScopes({page}) {
+      await page.goto(base + '/two');
+      const result = await page.evaluate(() => {
+        const X = 'http://www.w3.org/2000/xmlns/', XML = 'http://www.w3.org/XML/1998/namespace';
+        const parser = new DOMParser(), serializer = new XMLSerializer();
+        const parse = s => parser.parseFromString(s, 'application/xml').documentElement;
+        const serialize = e => serializer.serializeToString(e);
+        const info = e => [e.localName, e.namespaceURI, e.prefix, e.lookupNamespaceURI('p'),
+          e.lookupNamespaceURI('ns1'), e.lookupNamespaceURI(null)];
+        const inspect = root => [root, ...root.querySelectorAll('*')].map(info);
+        const roundtrip = root => {
+          const s = serialize(root), copy = parse(s);
+          if (copy.localName === 'parsererror') throw Error(s);
+          return copy;
+        };
+
+        // Literal and namespace-aware attributes can share a qualified name.
+        const root = parse('<root xmlns:p="uri2"/>'), doc = root.ownerDocument;
+        const child = doc.createElementNS('uri1', 'p:child');
+        root.append(child, doc.createElementNS('uri2', 'p:sibling'));
+        child.setAttribute('xmlns:p', 'literal');
+        child.setAttributeNS('uri3', 'p:id', '3');
+        child.setAttributeNS('uri2', 'p:id', '2');
+        child.setAttributeNS(X, 'xmlns:p', 'uri2');
+        root.lastChild.setAttributeNS(X, 'xmlns:p', 'uri2');
+        child.append(doc.createElementNS('uri1', 'grand'), doc.createElementNS('uri2', 'p:other'));
+        const copy = roundtrip(root);
+        const ids = [...copy.firstChild.attributes].filter(a => a.localName === 'id')
+          .map(a => [a.prefix, a.namespaceURI, a.value, a.lookupNamespaceURI(a.prefix)]);
+
+        const literal = doc.createElementNS('uri1', 'p:child');
+        literal.setAttribute('xmlns:p', 'uri2');
+        literal.setAttribute('xmlns', 'uri1');
+        literal.append(doc.createElementNS(null, 'grand'));
+        const reset = parse('<r xmlns="uri2"><p:c xmlns:p="uri2" xmlns=""><g/></p:c><s/></r>');
+        const nearest = parse('<r xmlns:p="u" xmlns:q="u"><c xmlns:p="u"/></r>');
+        nearest.firstChild.setAttributeNS('u', 'id', 'v');
+
+        const reserved = parse('<r/>');
+        reserved.setAttributeNS(X, 'xmlns:xml', 'bad');
+        reserved.setAttributeNS(X, 'xmlns:xmlns', 'bad');
+        reserved.setAttributeNS(X, 'xmlns:p', X);
+        reserved.setAttributeNS(XML, 'xml:lang', 'en');
+        reserved.append(doc.createElementNS(XML, 'item'));
+        const xml = roundtrip(reserved);
+        const invalid = ['<xmlns:item/>', '<r xmlns:xml="bad"/>', '<r xmlns:xmlns="bad"/>',
+          '<r xmlns:p="a" xmlns:p="b"/>', '<r xmlns:p=""/>'];
+
+        // A prefix undeclaration is scoped to its subtree in XML 1.1.
+        const v11 = '<?xml version="1.1"?>';
+        const unbound = parse(v11 + '<r xmlns="u" xmlns:p="uri2"><c xmlns:p=""><g xmlns=""/></c><p:s/></r>');
+        const s = serialize(unbound);
+        const rejected = markup => parse(markup).localName === 'parsererror';
+        let strict;
+        try { strict = unbound.firstChild.outerHTML; } catch (e) { strict = e.name; }
+        return {
+          nodes: inspect(copy), ids, literal: inspect(roundtrip(literal)), reset: inspect(roundtrip(reset)),
+          nearest: roundtrip(nearest).firstChild.getAttributeNodeNS('u', 'id').prefix,
+          reserved: [serialize(reserved), xml.getAttributeNS(XML, 'lang'), xml.firstChild.namespaceURI],
+          invalid: invalid.map(rejected), unbound: inspect(parse(v11 + s)), strict,
+          rejected: [rejected('<?xml version="1.0"?>' + s), rejected(v11 + '<r xmlns:p=""><p:c/></r>'),
+            rejected(v11 + '<r xmlns:p="" p:id="1"/>'), rejected(v11 + '<r xmlns:xml=""/>')],
+        };
+      });
+      assert.deepEqual(result, {
+        nodes: [
+          ['root', null, null, 'uri2', null, null],
+          ['child', 'uri1', 'ns1', 'uri2', 'uri1', null],
+          ['grand', 'uri1', 'ns1', 'uri2', 'uri1', null],
+          ['other', 'uri2', 'p', 'uri2', 'uri1', null],
+          ['sibling', 'uri2', 'p', 'uri2', null, null],
+        ],
+        ids: [['ns2', 'uri3', '3', 'uri3'], ['p', 'uri2', '2', 'uri2']],
+        literal: [['child', 'uri1', 'ns1', 'uri2', 'uri1', 'uri1'], ['grand', null, null, 'uri2', 'uri1', null]],
+        reset: [['r', 'uri2', null, null, null, 'uri2'], ['c', 'uri2', 'p', 'uri2', null, null],
+          ['g', null, null, 'uri2', null, null], ['s', 'uri2', null, null, null, 'uri2']],
+        nearest: 'p',
+        reserved: ['<r xml:lang="en"><xml:item/></r>', 'en', 'http://www.w3.org/XML/1998/namespace'],
+        invalid: [true, true, true, true, true],
+        unbound: [['r', 'u', null, 'uri2', null, 'u'], ['c', 'u', null, null, null, 'u'],
+          ['g', null, null, null, null, null], ['s', 'uri2', 'p', 'uri2', null, 'u']],
+        strict: 'InvalidStateError',
+        rejected: [true, true, true, true],
+      });
+    },
+
+    // Issue #498 (F8): Independent control for #206 ID 105 (tentative/fragment/sanitize-regular.html).
+    async templateSanitizeDisposition({page}) {
+      await page.setContent(`<!doctype html><div id="container">
+        <template id="regular-template" sanitize>
+          <span id="ok-regular">Allowed</span>
+          <script id="script-regular">window.regularScriptRun = true;</script>
+        </template>
+        <div id="target-inline"><?start name="marker-inline">Original<?end></div>
+        <template for="marker-inline" sanitize>
+          <span id="ok-inline">Allowed Inline</span>
+          <script id="script-inline">window.inlineScriptRun = true;</script>
+        </template>
+        <template id="missing-target-template" for="non-existent-marker" sanitize>
+          <span id="ok-missing">Allowed</span>
+          <script id="script-missing">window.missingScriptRun = true;</script>
+        </template>
+      </div><div id="san-box"></div>`);
+      const result = await page.evaluate(() => {
+        const regular = document.getElementById('regular-template');
+        const inlineTarget = document.getElementById('target-inline');
+        const missing = document.getElementById('missing-target-template');
+        const box = document.getElementById('san-box');
+        box.setHTML('<span onclick="window.sanRan=true">Clean</span><script>window.sanRan=true</script>');
+        return {
+          inProto: 'sanitize' in HTMLTemplateElement.prototype,
+          propType: typeof regular.sanitize,
+          attr: regular.getAttribute('sanitize'),
+          okRegular: regular.content.querySelector('#ok-regular') !== null,
+          scriptRegular: regular.content.querySelector('#script-regular') !== null,
+          okInlineText: inlineTarget.querySelector('#ok-inline')?.textContent ?? null,
+          inlineScriptRun: !!window.inlineScriptRun,
+          okMissing: missing.content.querySelector('#ok-missing') !== null,
+          scriptMissing: missing.content.querySelector('#script-missing') !== null,
+          regularScriptRun: !!window.regularScriptRun,
+          missingScriptRun: !!window.missingScriptRun,
+          sanitizedHtml: box.innerHTML,
+          sanRan: !!window.sanRan,
+        };
+      });
+      assert.deepEqual(result, {
+        inProto: false,
+        propType: 'undefined',
+        attr: '',
+        okRegular: true,
+        scriptRegular: true,
+        okInlineText: 'Allowed Inline',
+        inlineScriptRun: true,
+        okMissing: true,
+        scriptMissing: true,
+        regularScriptRun: false,
+        missingScriptRun: false,
+        sanitizedHtml: '<span>Clean</span>',
+        sanRan: false,
+      });
+    },
+
+    // Issue #498 (F8): Independent control for #206 ID 109 (button-type.html commandForElement vs expando).
+    async buttonCommandForAutoType({page}) {
+      await page.setContent('<!doctype html><form id="f"><button id="auto-in-form" commandfor="dlg" command="show-modal">A</button>' +
+        '<button id="btn-in-form" type="button" commandfor="dlg" command="show-modal">B</button>' +
+        '<button id="sub-in-form" type="submit" commandfor="dlg" command="show-modal">S</button></form><dialog id="dlg"></dialog>');
+      const result = await page.evaluate(() => {
+        const form = document.getElementById('f'), dlg = document.getElementById('dlg');
+        let submits = 0;
+        form.addEventListener('submit', e => { e.preventDefault(); submits++; });
+
+        // Lowercase button.commandfor is an expando JS property, not the reflected IDL attribute.
+        const expando = document.createElement('button');
+        expando.commandfor = 'dlg';
+        const expandoState = ['commandfor' in HTMLButtonElement.prototype, expando.hasAttribute('commandfor'), expando.type];
+
+        // Reflected IDL attribute commandForElement and content attributes command/commandfor switch Auto to 'button'.
+        const byIdl = document.createElement('button');
+        document.body.append(byIdl);
+        byIdl.commandForElement = dlg;
+        const idlSet = [byIdl.commandForElement === dlg, byIdl.getAttribute('commandfor'), byIdl.type];
+        byIdl.commandForElement = null;
+        const idlCleared = [byIdl.commandForElement, byIdl.getAttribute('commandfor'), byIdl.type];
+
+        const byAttr = document.createElement('button');
+        byAttr.setAttribute('commandfor', 'dlg');
+        const attrSet = byAttr.type;
+        byAttr.removeAttribute('commandfor');
+        const attrCleared = byAttr.type;
+
+        const byCommand = document.createElement('button');
+        byCommand.command = '--test';
+        const commandType = byCommand.type;
+
+        const autoBtn = document.getElementById('auto-in-form');
+        autoBtn.click();
+        const afterAuto = [autoBtn.type, submits, dlg.open];
+
+        const explicitBtn = document.getElementById('btn-in-form');
+        explicitBtn.click();
+        const afterBtn = [explicitBtn.type, submits, dlg.open];
+        dlg.close();
+
+        const submitBtn = document.getElementById('sub-in-form');
+        submitBtn.click();
+        const afterSubmit = [submitBtn.type, submits, dlg.open];
+
+        return { expandoState, idlSet, idlCleared, attrSet, attrCleared, commandType, afterAuto, afterBtn, afterSubmit };
+      });
+      assert.deepEqual(result.expandoState, [false, false, 'submit']);
+      assert.deepEqual(result.idlSet, [true, '', 'button']);
+      assert.deepEqual(result.idlCleared, [null, null, 'submit']);
+      assert.deepEqual([result.attrSet, result.attrCleared, result.commandType], ['button', 'submit', 'button']);
+      assert.deepEqual(result.afterAuto, ['button', 0, false]);
+      assert.deepEqual(result.afterBtn, ['button', 0, true]);
+      assert.deepEqual(result.afterSubmit, ['submit', 1, false]);
+    },
+
+    // Issue #498 (F8): Independent controls for #206 IDs 128 and 133
+    // (template-for-move-cross-document.html and template-for-multiple-cases.html).
+    async templateCrossDocAndUnclosed({page}) {
+      await page.goto(base + '/frames');
+      const result = await page.evaluate(async () => {
+        const doc = frames[0].document;
+
+        // ID 128: Moving target across documents keeps the inline <script> between "A" and <span id="after">.
+        doc.open();
+        doc.write('<!doctype html><div id="target"><?start name="results">Loading...<?end></div>' +
+          '<script>window.otherDoc = document.implementation.createHTMLDocument("other");</script>' +
+          '<template for="results">A<script>otherDoc.body.appendChild(document.querySelector("#target"));</script>' +
+          '<span id="after">B</span></template>');
+        doc.close();
+        const otherDoc = frames[0].otherDoc;
+        const target = otherDoc.getElementById('target');
+        const after = otherDoc.getElementById('after');
+        const pis = [];
+        const tw = otherDoc.createTreeWalker(target, NodeFilter.SHOW_PROCESSING_INSTRUCTION);
+        while (tw.nextNode()) pis.push(tw.currentNode.target);
+        const crossDoc = {
+          origMissing: [doc.getElementById('target'), doc.getElementById('after')],
+          moved: [!!target, !!after, after.ownerDocument === otherDoc, after.parentNode === target],
+          children: [...target.childNodes].map(n => [n.nodeType, n.nodeName, n.ownerDocument === otherDoc]),
+          beforeScript: after.previousSibling.previousSibling.data,
+          pis,
+        };
+
+        // Self-removing script control: when the moving script removes itself, previousSibling is "A".
+        doc.open();
+        doc.write('<!doctype html><div id="target"><?start name="results">Loading...<?end></div>' +
+          '<script>window.otherDoc2 = document.implementation.createHTMLDocument("other2");</script>' +
+          '<template for="results">A<script>const s = document.currentScript; ' +
+          'otherDoc2.body.appendChild(document.querySelector("#target")); s.remove();</script>' +
+          '<span id="after">B</span></template>');
+        doc.close();
+        const otherDoc2 = frames[0].otherDoc2;
+        const after2 = otherDoc2.getElementById('after');
+        const selfRemovingPrev = [after2.ownerDocument === otherDoc2, after2.previousSibling.data];
+
+        // ID 133: Unclosed element inside <template for> with only <?start> replaces all trailing content.
+        async function parseHTML(method, chunks) {
+          if (method === 'innerHTML') {
+            const d = document.createElement('div');
+            d.innerHTML = chunks.join('');
+            return d.innerHTML;
+          }
+          if (method === 'iframe') {
+            const f = document.createElement('iframe');
+            document.body.append(f);
+            for (const c of chunks) f.contentDocument.write(c);
+            f.contentDocument.close();
+            const html = f.contentDocument.body.innerHTML;
+            f.remove();
+            return html;
+          }
+          if (method === 'template') {
+            const t = document.createElement('template');
+            t.innerHTML = chunks.join('');
+            return t.innerHTML;
+          }
+          if (method === 'parse') {
+            return new DOMParser().parseFromString(chunks.join(''), 'text/html').body.innerHTML;
+          }
+          if (method === 'contextualFragment') {
+            const frag = new Range().createContextualFragment(chunks.join(''));
+            return [...frag.childNodes].map(n => n.outerHTML).join('');
+          }
+          const el = document.createElement('div');
+          const w = el.streamAppendHTMLUnsafe().getWriter();
+          for (const c of chunks) await w.write(c);
+          await w.close();
+          return el.innerHTML;
+        }
+        const onlyStart = '<div><?start name="p">Old content</div><template for="p"><span>New</template>';
+        const matrix = [];
+        for (const method of ['innerHTML', 'iframe', 'template', 'parse', 'contextualFragment', 'stream']) {
+          for (const n of [1, 2, 4]) {
+            // The pinned fixture truncates the remainder (the last ">").
+            // Exercise both its exact input and a lossless split.
+            const step = Math.floor(onlyStart.length / n);
+            const chunks = Array.from({length: n}, (_, i) => onlyStart.slice(i * step, (i + 1) * step));
+            matrix.push([method, n, await parseHTML(method, chunks)]);
+            if (n * step < onlyStart.length) {
+              chunks[n - 1] += onlyStart.slice(n * step);
+              matrix.push([method + ' complete', n, await parseHTML(method, chunks)]);
+            }
+          }
+        }
+        const withEnd = await parseHTML('innerHTML', ['<div><?start name="p">Old<?end> content</div><template for="p"><span>New</template>']);
+        const unclosedEof = await parseHTML('innerHTML', ['<div><?start name="p">Old content</div><template for="p"><span>New']);
+
+        return { crossDoc, selfRemovingPrev, matrix, withEnd, unclosedEof };
+      });
+      assert.deepEqual(result.crossDoc, {
+        origMissing: [null, null],
+        moved: [true, true, true, true],
+        children: [[3, '#text', true], [1, 'SCRIPT', true], [1, 'SPAN', true]],
+        beforeScript: 'A',
+        pis: [],
+      });
+      assert.deepEqual(result.selfRemovingPrev, [true, 'A']);
+      assert.equal(result.matrix.length, 30);
+      for (const [method, n, html] of result.matrix) {
+        assert.equal(html, '<div><span>New</span></div>', `${method} (${n} chunks)`);
+      }
+      assert.equal(result.withEnd, '<div><span>New</span> content</div>');
+      assert.equal(result.unclosedEof, '<div><span>New</span></div>');
+    },
+
+    // Issue #498 (F8): Independent control for #206 ID 137 (template-for-only-html-001.html missing XHTML fixture).
+    async templateForXhtmlControl({page}) {
+      await page.goto(base + '/two');
+      const result = await page.evaluate(async url => {
+        const inspect = doc => ({
+          contentType: doc.contentType,
+          patchPresent: doc.querySelector('#patch') !== null,
+          patchHtmlFor: doc.querySelector('#patch')?.htmlFor ?? null,
+          patchContent: doc.querySelector('#patch')?.content.textContent ?? null,
+          placeholderText: doc.querySelector('#placeholder')?.textContent ?? null,
+          placeholderNodes: [...(doc.querySelector('#placeholder')?.childNodes ?? [])].map(n => [n.nodeType, n.nodeName, n.data]),
+          patch2Present: doc.querySelector('#patch2') !== null,
+          placeholder2Text: doc.querySelector('#placeholder2')?.textContent ?? null,
+          placeholder2Nodes: [...(doc.querySelector('#placeholder2')?.childNodes ?? [])].map(n => [n.nodeType, n.nodeName, n.data]),
+        });
+        const frame = document.createElement('iframe');
+        const loaded = new Promise(resolve => frame.addEventListener('load', resolve, {once: true}));
+        frame.src = url;
+        document.body.append(frame);
+        await loaded;
+        const fromIframe = inspect(frame.contentDocument);
+        frame.remove();
+        const xhtml = '<?xml version="1.0" encoding="UTF-8"?>' +
+          '<html xmlns="http://www.w3.org/1999/xhtml"><body>' +
+          '<div id="placeholder"><?start name="p"?>Unchanged<?end?></div>' +
+          '<template id="patch" for="p">Changed</template>' +
+          '<div id="placeholder2"><?marker name="m"?>Still</div>' +
+          '<template id="patch2" for="m">Added</template></body></html>';
+        const fromParser = inspect(new DOMParser().parseFromString(xhtml, 'application/xhtml+xml'));
+        return { fromIframe, fromParser };
+      }, base + '/template-for.xhtml');
+      const expected = {
+        contentType: 'application/xhtml+xml',
+        patchPresent: true,
+        patchHtmlFor: 'p',
+        patchContent: 'Changed',
+        placeholderText: 'Unchanged',
+        placeholderNodes: [[7, 'start', 'name="p"'], [3, '#text', 'Unchanged'], [7, 'end', '']],
+        patch2Present: true,
+        placeholder2Text: 'Still',
+        placeholder2Nodes: [[7, 'marker', 'name="m"'], [3, '#text', 'Still']],
+      };
+      assert.deepEqual(result, { fromIframe: expected, fromParser: expected });
+    },
+    // Issue #497 (F7): XSLTProcessor WebIDL bindings, brand checks, parameter coercion, and worker non-exposure.
+    async xsltProcessorBindings({page}) {
+      await page.goto(base + '/two');
+      const result = await page.evaluate(() => {
+        const unexpected = [];
+        const throws = (key, fn, expected = 'TypeError') => {
+          try { fn(); unexpected.push([key, 'no error']); }
+          catch (e) { if (e.name !== expected) unexpected.push([key, e.name]); }
+        };
+        const bad = { toString() { throw new Error('coerced before receiver check'); } };
+        const ctorDesc = Object.getOwnPropertyDescriptor(window, 'XSLTProcessor');
+        const tagDesc = Object.getOwnPropertyDescriptor(XSLTProcessor.prototype, Symbol.toStringTag);
+        throws('call-without-new', () => XSLTProcessor());
+        const proc = new XSLTProcessor();
+        const methods = [
+          ['importStylesheet', 1], ['transformToFragment', 2], ['transformToDocument', 1],
+          ['setParameter', 3], ['getParameter', 2], ['removeParameter', 2],
+          ['clearParameters', 0], ['reset', 0],
+        ];
+        const methodChecks = methods.map(([name, len]) => {
+          const d = Object.getOwnPropertyDescriptor(XSLTProcessor.prototype, name);
+          return [name, typeof d?.value, d?.value?.length, d?.writable, d?.enumerable, d?.configurable];
+        });
+        // Receiver brand checks must fire before argument count or coercion (including Proxy without invoking traps).
+        let proxyTrapHit = false;
+        const proxyProc = new Proxy(proc, {
+          getOwnPropertyDescriptor(t, k) { proxyTrapHit = true; return Reflect.getOwnPropertyDescriptor(t, k); },
+          get(t, k, r) { proxyTrapHit = true; return Reflect.get(t, k, r); },
+        });
+        const badReceivers = [{}, XSLTProcessor.prototype, Object.create(proc), proxyProc, null, undefined];
+        for (const r of badReceivers) {
+          for (const [name] of methods) {
+            throws(`brand:${name}`, () => XSLTProcessor.prototype[name].call(r, bad, bad, bad));
+          }
+        }
+        // Subclassing works with proper brand and prototype chain.
+        class CustomXSLT extends XSLTProcessor {
+          constructor() { super(); this.custom = 'ok'; }
+        }
+        const sub = new CustomXSLT();
+        sub.setParameter(null, 'k', 'sub-v');
+        const subclassOk = [sub instanceof CustomXSLT, sub instanceof XSLTProcessor, sub.custom, sub.getParameter('', 'k')];
+        // Too-few-arguments TypeError checks.
+        throws('importStylesheet:0', () => proc.importStylesheet());
+        throws('transformToFragment:0', () => proc.transformToFragment());
+        throws('transformToFragment:1', () => proc.transformToFragment(document));
+        throws('transformToDocument:0', () => proc.transformToDocument());
+        throws('setParameter:0', () => proc.setParameter());
+        throws('setParameter:1', () => proc.setParameter(null));
+        throws('setParameter:2', () => proc.setParameter(null, 'a'));
+        throws('getParameter:0', () => proc.getParameter());
+        throws('getParameter:1', () => proc.getParameter(null));
+        throws('removeParameter:0', () => proc.removeParameter());
+        throws('removeParameter:1', () => proc.removeParameter(null));
+        // Type checks on Node and Document parameters.
+        throws('import:non-node', () => proc.importStylesheet({}));
+        throws('toDoc:non-node', () => proc.transformToDocument('x'));
+        throws('toFrag:non-node', () => proc.transformToFragment({}, document));
+        throws('toFrag:elem-output', () => proc.transformToFragment(document, document.createElement('div')));
+        throws('toFrag:frag-output', () => proc.transformToFragment(document, document.createDocumentFragment()));
+        // LegacyNullToEmptyString parameter API behavior, NUL isolation, and Symbol rejection.
+        throws('setParam:sym-ns', () => proc.setParameter(Symbol('ns'), 'a', 1));
+        throws('setParam:sym-name', () => proc.setParameter(null, Symbol('n'), 1));
+        const paramBefore = proc.getParameter(null, 'p');
+        proc.setParameter(null, 'p', 'v1');
+        const paramNullEqEmpty = [proc.getParameter(null, 'p'), proc.getParameter('', 'p')];
+        proc.setParameter(undefined, 'p', 'v-undef');
+        const paramUndefDistinct = [proc.getParameter('undefined', 'p'), proc.getParameter('', 'p')];
+        proc.setParameter('a\0b', 'c', 'nul1');
+        const paramNulIsolated = [proc.getParameter('a', 'b\0c'), proc.getParameter('a\0b', 'c')];
+        proc.setParameter(null, 'u', undefined);
+        const paramUndefVal = [proc.getParameter(null, 'u') === undefined, proc.getParameter(null, 'missing') === null];
+        proc.removeParameter('', 'p');
+        const paramAfterRemove = [proc.getParameter(null, 'p'), proc.getParameter('undefined', 'p')];
+        proc.clearParameters();
+        const paramAfterClear = proc.getParameter('undefined', 'p');
+        // Unimported processor returns null cleanly.
+        const unimported = [proc.transformToDocument(document), proc.transformToFragment(document, document)];
+        // Cross-realm borrowing, custom-namespace stylesheet import, and realm-correct outputs.
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const fw = frame.contentWindow, fd = frame.contentDocument;
+        const otherProc = new fw.XSLTProcessor();
+        XSLTProcessor.prototype.setParameter.call(otherProc, null, 'x', 42);
+        const borrowedParam = XSLTProcessor.prototype.getParameter.call(otherProc, '', 'x');
+        const parser = new DOMParser();
+        const xsl = parser.parseFromString(
+          '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><box>ok</box></xsl:template></xsl:stylesheet>',
+          'application/xml',
+        );
+        const src = parser.parseFromString('<r/>', 'application/xml');
+        otherProc.importStylesheet(xsl);
+        const directDoc = otherProc.transformToDocument(src);
+        const borrowedDoc = XSLTProcessor.prototype.transformToDocument.call(otherProc, src);
+        proc.importStylesheet(xsl);
+        const crossFrag = proc.transformToFragment(src, fd);
+        const crossRealm = [
+          directDoc instanceof fw.Document,
+          directDoc?.documentElement?.tagName,
+          borrowedDoc instanceof fw.Document,
+          !(borrowedDoc instanceof Document),
+          crossFrag instanceof fw.DocumentFragment,
+          crossFrag?.firstChild instanceof fw.Element,
+          crossFrag?.ownerDocument === fd,
+        ];
+        frame.remove();
+        return {
+          unexpected, proxyTrapHit, subclassOk,
+          ctor: [typeof XSLTProcessor, XSLTProcessor.name, XSLTProcessor.length,
+            ctorDesc.writable, ctorDesc.enumerable, ctorDesc.configurable],
+          proto: [Object.prototype.toString.call(proc), tagDesc.value, tagDesc.writable,
+            tagDesc.enumerable, tagDesc.configurable, XSLTProcessor.prototype[Symbol.unscopables] === undefined],
+          methodChecks,
+          paramBefore, paramNullEqEmpty, paramUndefDistinct, paramNulIsolated, paramUndefVal,
+          paramAfterRemove, paramAfterClear, unimported, borrowedParam, crossRealm,
+        };
+      });
+      assert.deepEqual(result, {
+        unexpected: [],
+        proxyTrapHit: false,
+        subclassOk: [true, true, 'ok', 'sub-v'],
+        ctor: ['function', 'XSLTProcessor', 0, true, false, true],
+        proto: ['[object XSLTProcessor]', 'XSLTProcessor', false, false, true, true],
+        methodChecks: [
+          ['importStylesheet', 'function', 1, true, true, true],
+          ['transformToFragment', 'function', 2, true, true, true],
+          ['transformToDocument', 'function', 1, true, true, true],
+          ['setParameter', 'function', 3, true, true, true],
+          ['getParameter', 'function', 2, true, true, true],
+          ['removeParameter', 'function', 2, true, true, true],
+          ['clearParameters', 'function', 0, true, true, true],
+          ['reset', 'function', 0, true, true, true],
+        ],
+        paramBefore: null,
+        paramNullEqEmpty: ['v1', 'v1'],
+        paramUndefDistinct: ['v-undef', 'v1'],
+        paramNulIsolated: [null, 'nul1'],
+        paramUndefVal: [true, true],
+        paramAfterRemove: [null, 'v-undef'],
+        paramAfterClear: null,
+        unimported: [null, null],
+        borrowedParam: 42,
+        crossRealm: [true, 'box', true, true, true, true, true],
+      });
+      // XSLTProcessor is [Exposed=Window] only and must be absent in workers.
+      assert.equal(await page.evaluate(async () => {
+        const url = URL.createObjectURL(new Blob(['postMessage(typeof XSLTProcessor)'], {type: 'text/javascript'}));
+        const worker = new Worker(url);
+        try {
+          return await new Promise((resolve, reject) => {
+            worker.onmessage = e => resolve(e.data);
+            worker.onerror = reject;
+          });
+        } finally {
+          worker.terminate();
+          URL.revokeObjectURL(url);
+        }
+      }), 'undefined');
+    },
+    // Issue #497 (F7): In-memory XSLT 1.0 execution, script isolation, and #95 zero-external-fetch controls.
+    async xsltProcessorTransformsAndIsolation({page}) {
+      await page.goto(base + '/two');
+      const observedRequests = [];
+      const onReq = req => {
+        if (req.url().includes('xslt-forbidden')) observedRequests.push(req.url());
+      };
+      page.on('request', onReq);
+      let result;
+      try {
+      result = await page.evaluate(probeOrigin => {
+        const parser = new DOMParser();
+        const ser = new XMLSerializer();
+        const xml = s => parser.parseFromString(s, 'application/xml');
+
+        // 1. Core XSLT 1.0: templates, modes, params, forward variables, sort, key, format-number, AVTs, copy-of.
+        const coreXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="xml"/>
+          <xsl:decimal-format name="eu" decimal-separator="," grouping-separator="."/>
+          <xsl:key name="byCat" match="item" use="@cat"/>
+          <xsl:variable name="banner" select="concat($prefix, ':')"/>
+          <xsl:param name="prefix" select="'DEFAULT'"/>
+          <xsl:template match="/">
+            <out title="{$banner}" raw="{{lit}}">
+              <sorted><xsl:apply-templates select="//item"><xsl:sort select="@n" data-type="number" order="descending"/></xsl:apply-templates></sorted>
+              <keyed><xsl:value-of select="count(key('byCat', 'a'))"/></keyed>
+              <fmt><xsl:value-of select="format-number(1234.5, '#.##0,00', 'eu')"/></fmt>
+              <fns><xsl:value-of select="concat(function-available('current'), ',', function-available('abs'), ',', element-available('xsl:for-each'), ',', system-property('xsl:version'))"/></fns>
+              <called><xsl:call-template name="greet"><xsl:with-param name="who" select="'Surf'"/></xsl:call-template></called>
+            </out>
+          </xsl:template>
+          <xsl:template match="item">
+            <entry id="{@id}"><xsl:value-of select="."/></entry>
+          </xsl:template>
+          <xsl:template name="greet">
+            <xsl:param name="who" select="'world'"/>
+            <xsl:text>hi </xsl:text><xsl:value-of select="$who"/>
+          </xsl:template>
+        </xsl:stylesheet>`);
+        const coreSrc = xml(`<root><item id="1" n="2" cat="a">two</item><item id="2" n="10" cat="b">ten</item><item id="3" n="1" cat="a">one</item></root>`);
+        const p1 = new XSLTProcessor();
+        p1.importStylesheet(coreXsl);
+        p1.setParameter(null, 'prefix', 'ITEMS');
+        const coreDoc = p1.transformToDocument(coreSrc);
+        const coreOut = {
+          title: coreDoc.documentElement.getAttribute('title'),
+          raw: coreDoc.documentElement.getAttribute('raw'),
+          sorted: [...coreDoc.querySelectorAll('entry')].map(e => [e.getAttribute('id'), e.textContent]),
+          keyed: coreDoc.querySelector('keyed').textContent,
+          fmt: coreDoc.querySelector('fmt').textContent,
+          fns: coreDoc.querySelector('fns').textContent,
+          called: coreDoc.querySelector('called').textContent,
+        };
+        p1.reset();
+        const afterReset = p1.transformToDocument(coreSrc);
+
+        // 2. Identity transform preserves elements, attributes, text, comments, PIs.
+        const idXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>
+        </xsl:stylesheet>`);
+        const pId = new XSLTProcessor();
+        pId.importStylesheet(idXsl);
+        const idDoc = pId.transformToDocument(xml(`<r a="1" b="2"><!--c--><k>ok</k></r>`));
+        const idXml = ser.serializeToString(idDoc);
+
+        // 3. transformToDocument disables scripts even across appendChild/importNode/adoptNode/cloneNode.
+        window.__xsltDocScript = 0;
+        const copyXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="xml"/>
+          <xsl:template match="/"><xsl:copy-of select="/*"/></xsl:template>
+        </xsl:stylesheet>`);
+        const pScr = new XSLTProcessor();
+        pScr.importStylesheet(copyXsl);
+        const svgOut = pScr.transformToDocument(xml(`<svg xmlns="http://www.w3.org/2000/svg"><script>window.__xsltDocScript++;</script></svg>`));
+        document.body.appendChild(svgOut.documentElement.cloneNode(true));
+        document.body.appendChild(document.importNode(svgOut.documentElement, true));
+        const xhtmlOut = pScr.transformToDocument(xml(`<html xmlns="http://www.w3.org/1999/xhtml"><body><script>window.__xsltDocScript++;</script></body></html>`));
+        const xScript = xhtmlOut.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'script')[0];
+        document.body.appendChild(document.adoptNode(xScript));
+        const docScriptCount = window.__xsltDocScript;
+
+        // 4. transformToFragment runs HTML script when appended to document.
+        window.__xsltFragScript = 0;
+        const fragXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="html"/>
+          <xsl:template match="/"><section><script>window.__xsltFragScript = 7;</script></section></xsl:template>
+        </xsl:stylesheet>`);
+        const pFrag = new XSLTProcessor();
+        pFrag.importStylesheet(fragXsl);
+        document.body.appendChild(pFrag.transformToFragment(xml('<x/>'), document));
+        const fragScriptVal = window.__xsltFragScript;
+
+        // 5. #95 strict isolation: xsl:import, xsl:include, document(), unparsed-entity-uri() make ZERO network/FS requests.
+        const beforeRes = performance.getEntriesByType('resource').length;
+        const isoXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:import href="${probeOrigin}/xslt-forbidden-import.xsl"/>
+          <xsl:include href="${probeOrigin}/xslt-forbidden-include.xsl"/>
+          <xsl:template match="/">
+            <res>
+              <ext><xsl:value-of select="count(document('${probeOrigin}/xslt-forbidden-doc.xml')//*)"/></ext>
+              <rel><xsl:value-of select="count(document('/xslt-forbidden-rel.xml')//*)"/></rel>
+              <fs><xsl:value-of select="count(document('file:///etc/passwd')//*)"/></fs>
+              <ent><xsl:value-of select="unparsed-entity-uri('e')"/></ent>
+              <ok>isolated</ok>
+            </res>
+          </xsl:template>
+        </xsl:stylesheet>`);
+        const pIso = new XSLTProcessor();
+        pIso.importStylesheet(isoXsl);
+        const isoDoc = pIso.transformToDocument(xml('<root/>'));
+        const afterRes = performance.getEntriesByType('resource').length;
+        const isoOut = [
+          isoDoc.querySelector('ext').textContent,
+          isoDoc.querySelector('rel').textContent,
+          isoDoc.querySelector('fs').textContent,
+          isoDoc.querySelector('ent').textContent,
+          isoDoc.querySelector('ok').textContent,
+          afterRes - beforeRes,
+        ];
+
+        // 6. Safety guards: recursion, cyclic vars/keys, concat/comment expansion bombs, invalid mode/stylesheet return null.
+        const loopXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="*"><xsl:apply-templates select="."/></xsl:template>
+        </xsl:stylesheet>`);
+        const pLoop = new XSLTProcessor();
+        pLoop.importStylesheet(loopXsl);
+        const loopResult = pLoop.transformToDocument(xml('<a/>'));
+
+        const cycXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:variable name="a" select="$b"/>
+          <xsl:variable name="b" select="$a"/>
+          <xsl:template match="/"><r><xsl:value-of select="$a"/></r></xsl:template>
+        </xsl:stylesheet>`);
+        const pCyc = new XSLTProcessor();
+        pCyc.importStylesheet(cycXsl);
+        const cycResult = pCyc.transformToDocument(xml('<a/>'));
+
+        const cycKeyXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:key name="k" match="a" use="key('k', 'x')"/>
+          <xsl:template match="/"><r><xsl:value-of select="count(key('k', 'x'))"/></r></xsl:template>
+        </xsl:stylesheet>`);
+        const pCycKey = new XSLTProcessor();
+        pCycKey.importStylesheet(cycKeyXsl);
+        const cycKeyResult = pCycKey.transformToDocument(xml('<r><a/></r>'));
+
+        const bombXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:variable name="v0" select="'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"/>
+          <xsl:variable name="v1" select="concat($v0,$v0,$v0,$v0,$v0,$v0,$v0,$v0,$v0,$v0)"/>
+          <xsl:variable name="v2" select="concat($v1,$v1,$v1,$v1,$v1,$v1,$v1,$v1,$v1,$v1)"/>
+          <xsl:variable name="v3" select="concat($v2,$v2,$v2,$v2,$v2,$v2,$v2,$v2,$v2,$v2)"/>
+          <xsl:variable name="v4" select="concat($v3,$v3,$v3,$v3,$v3,$v3,$v3,$v3,$v3,$v3)"/>
+          <xsl:variable name="v5" select="concat($v4,$v4,$v4,$v4,$v4,$v4,$v4,$v4,$v4,$v4)"/>
+          <xsl:variable name="v6" select="concat($v5,$v5,$v5,$v5,$v5,$v5,$v5,$v5,$v5,$v5)"/>
+          <xsl:template match="/"><r><xsl:value-of select="string-length($v6)"/></r></xsl:template>
+        </xsl:stylesheet>`);
+        const pBomb = new XSLTProcessor();
+        pBomb.importStylesheet(bombXsl);
+        const bombResult = pBomb.transformToDocument(xml('<r/>'));
+
+        const commentBombXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template name="rep"><xsl:param name="n"/><xsl:if test="$n &gt; 0"><xsl:copy-of select="/r/comment()"/><xsl:call-template name="rep"><xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:if></xsl:template>
+          <xsl:template match="/"><r><xsl:call-template name="rep"><xsl:with-param name="n" select="60"/></xsl:call-template></r></xsl:template>
+        </xsl:stylesheet>`);
+        const pCBomb = new XSLTProcessor();
+        pCBomb.importStylesheet(commentBombXsl);
+        const commentBombResult = pCBomb.transformToDocument(xml(`<r><!--${'x'.repeat(200000)}--></r>`));
+
+        const pBadMode = new XSLTProcessor();
+        pBadMode.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="/"><good/></xsl:template>
+          <xsl:template match="/" mode="unbound:m"><bad/></xsl:template>
+        </xsl:stylesheet>`));
+        const badModeResult = pBadMode.transformToDocument(xml('<a/>'));
+
+        const pBad = new XSLTProcessor();
+        pBad.importStylesheet(xml('<not-xslt/>'));
+        const badResult = pBad.transformToFragment(xml('<a/>'), document);
+
+        // 7. Edge cases: invalid QNames, DOCTYPE exclusion, strip-space + xml:space="preserve",
+        // HTML <template> attrs & copy-of, forward key predicate vars, HTML/XML document invariants, stylesheet immutability.
+        const edgeProc = new XSLTProcessor();
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="/"><r>
+            <xsl:attribute name=":bad">1</xsl:attribute>
+            <xsl:attribute name="a:b:c" namespace="urn:x">2</xsl:attribute>
+            <xsl:attribute name="ns" namespace="http://www.w3.org/2000/xmlns/">3</xsl:attribute>
+            <xsl:attribute name="xml:lang" namespace="urn:bad">4</xsl:attribute>
+            <xsl:element name=":el"/><xsl:element name="a:b:c" namespace="urn:x"/><xsl:element name="xmlns:x" namespace="urn:x"/>
+            <xsl:processing-instruction name="a:b">d</xsl:processing-instruction>
+          </r></xsl:template>
+        </xsl:stylesheet>`));
+        const badQNameDoc = edgeProc.transformToDocument(xml('<x/>'));
+        const badQNameCounts = [badQNameDoc.documentElement.attributes.length, badQNameDoc.documentElement.childNodes.length];
+
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="/"><r><xsl:apply-templates/></r></xsl:template>
+          <xsl:template match="node()"><k pos="{position()}" last="{last()}" n="{name()}"/></xsl:template>
+        </xsl:stylesheet>`));
+        const doctypeXml = ser.serializeToString(edgeProc.transformToDocument(xml('<!DOCTYPE root><root/>')));
+
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:strip-space elements="*"/>
+          <xsl:template match="/"><r><a len="{string-length(/d/a)}"/><b len="{string-length(/d/b)}"/></r></xsl:template>
+        </xsl:stylesheet>`));
+        const stripPreserveXml = ser.serializeToString(edgeProc.transformToDocument(xml('<d><a>   </a><b xml:space="preserve">   </b></d>')));
+
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:key name="k" match="item[@t = $wanted]" use="@id"/>
+          <xsl:variable name="found" select="count(key('k', '1'))"/>
+          <xsl:variable name="wanted" select="'yes'"/>
+          <xsl:template match="/"><r><xsl:value-of select="$found"/></r></xsl:template>
+        </xsl:stylesheet>`));
+        const forwardKeyPred = edgeProc.transformToDocument(xml('<d><item id="1" t="yes"/><item id="1" t="no"/></d>')).documentElement.textContent;
+
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="html"/>
+          <xsl:template match="/"><template><xsl:attribute name="id">t1</xsl:attribute><span>in</span></template></xsl:template>
+        </xsl:stylesheet>`));
+        const tplNode = edgeProc.transformToFragment(xml('<x/>'), document).firstChild;
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="html"/>
+          <xsl:template match="/"><xsl:copy-of select="/*"/></xsl:template>
+        </xsl:stylesheet>`));
+        const tplCopied = edgeProc.transformToFragment(tplNode, document).firstChild;
+        const templateRoundtrip = [tplNode.getAttribute('id'), tplNode.content.firstChild?.outerHTML, tplCopied.content.firstChild?.outerHTML];
+
+        const mutXsl = xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="html"/>
+          <xsl:template match="/"><div>a</div><div>b</div>txt</xsl:template>
+        </xsl:stylesheet>`);
+        edgeProc.importStylesheet(mutXsl);
+        mutXsl.documentElement.innerHTML = '';
+        const htmlWrapped = edgeProc.transformToDocument(xml('<x/>'));
+        edgeProc.importStylesheet(xml(`<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:output method="xml"/>
+          <xsl:template match="/"><a/><b/></xsl:template>
+        </xsl:stylesheet>`));
+        const xmlMultiRoot = edgeProc.transformToDocument(xml('<x/>'));
+        const docInvariants = [htmlWrapped.childNodes.length, htmlWrapped.documentElement.tagName, htmlWrapped.body.innerHTML, xmlMultiRoot];
+
+        return {
+          coreOut, afterReset, idXml, docScriptCount, fragScriptVal, isoOut,
+          loopResult, cycResult, cycKeyResult, bombResult, commentBombResult, badModeResult, badResult,
+          badQNameCounts, doctypeXml, stripPreserveXml, forwardKeyPred, templateRoundtrip, docInvariants,
+        };
+      }, base);
+      } finally {
+        page.off('request', onReq);
+      }
+      assert.deepEqual(observedRequests, []);
+      assert.deepEqual(result, {
+        coreOut: {
+          title: 'ITEMS:',
+          raw: '{lit}',
+          sorted: [['2', 'ten'], ['1', 'two'], ['3', 'one']],
+          keyed: '2',
+          fmt: '1.234,50',
+          fns: 'true,false,true,1',
+          called: 'hi Surf',
+        },
+        afterReset: null,
+        idXml: '<r a="1" b="2"><!--c--><k>ok</k></r>',
+        docScriptCount: 0,
+        fragScriptVal: 7,
+        isoOut: ['0', '0', '0', '', 'isolated', 0],
+        loopResult: null,
+        cycResult: null,
+        cycKeyResult: null,
+        bombResult: null,
+        commentBombResult: null,
+        badModeResult: null,
+        badResult: null,
+        badQNameCounts: [0, 0],
+        doctypeXml: '<r><k pos="1" last="1" n="root"/></r>',
+        stripPreserveXml: '<r><a len="0"/><b len="3"/></r>',
+        forwardKeyPred: '1',
+        templateRoundtrip: ['t1', '<span>in</span>', '<span>in</span>'],
+        docInvariants: [1, 'HTML', '<div>a</div><div>b</div>txt', null],
+      });
+    },
   };
 }
 

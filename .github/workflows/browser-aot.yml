@@ -20,11 +20,7 @@ permissions:
   contents: read
 
 jobs:
-  acceptance:
-    uses: ./.github/workflows/browser-regressions.yml
-    with:
-      engine_backend: static
-
+  # Browser regressions runs the browser checks of the same build.
   package:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

@@ -461,6 +461,15 @@ fn big_to_num(es: const Es&, a: i64) -> f64 {
     }
     return if neg { -v } else { v };
 }
+// Whether there is room for its digits, which take as much as two units each first.
+fn big_text_fits(es: Es&, a: i64, radix: i64) -> bool {
+    let bits = if a == BIG_ZERO { 0 } else { big_bit_len(es, a) };
+    if bits < 1048576 { return true; }
+    // twelve digits hold a little more than this many bits
+    var twelve: u64 = 1;
+    for _ in 0..12 { twelve = twelve * (radix as! u64); }
+    return text_fits(es, bits * 12 / (63 - clz(twelve)) * 3);
+}
 fn big_text(es: Es&, a: i64, radix: i64) -> i64 {
     if a == BIG_ZERO { return atom(es, "0"); }
     let m0, neg, fits = big_short(es, a);
