@@ -4,6 +4,7 @@
   "vendor": "2e58f87d8350ad51224617a041c6e041d52f8444",
   "planSha256": "37bed5adea85d457f319bb4b913da8b6b07346fb29949aa220ab06dabf4d1bf6",
   "planV2Sha256": "61abff7dfc417262ecc768ed00897f287b572dc51c946dfa7426939d48f51f59",
+  "planV3Sha256": "0fca9acd8d6b6b87bf22ff0818ad6cb6a5f42ac645b2a63715ee74ad3482c3fe",
   "fixtures": {
     "/core-aam/aamtests/attribute/aria_braillelabel.py": ["atspi", "axapi"],
     "/core-aam/aamtests/role/alert.py": ["atspi", "uia"],

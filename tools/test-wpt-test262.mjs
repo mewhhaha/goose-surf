@@ -1,6 +1,7 @@
-// Synthetic records only. No checkout, browser or JavaScript test execution required.
+// Offline by default. WPT_SRC also exercises the real loopback wrapper handlers.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { execFileSync, spawn } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
@@ -825,8 +826,108 @@ test('v2 raw and worker classification enforce zero-harness and worker-bootstrap
   assert.equal(classify(workerRow, wt).status, 'pass');
 });
 
-test('v2 receipts with raw, worker, window and unsupported rows merge and ingest into wpt-ledger', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'test-wpt-test262-v2-'));
+test('v3 preserves formal helper dispositions and requires both agent bootstraps', () => {
+  const mapRow = (path, includes, apis, version) =>
+    variant(path + '.js', 'a'.repeat(40), [path + '.test262.html', {}], [[], [], includes, null, apis], version);
+  const helpers = Array.from({length:43}, (_, i) =>
+    mapRow('third_party/test262/harness/helper' + i, [], ['agent'], 3));
+  assert(helpers.every(r => r.unsupported === 'harness-source' && r.execution !== 'agent'));
+  for (const [includes, apis] of [[['atomicsHelper.js'], []], [[], ['agent']]]) {
+    for (const version of [1, 2]) assert.equal(mapRow('test', includes, apis, version).unsupported, 'agents');
+    const row = mapRow('test', includes, apis, 3);
+    assert.equal(row.unsupported, null);
+    assert.equal(row.execution, 'agent');
+    const event = trace(row);
+    event.scripts.push(workerURL(row));
+    assert.equal(classify(row, event).reason, 'missing-harness');
+    event.scripts.push('/resources/surf-agent.js');
+    assert.equal(classify(row, event).status, 'pass');
+    event.scripts.splice(event.scripts.indexOf(workerURL(row)), 1);
+    assert.equal(classify(row, event).reason, 'missing-worker-bootstrap');
+  }
+  assert.throws(() => mapRow('test', [], [], 4));
+});
+
+test('agent reports survive synchronous polling, repeated broadcasts, leaving and timer receivers', () => {
+  const source = readFileSync(join(ROOT, 'tools/wpt-test262-agent.js'), 'utf8');
+  assert.throws(() => runInNewContext(source, {crossOriginIsolated:false}), /isolation/);
+  const messages = [];
+  let live = 0;
+  class Worker {
+    constructor(pathname) {
+      this.scope = realm(pathname);
+      live++;
+      this.scope.close = () => live--;
+    }
+    postMessage(data) { this.scope.onmessage({data:structuredClone(data)}); }
+  }
+  function realm(pathname) {
+    const scope = {location:{pathname}, Worker, SharedArrayBuffer, performance,
+      crossOriginIsolated:true, addEventListener() {}, postMessage:data => messages.push(data)};
+    runInNewContext('globalThis.self = globalThis;\n' + source, scope);
+    return scope;
+  }
+  const main = realm('/test.test262-worker.js');
+  const {agent} = main.$262;
+  assert.equal(agent.getReport(), null);
+  const before = agent.monotonicNow();
+  agent.sleep(1);
+  assert(agent.monotonicNow() >= before);
+  agent.setTimeout = function() { return this === main.self; };
+  assert(agent.setTimeout());
+  const sab = new SharedArrayBuffer(4);
+  for (let i = 0; i < 2; i++) agent.start(`
+    $262.agent.receiveBroadcast((sab, id) => {
+      $262.agent.report(Atomics.add(new Int32Array(sab), 0, 1) + '/' + id);
+      $262.agent.receiveBroadcast((_, id) => {
+        $262.agent.report('');
+        $262.agent.report('🐥' + id);
+        $262.agent.leaving();
+      });
+    });
+  `);
+  assert.throws(() => agent.broadcast(new ArrayBuffer(4)), /SharedArrayBuffer/);
+  agent.broadcast(sab, 0xffffffff);
+  assert.equal(new Int32Array(sab)[0], 2);
+  agent.broadcast(sab);
+  assert.equal(live, 0);
+  assert.deepEqual(Array.from({length:7}, () => agent.getReport()), ['0/-1','1/-1','','🐥0','','🐥0',null]);
+  main.print('ignored');
+  main.print('Test262:AsyncTestFailure:TypeError: bad');
+  assert.deepEqual(messages.map(m => m.output), ['Test262:AsyncTestFailure:TypeError: bad']);
+});
+
+test('pinned agent wrappers isolate both documents and wait for async completion', {
+  skip:!process.env.WPT_SRC,
+}, async () => {
+  const server = spawn('python3', ['-I', '-B', 'tools/wpt-test262-server.py'], {cwd:ROOT, stdio:['pipe','pipe','inherit']});
+  const closed = once(server, 'close');
+  try {
+    const line = await Promise.race([once(server.stdout, 'data'), closed]);
+    const origin = 'http://127.0.0.1:' + String(line[0]).trim();
+    const prefix = origin + '/third_party/test262/test/built-ins/Atomics/waitAsync/true-for-timeout';
+    for (const suffix of ['.test262.html', '.test262-test.html']) {
+      const response = await fetch(prefix + suffix);
+      assert(response.ok);
+      assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin');
+      assert.equal(response.headers.get('cross-origin-embedder-policy'), 'require-corp');
+    }
+    const worker = await fetch(prefix + '.test262-worker.js');
+    assert.equal(worker.headers.get('cross-origin-embedder-policy'), 'require-corp');
+    const body = await worker.text();
+    assert.match(body, /surf-agent\.js.*atomicsHelper\.js.*doneprintHandle\.js.*true-for-timeout\.js/);
+    assert.doesNotMatch(body, /ok:\s*true/);
+    const plain = await fetch(origin + '/infrastructure/test262/basic.test262.html');
+    assert(plain.ok);
+    assert.equal(plain.headers.get('cross-origin-opener-policy'), null);
+  } finally {
+    server.stdin.end();
+    await closed;
+  }
+});
+
+for (const version of [2, 3]) test(`v${version} receipts merge, audit and ingest into wpt-ledger`, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-wpt-test262-'));
   try {
     const hashBytes = bytes => createHash('sha256').update(bytes).digest('hex');
     const copy = rel => {
@@ -843,13 +944,13 @@ test('v2 receipts with raw, worker, window and unsupported rows merge and ingest
     const wptPin = JSON.parse(readFileSync(join(ROOT, 'test/scorecard-manifest.json'), 'utf8')).revisions.wpt;
     const blobFor = s => createHash('sha256').update(s).digest('hex').slice(0, 40);
     const rWin = variant('third_party/test262/test/dda.js', blobFor('dda'),
-      ['third_party/test262/test/dda.test262.html', {}], [[], ['IsHTMLDDA'], [], null, ['IsHTMLDDA']], 2);
+      ['third_party/test262/test/dda.test262.html', {}], [[], ['IsHTMLDDA'], [], null, ['IsHTMLDDA']], version);
     const rRaw = variant('third_party/test262/test/raw-parse.js', blobFor('raw'),
-      ['third_party/test262/test/raw-parse.test262.html', {}], [['raw'], [], [], parse, []], 2);
+      ['third_party/test262/test/raw-parse.test262.html', {}], [['raw'], [], [], parse, []], version);
     const rWork = variant('third_party/test262/test/wait.js', blobFor('wait'),
-      ['third_party/test262/test/wait.test262.html', {}], [['CanBlockIsTrue'], [], [], null, []], 2);
+      ['third_party/test262/test/wait.test262.html', {}], [['CanBlockIsTrue'], [], [], null, []], version);
     const rAgent = variant('third_party/test262/test/agent.js', blobFor('agent'),
-      ['third_party/test262/test/agent.test262.html', {}], [[], [], ['atomicsHelper.js'], null, ['agent']], 2);
+      ['third_party/test262/test/agent.test262.html', {}], [[], [], ['atomicsHelper.js'], null, ['agent']], version);
     const tRows = [rWin, rRaw, rWork, rAgent];
     const tShards = planShards(tRows, [[rWin.url, rRaw.url], [rWork.url, rAgent.url]], 2);
 
@@ -892,23 +993,23 @@ test('v2 receipts with raw, worker, window and unsupported rows merge and ingest
 
     const vendor = 'b'.repeat(40);
     const synthPlan = {
-      version:2, wpt:wptPin, manifestSha256, vendor, cohort:tRows.length,
+      version, wpt:wptPin, manifestSha256, vendor, cohort:tRows.length,
       shards:tShards, rows:tRows,
     };
     const planBytes = Buffer.from(JSON.stringify(synthPlan) + '\n');
-    const planPath = join(dir, 'test262-v2.json');
+    const planPath = join(dir, 'test262.json');
     writeFileSync(planPath, planBytes);
-    const planV2Sha256 = hashBytes(planBytes);
+    const digest = hashBytes(planBytes);
 
     writeFileSync(join(dir, 'tools/wpt-receipt-pins.json'), JSON.stringify({
       manifestSha256,
       sourcesSha256: '9'.repeat(64),
       vendor,
       planSha256: '0'.repeat(64),
-      planV2Sha256,
+      [`planV${version}Sha256`]: digest,
       fixtures: {},
       shards: [],
-      shardsV2: tShards.slice(0, 1).map(s => s.urls.map(u => {
+      [`shardsV${version}`]: tShards.slice(0, 1).map(s => s.urls.map(u => {
         const row = tRows.find(r => r.url === u);
         return [row.url, row.negative, row.unsupported, row.execution === 'raw' ? [] : row.harness.slice(2), row.execution];
       })),
@@ -916,7 +1017,7 @@ test('v2 receipts with raw, worker, window and unsupported rows merge and ingest
 
     const commit = 'a'.repeat(40), tree = 'd'.repeat(40);
     const snapPath = join(dir, 'snapshot.json');
-    writeFileSync(snapPath, JSON.stringify({pin:wptPin, commit, tree, run:'t262-v2-test', runAttempt:1}));
+    writeFileSync(snapPath, JSON.stringify({pin:wptPin, commit, tree, run:'t262-test', runAttempt:1}));
 
     const tWin = trace(rWin);
     const tRaw = {
@@ -928,29 +1029,50 @@ test('v2 receipts with raw, worker, window and unsupported rows merge and ingest
     const tWork = trace(rWork);
     tWork.scripts.push(workerURL(rWork));
 
+    let tAgent = null;
+    let expected = {pass:3, unsupported:1};
+    if (version === 3) {
+      tAgent = trace(rAgent);
+      tAgent.scripts.push(workerURL(rAgent), '/resources/surf-agent.js');
+      expected = {pass:4};
+    }
     const hostBuild = hostMode => ({
       gitCommit:commit, hostMode, ksEngineSha256:'e'.repeat(64),
       hostSha256:(hostMode === 'node' ? '1' : '2').repeat(64), tree,
     });
     const receiptArgs = [];
     for (const host of ['node', 'native']) {
-      const rec = makeReceipt(synthPlan, planV2Sha256, hostBuild(host), [0, 1], [tWin, tRaw, tWork, null]);
-      assert.equal(rec.version, 2);
-      const p = join(dir, `${host}-v2.json`);
+      const build = hostBuild(host);
+      const batch = (index, events) => makeReceipt(synthPlan, digest, build, [index], events);
+      function encode(data) {
+        const bytes = Buffer.from(JSON.stringify(data));
+        return {bytes, sha256:hashBytes(bytes), build};
+      }
+      const rec = mergeReceipts(synthPlan, digest, [
+        encode(batch(1, [tWork, tAgent])), encode(batch(0, [tWin, tRaw])),
+      ]);
+      assert.equal(rec.version, version);
+      assert.equal(ledger(synthPlan, digest, [encode(rec)]).hosts[host].pass, expected.pass);
+      if (version === 3) {
+        const changed = structuredClone(rec);
+        changed.rows.at(-1).trace.scripts.pop();
+        assert.throws(() => ledger(synthPlan, digest, [encode(changed)]));
+      }
+      const p = join(dir, `${host}.json`);
       writeFileSync(p, JSON.stringify(rec) + '\n');
       receiptArgs.push('--test262', p);
     }
 
-    const outDir = join(dir, 'ledger-v2');
+    const outDir = join(dir, 'ledger');
     execFileSync('python3', ['-B', 'tools/wpt-ledger.py', manifestPath, outDir,
       '--snapshot', snapPath, '--test262-plan', planPath, ...receiptArgs], {cwd:dir});
     const summary = JSON.parse(readFileSync(join(outDir, 'summary.json'), 'utf8'));
     for (const host of ['node', 'native']) {
-      assert.deepEqual(summary.types.test262.hosts[host].first, {pass:3, unsupported:1});
+      assert.deepEqual(summary.types.test262.hosts[host].first, expected);
     }
     const confBytes = execFileSync('python3', ['-B', 'tools/wpt-conformance.py',
       '--manifest', manifestPath, '--current-tree', '--ledger', outDir], {cwd:dir});
-    const confPath = join(dir, 'conf-v2.json');
+    const confPath = join(dir, 'conf.json');
     writeFileSync(confPath, confBytes);
     execFileSync('python3', ['-B', 'tools/wpt-conformance.py',
       '--manifest', manifestPath, '--current-tree', '--ledger', outDir, '--verify', confPath], {cwd:dir});

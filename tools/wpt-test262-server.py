@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 import yaml
 
@@ -18,14 +19,16 @@ _CTRL_RE = re.compile(r'[\x7f-\x9f]')
 
 def _frontmatter(path):
     with open(path, encoding='utf-8') as f:
-        match = _YAML_RE.search(f.read())
+        source = f.read()
+        match = _YAML_RE.search(source)
     if not match:
-        return [], [], None
+        return [], [], None, False
     attrs = yaml.safe_load(_CTRL_RE.sub(' ', match.group(1).strip())) or {}
     return (
         attrs.get('flags') or [],
         attrs.get('includes') or [],
         attrs.get('negative'),
+        'atomicsHelper.js' in (attrs.get('includes') or []) or '$262.agent' in source[match.end():],
     )
 
 
@@ -77,7 +80,10 @@ window.__surf262RawDone = function(errors) {{
 class SurfTest262WindowHandler(serve.Test262WindowHandler):
     def __call__(self, request, response):
         path = self._get_filesystem_path(request)
-        flags, _, negative = _frontmatter(path)
+        flags, _, negative, agents = _frontmatter(path)
+        if agents:
+            response.headers.set('Cross-Origin-Opener-Policy', 'same-origin')
+            response.headers.set('Cross-Origin-Embedder-Policy', 'require-corp')
         if 'raw' in flags:
             iframe_path = request.url_parts.path.replace('.test262.html', '.test262-test.html')
             response.headers.set('Content-Type', 'text/html; charset=utf-8')
@@ -89,7 +95,7 @@ class SurfTest262WindowHandler(serve.Test262WindowHandler):
 class SurfTest262WindowModuleHandler(serve.Test262WindowModuleHandler):
     def __call__(self, request, response):
         path = self._get_filesystem_path(request)
-        flags, _, negative = _frontmatter(path)
+        flags, _, negative, _ = _frontmatter(path)
         if 'raw' in flags:
             iframe_path = request.url_parts.path.replace('.test262-module.html', '.test262-module-test.html')
             response.headers.set('Content-Type', 'text/html; charset=utf-8')
@@ -101,7 +107,7 @@ class SurfTest262WindowModuleHandler(serve.Test262WindowModuleHandler):
 class SurfTest262WindowTestHandler(serve.Test262WindowTestHandler):
     def __call__(self, request, response):
         path = self._get_filesystem_path(request)
-        flags, _, _ = _frontmatter(path)
+        flags, _, _, agents = _frontmatter(path)
         if 'raw' in flags:
             script_path = request.url_parts.path.replace('.test262-test.html', '.js')
             for k, v in self.headers:
@@ -112,7 +118,7 @@ class SurfTest262WindowTestHandler(serve.Test262WindowTestHandler):
                 f'<body><script src="{html.escape(script_path, quote=True)}"></script></body>'
             )
             return
-        if 'CanBlockIsTrue' in flags:
+        if 'CanBlockIsTrue' in flags or agents:
             worker_path = request.url_parts.path.replace('.test262-test.html', '.test262-worker.js')
             for k, v in self.headers:
                 response.headers.set(k, v)
@@ -131,6 +137,10 @@ test262Setup();
     w.onmessage = function(ev) {{
         const msg = ev.data;
         w.terminate();
+        if (msg && typeof msg.output === 'string') {{
+            window.print(msg.output);
+            return;
+        }}
         if (msg && msg.ok) {{
             test262Done();
             return;
@@ -159,7 +169,7 @@ test262Setup();
 class SurfTest262WindowModuleTestHandler(serve.Test262WindowModuleTestHandler):
     def __call__(self, request, response):
         path = self._get_filesystem_path(request)
-        flags, _, _ = _frontmatter(path)
+        flags, _, _, _ = _frontmatter(path)
         if 'raw' in flags:
             script_path = request.url_parts.path.replace('.test262-module-test.html', '.js')
             for k, v in self.headers:
@@ -178,9 +188,11 @@ class SurfTest262WorkerHandler(serve.Test262StrictHandler):
 
     def __call__(self, request, response):
         path = self._get_filesystem_path(request)
-        flags, includes, _ = _frontmatter(path)
+        flags, includes, _, agents = _frontmatter(path)
         script_path = request.url_parts.path.replace('.test262-worker.js', '.js')
         harness_urls = ['/third_party/test262/harness/assert.js', '/third_party/test262/harness/sta.js']
+        if agents:
+            harness_urls.append('/resources/surf-agent.js')
         harness_urls.extend('/third_party/test262/harness/' + name for name in includes)
         if 'async' in flags:
             harness_urls.append('/third_party/test262/harness/doneprintHandle.js')
@@ -188,9 +200,12 @@ class SurfTest262WorkerHandler(serve.Test262StrictHandler):
         response.headers.set('Content-Type', 'text/javascript; charset=utf-8')
         response.headers.set('Cross-Origin-Embedder-Policy', 'require-corp')
         response.headers.set('Cross-Origin-Resource-Policy', 'same-origin')
+        complete = 'postMessage({ok: true});'
+        if 'async' in flags:
+            complete = ''
         response.content = f"""try {{
   importScripts({', '.join(json.dumps(u) for u in urls)});
-  postMessage({{ok: true}});
+  {complete}
 }} catch (e) {{
   postMessage({{
     ok: false,
@@ -212,7 +227,16 @@ wrappers = {
     '.test262-module.html': SurfTest262WindowModuleHandler,
     '.test262-module-test.html': SurfTest262WindowModuleTestHandler,
 }
-routes = []
+
+
+def agent_script(request, response):
+    response.headers.set('Content-Type', 'text/javascript; charset=utf-8')
+    response.headers.set('Cross-Origin-Embedder-Policy', 'require-corp')
+    response.headers.set('Cross-Origin-Resource-Policy', 'same-origin')
+    response.content = Path(__file__).with_name('wpt-test262-agent.js').read_bytes()
+
+
+routes = [('GET', '/resources/surf-agent.js', agent_script)]
 for prefix in ('/third_party/test262/', '/infrastructure/test262/'):
     routes.extend(('GET', prefix + '*' + suffix, handler()) for suffix, handler in wrappers.items())
     routes.append(('GET', prefix + '*', serve.handlers.file_handler))

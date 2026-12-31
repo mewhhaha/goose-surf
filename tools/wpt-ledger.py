@@ -376,7 +376,7 @@ def verify_print_result(url, refs, meta, result, version, documents):
 def verify_test262_row(row, extra_harness, execution='window'):
     status = row.get('status')
     require(status in TEST262_STATUS, f'unknown test262 status: {status}')
-    require(execution in ('window', 'raw', 'worker'), f'invalid test262 execution mode: {execution}')
+    require(execution in ('window', 'raw', 'worker', 'agent'), f'invalid test262 execution mode: {execution}')
     mode, path, negative = row.get('mode'), row.get('path'), row.get('negative')
     require(mode in ('script', 'strict', 'module') and isinstance(path, str) and path.endswith('.js'),
             'invalid test262 mode or path')
@@ -421,10 +421,12 @@ def verify_test262_row(row, extra_harness, execution='window'):
             return TEST262_STATUS[status]
     else:
         required = [*TEST262_BOOTSTRAP, *('/' + p for p in extra_harness)]
+        if execution == 'agent':
+            required.append('/resources/surf-agent.js')
         if not all(s in scripts for s in required):
             require(status == 'harness_setup' and row.get('reason') == 'missing-harness', 'test262 harness mismatch')
             return TEST262_STATUS[status]
-        if execution == 'worker':
+        if execution in ('worker', 'agent'):
             worker_url = '/' + path[:-3] + '.test262-worker.js'
             if worker_url not in scripts:
                 require(status == 'harness_setup' and row.get('reason') == 'missing-worker-bootstrap', 'test262 worker bootstrap mismatch')
@@ -983,9 +985,9 @@ class Evidence:
         self.identify(snapshot)
         require(self.cases is not None, 'test262 receipts require pinned inventory')
         version = data.get('version') if isinstance(data, dict) else None
-        require(isinstance(data, dict) and type(version) is int and version in (1, 2), 'invalid test262 receipt')
+        require(isinstance(data, dict) and type(version) is int and version in (1, 2, 3), 'invalid test262 receipt')
         pins = self.receipt_pins()
-        plan_key = 'planV2Sha256' if version == 2 else 'planSha256'
+        plan_key = f'planV{version}Sha256' if version > 1 else 'planSha256'
         require(plan_key in pins and data.get('planSha256') == pins[plan_key]
                 and data.get('manifestSha256') == pins['manifestSha256']
                 and data.get('vendor') == pins['vendor'],
@@ -1009,7 +1011,7 @@ class Evidence:
             require(plan_version == version, 'test262 plan version mismatch')
             groups = plan
         else:
-            groups_key = 'shardsV2' if version == 2 else 'shards'
+            groups_key = f'shardsV{version}' if version > 1 else 'shards'
             require(groups_key in pins, 'missing pinned test262 shards')
             groups = pins[groups_key]
         require(max(indexes) < len(groups), 'unknown test262 shard, supply --test262-plan')
@@ -1021,7 +1023,7 @@ class Evidence:
             'wpt', 'type', 'url', 'host', 'path', 'blob', 'mode', 'negative', 'trace', 'observedPhase',
             'observedType', 'status', 'reason', 'runAttempt', 'attempt',
         }
-        if version == 2:
+        if version >= 2:
             row_keys.add('execution')
         for row in rows:
             require(isinstance(row, dict) and row.keys() <= row_keys, 'invalid test262 row')
@@ -1040,7 +1042,7 @@ class Evidence:
             else:
                 url, negative, unsupported, harness, execution = spec
             require(row['url'] == url and row['negative'] == negative, 'test262 selection or negative mismatch')
-            if version == 2:
+            if version >= 2:
                 require(row.get('execution') == execution, 'test262 execution mode mismatch')
             require((row['status'] == 'unsupported') == bool(unsupported)
                     and (not unsupported or row['reason'] == unsupported), 'test262 exclusion mismatch')
@@ -1556,8 +1558,8 @@ def ingest(evidence, args):
             pins = evidence.receipt_pins()
             plan = parse(raw)
             plan_version = plan.get('version', 1)
-            require(type(plan_version) is int and plan_version in (1, 2), 'unsupported test262 plan version')
-            plan_key = 'planV2Sha256' if plan_version == 2 else 'planSha256'
+            require(type(plan_version) is int and plan_version in (1, 2, 3), 'unsupported test262 plan version')
+            plan_key = f'planV{plan_version}Sha256' if plan_version > 1 else 'planSha256'
             require(plan_key in pins and sha256(raw).hexdigest() == pins[plan_key],
                     'test262 plan digest mismatch')
             entries = {

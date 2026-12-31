@@ -188,6 +188,10 @@ function* sources(tree, prefix = '') {
 
 // Capability describes the adapter, not which ECMAScript features pass.
 // Keep every excluded input in its shard with the first applicable reason.
+function needsAgent(apis, includes) {
+  return apis.includes('agent') || includes.includes('atomicsHelper.js');
+}
+
 function unsupported({path, flags, features, includes, negative, apis, mode}, version = 1) {
   if (path.startsWith(harness)) return 'harness-source';
   if (version === 1) {
@@ -200,10 +204,9 @@ function unsupported({path, flags, features, includes, negative, apis, mode}, ve
     if (features.includes('host-gc-required') || apis.includes('gc')) return 'host-gc';
     if (features.includes('IsHTMLDDA') || apis.includes('IsHTMLDDA')) return 'IsHTMLDDA';
     if (apis.includes('AbstractModuleSource')) return 'AbstractModuleSource';
-    if (apis.includes('agent') || includes.includes('atomicsHelper.js')) return 'agents';
+    if (needsAgent(apis, includes)) return 'agents';
     return null;
   }
-  assert.equal(version, 2, 'Unsupported Test262 plan version');
   if (flags.some(f => !['noStrict','onlyStrict','module','generated','async','raw','CanBlockIsTrue','CanBlockIsFalse'].includes(f)))
     return 'unknown-flag';
   if (flags.includes('noStrict') && mode !== 'script') return 'conflicting-mode';
@@ -214,12 +217,12 @@ function unsupported({path, flags, features, includes, negative, apis, mode}, ve
     return 'conflicting-mode';
   if (negative && (!['parse','early','resolution','runtime'].includes(negative.phase) ||
       !negative.type || (negative.phase === 'resolution' && mode !== 'module'))) return 'negative-metadata';
-  if (apis.includes('agent') || includes.includes('atomicsHelper.js')) return 'agents';
+  if (version === 2 && needsAgent(apis, includes)) return 'agents';
   return null;
 }
 
 export function variant(path, blob, [url, extras], [flags, features, includes, negative, apis], version = 1) {
-  assert(version === 1 || version === 2, 'Unsupported Test262 plan version');
+  assert([1, 2, 3].includes(version), 'Unsupported Test262 plan version');
   for (const list of [flags, features, includes, apis])
     assert(Array.isArray(list) && list.every(v => typeof v === 'string'), path);
   assert.match(blob, /^[a-f0-9]{40}$/);
@@ -227,13 +230,16 @@ export function variant(path, blob, [url, extras], [flags, features, includes, n
   if (flags.includes('module')) { mode = 'module'; suffix = '.test262-module.html'; }
   else if (flags.includes('onlyStrict')) { mode = 'strict'; suffix = '.test262.strict.html'; }
   assert.equal(url, path.slice(0, -3) + suffix, 'Unexpected WPT wrapper for ' + path);
-  const isRaw = version === 2 && flags.includes('raw');
+  const isRaw = version >= 2 && flags.includes('raw');
   const files = isRaw ? [] : ['assert.js', 'sta.js', ...includes];
   if (!isRaw && flags.includes('async')) files.push('doneprintHandle.js');
   const row = {type:'test262', url:'/' + url, path, blob, mode, flags, features, includes, negative,
     apis, extras, harness:files.map(name => harness + name)};
-  if (version === 2) {
-    row.execution = isRaw ? 'raw' : flags.includes('CanBlockIsTrue') ? 'worker' : 'window';
+  if (version >= 2) {
+    row.execution = 'window';
+    if (isRaw) row.execution = 'raw';
+    else if (flags.includes('CanBlockIsTrue')) row.execution = 'worker';
+    else if (version === 3 && !path.startsWith(harness) && needsAgent(apis, includes)) row.execution = 'agent';
   }
   return {...row, unsupported:unsupported(row, version)};
 }
@@ -267,7 +273,7 @@ export function verifyShards(rows, shards) {
 }
 
 function full(file, version = 1) {
-  assert(version === 1 || version === 2, 'Unsupported Test262 plan version');
+  assert([1, 2, 3].includes(version), 'Unsupported Test262 plan version');
   const {checkout, wpt, revisions, manifestCheck, manifestSha256, manifest} = inputs(file);
   const entries = [...sources(manifest.items.test262)];
   const metadata = JSON.parse(execFileSync('python3', ['-I', join(ROOT, 'tools/wpt-test262-meta.py')], {
@@ -293,6 +299,10 @@ function full(file, version = 1) {
     if (row.unsupported) exclusions[row.unsupported] = (exclusions[row.unsupported] ?? 0) + 1;
   }
   assert.deepEqual(modes, {script:52331, strict:680, module:847});
+  if (version === 3) {
+    assert.deepEqual(exclusions, {'harness-source':43});
+    assert.equal(rows.filter(row => row.execution === 'agent').length, 112);
+  }
   const byPath = new Map(rows.map(r => [r.path, r.url]));
   const groups = [pilot.map(name => root + 'test/' + name), controls];
   const shards = planShards(rows, groups.map(paths => paths.map(p => byPath.get(p))));
@@ -424,7 +434,7 @@ function totals(cohort, rows) {
 export function makeReceipt(plan, planSha256, build, indexes, events, runAttempt) {
   if (runAttempt !== undefined) assert(Number.isSafeInteger(runAttempt) && runAttempt >= 1, 'Invalid workflow attempt');
   const version = plan.version ?? 1;
-  assert(version === 1 || version === 2, 'Unsupported Test262 plan version');
+  assert([1, 2, 3].includes(version), 'Unsupported Test262 plan version');
   const selected = select(plan, indexes);
   assert.equal(events.length, selected.length);
   const host = build.hostMode;
@@ -432,7 +442,7 @@ export function makeReceipt(plan, planSha256, build, indexes, events, runAttempt
     const {type, url, path, blob, mode, negative} = row;
     const trace = events[i];
     const base = {wpt:plan.wpt, type, url, host, path, blob, mode, negative};
-    if (version === 2) base.execution = row.execution ?? 'window';
+    if (version >= 2) base.execution = row.execution ?? 'window';
     return {...base, trace, ...classify(row, trace)};
   });
   const receipt = {version, planSha256, manifestSha256:plan.manifestSha256, vendor:plan.vendor,
@@ -549,13 +559,13 @@ async function main(argv) {
     const pos = [];
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i];
-      if (arg === '--v2') {
+      if (arg === '--v2' || arg === '--v3') {
         assert(!hasVersion, 'Duplicate plan version option');
-        version = 2; hasVersion = true;
+        version = Number(arg.slice(3)); hasVersion = true;
       } else if (arg === '--plan-version' || arg.startsWith('--plan-version=')) {
         assert(!hasVersion, 'Duplicate plan version option');
         const raw = arg === '--plan-version' ? rest[++i] : arg.slice('--plan-version='.length);
-        assert(raw === '1' || raw === '2', `Invalid --plan-version: ${raw}`);
+        assert(['1', '2', '3'].includes(raw), `Invalid --plan-version: ${raw}`);
         version = Number(raw); hasVersion = true;
       } else {
         assert(!arg.startsWith('--'), `Unknown option: ${arg}`);
@@ -569,7 +579,7 @@ async function main(argv) {
   const [manifest, file, ...args] = rest;
   const planBytes = readFileSync(file);
   const planVersion = JSON.parse(planBytes).version;
-  assert(planVersion === 1 || planVersion === 2, `Unsupported Test262 plan version: ${planVersion}`);
+  assert([1, 2, 3].includes(planVersion), `Unsupported Test262 plan version: ${planVersion}`);
   const plan = full(manifest, planVersion);
   const canonical = encode(plan);
   const sha256 = digest(canonical);

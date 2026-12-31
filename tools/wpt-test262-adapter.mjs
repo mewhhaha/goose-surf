@@ -118,6 +118,7 @@ async function capture(browser, origin, row) {
   const cleanup = [];
   const execution = row.execution ?? 'window';
   const isRaw = execution === 'raw';
+  const isWorker = execution === 'worker' || execution === 'agent';
   async function collect() {
     const scripts = new Set(), failed = new Set(), resources = new Set(), phases = [];
     page = await browser.newPage();
@@ -128,8 +129,8 @@ async function capture(browser, origin, row) {
         if (!url.startsWith(origin + '/')) return;
         const path = url.slice(origin.length);
         // Only worker debugger events can establish execution of its scripts.
-        if (execution === 'worker' && (path === sourceURL(row) || path === workerURL(row) ||
-            path.startsWith('/third_party/test262/harness/'))) return;
+        if (isWorker && (path === sourceURL(row) || path === workerURL(row) ||
+            path === '/resources/surf-agent.js' || path.startsWith('/third_party/test262/harness/'))) return;
         paths.add(path);
       });
     }
@@ -157,7 +158,7 @@ async function capture(browser, origin, row) {
       await page.addInitScript(observe, needDDA);
     }
     const workerTasks = [];
-    if (execution === 'worker') {
+    if (isWorker) {
       let nextWorkerMsgId = 1;
       const pendingWorker = new Map();
       const listen = (method, fn) => {
@@ -448,8 +449,9 @@ export function classify(row, trace) {
   } else {
     const required = ['resources/testharness.js', 'resources/testharnessreport.js',
       'resources/test262/test262-reporter.js', 'resources/test262/test262-provider.js', ...row.harness];
+    if (execution === 'agent') required.push('resources/surf-agent.js');
     if (!required.every(path => scripts.includes('/' + path))) return setup('missing-harness');
-    if (execution === 'worker' && !scripts.includes(workerURL(row))) return setup('missing-worker-bootstrap');
+    if ((execution === 'worker' || execution === 'agent') && !scripts.includes(workerURL(row))) return setup('missing-worker-bootstrap');
   }
   if (completion?.status !== 0 || completion.tests.length !== 1 || completion.tests[0][0] !== 'Test' ||
       reports.length !== 1 || ![0,1,2].includes(reports[0])) return setup('incomplete-reporter');
