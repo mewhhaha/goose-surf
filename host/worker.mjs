@@ -81,7 +81,7 @@ export class Worker {
       page.browser.registerWorker(this);
       const host = parent || page;
       for (const [session, sub] of host.autoAttach) {
-        if (matchesTargetFilter(sub.filter, this.info.type)) page.browser.attach(this, sub.wait, session, true);
+        if (matchesTargetFilter(sub.filter, this.info.type)) page.browser.attach(this, sub.wait, session, true, sub.flat !== false);
       }
     }
     // Code that has no address of its own keeps the policies of who made it.
@@ -104,8 +104,13 @@ export class Worker {
   async #load(text, module, credentials) {
     if (typeof text !== 'string') {
       const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}) });
+      if (this.#closed) return;
       this.#tell({ type: 'timed', url: this.url, timed: r.timed });
-      if (r.error || r.status >= 400) { this.#tell({ type: 'error', plain: true }); return; }
+      if (r.error || r.status >= 400) {
+        this.#tell({ type: 'error', plain: true });
+        if (!this.#shared && !this.#service) this.close();
+        return;
+      }
       if (r.url) this.url = r.url;
       const header = name => r.headers.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
       this.policies = [...header('content-security-policy').map(text => ({text, report:false})), ...header('content-security-policy-report-only').map(text => ({text, report:true}))];
@@ -171,7 +176,10 @@ export class Worker {
     else if (m.post === 'broadcast') this.#frame.page.browser.broadcast(this, this.#engine, m.data);
     else if (m.post === 'workerPolicy') this.#tell({ type: 'policy', ...m.data });
     else if (m.post === 'workerError') { if (!this.#shared) this.#tell({ type: 'error', ...m.data }); } // nobody is told about a shared worker's
-    else if (m.post === 'workerFailed') this.#tell({ type: 'error', plain: true });
+    else if (m.post === 'workerFailed') {
+      this.#tell({ type: 'error', plain: true });
+      if (!this.#shared && !this.#service) this.close();
+    }
     else if (m.post === 'close') {
       // The guest drops future tasks at close(), but the current task can
       // still post a reply. Drain through its idle marker before killing it.
@@ -247,7 +255,11 @@ export class Worker {
     for (const entry of this.#streams.values()) if (!entry.keepalive) entry.control.abort();
     this.#sockets.drop();
     for (const id of [...this.sessions.keys()]) this.#frame.page.browser.detach(id);
-    if (!this.#service && !this.#shared) this.#frame.page.browser.unregisterWorker(this);
+    if (!this.#service && !this.#shared) {
+      const workers = (this.#parent || this.#frame).workers;
+      if (workers.get(this.#number) === this) workers.delete(this.#number);
+      this.#frame.page.browser.unregisterWorker(this);
+    }
   }
   async #hook(name, argument) {
     return JSON.parse((await this.#engine.call('Host.call', { name, argument })).json ?? 'null');

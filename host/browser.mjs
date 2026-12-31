@@ -143,8 +143,9 @@ export class Browser {
   #default = new Context(newId());
   #sceneHost;
   #sessions = new Map(); // sessionId -> page/worker, or null for the browser itself
-  #autoAttach = new Map(); // browser session -> { wait, filter }
+  #autoAttach = new Map(); // browser session -> { wait, filter, flat }
   #automatic = new Map(); // child session -> auto-attach owner
+  #wrapped = new Map(); // non-flattened child session -> parent session (or null)
   #discover = new Map(); // browser session (or null) -> { filter, announced }
   hasDiscover = false;
   #remoteLocations = [];
@@ -160,7 +161,21 @@ export class Browser {
     this.#contexts.set(this.#default.id, this.#default);
   }
 
-  send(message) { this.write(JSON.stringify(message)); }
+  isWrapped(id) { return this.#wrapped.has(id); }
+  wrapMessage(message) {
+    if (!this.#wrapped.size || !message?.sessionId || !this.#wrapped.has(message.sessionId)) return message;
+    const sid = message.sessionId;
+    const parent = this.#wrapped.get(sid);
+    const inner = { ...message };
+    delete inner.sessionId;
+    const target = this.#sessions.get(sid);
+    return this.wrapMessage({
+      method: 'Target.receivedMessageFromTarget',
+      params: { sessionId: sid, message: JSON.stringify(inner), ...(target ? { targetId: target.id } : {}) },
+      ...(parent ? { sessionId: parent } : {}),
+    });
+  }
+  send(message) { this.write(JSON.stringify(this.wrapMessage(message))); }
   // Changing the discovery filter applies to new announcements. Previously
   // announced targets still receive updates and a single destruction event.
   #notifyDiscovery(owner, subscription, method, params) {
@@ -183,7 +198,7 @@ export class Browser {
     this.emit('Target.targetCreated', { targetInfo: worker.info });
     for (const [parent, sub] of this.#autoAttach) {
       if (Array.isArray(sub.filter) && sub.filter.some(e => e?.type === 'worker') && matchesTargetFilter(sub.filter, 'worker')) {
-        this.attach(worker, sub.wait, parent, true);
+        this.attach(worker, sub.wait, parent, true, sub.flat !== false);
       }
     }
   }
@@ -314,12 +329,13 @@ export class Browser {
     return matchesTargetFilter(filter, 'page') || matchesTargetFilter(filter, 'tab');
   }
   // Starts a session with a page, or with a worker under a session of its page.
-  attach(target, waiting = false, parent = null, automatic = false) {
+  attach(target, waiting = false, parent = null, automatic = false, flat = true) {
     const sessionId = newId();
     target.sessions.set(sessionId, new Set());
     if (parent) target.parents.set(sessionId, parent);
     this.#sessions.set(sessionId, target);
     if (automatic) this.#automatic.set(sessionId,parent);
+    if (!flat) this.#wrapped.set(sessionId, parent);
     if (waiting) target.pauseStart(sessionId);
     this.send({ method: 'Target.attachedToTarget', params: { sessionId, targetInfo: target.info, waitingForDebugger: waiting }, ...(parent ? { sessionId: parent } : {}) });
     return sessionId;
@@ -335,6 +351,8 @@ export class Browser {
     this.#discover.delete(sessionId);
     this.hasDiscover = this.#discover.size > 0;
     this.#detachAutomatic(sessionId);
+    for (const [child, owner] of this.#wrapped) if (owner === sessionId) this.detach(child);
+    this.#wrapped.delete(sessionId);
     for (const q of this.#pages.values()) q.detachScene(sessionId);
     if (!target) return;
     const parent = target.parents?.get(sessionId);
@@ -356,7 +374,7 @@ export class Browser {
     this.#pages.set(page.id, page);
     this.emit('Target.targetCreated', { targetInfo: page.info });
     for (const [parent, sub] of this.#autoAttach) {
-      if (this.#matchesPageAutoAttach(sub.filter)) this.attach(page, sub.wait, parent, true);
+      if (this.#matchesPageAutoAttach(sub.filter)) this.attach(page, sub.wait, parent, true, sub.flat !== false);
     }
     // A newly opened window replaces its initial empty document.
     if (navigate) page.main.navigate(url, {replace:!!opening.opener, ...opening.request}).catch(() => {});
@@ -556,10 +574,15 @@ export class Browser {
       return this.#receiveOther(response, method, params, page, sessionId);
     } catch (e) { this.#error(response, e); }
   }
+  #reply(response) {
+    // A worker can disappear while the engine is answering. Its route
+    // has gone too, so never send a late response as a flattened packet.
+    if (!response.sessionId || this.#sessions.has(response.sessionId)) this.send(response);
+  }
   #respond(response, pending) {
     if (pending && typeof pending.then === 'function') {
       pending.then(
-        result => { response.result = result; this.send(response); },
+        result => { response.result = result; this.#reply(response); },
         e => { this.#error(response, e); }
       );
       return;
@@ -571,7 +594,7 @@ export class Browser {
     let code = -32000;
     if (e.code && Number.isInteger(e.code)) code = e.code;
     response.error = {code, message:e.message};
-    this.send(response);
+    this.#reply(response);
   }
   // Navigation and tool calls can reply before the command finishes.
   #receiveOther(response, method, params, page, sessionId) {
@@ -580,7 +603,8 @@ export class Browser {
       if (replied) return;
       replied = true;
       response.result = result;
-      this.send(response);
+      if (method === 'Target.detachFromTarget') this.send(response);
+      else this.#reply(response);
     };
     try {
       const pending = this.#handle(method, params, page, sessionId) ?? page?.handle(method, params, sessionId, reply);
@@ -833,12 +857,12 @@ export class Browser {
           this.#detachAutomatic(owner);
           return {};
         }
-        const sub = { wait: !!p.waitForDebuggerOnStart, filter: p.filter ?? null };
+        const sub = { wait: !!p.waitForDebuggerOnStart, filter: p.filter ?? null, flat: p.flatten !== false };
         subscriptions.set(owner, sub);
         const attachExisting = (target, matches) => {
           if (!matches || this.#alreadyAutoAttached(target, owner)) return;
           // Existing started targets do not pause again; targets still waiting on startup join the pause.
-          this.attach(target, sub.wait && !!target.isWaitingForStart, owner, true);
+          this.attach(target, sub.wait && !!target.isWaitingForStart, owner, true, sub.flat !== false);
         };
         if (page?.main) {
           for (const frame of page.main.tree()) for (const worker of frame.workers.values())
@@ -904,7 +928,20 @@ export class Browser {
         const page = this.#page(p.targetId), close = () => ({ success: this.closePage(page) });
         return page.main.hearsLeave() ? page.main.tellLeave().then(close) : close();
       }
-      case 'Target.attachToTarget': return { sessionId: this.attach(this.#target(p.targetId), false, sessionId ?? null) };
+      case 'Target.attachToTarget': return { sessionId: this.attach(this.#target(p.targetId), false, sessionId ?? null, false, p.flatten !== false) };
+      case 'Target.sendMessageToTarget': {
+        const sid = p.sessionId;
+        if (typeof sid !== 'string' || this.#wrapped.get(sid) !== (sessionId ?? null))
+          throw Object.assign(new Error('No session with given id'), { code: -32602 });
+        let inner;
+        try { inner = JSON.parse(p.message); } catch {
+          throw Object.assign(new Error('Message must be a valid JSON'), { code: -32602 });
+        }
+        if (!Number.isInteger(inner?.id) || typeof inner.method !== 'string')
+          throw Object.assign(new Error('Invalid target message'), { code: -32602 });
+        this.receive({ ...inner, sessionId: sid });
+        return {};
+      }
       case 'Target.attachToBrowserTarget': { const s = newId(); this.#sessions.set(s, null); return { sessionId: s }; }
       case 'Target.detachFromTarget': this.detach(p.sessionId ?? sessionId); return {};
       case 'Target.activateTarget': {

@@ -132,6 +132,7 @@ struct Obj {
     callable: bool = false,
     ctor: bool = false,
     indexed: bool = false, // named properties have entries in pmap
+    html_dda: bool = false, // [[IsHTMLDDA]] Annex B emulates-undefined slot
     first: i32 = -1,
     last: i32 = -1,
     count: i32 = 0,
@@ -1460,7 +1461,7 @@ root struct Es {
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0, gc_text_end: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
-    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
+    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_active_mark: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false, has_html_dda: bool = false,
     // Strings from here on, and the recycled IDs in text_given from
     // text_given_at on, can come from compiled code. See text_adopt.
     text_seen: i64 = 0, text_given: i64[>..] = [], text_given_at: i64 = 0,

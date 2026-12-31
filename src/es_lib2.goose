@@ -2984,6 +2984,7 @@ recursive fn native_iter(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if st == 1 { es.sp = base; return v_undef(), false; }
             let v = pop(es);
             es.sp = base;
+            if es.susp[sid].state == GEN_DELEGATE { return v, true; }
             return iter_result(es, v, st != 2), true;
         },
         876, 877, 878 => {

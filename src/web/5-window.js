@@ -2607,10 +2607,14 @@ const moduleScript = (n, run, parsed, text) => {
   // In a task of its own, whether or not there was anything to wait for.
   const ready = job => queueTask(() => { run(scriptJob(n, job)); K.settle(); });
   loadGraph(m).then(() => ready(() => {
+    K.reportModulePhase(m.url, 'evaluation');
     // The load event does not wait for a top-level await.
     try { writeless(() => evalModule(m))?.catch(e => report(e)); } catch (e) { failed(e); }
     ran();
-  }), f => ready(() => { if (f.fetch) fireSimple(n, 'error'); else { report(f.e, false, f.at); ran(); } }));
+  }), f => ready(() => {
+    K.reportModulePhase(m.url, f?.fetch ? 'fetch' : 'resolution');
+    if (f.fetch) fireSimple(n, 'error'); else { report(f.e, false, f.at); ran(); }
+  }));
 };
 // Gives cb the text of a classic script and the response, or null.
 const fetchScript = (n, options, cb, parsed = true) => {

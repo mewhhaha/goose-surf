@@ -1335,7 +1335,7 @@ const tokens = (C, prop, attr, known) => Object.defineProperty(C.prototype, prop
 // --------------------------------------------------------------- Element
 const CACHE = $.symbol('cache');
 K.domCacheSym = CACHE;
-const cached = (el, key, make) => { const c = el[CACHE] || hide(el, CACHE, {}); return c[key] || (c[key] = make()); };
+const cached = (el, key, make) => { const c = el[CACHE] || hide(el, CACHE, {}); return c[key] ?? (c[key] = make()); };
 // CSS preprocessing changes NUL and lone surrogates. DOM lookups compare
 // the original code units, so use the literal comparison path for those.
 const needsLiteral = s => /[\0\ud800-\udfff]/u.test(s);

@@ -12,19 +12,21 @@ import {ROOT} from '../test/manifest.mjs';
 
 export const MAX_WORKERS = 16;
 const TRACE_KEYS = new Set(['reports', 'completion', 'child', 'scripts', 'failed', 'resources', 'phases']);
-
 export const sourceURL = row => {
   if (row.mode === 'strict') return '/' + row.path.slice(0, -3) + '.test262.strict.js';
   return '/' + row.path;
 };
 
+export const workerURL = row => '/' + row.path.slice(0, -3) + '.test262-worker.js';
+
 // This runs before WPT in each new document. Observe assignment because
 // synchronous tests can finish before page.goto returns. Forward both calls.
-export function observe() {
-  const watch = (key, wrap) => Object.defineProperty(window, key, {
+export function observe(needDDA) {
+  const {getPrototypeOf, getOwnPropertyDescriptor, defineProperty} = Object;
+  const watch = (key, wrap) => defineProperty(window, key, {
     configurable:true,
     set(fn) {
-      Object.defineProperty(window, key, {configurable:true, enumerable:true, writable:true, value:wrap(fn)});
+      defineProperty(window, key, {configurable:true, enumerable:true, writable:true, value:wrap(fn)});
     },
   });
   if (window === parent) {
@@ -39,11 +41,37 @@ export function observe() {
       };
     });
   } else if (parent === top) {
+    const gcHook = typeof window.__surf262Gc === 'function' ? window.__surf262Gc : null;
+    if ('__surf262Gc' in window) delete window.__surf262Gc;
     const trace = window.__surf262 = {started:false, errors:[]};
     // Keep references before the test can replace globals or install getters.
-    const {getPrototypeOf, getOwnPropertyDescriptor, defineProperty} = Object;
     const types = {SyntaxError, TypeError, EvalError, ReferenceError, RangeError, Test262Error:null};
+    function wireHost(g) {
+      const h = g && g.$262;
+      if (!h || typeof h !== 'object') return h;
+      if (gcHook) h.gc = gcHook;
+      if (needDDA && g.document && 'all' in g.document) h.IsHTMLDDA = g.document.all;
+      if (g.WebAssembly && typeof g.WebAssembly.Module === 'function') {
+        h.AbstractModuleSource = getPrototypeOf(g.WebAssembly.Module);
+      }
+      if (typeof h.createRealm === 'function' && !h.__surf262RealmWrapped) {
+        const origCreate = h.createRealm;
+        defineProperty(h, '__surf262RealmWrapped', {value:true});
+        h.createRealm = function() {
+          const realm = origCreate.call(this);
+          if (realm && realm.global) wireHost(realm.global);
+          return realm;
+        };
+      }
+      return h;
+    }
+    watch('$262', value => {
+      defineProperty(window, '$262', {configurable:true, enumerable:true, writable:true, value});
+      wireHost(window);
+      return value;
+    });
     watch('test262Setup', fn => function() {
+      wireHost(window);
       types.Test262Error = window.Test262Error;
       const result = fn.call(this);
       trace.started = true;
@@ -87,6 +115,9 @@ async function bounded(promise, ms) {
 
 async function capture(browser, origin, row) {
   let page, trace, recycle = false;
+  const cleanup = [];
+  const execution = row.execution ?? 'window';
+  const isRaw = execution === 'raw';
   async function collect() {
     const scripts = new Set(), failed = new Set(), resources = new Set(), phases = [];
     page = await browser.newPage();
@@ -94,23 +125,108 @@ async function capture(browser, origin, row) {
     const cdp = await page.context().newCDPSession(page);
     for (const [event, paths] of [['scriptParsed',scripts], ['scriptFailedToParse',failed]]) {
       cdp.on('Debugger.' + event, ({url}) => {
-        if (url.startsWith(origin + '/')) paths.add(url.slice(origin.length));
+        if (!url.startsWith(origin + '/')) return;
+        const path = url.slice(origin.length);
+        // Only worker debugger events can establish execution of its scripts.
+        if (execution === 'worker' && (path === sourceURL(row) || path === workerURL(row) ||
+            path.startsWith('/third_party/test262/harness/'))) return;
+        paths.add(path);
       });
     }
     cdp.on('Kitesurf.modulePhase', ({url, phase}) => {
       if (url === origin + sourceURL(row)) phases.push(phase);
     });
     await cdp.send('Debugger.enable');
-    await page.addInitScript(observe);
+    const rawErrors = [];
+    if (isRaw) {
+      // Observe from outside the frame. Even an init script changes the
+      // global environment that a raw test is intended to see.
+      cdp.on('Runtime.exceptionThrown', ({exceptionDetails: d}) => {
+        const setup = !!d.url && d.url !== origin + sourceURL(row);
+        let type = null;
+        if (d.exception?.subtype === 'error') type = d.exception.className ?? null;
+        rawErrors.push({setup, type});
+      });
+      await cdp.send('Runtime.enable');
+    } else {
+      if (row.apis.includes('gc') || row.features.includes('host-gc-required')) {
+        const url = origin + row.url.replace('.test262', '.test262-test');
+        await cdp.send('Kitesurf.setGcBinding', {name:'__surf262Gc', url});
+      }
+      const needDDA = row.apis.includes('IsHTMLDDA') || row.features.includes('IsHTMLDDA');
+      await page.addInitScript(observe, needDDA);
+    }
+    const workerTasks = [];
+    if (execution === 'worker') {
+      let nextWorkerMsgId = 1;
+      const pendingWorker = new Map();
+      const listen = (method, fn) => {
+        cdp.on(method, fn);
+        cleanup.push(() => cdp.off(method, fn));
+      };
+      const cancel = session => {
+        for (const [id, request] of pendingWorker) {
+          if (session && session !== request.sessionId) continue;
+          pendingWorker.delete(id);
+          request.reject(new Error('Worker detached'));
+        }
+      };
+      listen('Target.detachedFromTarget', ({sessionId}) => cancel(sessionId));
+      cleanup.push(() => cancel());
+      const sendToWorker = (sessionId, method, params = {}) => new Promise((resolve, reject) => {
+        const id = nextWorkerMsgId++;
+        pendingWorker.set(id, {sessionId, resolve, reject});
+        cdp.send('Target.sendMessageToTarget', {
+          sessionId,
+          message: JSON.stringify({id, method, params}),
+        }).catch(err => {
+          pendingWorker.delete(id);
+          reject(err);
+        });
+      });
+      listen('Target.receivedMessageFromTarget', ({sessionId, message}) => {
+        let msg;
+        try { msg = JSON.parse(message); } catch { return; }
+        if (msg.id && pendingWorker.get(msg.id)?.sessionId === sessionId) {
+          const {resolve, reject} = pendingWorker.get(msg.id);
+          pendingWorker.delete(msg.id);
+          if (msg.error) reject(new Error(msg.error.message || 'Worker CDP error'));
+          else resolve(msg.result);
+          return;
+        }
+        if (msg.method === 'Debugger.scriptParsed' && typeof msg.params?.url === 'string') {
+          if (msg.params.url.startsWith(origin + '/')) scripts.add(msg.params.url.slice(origin.length));
+        } else if (msg.method === 'Debugger.scriptFailedToParse' && typeof msg.params?.url === 'string') {
+          if (msg.params.url.startsWith(origin + '/')) failed.add(msg.params.url.slice(origin.length));
+        }
+      });
+      listen('Target.attachedToTarget', ({sessionId, targetInfo}) => {
+        if (targetInfo?.type !== 'worker') return;
+        workerTasks.push(
+          sendToWorker(sessionId, 'Debugger.enable')
+            .then(() => sendToWorker(sessionId, 'Runtime.runIfWaitingForDebugger'))
+            .catch(() => {})
+        );
+      });
+      await cdp.send('Target.setAutoAttach', {
+        autoAttach: true, waitForDebuggerOnStart: true, flatten: false, filter: [{type: 'worker'}],
+      });
+    }
     page.on('response', r => { if (!r.ok()) resources.add(new URL(r.url()).pathname); });
     page.on('requestfailed', r => resources.add(new URL(r.url()).pathname));
     const response = await page.goto(origin + row.url);
     if (!response?.ok() || page.url() !== origin + row.url) return {problem:'navigation'};
+    if (isRaw) {
+      // goto has waited for the child load and its synchronous exceptions.
+      await page.evaluate(errors => window.__surf262RawDone(errors), rawErrors);
+    }
     await page.waitForFunction(() => window.__surf262?.completion);
+    if (workerTasks.length) await Promise.allSettled(workerTasks);
     const raw = await page.evaluate(() => {
       const frame = document.getElementById('test262-iframe');
       return {...window.__surf262, child:frame?.contentWindow?.__surf262 ?? null};
     });
+    if (isRaw) raw.child = {started:true, errors:rawErrors};
     return {...raw, scripts:[...scripts].sort(), failed:[...failed].sort(),
       resources:[...resources].sort(), phases};
   }
@@ -125,6 +241,7 @@ async function capture(browser, origin, row) {
     } catch {}
     recycle = true;
   }
+  for (const dispose of cleanup) dispose();
   if (page) {
     try {
       await bounded(page.close(), 5000);
@@ -320,9 +437,20 @@ export function classify(row, trace) {
   const setup = reason => ({status:'harness_setup', reason});
   if (!child?.started || resources.length || child.errors.some(e => e.setup))
     return setup('load-or-setup');
-  const required = ['resources/testharness.js', 'resources/testharnessreport.js',
-    'resources/test262/test262-reporter.js', 'resources/test262/test262-provider.js', ...row.harness];
-  if (!required.every(path => scripts.includes('/' + path))) return setup('missing-harness');
+  const execution = row.execution ?? 'window';
+  if (execution === 'raw') {
+    assert.equal(row.harness.length, 0, 'Raw Test262 row must not list harness files');
+    if (!['/resources/testharness.js', '/resources/testharnessreport.js'].every(p => scripts.includes(p)))
+      return setup('missing-harness');
+    if ([...scripts, ...failed].some(p => p.startsWith('/resources/test262/') ||
+        p.startsWith('/third_party/test262/harness/')))
+      return setup('unexpected-raw-harness');
+  } else {
+    const required = ['resources/testharness.js', 'resources/testharnessreport.js',
+      'resources/test262/test262-reporter.js', 'resources/test262/test262-provider.js', ...row.harness];
+    if (!required.every(path => scripts.includes('/' + path))) return setup('missing-harness');
+    if (execution === 'worker' && !scripts.includes(workerURL(row))) return setup('missing-worker-bootstrap');
+  }
   if (completion?.status !== 0 || completion.tests.length !== 1 || completion.tests[0][0] !== 'Test' ||
       reports.length !== 1 || ![0,1,2].includes(reports[0])) return setup('incomplete-reporter');
   const outer = completion.tests[0][1];
