@@ -3961,6 +3961,7 @@ fn scope_list(es: Es&, text: i64) -> i64 {
     if has_analyze_list(es, l) { has_note_list(es, l); }
     return l;
 }
+const NESTED_UNITS: i64 = 262144;
 // "&:hover" or "a b" nested in `parent`. Each selector of a list that starts
 // with a combinator or doesn't say `&` is one inside the parent.
 fn css_nest(es: Es&, sel: i64, parent: i64) -> i64 {
@@ -4003,6 +4004,9 @@ fn css_nest(es: Es&, sel: i64, parent: i64) -> i64 {
         }
         from = to + 1;
     }
+    // Every `&` holds the whole parent, so lists nested in lists double at each
+    // level. What gets too long matches nothing.
+    if marks.len * (es.strs[parent].len + 6) > NESTED_UNITS { return atom(es, ":not(*)"); }
     let u0 = es.units.len;
     var i: i64 = st.start;
     for m in marks {
