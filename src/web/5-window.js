@@ -1055,17 +1055,33 @@ K.meta = (n, parsed) => {
     scheduleRefresh($.attr(n, 'content'), 'metaTagRefresh');
 };
 let unloading = false;
-// The documents in its frames are asked after a document itself.
+// The documents in its frames are asked after a document itself. Gives the
+// one that wants the user to be asked. Only a page that they used may do so.
 K.askBeforeUnload = () => {
-  if (hasWinListener('beforeunload')) fireDocument(K.newBeforeUnloadEvent('beforeunload', { cancelable:true }));
-  K.askFrames();
+  let wants = null;
+  if (hasWinListener('beforeunload')) {
+    const ev = K.newBeforeUnloadEvent('beforeunload', { cancelable:true });
+    fireDocument(ev);
+    if ((ev.defaultPrevented || ev.returnValue !== '') && mayAsk() && K.everActive()) wants = K;
+  }
+  return K.askFrames(wants);
+};
+K.askToLeave = () => dialog('beforeunload', '', '') !== null;
+const mayLeave = () => {
+  const wants = K.askBeforeUnload();
+  return !K.left && (!wants || wants.askToLeave()) && !K.left;
+};
+// Whether a client that wants another document here gets it.
+K.mayLeave = () => {
+  if (unloading) return true;
+  unloading = true;
+  try { return mayLeave(); } finally { unloading = false; }
 };
 K.beforeUnload = () => {
   if (unloading) return false;
   unloading = true;
   try {
-    K.askBeforeUnload();
-    if (K.left) return false;
+    if (!mayLeave()) return false;
     cancelRefresh();
     flushHistoryScroll();
     if (!K.left && K.tabHistory && K.loadComplete) { const kept = K.controlsToKeep(); if (kept) saveHistoryScroll(hist[histAt], kept); }
@@ -3457,6 +3473,7 @@ const finishLoad = () => {
   // Nothing is worked out for this alone, since most pages have no use for it.
   K.lookForSwap(true);
   if (!K.watchLeave && !K.left && hasWinListener('pagehide')) K.watchForLeave();
+  if (!K.watchStay && !K.left && hasWinListener('beforeunload')) K.watchForStay();
   if (K.loaded) armRefresh();
 };
 // One resource finished; fire load when nothing is outstanding.

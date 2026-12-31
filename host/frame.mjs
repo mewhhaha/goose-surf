@@ -127,6 +127,7 @@ export class Frame {
   toolsAllowed = undefined;
   watchSwap = undefined;
   watchLeave = false;
+  watchStay = false;
   windowName = undefined;
   _fastReqCache = null;
   _fastReqSite = '';
@@ -447,6 +448,25 @@ export class Frame {
     }
     await Promise.all(tasks);
   }
+  // Would this document or one in it ask the user to stay?
+  mayStay() { return this.watchStay || [...this.children.values()].some(c => c.mayStay()); }
+  // Whether they let a client put another document here. One that is busy with
+  // anything but that question has no say.
+  async letsGo(nested = false) {
+    if (this._closed || !this.mayStay()) return true;
+    if (this.engine && !this.engine.isLazy && (!nested || this.#localRoot || !(this.engine instanceof Seat))) {
+      const said = this.hook('mayLeave').catch(() => true), late = Symbol('late');
+      for (;;) {
+        let timer;
+        const answer = await Promise.race([said, new Promise(done => { timer = setTimeout(done, 1000, late); })]);
+        clearTimeout(timer);
+        if (answer === false) return false;
+        if (answer !== late || !this.page.asksToStay) break;
+      }
+    }
+    for (const c of [...this.children.values()]) if (!await c.letsGo(true)) return false;
+    return true;
+  }
   async unloadTree(nested = false) {
     if (this._closed) return;
     const tasks = [];
@@ -621,6 +641,7 @@ export class Frame {
       case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
       case 'watchSwap': this.watchSwap = true; break;
       case 'watchLeave': this.watchLeave = true; break;
+      case 'watchStay': this.watchStay = true; break;
       case 'swapped': this.#swapped?.(data.text); break;
       case 'windowName': this.windowName = data.name; break;
       case 'referrerPolicy': this.referrerPolicy = data.policy; break;
@@ -1151,7 +1172,7 @@ export class Frame {
   }
   // Loads a URL into the frame. Resolves once it commits (or turns out not
   // to) with {loaderId} and perhaps {errorText}; `committed` runs just before.
-  async navigate(url, { timed = false, browserInitiated = false, initiator = null, form = false, object = false, method = 'GET', body = null, contentType, replace = false, source = null, policy: askedPolicy = '', referer, history = null, cache = 'default', gesture = false, committed = () => {} } = {}) {
+  async navigate(url, { timed = false, browserInitiated = false, asks = false, initiator = null, form = false, object = false, method = 'GET', body = null, contentType, replace = false, source = null, policy: askedPolicy = '', referer, history = null, cache = 'default', gesture = false, committed = () => {} } = {}) {
     if (!URL.canParse(url)) throw Object.assign(new Error('Cannot navigate to invalid URL'), { code: -32000 });
     const { page } = this;
     const n = ++this._navigation;
@@ -1180,6 +1201,11 @@ export class Frame {
       else { this._stopped(); if (this.parent) this.parent.engine?.fetched(-1, { frameLoaded: this.key }); }
       return { loaderId, errorText };
     };
+    if (asks && this.mayStay()) {
+      const goes = await this.letsGo();
+      if (n !== this._navigation || this._closed || this._detached) return {loaderId,errorText:'net::ERR_ABORTED'};
+      if (!goes) return stop('net::ERR_ABORTED');
+    }
     let crossed = false, imageResponse, html = '', status = 200, endpoints = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, originAgentCluster;
     const u = new URL(url);
     if (this.repeatsAncestor(u.href)) return this.#skipEmbedding(loaderId);
@@ -1519,7 +1545,7 @@ export class Frame {
     if (left && !wasInitial && this.engine && !this.engine.isLazy)
       this.hook('controlsToKeep').then(controls => { if (controls) left.scroll = {...left.scroll, controls}; }).catch(() => {});
     // The window of a first empty document stays, with its listeners.
-    if (!wasInitial) this.watchLeave = false;
+    if (!wasInitial) this.watchLeave = this.watchStay = false;
     this.navigationPhases = this.memoryBaseline = null;
     page.dropDialog(this);
     page.clearTools(this);
@@ -1682,7 +1708,7 @@ export class Frame {
   }
   // A document that reloads itself asks for itself. Otherwise the request is
   // the same as before.
-  reload(ignoreCache = false, itself = false) { return this.navigate(this.url, { history: this.at, cache: ignoreCache ? 'reload' : 'no-cache', ...(itself ? this.askedBy({}) : {}) }).catch(() => {}); }
+  reload(ignoreCache = false, itself = false, asks = false) { return this.navigate(this.url, { asks, history: this.at, cache: ignoreCache ? 'reload' : 'no-cache', ...(itself ? this.askedBy({}) : {}) }).catch(() => {}); }
   shows(entry) { return entry.doc === this._doc; }
   async traverse(at, request, position) {
     const entry = this.history[at];

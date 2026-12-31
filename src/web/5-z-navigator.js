@@ -353,6 +353,7 @@ const activationSnapshot = () => {
   const a = activationState();
   return { hasBeenActive: !!a.ever, isActive: activationLive(a) };
 };
+K.everActive = () => !!activationState().ever;
 K.userActive = () => activationLive(activationState());
 class UserActivation {
   constructor() { illegal(); }

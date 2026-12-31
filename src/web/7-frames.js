@@ -223,7 +223,7 @@ K.frameRemote = key => {
   $.wipe(f.win);
   f.win = windowFor(`frame:${key}`, f.el.src, f.win);
 };
-K.askFrames = () => { for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) f[INNER].askBeforeUnload(); };
+K.askFrames = wants => { for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) wants = f[INNER].askBeforeUnload() || wants; return wants; };
 // Tells this document and those in its frames that they go away. They stay after
 // all with `dropped`, when yet another navigation came in between.
 K.tellLeave = (dropped = false) => {
@@ -926,6 +926,7 @@ const forHost = {
   },
   outerWindow,
   beforeUnload: () => !K.left && K.beforeUnload(),
+  mayLeave: () => K.left || K.mayLeave(),
   controlsToKeep: () => K.left || !K.loadComplete ? undefined : K.controlsToKeep(),
   frameAt({ x, y }) {
     const n = K.hitTest(x, y), key = K.frameKey(n);

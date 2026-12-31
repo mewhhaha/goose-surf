@@ -1105,8 +1105,10 @@ export class Page {
     this.#dialog = { ...m, frame };
     let seen = false;
     for (const [id, domains] of this.sessions) if (domains.has('Page')) { seen = true; this.browser.send({ method: 'Page.javascriptDialogOpening', params, sessionId: id }); }
-    if (!seen) this.#closeDialog(false, '');
+    // With nobody to ask, a page can't keep its place.
+    if (!seen) this.#closeDialog(m.dialog === 'beforeunload', '');
   }
+  get asksToStay() { return this.#dialog?.dialog === 'beforeunload'; }
   #closeDialog(accept, text) {
     if (!this.#dialog) throw new Error('No dialog is showing');
     const { frame } = this.#dialog;
@@ -2388,10 +2390,10 @@ export class Page {
           return { frameId: frame.id };
         }
         // Going to where a document already is loads it again in its own place.
-        const result = await frame.navigate(p.url, { browserInitiated: true, replace: to === frame.url, referer: p.referrer || undefined, committed: loaderId => reply({ frameId: frame.id, loaderId }) });
+        const result = await frame.navigate(p.url, { browserInitiated: true, asks: true, replace: to === frame.url, referer: p.referrer || undefined, committed: loaderId => reply({ frameId: frame.id, loaderId }) });
         return { frameId: frame.id, ...result };
       }
-      case 'Page.reload': this.main.reload(!!p.ignoreCache); return {};
+      case 'Page.reload': this.main.reload(!!p.ignoreCache, false, true); return {};
       case 'Page.stopLoading': await this.main.stopLoading(); return {};
       case 'Page.getNavigationHistory':
         if (this.main.titleDirty && !this.main.engine?.isLazy && !this.main.opening) await this.main.refreshTitle();
@@ -2413,7 +2415,12 @@ export class Page {
         await this.#applyFonts();
         return {};
       case 'Page.setBypassCSP': this.bypassCSP = p.enabled; return {};
-      case 'Page.close': if (this.main.hearsLeave()) await this.main.tellLeave(); this.browser.closePage(this); return {};
+      case 'Page.close': {
+        const close = async () => { if (this.main.hearsLeave()) await this.main.tellLeave(); this.browser.closePage(this); };
+        // The answer to the page's question can come from the same client.
+        if (this.main.mayStay()) this.main.letsGo().then(goes => goes && close()).catch(() => {}); else await close();
+        return {};
+      }
       case 'Host.print': throw new Error('Internal print command');
       case 'Page.printToPDF': {
         const result = await this.#printPDF(p);
