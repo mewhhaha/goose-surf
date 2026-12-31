@@ -1436,9 +1436,33 @@ class JsShellLedger(unittest.TestCase):
         ]
         self.window_url = '/wasm/jsapi/constructor/compile.any.html'
         self.blobs = {u: sha256(u.encode()).hexdigest()[:40] for u in self.js_urls}
+        self.js_scripts = {
+            self.js_urls[0]: [
+                '/resources/testharness.js',
+                '/wasm/jsapi/wasm-module-builder.js',
+                '/wasm/jsapi/constructor/helper.js',
+                self.js_urls[0],
+            ],
+            self.js_urls[1]: ['/resources/testharness.js', self.js_urls[1]],
+            self.js_urls[2]: ['/resources/testharness.js', self.js_urls[2]],
+            self.js_urls[3]: ['/resources/testharness.js', self.js_urls[3]],
+            self.js_urls[4]: ['/resources/testharness.js', '/wasm/jsapi/assertions.js', self.js_urls[4]],
+        }
         items = {'support': {'img.png': ['0'*40, []]}, 'testharness': {}}
         for u in self.js_urls:
-            variants = [[None, {'jsshell': True}]]
+            extras = {'jsshell': True}
+            if u == self.js_urls[0]:
+                extras['script_metadata'] = [
+                    ['global', 'window,dedicatedworker,jsshell'],
+                    ['script', '/wasm/jsapi/wasm-module-builder.js'],
+                    ['script', 'helper.js'],
+                ]
+            elif u == self.js_urls[4]:
+                extras['script_metadata'] = [
+                    ['global', 'window,dedicatedworker,jsshell'],
+                    ['script', '../assertions.js'],
+                ]
+            variants = [[None, extras]]
             if u == self.js_urls[0]:
                 variants.append([self.window_url[1:], {}])
             items['testharness'][u[1:]] = [self.blobs[u], *variants]
@@ -1480,16 +1504,16 @@ class JsShellLedger(unittest.TestCase):
     def make_receipt(self, host='node'):
         rows = [
             dict(url=self.js_urls[0], source=self.js_urls[0], blob=self.blobs[self.js_urls[0]],
-                 scripts=['/resources/testharness.js', self.js_urls[0]],
-                 expectedScripts=['/resources/testharness.js', self.js_urls[0]],
+                 scripts=list(self.js_scripts[self.js_urls[0]]),
+                 expectedScripts=list(self.js_scripts[self.js_urls[0]]),
                  identity=dict(self.VALID_IDENTITY),
                  harness=dict(status=0, statusName='OK', message=None),
                  subtests={'pass': 3},
                  assertions=[dict(name=f't{i}', status='pass', message=None) for i in range(3)],
                  uncaughtErrors=[], status='pass', reason=None, attempt=1, runAttempt=1),
             dict(url=self.js_urls[1], source=self.js_urls[1], blob=self.blobs[self.js_urls[1]],
-                 scripts=['/resources/testharness.js', self.js_urls[1]],
-                 expectedScripts=['/resources/testharness.js', self.js_urls[1]],
+                 scripts=list(self.js_scripts[self.js_urls[1]]),
+                 expectedScripts=list(self.js_scripts[self.js_urls[1]]),
                  identity=dict(self.VALID_IDENTITY),
                  harness=dict(status=0, statusName='OK', message=None),
                  subtests={'pass': 1, 'fail': 1},
@@ -1497,19 +1521,19 @@ class JsShellLedger(unittest.TestCase):
                              dict(name='bad', status='fail', message='mismatch')],
                  uncaughtErrors=[], status='fail', reason=None, attempt=1, runAttempt=1),
             dict(url=self.js_urls[2], source=self.js_urls[2], blob=self.blobs[self.js_urls[2]],
-                 scripts=['/resources/testharness.js', self.js_urls[2]],
-                 expectedScripts=['/resources/testharness.js', self.js_urls[2]],
+                 scripts=list(self.js_scripts[self.js_urls[2]]),
+                 expectedScripts=list(self.js_scripts[self.js_urls[2]]),
                  identity=dict(self.VALID_IDENTITY),
                  harness=dict(status=1, statusName='ERROR', message='Uncaught ReferenceError: boom'),
                  subtests={}, assertions=[],
                  uncaughtErrors=[dict(kind='error', message='ReferenceError: boom')],
                  status='harness_error', reason='Uncaught ReferenceError: boom', attempt=1, runAttempt=1),
             dict(url=self.js_urls[3], source=self.js_urls[3], blob=self.blobs[self.js_urls[3]],
-                 scripts=[], expectedScripts=['/resources/testharness.js', self.js_urls[3]],
+                 scripts=[], expectedScripts=list(self.js_scripts[self.js_urls[3]]),
                  identity=None, harness=None, subtests={}, assertions=[], uncaughtErrors=[],
                  status='timeout', reason='timeout', attempt=1, runAttempt=1),
             dict(url=self.js_urls[4], source=self.js_urls[4], blob=self.blobs[self.js_urls[4]],
-                 scripts=[], expectedScripts=['/resources/testharness.js', self.js_urls[4]],
+                 scripts=[], expectedScripts=list(self.js_scripts[self.js_urls[4]]),
                  identity=None, harness=None, subtests={}, assertions=[], uncaughtErrors=[],
                  status='setup_error', reason='script-load:404', attempt=1, runAttempt=1),
         ]
@@ -1601,6 +1625,62 @@ class JsShellLedger(unittest.TestCase):
         bad_retry['attempt'] = 2
         p, _ = self.save('bad-retry.json', bad_retry)
         self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b8', error='retry substitution')
+
+        # Omitting a required META: script helper from both scripts and expectedScripts must be rejected.
+        bad_omit = self.make_receipt('node')
+        bad_omit['rows'][0]['scripts'] = ['/resources/testharness.js', self.js_urls[0]]
+        bad_omit['rows'][0]['expectedScripts'] = ['/resources/testharness.js', self.js_urls[0]]
+        p, _ = self.save('bad-omit.json', bad_omit)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b9', error='jsshell expectedScripts mismatch')
+
+        # Substituting a different helper in both scripts and expectedScripts must be rejected.
+        bad_sub = self.make_receipt('node')
+        forged_scripts = ['/resources/testharness.js', '/wasm/jsapi/fake.js',
+                          '/wasm/jsapi/constructor/helper.js', self.js_urls[0]]
+        bad_sub['rows'][0]['scripts'] = list(forged_scripts)
+        bad_sub['rows'][0]['expectedScripts'] = list(forged_scripts)
+        p, _ = self.save('bad-sub.json', bad_sub)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b10', error='jsshell expectedScripts mismatch')
+
+        # Mismatched harness integer code vs statusName must be rejected.
+        bad_hcode = self.make_receipt('node')
+        bad_hcode['rows'][0]['harness'] = dict(status=1, statusName='OK', message=None)
+        p, _ = self.save('bad-hcode.json', bad_hcode)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b11', error='invalid jsshell harness status')
+
+        # Blank deadline timeout with non-empty scripts must be rejected.
+        bad_timeout = self.make_receipt('node')
+        bad_timeout['rows'][3]['scripts'] = ['/resources/testharness.js']
+        p, _ = self.save('bad-timeout.json', bad_timeout)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b12', error='invalid JS-shell execution identity')
+
+        # META: script path traversal escaping WPT root in manifest must be rejected.
+        ledger_mod = runpy.run_path(str(ROOT / 'tools/wpt-ledger.py'))
+        with self.assertRaisesRegex(ValueError, 'escapes WPT root'):
+            ledger_mod['resolve_jsshell_script']('/wasm/a.any.js', '../../../etc/passwd')
+        with self.assertRaisesRegex(ValueError, 'invalid jsshell META script path'):
+            ledger_mod['resolve_jsshell_script']('/wasm/a.any.js', '/\\evil.test/x.js')
+
+    def test_jsshell_server_confines_symlinks_and_prefix_escapes(self):
+        srv = runpy.run_path(str(ROOT / 'tools/wpt-jsshell-server.py'))
+        confine = srv['confine_path']
+        wpt_root = self.root / 'wpt'
+        sibling = self.root / 'wpt-secret'
+        wpt_root.mkdir()
+        sibling.mkdir()
+        (wpt_root / 'ok.js').write_text('ok();')
+        (sibling / 'leak.txt').write_text('SECRET')
+        (wpt_root / 'sym-leak.js').symlink_to(sibling / 'leak.txt')
+        (wpt_root / 'with-bad-headers.js').write_text('ok();')
+        (wpt_root / 'with-bad-headers.js.headers').symlink_to(sibling / 'leak.txt')
+        self.assertIsNotNone(confine(str(wpt_root), '/ok.js'))
+        self.assertIsNone(confine(str(wpt_root), '/../wpt-secret/leak.txt'))
+        self.assertIsNone(confine(str(wpt_root), '/%2e%2e/wpt-secret/leak.txt'))
+        self.assertIsNone(confine(str(wpt_root), '/%2f' + str(sibling).lstrip('/') + '/leak.txt'))
+        self.assertIsNone(confine(str(wpt_root), '//' + str(sibling).lstrip('/') + '/leak.txt'))
+        self.assertIsNone(confine(str(wpt_root), '/sym-leak.js'))
+        self.assertIsNone(confine(str(wpt_root), '/with-bad-headers.js'))
+        self.assertIsNone(confine(str(wpt_root), '/'))
 
 
 if __name__ == '__main__':

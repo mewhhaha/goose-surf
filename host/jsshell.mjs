@@ -8,6 +8,7 @@ import { site } from './cookies.mjs';
 import { USER_AGENT } from './page.mjs';
 
 const HTTP_SCHEME = /^https?:$/i;
+const ALLOWED_SYNC_ASKS = new Set(['intl', 'domain']);
 
 const checkHttpUrl = (raw, label) => {
   if (typeof raw !== 'string' || !raw) throw new Error(`Invalid ${label} URL`);
@@ -19,21 +20,31 @@ const checkHttpUrl = (raw, label) => {
   return parsed;
 };
 
+const checkSameOriginUrl = (raw, base, label) => {
+  if (typeof raw !== 'string' || !raw) throw new Error(`Invalid ${label} URL`);
+  if (raw.includes('\\')) throw new Error(`Invalid ${label} URL: ${raw}`);
+  let resolved;
+  try { resolved = base ? new URL(raw, base) : new URL(raw); } catch { throw new Error(`Invalid ${label} URL: ${raw}`); }
+  if (!HTTP_SCHEME.test(resolved.protocol)) {
+    throw new Error(`Unsupported ${label} URL scheme: ${resolved.protocol}`);
+  }
+  if (base && resolved.origin !== base.origin) {
+    throw new Error(`Cross-origin ${label} URL disallowed: ${resolved.origin}`);
+  }
+  return resolved;
+};
+
 export const runJsShell = (browser, context, params = {}) => new Promise((resolve, reject) => {
   let testParsed, harnessParsed, scriptUrls, timeoutMs;
   try {
     testParsed = checkHttpUrl(params.url, 'test');
     harnessParsed = params.harnessUrl !== undefined && params.harnessUrl !== null
-      ? checkHttpUrl(params.harnessUrl, 'harness')
+      ? checkSameOriginUrl(params.harnessUrl, testParsed, 'harness')
       : new URL('/resources/testharness.js', testParsed.href);
     const rawScripts = params.scripts ?? [];
     if (!Array.isArray(rawScripts)) throw new Error('scripts must be an array');
-    scriptUrls = rawScripts.map((entry, i) => {
-      if (typeof entry !== 'string' || !entry) throw new Error(`Invalid script[${i}] URL`);
-      const resolved = new URL(entry, testParsed.href);
-      if (!HTTP_SCHEME.test(resolved.protocol)) throw new Error(`Unsupported script URL scheme: ${resolved.protocol}`);
-      return resolved.href;
-    });
+    scriptUrls = rawScripts.map((entry, i) =>
+      checkSameOriginUrl(entry, testParsed, `script[${i}]`).href);
     timeoutMs = params.timeoutMs === undefined ? 31000 : Number(params.timeoutMs);
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 600000) {
       throw new Error('timeoutMs must be a positive number <= 600000');
@@ -139,10 +150,10 @@ export const runJsShell = (browser, context, params = {}) => new Promise((resolv
     streams.set(id, { control });
     try {
       const r = await network.load(shellFrame, {
-        kind: 'script',
+        kind: 'module',
         url: targetUrl,
-        mode: 'cors',
-        credentials: 'same-origin',
+        mode: 'same-origin',
+        credentials: 'omit',
         control,
       });
       if (closed) return { aborted: true };
@@ -150,7 +161,18 @@ export const runJsShell = (browser, context, params = {}) => new Promise((resolv
         r.bytes?.dropInitialRaw?.();
         return { error: r.error || `HTTP ${r.status}` };
       }
-      const text = network.text(shellFrame, r, 'script');
+      if (r.url) {
+        try {
+          if (new URL(r.url).origin !== origin) {
+            r.bytes?.dropInitialRaw?.();
+            return { error: 'net::ERR_BLOCKED_BY_CLIENT' };
+          }
+        } catch {
+          r.bytes?.dropInitialRaw?.();
+          return { error: 'net::ERR_BLOCKED_BY_CLIENT' };
+        }
+      }
+      const text = network.text(shellFrame, r, 'module');
       r.bytes?.dropInitialRaw?.();
       return { text };
     } finally {
@@ -228,9 +250,24 @@ export const runJsShell = (browser, context, params = {}) => new Promise((resolv
       }
       if (m.post === 'fetch') {
         const data = m.data;
-        if (!data.policy) data.policy = shellFrame.referrerPolicy;
         const tell = r => { if (!closed) engine?.fetched(data.id, r); };
-        network.loadForPage(shellFrame, data, {
+        if (data.kind !== 'module' || typeof data.url !== 'string') {
+          tell({ error: 'net::ERR_BLOCKED_BY_CLIENT' });
+          return;
+        }
+        let target;
+        try { target = checkSameOriginUrl(data.url, testParsed, 'module'); } catch {
+          tell({ error: 'net::ERR_BLOCKED_BY_CLIENT' });
+          return;
+        }
+        const req = {
+          ...data,
+          url: target.href,
+          mode: 'same-origin',
+          credentials: 'omit',
+          policy: data.policy || shellFrame.referrerPolicy,
+        };
+        network.loadForPage(shellFrame, req, {
           allowCachedBody: true,
           sourceSite: testUrl,
           asker: origin,
@@ -250,13 +287,7 @@ export const runJsShell = (browser, context, params = {}) => new Promise((resolv
         return;
       }
       if (m.post === 'ask') {
-        const data = m.data;
-        if (!data.policy) data.policy = shellFrame.referrerPolicy;
-        Promise.resolve(answer(network, shellFrame, data, engine, origin)).then(r => {
-          if (!closed) sendAnswer(engine, data.id, r);
-        }, () => {
-          if (!closed) sendAnswer(engine, data.id, { error: 'net::ERR_FAILED' });
-        });
+        if (!closed) sendAnswer(engine, m.data.id, { error: 'net::ERR_FAILED' });
         return;
       }
       if (m.dialog === 'sync') {
@@ -272,7 +303,11 @@ export const runJsShell = (browser, context, params = {}) => new Promise((resolv
               engine?.answerDialog(true, JSON.stringify('timed-out'));
             }, delay);
           };
-          sleep(Math.ceil(o.timeout));
+          sleep(Math.max(0, Math.ceil(Number(o.timeout) || 0)));
+          return;
+        }
+        if (!ALLOWED_SYNC_ASKS.has(o.what)) {
+          engine?.answerDialog(true, JSON.stringify({ error: 'net::ERR_FAILED' }));
           return;
         }
         if (!o.policy) o.policy = shellFrame.referrerPolicy;

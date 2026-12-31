@@ -33,7 +33,13 @@ export const EXPECTED_SHELL_IDENTITY = Object.freeze({
 });
 
 const SUBTEST_STATUSES = new Set(['pass', 'fail', 'timeout', 'notrun', 'precondition_failed', 'error']);
-const HARNESS_STATUSES = new Set(['OK', 'ERROR', 'TIMEOUT', 'PRECONDITION_FAILED']);
+const HARNESS_STATUS_CODES = Object.freeze({
+  OK: 0,
+  ERROR: 1,
+  TIMEOUT: 2,
+  PRECONDITION_FAILED: 3,
+});
+const HARNESS_STATUSES = new Set(Object.keys(HARNESS_STATUS_CODES));
 const RESULT_STATUSES = ['pass', 'fail', 'timeout', 'harness_error', 'setup_error'];
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -54,27 +60,58 @@ export function resolveScriptPath(testUrl, rawScript) {
   assert.equal(typeof rawScript, 'string', 'META script must be a string');
   const trimmed = rawScript.trim();
   assert.ok(trimmed.length > 0, 'Empty META script path');
+  assert.ok(!/[\x00-\x1f\x7f]/.test(trimmed), `Control character in META script: ${trimmed}`);
+  assert.ok(!trimmed.includes('\\') && !trimmed.includes('#'), `Invalid META script path: ${trimmed}`);
   assert.ok(!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !trimmed.startsWith('//'),
     `Non-relative META script unsupported: ${trimmed}`);
-  if (trimmed.startsWith('/')) return posix.normalize(trimmed);
-  return posix.normalize(posix.join(posix.dirname(testUrl), trimmed));
+  const qIndex = trimmed.indexOf('?');
+  const pathPart = qIndex >= 0 ? trimmed.slice(0, qIndex) : trimmed;
+  const queryPart = qIndex >= 0 ? trimmed.slice(qIndex) : '';
+  assert.ok(pathPart.length > 0, `Empty META script pathname: ${trimmed}`);
+  assert.ok(!/%2f|%5c|%00/i.test(pathPart), `Encoded separator in META script: ${trimmed}`);
+  const testPath = new URL(testUrl, 'http://127.0.0.1').pathname;
+  const baseParts = pathPart.startsWith('/')
+    ? []
+    : posix.dirname(testPath).split('/').filter(Boolean);
+  const stack = [...baseParts];
+  const rawSegments = (pathPart.startsWith('/') ? pathPart.slice(1) : pathPart).split('/');
+  for (const seg of rawSegments) {
+    let decoded;
+    try { decoded = decodeURIComponent(seg); } catch {
+      throw new Error(`Invalid percent-encoding in META script: ${trimmed}`);
+    }
+    if (decoded === '' || decoded === '.') continue;
+    if (decoded === '..') {
+      assert.ok(stack.length > 0, `Path traversal escapes WPT root: ${trimmed}`);
+      stack.pop();
+      continue;
+    }
+    assert.ok(!decoded.includes('/') && !decoded.includes('\\') && !decoded.includes('\0'),
+      `Invalid segment in META script: ${trimmed}`);
+    stack.push(seg);
+  }
+  assert.ok(stack.length > 0, `META script resolves to root directory: ${trimmed}`);
+  return '/' + stack.join('/') + queryPart;
 }
 
 export function parseMetaDirectives(sourceText, testUrl) {
   const scripts = [];
+  const variants = [];
+  let globals = null;
   let metaTitle = null;
+  let metaTimeout = null;
   for (const line of sourceText.split(/\r?\n/)) {
-    const match = /^\/\/\s*META:\s*([A-Za-z0-9_-]+)=(.*)$/.exec(line);
-    if (!match) {
-      if (line.trim() === '' || line.startsWith('//')) continue;
-      break;
-    }
+    const match = /^\/\/\s*META:\s*(\w*)=(.*)$/.exec(line);
+    if (!match) break;
     const [, key, rawValue] = match;
     const value = rawValue.trim();
     if (key === 'script') scripts.push(resolveScriptPath(testUrl, value));
-    else if (key === 'title' && metaTitle === null) metaTitle = value;
+    else if (key === 'title' && metaTitle === null) metaTitle = rawValue;
+    else if (key === 'global' && globals === null) globals = value.split(',').map(s => s.trim()).filter(Boolean);
+    else if (key === 'variant') variants.push(value);
+    else if (key === 'timeout' && value === 'long') metaTimeout = 'long';
   }
-  return { scripts, metaTitle };
+  return { scripts, metaTitle, globals: globals ?? [], variants, metaTimeout };
 }
 
 function* walkLeaves(tree, path = '') {
@@ -111,7 +148,8 @@ export function loadJsShellInventory(manifestPath, wptDir = process.env.WPT_SRC)
     for (const variant of variants) {
       const url = variant && variant[0] ? '/' + variant[0] : source;
       const extras = variant[variant.length - 1] ?? {};
-      const pathname = new URL(url, 'http://127.0.0.1').pathname;
+      const parsedUrl = new URL(url, 'http://127.0.0.1');
+      const pathname = parsedUrl.pathname;
       if (!pathname.endsWith('.any.js')) continue;
       assert.equal(extras.jsshell, true, `Expected jsshell=true metadata on ${url}`);
       const scriptMeta = Array.isArray(extras.script_metadata) ? extras.script_metadata : [];
@@ -122,14 +160,23 @@ export function loadJsShellInventory(manifestPath, wptDir = process.env.WPT_SRC)
         if (pair[0] === 'script') metaScripts.push(resolveScriptPath(pathname, pair[1]));
         else if (pair[0] === 'title' && metaTitle === null) metaTitle = pair[1];
       }
+      const metaTimeout = extras.timeout ?? null;
       if (verifyCheckout) {
         const rel = source.slice(1);
         const actualBlob = git(verifyCheckout, 'rev-parse', `${baseline.wpt}:${rel}`);
         assert.equal(actualBlob, blob, `Blob mismatch for ${source}`);
         const text = readFileSync(join(verifyCheckout, rel), 'utf8');
         const parsed = parseMetaDirectives(text, pathname);
+        assert.ok(parsed.globals.includes('jsshell'), `Missing jsshell in META global for ${url}`);
         assert.deepEqual(parsed.scripts, metaScripts, `META script mismatch for ${url}`);
         assert.equal(parsed.metaTitle, metaTitle, `META title mismatch for ${url}`);
+        assert.equal(parsed.metaTimeout, metaTimeout, `META timeout mismatch for ${url}`);
+        const variantSuffix = parsedUrl.search + parsedUrl.hash;
+        if (parsed.variants.length > 0) {
+          assert.ok(parsed.variants.includes(variantSuffix), `META variant mismatch for ${url}`);
+        } else {
+          assert.equal(variantSuffix, '', `Unexpected variant suffix for ${url}`);
+        }
       }
       cases.push({
         url,
@@ -137,6 +184,7 @@ export function loadJsShellInventory(manifestPath, wptDir = process.env.WPT_SRC)
         blob,
         metaScripts,
         metaTitle,
+        metaTimeout,
         expectedScripts: ['/resources/testharness.js', ...metaScripts, url],
       });
     }
@@ -156,8 +204,18 @@ function toPathnameList(rawList, origin) {
     if (typeof entry !== 'string') return '';
     if (origin && entry.startsWith(origin + '/')) return entry.slice(origin.length);
     if (entry.startsWith('/')) return entry;
-    try { return new URL(entry).pathname; } catch { return entry; }
+    try { const u = new URL(entry); return u.pathname + u.search; } catch { return entry; }
   });
+}
+
+function isValidHarnessStatus(harness) {
+  return Boolean(
+    harness && typeof harness === 'object' && !Array.isArray(harness)
+    && HARNESS_STATUSES.has(harness.statusName)
+    && Number.isInteger(harness.status)
+    && harness.status === HARNESS_STATUS_CODES[harness.statusName]
+    && (harness.message === null || harness.message === undefined || typeof harness.message === 'string')
+  );
 }
 
 export function classifyJsShellResult(entry, raw, origin = null) {
@@ -209,7 +267,7 @@ export function classifyJsShellResult(entry, raw, origin = null) {
   if (!isValidShellIdentity(identity)) {
     return { ...base, status: 'setup_error', reason: 'invalid-shell-identity' };
   }
-  if (!harness || typeof harness !== 'object' || !HARNESS_STATUSES.has(harness.statusName)) {
+  if (!isValidHarnessStatus(harness)) {
     return { ...base, status: 'setup_error', reason: 'missing-harness-status' };
   }
   if (uncaughtErrors.length > 0) {
@@ -298,15 +356,46 @@ export function auditJsShellReceipt(inventory, receipt) {
     assert.deepEqual(row.expectedScripts, entry.expectedScripts, `expectedScripts mismatch: ${row.url}`);
     assert.equal(row.attempt, 1, `Invalid row attempt: ${row.url}`);
     assert.equal(row.runAttempt, receipt.runAttempt, `Invalid row runAttempt: ${row.url}`);
-    if (row.status === 'pass' || (row.status === 'fail' && row.reason !== 'engine-crashed') || row.status === 'harness_error') {
+    assert.ok(Array.isArray(row.scripts) && row.scripts.every(s => typeof s === 'string' && s.startsWith('/')),
+      `Invalid scripts list: ${row.url}`);
+    assert.ok(Array.isArray(row.assertions), `Invalid assertions list: ${row.url}`);
+    for (const a of row.assertions) {
+      assert.ok(a && typeof a === 'object' && typeof a.name === 'string' && a.name.trim().length > 0
+        && SUBTEST_STATUSES.has(a.status) && (a.message === null || typeof a.message === 'string'),
+        `Invalid assertion entry: ${row.url}`);
+    }
+    assert.ok(Array.isArray(row.uncaughtErrors), `Invalid uncaughtErrors list: ${row.url}`);
+    for (const e of row.uncaughtErrors) {
+      assert.ok(e && typeof e === 'object' && (e.kind === 'error' || e.kind === 'unhandledrejection')
+        && typeof e.message === 'string', `Invalid uncaughtError entry: ${row.url}`);
+    }
+    assert.ok(row.reason === null || typeof row.reason === 'string', `Invalid reason: ${row.url}`);
+    if (row.harness !== null) {
+      assert.ok(isValidHarnessStatus(row.harness), `Invalid harness status: ${row.url}`);
+    }
+    const scriptsComplete = row.scripts.length === entry.expectedScripts.length
+      && row.scripts.every((s, i) => s === entry.expectedScripts[i]);
+    if (row.status === 'setup_error') {
+      assert.ok(typeof row.reason === 'string' && row.reason.trim().length > 0, `Missing setup_error reason: ${row.url}`);
+      assert.ok(!isValidShellIdentity(row.identity) || row.harness === null || !scriptsComplete,
+        `Complete run cannot report setup_error: ${row.url}`);
+    } else if (row.status === 'pass' || (row.status === 'fail' && row.reason !== 'engine-crashed') || row.status === 'harness_error') {
       assert.ok(isValidShellIdentity(row.identity), `Invalid shell identity for ${row.url}`);
-    } else if (row.identity !== null && row.status !== 'setup_error') {
+    } else if (row.identity !== null) {
       assert.ok(isValidShellIdentity(row.identity), `Invalid shell identity for ${row.url}`);
+    }
+    const isDeadlineTimeout = row.status === 'timeout' && row.harness === null && row.reason === 'timeout';
+    const isEngineCrash = row.status === 'fail' && row.harness === null && row.reason === 'engine-crashed';
+    if (isDeadlineTimeout || isEngineCrash) {
+      assert.equal(row.identity, null, `Unexpected identity on ${row.reason}: ${row.url}`);
+      assert.equal(row.assertions.length, 0, `Unexpected assertions on ${row.reason}: ${row.url}`);
+      assert.equal(row.scripts.length, 0, `Unexpected scripts on ${row.reason}: ${row.url}`);
+      assert.equal(row.uncaughtErrors.length, 0, `Unexpected uncaughtErrors on ${row.reason}: ${row.url}`);
     }
     const replayed = classifyJsShellResult(entry, {
       setupError: row.status === 'setup_error' && row.reason !== 'invalid-shell-identity' && row.reason !== 'missing-harness-status' && row.reason !== 'missing-script-execution' ? row.reason : undefined,
-      timedOut: row.status === 'timeout' && row.harness === null && row.reason === 'timeout',
-      crashed: row.status === 'fail' && row.harness === null && row.reason === 'engine-crashed',
+      timedOut: isDeadlineTimeout,
+      crashed: isEngineCrash,
       identity: row.identity,
       harness: row.harness,
       assertions: row.assertions,
@@ -371,6 +460,7 @@ async function spawnFirstLine(children, executable, args, env = process.env) {
 
 export async function runViaCdp({ host = 'node', serverOrigin, cases, timeoutMs = 31000 }) {
   assert.ok(['node', 'native'].includes(host), `Unknown host: ${host}`);
+  assert.ok(Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 600000, `Invalid timeoutMs: ${timeoutMs}`);
   const children = [];
   let client = null;
   try {

@@ -288,7 +288,7 @@ adds(G.Math, {
       const {k, size} = waitLocation(a, i);
       const exp = waitValue(size, expected);
       const t = waitTimeout(timeout);
-      if (!K.WorkerGlobalScope || K.inServiceWorker) throw new TypeError('Atomics.wait cannot be called in this context');
+      if ((!K.WorkerGlobalScope && !K.isJsShell) || K.inServiceWorker) throw new TypeError('Atomics.wait cannot be called in this context');
       if (a[k] !== exp) return 'not-equal';
       if (t === 0) return 'timed-out';
       return K.ask('atomicsWait', {timeout: t === Infinity ? null : t});

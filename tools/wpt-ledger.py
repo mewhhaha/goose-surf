@@ -6,9 +6,10 @@ from io import BytesIO
 import json
 import math
 from pathlib import Path
+import posixpath
 import re
 import runpy
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from zipfile import BadZipFile, ZipFile
 
 import manual_wpt
@@ -44,7 +45,8 @@ TEST262_STATUS = {
 AAM_APIS = ('atspi', 'axapi', 'uia', 'ia2')
 SUBTEST_STATUSES = {'pass', 'fail', 'error', 'timeout', 'notrun', 'skip'}
 JSSHELL_SUBTEST_STATUSES = {'pass', 'fail', 'timeout', 'notrun', 'precondition_failed', 'error'}
-JSSHELL_HARNESS_STATUSES = {'OK', 'ERROR', 'TIMEOUT', 'PRECONDITION_FAILED'}
+JSSHELL_HARNESS_CODES = {'OK': 0, 'ERROR': 1, 'TIMEOUT': 2, 'PRECONDITION_FAILED': 3}
+JSSHELL_HARNESS_STATUSES = set(JSSHELL_HARNESS_CODES)
 JSSHELL_STATUSES = {'pass', 'fail', 'timeout', 'harness_error', 'setup_error'}
 JSSHELL_IDENTITY = {
     'environment': 'jsshell',
@@ -137,6 +139,52 @@ def leaves_with_blob(tree, path=''):
             yield from leaves_with_blob(child, path + '/' + name)
 
 
+def resolve_jsshell_script(test_url, raw_script):
+    require(isinstance(raw_script, str), f'invalid jsshell META script: {test_url}')
+    trimmed = raw_script.strip()
+    require(bool(trimmed), f'empty jsshell META script: {test_url}')
+    require(not any(ord(c) < 0x20 or ord(c) == 0x7f for c in trimmed),
+            f'control character in jsshell META script: {trimmed}')
+    require('\\' not in trimmed and '#' not in trimmed, f'invalid jsshell META script path: {trimmed}')
+    require(not re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', trimmed) and not trimmed.startswith('//'),
+            f'non-relative jsshell META script unsupported: {trimmed}')
+    path_part, sep, query_part = trimmed.partition('?')
+    require(bool(path_part), f'empty jsshell META script pathname: {trimmed}')
+    require(not re.search(r'%2f|%5c|%00', path_part, re.IGNORECASE),
+            f'encoded separator in jsshell META script: {trimmed}')
+    test_path = urlparse(test_url).path
+    if path_part.startswith('/'):
+        stack = []
+        raw_segments = path_part[1:].split('/')
+    else:
+        stack = [p for p in posixpath.dirname(test_path).split('/') if p]
+        raw_segments = path_part.split('/')
+    for seg in raw_segments:
+        decoded = unquote(seg)
+        if decoded in ('', '.'):
+            continue
+        if decoded == '..':
+            require(bool(stack), f'jsshell META script escapes WPT root: {trimmed}')
+            stack.pop()
+            continue
+        require('/' not in decoded and '\\' not in decoded and '\x00' not in decoded,
+                f'invalid jsshell META script segment: {trimmed}')
+        stack.append(seg)
+    require(bool(stack), f'jsshell META script resolves to root: {trimmed}')
+    return '/' + '/'.join(stack) + (sep + query_part if sep else '')
+
+
+def expected_jsshell_scripts(url, script_metadata):
+    scripts = ['/resources/testharness.js']
+    if script_metadata is not None:
+        require(isinstance(script_metadata, list), f'invalid jsshell script_metadata: {url}')
+        for pair in script_metadata:
+            if isinstance(pair, list) and len(pair) == 2 and pair[0] == 'script':
+                scripts.append(resolve_jsshell_script(url, pair[1]))
+    scripts.append(url)
+    return scripts
+
+
 def inventory_full(path):
     baseline = parse((ROOT / 'tools/wpt-shards-baseline.json').read_bytes())
     pin = parse((ROOT / 'test/scorecard-manifest.json').read_bytes())['revisions']['wpt']
@@ -170,8 +218,12 @@ def inventory_full(path):
                 global_name = shards['global_for'](source, url)
                 cases[url] = {'url': url, 'type': kind, 'feature': feature, 'source': source,
                               'protocol': protocol(url), 'global': global_name}
-                if kind in ('test262', 'visual', 'manual') or (kind == 'testharness' and global_name == 'jsshell'):
+                if kind in ('test262', 'visual', 'manual'):
                     details[url] = blob
+                elif kind == 'testharness' and global_name == 'jsshell':
+                    extras = variant[-1] if variant and isinstance(variant[-1], dict) else {}
+                    require(extras.get('jsshell') is True, f'expected jsshell=true metadata: {url}')
+                    details[url] = (blob, expected_jsshell_scripts(url, extras.get('script_metadata')))
                 elif kind in ('reftest', 'print-reftest'):
                     details[url] = variant[1:]
         counts[kind] = (sources, entries, entries)
@@ -456,18 +508,18 @@ def valid_jsshell_identity(identity):
                for k, v in JSSHELL_IDENTITY.items())
 
 
-def verify_jsshell_row(row, case, expected_blob):
+def verify_jsshell_row(row, case, expected_detail):
     url = row['url']
+    expected_blob, manifest_scripts = expected_detail
     require(row.get('source') == case['source'] and revision(row.get('blob'))
             and row['blob'] == expected_blob, f'jsshell source or blob mismatch: {url}')
     scripts = row.get('scripts')
     expected_scripts = row.get('expectedScripts')
     require(isinstance(scripts, list) and all(isinstance(s, str) and s.startswith('/') for s in scripts)
-            and isinstance(expected_scripts, list) and len(expected_scripts) >= 2
-            and expected_scripts[0] == '/resources/testharness.js'
-            and expected_scripts[-1] == url
+            and isinstance(expected_scripts, list)
             and all(isinstance(s, str) and s.startswith('/') for s in expected_scripts),
             f'invalid jsshell script list: {url}')
+    require(expected_scripts == manifest_scripts, f'jsshell expectedScripts mismatch: {url}')
     assertions = row.get('assertions')
     require(isinstance(assertions, list), f'invalid jsshell assertions: {url}')
     computed = Counter()
@@ -492,6 +544,7 @@ def verify_jsshell_row(row, case, expected_blob):
         require(isinstance(harness, dict) and set(harness) == {'status', 'statusName', 'message'}
                 and type(harness.get('status')) is int
                 and harness.get('statusName') in JSSHELL_HARNESS_STATUSES
+                and harness['status'] == JSSHELL_HARNESS_CODES[harness['statusName']]
                 and (harness.get('message') is None or isinstance(harness.get('message'), str)),
                 f'invalid jsshell harness status: {url}')
     identity = row.get('identity')
@@ -507,9 +560,11 @@ def verify_jsshell_row(row, case, expected_blob):
                 f'complete jsshell run cannot report setup_error: {url}')
         return status
 
-    if status == 'timeout' and harness is None and identity is None and not assertions and reason == 'timeout':
+    if (status == 'timeout' and harness is None and identity is None
+            and not assertions and not scripts and not uncaught and reason == 'timeout'):
         return status
-    if status == 'fail' and harness is None and identity is None and not assertions and reason == 'engine-crashed':
+    if (status == 'fail' and harness is None and identity is None
+            and not assertions and not scripts and not uncaught and reason == 'engine-crashed'):
         return status
 
     require(valid_jsshell_identity(identity), f'invalid JS-shell execution identity: {url}')

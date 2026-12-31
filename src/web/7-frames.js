@@ -1408,13 +1408,20 @@ K.jsShellRun = ({ url, harness, scripts = [], test, metaTitle = null }) => {
   if (metaTitle) G.META_TITLE = metaTitle;
   const statusNames = ['pass', 'fail', 'timeout', 'notrun', 'precondition_failed'];
   const harnessNames = ['OK', 'ERROR', 'TIMEOUT', 'PRECONDITION_FAILED'];
+  const safeStr = v => {
+    try { return String(v); } catch { return '[unprintable]'; }
+  };
   const formatErr = e => {
-    if (e && typeof e === 'object') {
-      const name = e.name || 'Error';
-      const msg = e.message !== undefined ? String(e.message) : '';
-      return msg ? `${name}: ${msg}` : String(name);
+    try {
+      if (e && typeof e === 'object') {
+        const name = e.name ? safeStr(e.name) : 'Error';
+        const msg = e.message !== undefined ? safeStr(e.message) : '';
+        return msg ? `${name}: ${msg}` : name;
+      }
+      return safeStr(e);
+    } catch {
+      return 'Error';
     }
-    return String(e);
   };
   let finished = false;
   let pendingCompletion = null;
@@ -1453,9 +1460,9 @@ K.jsShellRun = ({ url, harness, scripts = [], test, metaTitle = null }) => {
   }
   G.add_result_callback(t => {
     observed.push({
-      name: String(t.name),
+      name: safeStr(t.name),
       status: statusNames[t.status] || 'error',
-      message: t.message ?? null,
+      message: t.message == null ? null : safeStr(t.message),
     });
   });
   G.add_completion_callback((tests, harnessStatus) => {
@@ -1464,16 +1471,16 @@ K.jsShellRun = ({ url, harness, scripts = [], test, metaTitle = null }) => {
     for (let i = 0; i < tests.length; i++) {
       const t = tests[i];
       assertions.push({
-        name: String(t.name),
+        name: safeStr(t.name),
         status: statusNames[t.status] || 'error',
-        message: t.message ?? null,
+        message: t.message == null ? null : safeStr(t.message),
       });
     }
     pendingCompletion = {
       harness: {
         status: hStatus,
         statusName: harnessNames[hStatus] || 'ERROR',
-        message: harnessStatus?.message ?? null,
+        message: harnessStatus?.message == null ? null : safeStr(harnessStatus.message),
       },
       assertions,
     };
