@@ -48,6 +48,58 @@ const tests = (process.env.TESTS ? json(process.env.TESTS) : upstreamTests)
   .filter(t => !words.length || words.some(w => (w.startsWith('/') ? t.startsWith(w) : t.includes(w))))
   .filter(t => !flag('--passing') || required(t))
   .filter((t, i) => i % sample === 0);
+const VALID_MANIFEST_TYPES = new Set(['testharness', 'reftest', 'crashtest', 'print-reftest']);
+const explicitTestType = process.env.WPT_TEST_TYPE || null;
+const explicitTestTypesPath = process.env.WPT_TEST_TYPES || null;
+const explicitManifestPath = process.env.WPT_MANIFEST || null;
+if ([explicitTestType, explicitTestTypesPath, explicitManifestPath].filter(Boolean).length > 1)
+  throw new Error('Set at most one of WPT_TEST_TYPE, WPT_TEST_TYPES, or WPT_MANIFEST');
+if (explicitTestType && !VALID_MANIFEST_TYPES.has(explicitTestType))
+  throw new Error('Invalid WPT_TEST_TYPE: ' + explicitTestType);
+function loadManifestTypeMap(manifestPath, wanted) {
+  const data = json(manifestPath);
+  if (data?.version !== 9 || data?.url_base !== '/')
+    throw new Error('WPT_MANIFEST must be a root-relative WPT v9 manifest');
+  const wantedSet = new Set(wanted);
+  const found = Object.create(null);
+  function walk(kind, node, prefix) {
+    if (Array.isArray(node)) {
+      for (const variant of node.slice(1)) {
+        const url = variant && variant[0] ? '/' + variant[0] : prefix;
+        if (!wantedSet.has(url)) continue;
+        if (url in found) throw new Error('WPT_MANIFEST ambiguous test URL: ' + url);
+        found[url] = kind;
+      }
+      return;
+    }
+    for (const [name, child] of Object.entries(node)) walk(kind, child, prefix + '/' + name);
+  }
+  for (const [kind, tree] of Object.entries(data.items ?? {})) {
+    if (kind === 'support') continue;
+    walk(kind, tree, '');
+  }
+  for (const url of wantedSet) {
+    if (!(url in found)) throw new Error('WPT_MANIFEST missing test URL: ' + url);
+    if (!VALID_MANIFEST_TYPES.has(found[url]))
+      throw new Error('WPT_MANIFEST unsupported test type for ' + url + ': ' + found[url]);
+  }
+  return found;
+}
+let explicitTestTypes = null;
+if (explicitTestTypesPath) {
+  const raw = json(explicitTestTypesPath);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    throw new Error('WPT_TEST_TYPES must be a JSON object mapping URL to manifest type');
+  explicitTestTypes = Object.create(null);
+  for (const url of tests) {
+    const kind = raw[url];
+    if (!VALID_MANIFEST_TYPES.has(kind))
+      throw new Error('WPT_TEST_TYPES missing or invalid manifest type for ' + url + ': ' + kind);
+    explicitTestTypes[url] = kind;
+  }
+} else if (explicitManifestPath) {
+  explicitTestTypes = loadManifestTypeMap(explicitManifestPath, tests);
+}
 // The order spreads slow neighbours over the lanes and is the same every time.
 const spread = tests.map((t, i) => [(i * 7919) % 10007, t]).sort((a, b) => a[0] - b[0]).map(p => p[1]);
 const out = mkdtempSync(join(tmpdir(), 'ks-wpt-'));
@@ -158,6 +210,16 @@ async function batch(base, list, concurrency) {
   const report = join(out, protocol+'-report.json');
   const selection = join(out, protocol+'-tests.json');
   writeFileSync(selection, JSON.stringify(list));
+  const typeArgs = [];
+  if (explicitTestType) {
+    typeArgs.push('--test-type', explicitTestType);
+  } else if (explicitTestTypes) {
+    const batchTypes = Object.create(null);
+    for (const url of list) batchTypes[url] = explicitTestTypes[url];
+    const typesFile = join(out, protocol + '-types.json');
+    writeFileSync(typesFile, JSON.stringify(batchTypes));
+    typeArgs.push('--test-types', typesFile);
+  }
   const hosts = [], browsers = [], endpoints = [];
   try {
     for (let i = 0; i < Math.min(concurrency, list.length); i++) {
@@ -188,6 +250,7 @@ async function batch(base, list, concurrency) {
     }
     const run = spawn(process.execPath, ['--import', here('./wpt-hosts.mjs'), runner,
       ...endpoints, '--base', base, '-j', String(hosts.length + browsers.length), '--tests-file', selection,
+      ...typeArgs,
       '--expectations', join(out, 'expectations.json'), '--json-out', report, '--timeout', process.env.TIMEOUT ?? '12000',
       ...(process.env.ONCE ? ['--no-rerun-crashes'] : []),
       ...(process.env.SAVE_DIFF ? ['--save-diff', process.env.SAVE_DIFF] : [])], {
@@ -258,6 +321,8 @@ for (const r of rows) {
   if (r.retried || r.attempts > 1) retryCount++;
   actualCounts[r.actual] = (actualCounts[r.actual] ?? 0) + 1;
   results[id] = { actual: r.actual, theirs: theirs(id), reason, pass: (r.subtests ?? []).length - failed.length, failed: failed.map(s => [s.name, s.status, s.message]) };
+  if (r.reftest) results[id].reftest = r.reftest;
+  if (r.counts && Object.keys(r.counts).length) results[id].counts = r.counts;
   if (id === fontIdl && r.fontScripts) results[id].fontScripts = r.fontScripts;
   const g = (groups[id.split('/').slice(1, id.startsWith('/css/') || id.startsWith('/html/') || id.startsWith('/dom/') ? 3 : 2).join('/')] ??= [0, 0]);
   if (required(id)) {
@@ -295,6 +360,7 @@ if (process.env.SUMMARY) {
     timeoutMs: Number(process.env.TIMEOUT ?? 12000),
     once: Boolean(process.env.ONCE),
     freshContext: flag('--fresh-context'),
+    ...(explicitTestType ? { testType: explicitTestType } : {}),
     wptHost,
     ...(loopbackSites ? { alternateHost: '127.0.0.1' } : {}),
     ...(nativeHost ? {

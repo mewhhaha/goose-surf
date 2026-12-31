@@ -89,16 +89,25 @@ URL fingerprint against [the reviewed baseline](../tools/wpt-shards-baseline.jso
 python3 tools/wpt-shards.py plan out/MANIFEST.json all out/shards --size 5
 python3 tools/wpt-shards.py verify out/MANIFEST.json all out/shards --size 5
 python3 tools/wpt-shards.py run out/MANIFEST.json all out/shards --size 5 --receipts out/results --shards \
-  node-3305.json native-2942.json node-10555.json native-9851.json \
-  node-13605.json native-12379.json node-3304.json native-2941.json \
-  node-11405.json native-10690.json node-9259.json native-8671.json node-10554.json
+  node-10616.json native-9912.json node-3337.json native-2974.json \
+  node-13680.json native-12454.json node-3336.json native-2973.json \
+  node-11469.json native-10754.json node-9320.json native-8732.json node-10615.json
 python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --receipts out/results
 ```
 
-The size-five plan has SHA-256 `767d3a0d0c043b0840ff136accb34e9fe8f1dbf9c68ef20eb16990e4a9361072`.
-Two generations matched byte for byte. Each host had zero gaps and zero
-duplicate variants across its shards and deferrals. Node had 15,034 shards
-covering 71,222 candidates and native had 13,336 covering 63,967.
+The current version-3 size-five plan has SHA-256
+`d6755f822b241b5d7ce2053c81bd3af2e366affb47e470c130cbc328aa6dcb29`.
+The original #478 plan (`f9753a2e…`) has identical shard membership and
+deferrals. The digest includes the runner and scorecard hashes, which
+changed with the crash and harness checks. Only historical #203 replay
+uses the frozen routing deferrals and version-2 plan (`767d3a0d…`).
+Two generations matched byte for
+byte. Each host had zero gaps and zero duplicate variants across its shards
+and deferrals. Node has 15,110 shards covering 71,565 candidates and native
+has 13,412 covering 64,307 (unblocking 42 Node / 39 native crash-routing
+and print-media-routing URLs while keeping the 6 service-worker HTTPS
+variants deferred under protocol routing for `#485` and the 3 `.https.`
+variants deferred on native under `#95`).
 
 Use `runner` instead of `all` for the four-type denominator, or give a JSON
 array file of exact root-relative URLs for a smaller experiment. Keep the
@@ -109,6 +118,8 @@ source directories, with up to four under `html/browsers` to separate
 navigation features. The coverage list retains the source path, manifest
 metadata and references, exact query order, escapes, fragments and wrappers.
 Verification regenerates every file and counts each URL exactly once per host.
+For a subset, `referenceDependencies` preserves the outgoing links and fuzzy
+rules of referenced tests outside the selection without scheduling them.
 
 For a broader manual job use `--all-shards` instead of `--shards ...` on
 the desired plan. The full plan starts thousands of runner processes.
@@ -117,14 +128,22 @@ artifacts. Always use a new receipts directory for another run.
 
 ## Execution and replay
 
-The tool runs the unchanged `node test/wpt-suite.mjs --list` with
+The tool runs `node test/wpt-suite.mjs --list` with `WPT_TEST_TYPE` set to
+each shard's authoritative v9 manifest type alongside
 `ONCE=1 VERIFY_MANIFEST=1 SAMPLE=1 WORKERS=5 TIMEOUT=31000`. It keeps
 the runner's server lock, patches and [loading policy](loading-policy.md).
 The Node host uses `host/ks-serve.mjs` and `web-platform.test`. Native uses
 `KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1` with `localhost` and
 `127.0.0.1`. Native HTTPS remains deferred. So do routes the runner cannot
-select, proxy and subdomain setups, JS shell tests, print comparisons,
-nested reference chains and crash cases the executor would misclassify.
+select, proxy and subdomain setups, JS shell tests and `print-reftest` PDF
+comparisons (handled separately by `test/print-wpt.mjs`). Nested reference
+chains are traversed directly and rejected as `ERROR` when cyclic or
+incomplete, retaining per-link comparison evidence. A harness with no
+assertions reports `ERROR`. Crashtests wait for document and font readiness,
+two animation frames and removal of `test-wait` and `reftest-wait`.
+A `-print` crashtest must also enter print media, render two frames,
+produce a PDF, return to screen media and render two more frames.
+The runner distinguishes deadlines, navigation errors and renderer crashes.
 
 `run.json` binds the requested shards and builds to the plan. Each shard
 directory holds the runner log, exit code, raw protocol report, per-URL
@@ -132,6 +151,11 @@ results and suite summary when produced. Keep any setup errors alongside
 them. `report` rechecks these inputs offline and rewrites only
 `report.json`. It rejects missing, duplicate or unrelated URLs, retries,
 wrong host or setup, inconsistent totals, subtests and exit codes.
+For a scored reftest, replay follows the manifest links in order, checks
+pixel counts against the declaring page’s fuzzy ranges, and requires one
+successful match branch when present and every mismatch branch for a pass.
+A reference can recur on separate branches. Revisiting an ancestor on the
+current branch is a cycle.
 A suite exit of 1 can be a recorded test failure. A setup or evidence
 failure produces a nonzero tool exit and leaves affected URLs unrun.
 
@@ -139,18 +163,19 @@ failure produces a nonzero tool exit and leaves affected URLs unrun.
 
 [Issue #476](https://github.com/mewhhaha/goose-surf/issues/476) schedules
 resumable, bounded execution of all supported size-five primary shards
-(15,034 Node / 13,336 native shards) in the non-blocking
+(15,110 Node / 13,412 native shards) in the non-blocking
 [Scheduled WPT shards](../.github/workflows/wpt-shards-scheduled.yml)
 workflow without triggering on `pull_request` or enlarging the PR gate.
 
 The issue tracks 1,570 outstanding ordinary `/svg/` cases. The full
 `--feature svg` filter includes every planned screen test, regardless of
-past coverage. Of 2,098 pinned SVG URLs, Node can run 1,572 in 338 shards
-and native can run 1,559 in 335 shards. The 13 HTTPS cases are Node-only.
-The other 526 URLs stay in the inventory, including 515 manual or visual
-cases, eight print tests, two crash routing mismatches and one nested
-reference. Progress shows tested versus planned URLs alongside the count
-outside the plan.
+past coverage. Of 2,098 pinned SVG URLs, Node can run 1,575 in 338 shards
+and native can run 1,562 in 335 shards (including the nested SVG
+reference `text-shadow-03.html` enabled by `#477` and the two `.svg`
+crashtests enabled by `#478`). The 13 HTTPS cases are Node-only. The
+other 523 URLs stay in the inventory, including 515 manual or visual cases
+and eight `print-reftest` PDF tests. Progress shows tested versus planned
+URLs alongside the count outside the plan.
 
 ### Bounded slicing, resumption and checkpoint merging
 
@@ -249,12 +274,15 @@ python3 -B tools/wpt-shards.py progress out/MANIFEST.json all out/shards --size 
 
 ### Scheduled workflow (`.github/workflows/wpt-shards-scheduled.yml`)
 
+The workflow still pins the #477 plan (`ab1897cb…`). Until that pin is
+updated separately, its plan verification will stop scheduled execution.
+
 The workflow runs on `schedule` (every 6 hours) and `workflow_dispatch`
 with configurable `host`, `start_shard`, `shard_count`, `batch_index`,
 `feature_filter`, `time_budget`, and `resume_from_cache` inputs. It builds
 Goose Surf once so Node and native share one exact `ksEngineSha256`,
 verifies `MANIFEST.json` (`eafdc124...`) and the size-five plan
-(`767d3a0d...`), advances same-build checkpoints via `actions/cache` only
+(`ab1897cb...`), advances same-build checkpoints via `actions/cache` only
 on `runAttempt=1`, retains raw per-shard reports, logs, exit codes and
 build hashes in per-host `wpt-shards-raw-*` artifacts even on partial or
 errored runs, and publishes the merged unified current-tree ledger,

@@ -1345,20 +1345,29 @@ const liveHandler = Object.assign(Object.create(null), {
 // Same-origin frames can borrow one another's methods. A proxy or an
 // object inheriting from a real collection must not inherit its brand.
 const liveList = (proto, compute, names, owner) => {
-  let seen = -1, items = null;
-  const t = Object.create(proto);
+  let seen = -1, items = null, list;
+  let t;
+  if (proto === HTMLAllCollection.prototype) {
+    t = ({ call(n = undefined) { return htmlAllItem.call(list, n); } }).call;
+    delete t.length;
+    delete t.name;
+    Object.setPrototypeOf(t, proto);
+  } else {
+    t = Object.create(proto);
+  }
   hide(t, ITEMS, () => {
     const v = owner ? $.childVersion(owner) : $.version();
     if (v !== seen) {
       items = compute();
       seen = v;
-      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === HTMLAllCollection.prototype || proto === K.NamedNodeMapProto || proto === K.DOMTokenListProto)
+      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === K.NamedNodeMapProto || proto === K.DOMTokenListProto)
         $.listSnapshot(t[SELF_LIST], items, t, liveHandler, v, owner || null, treeState.liveBrands.get(t[SELF_LIST]));
     }
     return items;
   });
   hide(t, NAMES, names || null);
-  const list = hide(t, SELF_LIST, new Proxy(t, liveHandler));
+  list = hide(t, SELF_LIST, new Proxy(t, liveHandler));
+  if (proto === HTMLAllCollection.prototype) $.markHTMLDDA(list);
   if (proto === NodeList.prototype || proto === RadioNodeList.prototype) treeState.liveBrands.set(list, 'NodeList');
   if (proto === HTMLCollection.prototype || proto === HTMLFormControlsCollection.prototype ||
       proto === HTMLOptionsCollection.prototype) treeState.liveBrands.set(list, 'HTMLCollection');
@@ -1407,6 +1416,7 @@ class HTMLAllCollection {
   }
   namedItem(n) { need(1, arguments, "'namedItem' on 'HTMLAllCollection'"); return this[NAMES] ? this[NAMES].get(str(n)) : null; }
 }
+const htmlAllItem = HTMLAllCollection.prototype.item;
 const ARRAY = own({}, Array.prototype);
 for (const m of ['entries', 'keys', 'values', 'forEach']) Object.defineProperty(NodeList.prototype, m, { value: ARRAY[m] || Array.prototype[m], writable: true, configurable: true, enumerable: true });
 for (const C of [NodeList, HTMLCollection, HTMLAllCollection]) hide(C.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);

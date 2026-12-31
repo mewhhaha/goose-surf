@@ -477,7 +477,8 @@ class HttpBody {
 const join = (dir, file) => ({dir, file});
 const mkdir = async () => {};
 async function writeFile({dir, file}, bytes) {
-  if (bridge(13, 0, JSON.stringify({dir, file}), bytes.bytes)) throw Error('Download failed');
+  const failed = bridge(13, 0, JSON.stringify({dir, file}), bytes.bytes);
+  if (failed) throw Object.assign(Error('Download failed'), {code:failed === -17 ? 'EEXIST' : 'EIO'});
 }
 async function readdir(path) {
   const entries = bridge(30, 0, path);

@@ -158,14 +158,20 @@ class PrintLedger(unittest.TestCase):
     def test_classification(self):
         row = dict(url='/a', refs=[['/b', '==']], meta={})
         self.assertEqual(ledger.capability(row), ('supported', None))
+        self.assertEqual(ledger.capability(row | dict(meta={'testdriver': True})), ('supported', None))
+        self.assertEqual(ledger.capability(row | dict(meta={'testdriver': True}), version=3), ('unsupported', 'testdriver'))
+        self.assertEqual(ledger.capability(row | dict(meta={'testdriver': True}), version=2), ('unsupported', 'testdriver'))
         for change in (dict(refs=[]), dict(refs=[['', '==']]), dict(refs=[['/b', '?']]),
                        dict(meta={'page_ranges': {'/c': [[1]]}}),
                        dict(meta={'page_ranges': {'/a': [[3, 2]]}}),
                        dict(meta={'page_ranges': {'/a': [[0]]}}),
-                       dict(meta={'fuzzy': [[None, [[0, 256], [0, 1]]]]})):
+                       dict(meta={'fuzzy': [[None, [[0, 256], [0, 1]]]]}),
+                       dict(meta={'testdriver': False}),
+                       dict(meta={'testdriver': 1}),
+                       dict(meta={'testdriver': 'yes'})):
             with self.subTest(change=change):
                 self.assertEqual(ledger.capability(row | change)[0], 'malformed')
-        for meta in ({'testdriver': True}, {'unknown': 1}, {'fuzzy': [['/b', [[0, 1], [0, 5]]]]}):
+        for meta in ({'unknown': 1}, {'fuzzy': [['/b', [[0, 1], [0, 5]]]]}):
             self.assertEqual(ledger.capability(row | dict(meta=meta))[0], 'unsupported')
 
     @staticmethod
@@ -221,13 +227,66 @@ class PrintLedger(unittest.TestCase):
         run.update(build=build, commit=build['gitCommit'], tree='d'*40, mode='node', run='test',
                    selection=[row['url']], results=[result | dict(status='PASS')])
         path = ledger.ROOT / 'receipt.json'
-        path.write_text(json.dumps(run))
+        path.write_text(json.dumps(ledger.seal(run)))
         digest = sha256(path.read_bytes()).hexdigest()
         with self.assertRaisesRegex(ValueError, 'changed local receipt'):
             ledger.current(self.raw, [(path, '0'*64)])
         with patch.object(ledger, 'measure', return_value=dict(status='FAIL')):
             with self.assertRaisesRegex(ValueError, 'changed PDF'):
                 ledger.current(self.raw, [(path, digest)])
+
+    def test_v4_testdriver_local_audit_and_v3_compatibility(self):
+        items = json.loads(self.raw)['items']['print-reftest']
+        url = sorted(ledger.CONTROLS)[0]
+        items[url[1:]][1][2] = {'testdriver': True}
+        raw = json.dumps(dict(version=9, url_base='/', items={'print-reftest': items})).encode()
+        (ledger.ROOT / 'tools/wpt-shards-baseline.json').write_text(json.dumps(
+            dict(wpt='synthetic', manifestSha256=sha256(raw).hexdigest())))
+        report = ledger.current(raw)
+        self.assertEqual(report['version'], 4)
+        self.assertEqual(report['totals'], {'supported': 456})
+        row = next(r for r in report['rows'] if r['url'] == url)
+        self.assertEqual((row['support'], row['reason']), ('supported', None))
+        build = dict(hostMode='node', gitCommit='c'*40, ksEngineSha256='a'*64, hostSha256='b'*64)
+        base = {k: report[k] for k in ('pin', 'manifestSha256', 'dpi', 'paper')}
+        base.update(build=build, commit=build['gitCommit'], tree='d'*40, mode='node', run='v4-test',
+                    selection=[url])
+        fields = {k: row[k] for k in ('url', 'refs', 'meta', 'feature')}
+        measured = dict(status='PASS', test=dict(pdf='1'*64, count=1, pages=[]), comparisons=[])
+        v4_path = ledger.ROOT / 'v4.json'
+        v4_path.write_text(json.dumps(ledger.seal(base | dict(version=4, results=[fields | measured]))))
+        v4_digest = sha256(v4_path.read_bytes()).hexdigest()
+        with patch.object(ledger, 'measure', return_value=measured):
+            audited = ledger.current(raw, [(v4_path, v4_digest)])
+            self.assertEqual(audited['version'], 4)
+            self.assertEqual(next(r for r in audited['rows'] if r['url'] == url)['receipts']['node']['status'], 'PASS')
+            # In v4, marking testdriver as UNSUPPORTED must fail replay audit.
+            bad_v4 = ledger.ROOT / 'bad-v4.json'
+            bad_v4.write_text(json.dumps(ledger.seal(base | dict(version=4, results=[fields | dict(status='UNSUPPORTED', reason='testdriver')]))))
+            with self.assertRaisesRegex(ValueError, 'changed PDF'):
+                ledger.current(raw, [(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())])
+            bad = json.loads(v4_path.read_bytes())
+            bad_v4.write_text(json.dumps(ledger.seal(bad | dict(retried=True))))
+            with self.assertRaisesRegex(ValueError, 'unexpected print receipt fields'):
+                ledger.current(raw, [(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())])
+            bad['results'][0]['test']['count'] = True
+            bad_v4.write_text(json.dumps(ledger.seal(bad)))
+            with self.assertRaisesRegex(ValueError, 'changed PDF'):
+                ledger.current(raw, [(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())])
+            bad['results'][0]['meta']['testdriver'] = 1
+            bad_v4.write_text(json.dumps(ledger.seal(bad)))
+            with self.assertRaisesRegex(ValueError, 'changed comparison'):
+                ledger.current(raw, [(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())])
+            bad_v4.write_text('{"status":"PASS","status":"FAIL"}')
+            with self.assertRaisesRegex(ValueError, 'duplicate receipt key'):
+                ledger.read_run(bad_v4, sha256(bad_v4.read_bytes()).hexdigest())
+        # Historical v3 receipts still classify testdriver as UNSUPPORTED.
+        v3_path = ledger.ROOT / 'v3.json'
+        v3_path.write_text(json.dumps(base | dict(version=3, results=[fields | dict(status='UNSUPPORTED', reason='testdriver')])))
+        v3_audited = ledger.current(raw, [(v3_path, sha256(v3_path.read_bytes()).hexdigest())])
+        self.assertEqual(v3_audited['version'], 3)
+        self.assertEqual(next(r for r in v3_audited['rows'] if r['url'] == url)['receipts']['node'],
+                         dict(status='UNSUPPORTED', reason='testdriver'))
 
 
 if __name__ == '__main__':

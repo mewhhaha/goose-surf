@@ -33,7 +33,8 @@ fn error_stack_text(es: Es&, proto: i64, m: i64) -> i64 {
     else if proto == P_SUPPRESSED_ERROR { push_ascii(es.ubuf, "SuppressedError"); }
     else { push_ascii(es.ubuf, "Error"); }
     let ms = es.strs[m];
-    if ms.len > 0 {
+    // A message is here twice before it is a part of the stack.
+    if ms.len > 0 && text_fits(es, ms.len * 2) {
         push_ascii(es.ubuf, ": ");
         es.ubuf.append(es.units[ms.start..ms.start + ms.len]);
     }
@@ -271,6 +272,10 @@ fn push_stack(es: Es&, out: u16[>..]&, from: i64) {
 }
 fn throw_val(es: Es&, v: Val) -> bool { es.exc = v; return false; }
 fn throw_type(es: Es&, msg: const u8[:]) -> bool { es.exc = make_error(es, P_TYPE_ERROR, msg); return false; }
+fn throw_length(es: Es&) -> bool {
+    if es.text_memory > 0 { host_discard_text(es, true); }
+    return throw_range(es, "Invalid string length");
+}
 fn throw_range(es: Es&, msg: const u8[:]) -> bool { es.exc = make_error(es, P_RANGE_ERROR, msg); return false; }
 fn throw_syntax(es: Es&, msg: const u8[:]) -> bool { es.exc = make_error(es, P_SYNTAX_ERROR, msg); return false; }
 fn throw_ref(es: Es&, msg: const u8[:]) -> bool { es.exc = make_error(es, P_REFERENCE_ERROR, msg); return false; }
@@ -330,6 +335,7 @@ fn truthy(es: const Es&, v: Val) -> bool {
         VK_NUM => !(v.n == 0.0 || v.n != v.n),
         VK_STR => es.strs[v.r].len > 0,
         VK_BIG => !big_zero(es, v.r),
+        VK_OBJ => !es.objs[v.r].html_dda,
         _ => true,
     }
 }
@@ -343,7 +349,7 @@ fn typeof_atom(es: Es&, v: Val) -> i64 {
         VK_STR => A_STRING,
         VK_SYM => A_SYMBOL,
         VK_BIG => A_BIGINT,
-        VK_OBJ => { if es.objs[v.r].callable { A_FUNCTION } else { A_OBJECT } },
+        VK_OBJ => { if es.objs[v.r].html_dda { A_UNDEFINED } else if es.objs[v.r].callable { A_FUNCTION } else { A_OBJECT } },
         _ => A_UNDEFINED,
     }
 }
@@ -406,7 +412,10 @@ recursive fn to_string(es: Es&, v: Val) -> i64, bool {
         VK_NULL => { return A_NULL, true; },
         VK_BOOL => { if v.r != 0 { return A_TRUE, true; } return A_FALSE, true; },
         VK_SYM => { throw_type(es, "Cannot convert a Symbol value to a string"); return A_EMPTY, false; },
-        VK_BIG => { return big_text(es, v.r, 10), true; },
+        VK_BIG => {
+            if !big_text_fits(es, v.r, 10) { return A_EMPTY, throw_length(es); }
+            return big_text(es, v.r, 10), true;
+        },
         VK_OBJ => {
             let p, ok = to_primitive(es, v, 2);
             if !ok { return A_EMPTY, false; }
@@ -652,6 +661,8 @@ fn scan_loop(es: Es&, env: i64, top: i64, operand: i64, body: i64, exit: i64, ke
 recursive fn loose_eq(es: Es&, a: Val, b: Val) -> bool, bool {
     if a.k == b.k { return strict_eq(es, a, b), true; }
     if is_nullish(a) && is_nullish(b) { return true, true; }
+    if a.k == VK_OBJ && es.objs[a.r].html_dda && is_nullish(b) { return true, true; }
+    if b.k == VK_OBJ && es.objs[b.r].html_dda && is_nullish(a) { return true, true; }
     if (a.k == VK_NUM && b.k == VK_STR) {
         return a.n == units_to_num(str_units(es, b.r)), true;
     }
@@ -839,7 +850,7 @@ recursive fn throw_null_prop(es: Es&, base: Val, key: i64, setting: bool) -> boo
     if setting { b.append("Cannot set properties of "); } else { b.append("Cannot read properties of "); }
     if base.k == VK_NULL { b.append("null"); } else { b.append("undefined"); }
     if setting { b.append(" (setting '"); } else { b.append(" (reading '"); }
-    if key_is_sym(key) { b.append("Symbol()"); } else { str_utf8(es, key, b); }
+    if key_is_sym(key) { b.append("Symbol()"); } else if text_fits(es, es.strs[key].len * 3) { str_utf8(es, key, b); }
     b.append("')");
     return throw_type(es, b[..]);
 }
@@ -1809,7 +1820,7 @@ recursive fn enter_frame(es: Es&, f: i64, argbase: i64, argc: i64, construct: bo
 // Nested runs of the interpreter and of compiled code use up the machine's stack. The
 // longest known way from one to the next, a callback of `replace`, fits 1,150 times.
 const MAX_RUNS: i64 = 800;
-fn too_deep(es: const Es&) -> bool { return es.depth > 400 || es.depth + es.jit_depth > MAX_RUNS; }
+fn too_deep(es: const Es&) -> bool { return es.depth > 400 || es.depth + es.jit_depth + es.gen_depth / 2 > MAX_RUNS; }
 
 // Run a non-derived, non-gen, non-async, fieldless constructor through JIT.
 recursive fn jit_try_construct(es: Es&, f: i64, argbase: i64, argc: i64, newtarget: Val) -> bool, bool {
@@ -1990,6 +2001,7 @@ const GEN_START: i64 = 0;
 const GEN_YIELD: i64 = 1;
 const GEN_RUNNING: i64 = 2;
 const GEN_DONE: i64 = 3;
+const GEN_DELEGATE: i64 = 4; // suspended at synchronous yield*
 
 // Save the top frame (index fi) as a suspended record.
 fn suspend_frame(es: Es&, susp: i64) {
@@ -2121,11 +2133,17 @@ recursive fn gen_resume(es: Es&, sid: i64, mode: i64, v: Val) -> i64 {
         push(es, v);
         return 0;
     }
+    // A generator resumed by another one takes about half as much of the
+    // machine's stack as the nested runs that MAX_RUNS counts.
+    if es.depth + es.jit_depth + es.gen_depth / 2 >= MAX_RUNS { throw_range(es, "Maximum call stack size exceeded"); return 1; }
     resume_frame(es, sid);
     es.susp[sid].state = GEN_RUNNING;
     let fi = es.fp - 1;
     es.frames[fi].gen = sid;
-    if state == GEN_YIELD || mode != 0 {
+    if state == GEN_DELEGATE {
+        push(es, v);
+        push(es, v_int(mode));
+    } else if state == GEN_YIELD || mode != 0 {
         if mode == 0 { push(es, v); }
         else if mode == 1 {
             es.exc = v;
@@ -2137,7 +2155,9 @@ recursive fn gen_resume(es: Es&, sid: i64, mode: i64, v: Val) -> i64 {
             es.frames[fi].pc = -1 - es.frames[fi].pc;
         }
     }
+    es.gen_depth += 1;
     var st = run(es, fi);
+    es.gen_depth -= 1;
     st = finish_return(es, sid, st);
     if st != 2 && st != 3 { es.susp[sid].state = GEN_DONE; }
     return st;
@@ -2881,6 +2901,48 @@ recursive fn builtin_iter_step(es: Es&, it: i64) -> Val, bool, bool {
     return v_undef(), true, true;
 }
 
+// A sync yield* forwards all three completion kinds. Only next is cached.
+// Keep the received value rooted across method lookup and the result rooted
+// across getters. For a non-final result the caller receives the object itself.
+recursive fn delegate_step(es: Es&, sid: i64) -> bool, bool {
+    let mode = pop(es).n as! i64;
+    let base = es.sp - 3;
+    let it = es.stack[base];
+    let input = es.stack[base + 2];
+    var method = es.stack[base + 1];
+    if mode != 0 {
+        let m, found = get(es, it, if mode == 1 { A_THROW } else { A_RETURN });
+        if !found { return false, false; }
+        if is_nullish(m) {
+            if mode == 1 {
+                if iter_close(es, it) { throw_type(es, "The iterator does not provide a throw method"); }
+            } else {
+                es.susp[sid].ret = input;
+                es.exc = Val { k: VK_RETSIG, r: sid as i32, n: 0.0 };
+            }
+            return false, false;
+        }
+        method = m;
+    }
+    let result, called = call1(es, method, it, input);
+    if !called { return false, false; }
+    if result.k != VK_OBJ { return false, throw_type(es, "Iterator result is not an object"); }
+    es.stack[base + 2] = result;
+    let done, checked = get(es, result, A_DONE);
+    if !checked { return false, false; }
+    if !truthy(es, done) { return true, true; }
+    let value, read = get(es, result, A_VALUE);
+    if !read { return false, false; }
+    es.sp = base;
+    if mode == 2 {
+        es.susp[sid].ret = value;
+        es.exc = Val { k: VK_RETSIG, r: sid as i32, n: 0.0 };
+        return false, false;
+    }
+    push(es, value);
+    return false, true;
+}
+
 // Step an iterator record: value, done, ok.
 recursive fn iter_step(es: Es&, it: Val, nx: Val) -> Val, bool, bool {
     if nx.k == VK_OBJ && it.k == VK_OBJ {
@@ -2908,12 +2970,18 @@ recursive fn iter_step(es: Es&, it: Val, nx: Val) -> Val, bool, bool {
             if st == 1 { es.sp = base; return v_undef(), true, false; }
             let v = pop(es);
             es.sp = base;
-            if st == 2 { return v, false, true; }
+            if st == 2 {
+                if es.susp[es.objs[it.r].a].state == GEN_DELEGATE { return iter_result_step(es, v); }
+                return v, false, true;
+            }
             return v_undef(), true, true;
         }
     }
     let r, ok = call0(es, nx, it);
     if !ok { return v_undef(), true, false; }
+    return iter_result_step(es, r);
+}
+recursive fn iter_result_step(es: Es&, r: Val) -> Val, bool, bool {
     if r.k != VK_OBJ { throw_type(es, "Iterator result is not an object"); return v_undef(), true, false; }
     let d, ok2 = get(es, r, A_DONE);
     if !ok2 { return v_undef(), true, false; }
@@ -2989,9 +3057,14 @@ recursive fn js_conversion_text(es: Es&, v: Val) -> i64, bool {
     if v.k != VK_NUM || es.gc_floor == 0 { return to_string(es, v); }
     return number_text(es, v.n, true), true;
 }
+// What joining texts answered, see str_concat.
+fn text_result(es: Es&, id: i64) -> Val, bool {
+    if id < 0 { return v_undef(), throw_length(es); }
+    return v_str(id), true;
+}
 recursive fn op_add(es: Es&, a: Val, b: Val) -> Val, bool {
     if a.k == VK_NUM && b.k == VK_NUM { return v_num(a.n + b.n), true; }
-    if a.k == VK_STR && b.k == VK_STR { return v_str(str_concat(es, a.r, b.r)), true; }
+    if a.k == VK_STR && b.k == VK_STR { return text_result(es, str_concat(es, a.r, b.r)); }
     if a.k == VK_BIG && b.k == VK_BIG { return big_add(es, a.r, b.r, false), true; }
     let pa, ok1 = to_primitive(es, a, 0);
     if !ok1 { return v_undef(), false; }
@@ -3002,7 +3075,7 @@ recursive fn op_add(es: Es&, a: Val, b: Val) -> Val, bool {
         if !ok3 { return v_undef(), false; }
         let sb, ok4 = js_conversion_text(es, pb);
         if !ok4 { return v_undef(), false; }
-        return v_str(str_concat(es, sa, sb)), true;
+        return text_result(es, str_concat(es, sa, sb));
     }
     if pa.k == VK_BIG && pb.k == VK_BIG { return big_add(es, pa.r, pb.r, false), true; }
     if pa.k == VK_BIG || pb.k == VK_BIG { throw_type(es, MIX_ERROR); return v_undef(), false; }
@@ -3295,7 +3368,8 @@ fn pv_truthy(es: const Es&, u: u64) -> bool {
     if u < PV_TAG { let n = f64_from(u); return !(n == 0.0 || n != n); }
     let k = ((u >> 32) & 0xFFFF) as! i32;
     if k == VK_BOOL { return (u as! u32) != 0; }
-    if k == VK_OBJ || k == VK_SYM { return true; }
+    if k == VK_OBJ { return !es.objs[(u as! u32) as! i32].html_dda; }
+    if k == VK_SYM { return true; }
     if k == VK_STR { return es.strs[(u as! u32) as! i32].len > 0; }
     if k == VK_BIG { return !big_zero(es, (u as! u32) as! i32); }
     return false;
@@ -4535,7 +4609,7 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
     if for_call { push(es, v_undef()); }
     return true;
 }
-// The texts at from..to of the stack as one.
+// The texts at from..to of the stack as one, or -1.
 fn concat_stack(es: Es&, from: i64, to: i64) -> i64 {
     var total: i64 = 0;
     var non_empty: i64 = 0;
@@ -4550,6 +4624,7 @@ fn concat_stack(es: Es&, from: i64, to: i64) -> i64 {
         }
     }
     if non_empty <= 1 { return last_id; }
+    if !text_fits(es, total) { return -1; }
     let start = es.units.len;
     es.units.resize(start + total, 0);
     var pos = start;
@@ -4567,7 +4642,8 @@ fn concat_stack(es: Es&, from: i64, to: i64) -> i64 {
     if res >= before && es.gc_floor > 0 { res = manage_result(es, res); }
     return res;
 }
-fn exec_concat(es: Es&, count: i64) {
+// Answers false when the text would be too long.
+fn exec_concat(es: Es&, count: i64) -> bool {
     let base = es.sp - count;
     // A long text that is added to at either end grows in place.
     var long: i64 = -1;
@@ -4579,10 +4655,13 @@ fn exec_concat(es: Es&, count: i64) {
     let res = if long < 0 { concat_stack(es, base, es.sp) } else {
         let before = concat_stack(es, base, long);
         let after = concat_stack(es, long + 1, es.sp);
-        str_concat(es, str_concat(es, before, es.stack[long].r), after)
+        let head = if before < 0 || after < 0 { -1 } else { str_concat(es, before, es.stack[long].r) };
+        if head < 0 { -1 } else { str_concat(es, head, after) }
     };
+    if res < 0 { return false; }
     es.stack[base] = v_str(res);
     es.sp = base + 1;
+    return true;
 }
 recursive fn exec_set_prop_slow(es: Es&, b: Val, key: i64, v: Val, fi: i64, pc: i64) -> bool {
     es.frames[fi].pc = pc;
@@ -4808,6 +4887,9 @@ fn exec_return_val(es: Es&, v_in: Val, fi: i64, env: i64) -> bool, bool {
 recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
     es.debug_escape = 0;
     let before = heap_mark(es);
+    let prev_gc_mark = es.gc_active_mark;
+    es.gc_active_mark = before;
+    defer { es.gc_active_mark = prev_gc_mark; }
     var limit: i64 = 0;      // the heap's weight at which to collect, 0 when not known yet
     var turns = LOOP_TURNS;  // back edges to go before memory is looked at and compiled code asked to take a loop over
     var turns_left: i64 = 0; // the rest of them, when memory has to be looked at before
@@ -4859,9 +4941,24 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
         }
         var ok = true;
         if op >= OP_COLD_BASE {
-            let npc, cok = exec_cold_op(es, op, fi, pc, env, code_base);
-            pc = npc;
-            ok = cok;
+            if op == OP_DELEGATE_YIELD && !es.susp[es.frames[fi].gen].async_gen {
+                let sid = es.frames[fi].gen;
+                es.frames[fi].pc = op_pc;
+                es.frames[fi].env = env;
+                let yielded, stepped = delegate_step(es, sid);
+                if yielded {
+                    let result = pop(es);
+                    suspend_frame(es, sid);
+                    es.susp[sid].state = GEN_DELEGATE;
+                    push(es, result);
+                    return 2;
+                }
+                ok = stepped;
+            } else {
+                let npc, cok = exec_cold_op(es, op, fi, pc, env, code_base);
+                pc = npc;
+                ok = cok;
+            }
             if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns_left += turns; turns = 0; }
         } else {
         match op {
@@ -5316,7 +5413,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let cw = es.code[pc] as i64;
                 let cnt = if cw < CODE_WIDE { cw } else { code_wide(es, pc, cw) };
                 pc += 1;
-                exec_concat(es, cnt);
+                if !exec_concat(es, cnt) { es.frames[fi].pc = pc; ok = throw_length(es); }
             },
             OP_GET_VAR => {
                 let hw = es.code[pc] as i64;
@@ -5751,12 +5848,16 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     }
                     es.stack[es.sp - 1] = v_num(res);
                 }
-                else if a.k == VK_STR && b.k == VK_STR { es.stack[es.sp - 1] = v_str(str_concat(es, a.r, b.r)); }
-                else if a.k == VK_STR && b.k == VK_NUM {
-                    es.stack[es.sp - 1] = v_str(str_concat_num(es, a.r, b.n));
+                else if a.k == VK_STR && b.k == VK_STR {
+                    let id = str_concat(es, a.r, b.r);
+                    if id >= 0 { es.stack[es.sp - 1] = v_str(id); } else { es.frames[fi].pc = pc; ok = throw_length(es); }
+                } else if a.k == VK_STR && b.k == VK_NUM {
+                    let id = str_concat_num(es, a.r, b.n);
+                    if id >= 0 { es.stack[es.sp - 1] = v_str(id); } else { es.frames[fi].pc = pc; ok = throw_length(es); }
                 } else if a.k == VK_NUM && b.k == VK_STR {
                     let sa = number_text(es, a.n, es.gc_floor != 0);
-                    es.stack[es.sp - 1] = v_str(str_concat(es, sa, b.r));
+                    let id = str_concat(es, sa, b.r);
+                    if id >= 0 { es.stack[es.sp - 1] = v_str(id); } else { es.frames[fi].pc = pc; ok = throw_length(es); }
                 } else {
                     es.frames[fi].pc = pc;
                     let r, ok2 = op_add(es, a, b);
@@ -5897,7 +5998,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                                         let rv = es.stack[es.sp];
                                         let tr = if rv.k == VK_BOOL { rv.r != 0 }
                                             else if rv.k == VK_NUM { !(rv.n == 0.0 || rv.n != rv.n) }
-                                            else if rv.k == VK_OBJ { true }
+                                            else if rv.k == VK_OBJ { !es.objs[rv.r].html_dda }
                                             else if rv.k == VK_UNDEF || rv.k == VK_NULL { false }
                                             else { truthy(es, rv) };
                                         if tr { pc += 2; } else { pc = code_base + tw; }
@@ -6040,7 +6141,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let v = pop(es);
                 let tr = if v.k == VK_BOOL { v.r != 0 }
                     else if v.k == VK_NUM { !(v.n == 0.0 || v.n != v.n) }
-                    else if v.k == VK_OBJ { true }
+                    else if v.k == VK_OBJ { !es.objs[v.r].html_dda }
                     else if v.k == VK_UNDEF || v.k == VK_NULL { false }
                     else { truthy(es, v) };
                 if !tr {
@@ -6471,7 +6572,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
             ok = true;
             turns = LOOP_TURNS;
             if !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
-                if limit == 0 { limit = task_limit(es); }
+                if limit == 0 && !limbs_due(es) { limit = task_limit(es); }
                 else if gc_weight(es) >= limit || limbs_due(es) {
                     es.frames[fi].pc = pc;
                     es.frames[fi].env = env;

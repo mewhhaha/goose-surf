@@ -1877,6 +1877,7 @@ fn cv_native(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         return v_obj(cv_text(es, a0.r, a1.r, a2, a3, arg(es, ab, argc, 4), truthy(es, arg(es, ab, argc, 5)))), true;
     }
     if id == 1535 || id == 1536 { // getPixels or putPixels(bitmap, buffer, width of it, [x, y, from x, from y, width, height])
+        if !buffer_has(es, a1, 0.0, 0.0) { return v_undef(), throw_type(es, "Not a buffer of pixels"); }
         let m = es.imgs[a0.n as! i64];
         let buf = es.objs[a1.r];
         let w = a2.n as! i64;
