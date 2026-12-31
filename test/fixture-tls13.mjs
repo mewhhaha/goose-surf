@@ -55,7 +55,7 @@ export function tls13Server({ cert, key }, twist, answer) {
       const shared = diffieHellman({ privateKey: own.privateKey,
         publicKey: createPublicKey({ key: join(X25519, record.subarray(mark, mark + 32)), format: 'der', type: 'spki' }) });
       const answer = message(2, [3, 3], twist === 'retry' ? RETRY : randomBytes(32), session, [19, twist === 'cipher' ? 2 : 1], 0, listed(
-        ...(twist === 'version' ? [] : [extension(43, [3, 4])]),
+        ...(twist === 'version' ? [] : twist === 'versions' ? [extension(43, [3, 3]), extension(43, [0, 1])] : [extension(43, [3, 4])]),
         extension(51, twist === 'retry' ? [0, 23] : join([0, 29, 0, 32], own.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)))));
       note(answer);
       socket.write(join(HANDSHAKE, 3, 3, u16(answer.length), answer));

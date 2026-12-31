@@ -29,13 +29,14 @@ which may begin with `*.`.
 | Host | How it is confined |
 | --- | --- |
 | Node | [`loopback.mjs`](../tools/webdriver/loopback.mjs) is preloaded. Designated names resolve to `127.0.0.1`, no other name resolves, and no socket connects to another host or port. |
-| Native | The origins become `KS_FIXTURE_ORIGINS`, and the host enforces its own [loading policy](loading-policy.md). It has loopback HTTP origins only. |
+| Native | The origins become `KS_FIXTURE_ORIGINS`, and the host enforces its own [loading policy](loading-policy.md). It takes loopback names only, and the tool gives it no certificate authority, so HTTPS does not load. |
 
 This confines the driver's own browser. The preload guards test fixtures and is
 no sandbox. The tool adds no permission to the released
 hosts and does not stand in for the independent review in
 [#95](https://github.com/mewhhaha/goose-surf/issues/95). TLS certificates are
-always checked. `--certificates FILE` adds one authority to Node's own.
+always checked. `--certificates FILE` adds one authority to Node's own; the
+native host ignores it.
 `acceptInsecureCerts: true` gives `session not created`. `file:` URLs keep
 failing to load.
 
@@ -82,10 +83,12 @@ nothing and reads no expectations. `receipt.json` has one row per URL for
 `tools/wpt-ledger.py --wdspec`, next to the wptrunner report and logs.
 `--include URL-PREFIX` runs fewer URLs and writes no receipt.
 
-The test documents come over HTTPS. The Node host checks the pinned WPT
-certificates. The native host has no TLS until
-[#480](https://github.com/mewhhaha/goose-surf/issues/480), so there each file
-that loads such a document stays `unsupported` with that reason: 199 of the 254.
+The test documents come from `https://web-platform.test`. The Node host checks
+the pinned WPT certificates. The native host can load HTTPS fixtures
+([#480](https://github.com/mewhhaha/goose-surf/issues/480)), but only from
+loopback names, so there each file that loads such a document stays
+`unsupported` with that reason: 199 of the 254. Running them needs WPT served
+from `localhost` with a certificate for it.
 
 ### Results
 

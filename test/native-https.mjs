@@ -227,7 +227,7 @@ const checks = {
   async protocol() {
     const pair = ca.issue(), urls = {}, small = {};
     const http = text => `HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: ${text.length}\r\n\r\n${text}`;
-    const twists = ['proof', 'finished', 'version', 'retry', 'cipher', 'anonymous', 'unproven', 'extension', 'asks'];
+    const twists = ['proof', 'finished', 'version', 'versions', 'retry', 'cipher', 'anonymous', 'unproven', 'extension', 'asks'];
     for (const twist of [...twists, 'pieces']) {
       small[twist] = tls13Server(pair, twist, (request, channel) => channel.send(http('ok')));
       urls[twist] = `https://localhost:${await listen(small[twist])}`;

@@ -488,12 +488,12 @@ fn server_hello(s: Session&, message: const u8[:]) -> i64 {
     // request for another hello has a random of its own, and no usable key.
     if message.len < 44 || message[4] != 3 || message[5] != 3 || message[38] != 0 ||
        message[39] != 19 || message[40] != 1 || message[41] != 0 { return BROKEN; }
-    var version = 0;
+    var versions = 0;
     var shares = 0;
     var peer: u8[32] = [0; 32];
     let whole = each_extension(message[42..]) { id, data =>
-        if id == 43 && data.len == 2 {
-            version += binary::u16be(data, 0);
+        if id == 43 && data.len == 2 && binary::u16be(data, 0) == 0x304 {
+            versions += 1;
             true
         } else if id == 51 && data.len == 36 && data[0] == 0 && data[1] == 29 && data[2] == 0 && data[3] == 32 {
             shares += 1;
@@ -501,7 +501,7 @@ fn server_hello(s: Session&, message: const u8[:]) -> i64 {
             true
         } else { false }
     };
-    if !whole || version != 0x304 || shares != 1 { return BROKEN; }
+    if !whole || versions != 1 || shares != 1 { return BROKEN; }
     var shared: u8[32] = [0; 32];
     if !ks_asym_crypto::x25519(s.own[..], ks_asym_crypto::decode<ks_asym_crypto::Short>(peer[..], true), shared[..]) { return BROKEN; }
     s.own[..].fill(0);

@@ -572,9 +572,10 @@ build with that fix, had the same outcomes as this one.
 | Node | 254 | 228 | 20 | 6 | 0 | 0 |
 | Native | 254 | 36 | 13 | 6 | 199 | 0 |
 
-The 199 native URLs have at least one test that loads a document over HTTPS
-and wait for [#480](https://github.com/mewhhaha/goose-surf/issues/480). They
-were not attempted. The [WebDriver page](webdriver-classic.md#results) gives the reason
+The 199 native URLs have at least one test that loads a document from
+`https://web-platform.test`. This build had no native HTTPS, and with
+[#480](https://github.com/mewhhaha/goose-surf/issues/480) the native host still
+only takes loopback names. They were not attempted. The [WebDriver page](webdriver-classic.md#results) gives the reason
 for each failure. Both hosts used engine
 `14cf269daf231f73ce915a344eddf355f7608c0c7ae77307c31c6f8230fd7d48`. The host
 digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
