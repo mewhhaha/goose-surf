@@ -553,3 +553,40 @@ python3 -B tools/wpt-conformance.py --manifest "$MANIFEST" --current-tree \
 Replay reproduced the original coverage, receipts and summary byte for
 byte. The normalized receipt SHA-256 is
 `44a9ca8b9844ec62fb68efb141aa5293631d89b8f85a963a4195202fdeae6153`.
+
+## WebDriver Classic first attempts (#487)
+
+[Build `da0137e7`](https://github.com/mewhhaha/goose-surf/commit/da0137e79c830b0f3367312282e5a2f7a6597079)
+(tree `e80f4598b7ef09e80d882a6abe52062913f774e0`) ran the 253 Classic URLs and
+`/infrastructure/webdriver/tests/test_load_file.py` through
+[stock wptrunner](webdriver-classic.md#stock-wpt) at the pinned WPT revision,
+with WPT's own deadlines. The [508 normalized receipts](wpt-ledger-487.json)
+are the only attempts at this build. Earlier builds of the branch ran the same
+files while the defects they showed were being fixed. `55c030a2` had the same
+outcomes but for `element_click/single_tick.py`, which failed on Node until a
+click's press and release went to the page together. `8e649c8b`, the first
+build with that fix, had the same outcomes as this one.
+
+| Host | URLs | Pass | Fail | Setup error | Unsupported | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | 254 | 228 | 20 | 6 | 0 | 0 |
+| Native | 254 | 36 | 13 | 6 | 199 | 0 |
+
+The 199 native URLs have at least one test that loads a document over HTTPS
+and wait for [#480](https://github.com/mewhhaha/goose-surf/issues/480). They
+were not attempted. The [WebDriver page](webdriver-classic.md#results) gives the reason
+for each failure. Both hosts used engine
+`14cf269daf231f73ce915a344eddf355f7608c0c7ae77307c31c6f8230fd7d48`. The host
+digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
+(Node) and `5a4f552b39b1a861b9328cc41d0a6f014f3d6c9a103ac16ffde56fcfe3ebc3c1`
+(native). They don't cover the page scripts in `out/assets` or the host's
+modules, which the tree identifies.
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-487 \
+  --receipts docs/wpt-ledger-487.json
+```
+
+Replay reproduced the original coverage, receipts and summary byte for byte.
+The normalized receipt SHA-256 is
+`22487c3388bf30b5b0ebdbccd8527b3da4be992b60f679fbfa94b74d627e3338`.

@@ -2785,8 +2785,11 @@ const pointer = (type, p, o) => {
     init.clientY = init.screenY = p.y;
     if (p.type === 'mouseMoved') init.button = -1;
     if (who.kind === 'touch' || who.kind === 'pen') {
-      if (p.tiltX) init.tiltX = p.tiltX;
-      if (p.tiltY) init.tiltY = p.tiltY;
+      // The input may say more exactly than in whole degrees how it leans.
+      if (p.tiltX || p.tiltY) {
+        Object.assign(init, penAngles(p.tiltX || 0, p.tiltY || 0));
+        init.tiltX = Math.round(p.tiltX || 0); init.tiltY = Math.round(p.tiltY || 0);
+      }
       if (p.twist) init.twist = p.twist;
       if (p.tangentialPressure) init.tangentialPressure = p.tangentialPressure;
     }
@@ -3671,25 +3674,30 @@ K.touch = p => {
     for (const t of targets) touchEvent(g,'touchcancel',t,changed);
     finishPan(g);
   } else if (p.type === 'touchEnd') {
-    const ids = pts.length ? pts.map((pt,i) => pt.id ?? i) : Array.from(g.points.keys());
-    for (const id of ids) {
-      const q = g.points.get(id);
-      if (!q) continue;
-      g.points.delete(id);
-      const at = touchPlace(q,{x:q.lastX,y:q.lastY},'mouseReleased',false);
-      let to = null;
-      if (!q.canceled && p.away && id in p.away) pointerEnds(q,at);
-      else if (!q.canceled) {
-        to = applyCapture(q.who,at) || fingerUnder(at);
-        pointerCrosses(q.who,to,at);
-        fire(to,pointer('pointerup',at));
-        pointerEnds(q,at);
+    // The fingers that it names go up at once. Without any all of them do, one by one.
+    const named = [...new Set(pts.map((pt,i) => pt.id ?? i))].filter(id => g.points.has(id));
+    for (const ids of pts.length ? [named] : Array.from(g.points.keys(),id => [id])) {
+      const up = ids.map(id => g.points.get(id)).filter(Boolean);
+      for (const id of ids) g.points.delete(id);
+      let shut = false;
+      for (const [i, q] of up.entries()) {
+        const at = touchPlace(q,{x:q.lastX,y:q.lastY},'mouseReleased',false);
+        let to = null;
+        if (!q.canceled && p.away && ids[i] in p.away) pointerEnds(q,at);
+        else if (!q.canceled) {
+          to = applyCapture(q.who,at) || fingerUnder(at);
+          pointerCrosses(q.who,to,at);
+          fire(to,pointer('pointerup',at));
+          pointerEnds(q,at);
+        }
+        if (q.slider && working?.slider === q.slider) letGo();
+        // One that this closed keeps the click from what is behind it.
+        if (q.primary) shut = lightUp(to || q.t,q);
       }
-      if (q.slider && working?.slider === q.slider) letGo();
-      // One that this closed keeps the click from what is behind it.
-      const shut = q.primary && lightUp(to || q.t,q);
-      const ok = touchEvent(g,'touchend',q.t,[q.contact]);
-      if (ok && !shut && q.allowed && !g.multi && !q.far) {
+      let ok = true;
+      for (const t of new Set(up.map(q => q.t))) if (!touchEvent(g,'touchend',t,up.map(q => q.contact))) ok = false;
+      const [q] = up;
+      if (q && ok && !shut && q.allowed && !g.multi && !q.far) {
         const now = K.now(), again = lastTap && now - lastTap.at <= 300 && Math.hypot(q.startX - lastTap.x,q.startY - lastTap.y) <= 100;
         const n = again ? lastTap.count % 3 + 1 : 1;
         lastTap = { at:now, x:q.startX, y:q.startY, count:n };

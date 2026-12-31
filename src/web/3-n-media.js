@@ -114,8 +114,8 @@ const mediaMarch = (n, s) => {
   if (s.clock === null) return;
   const over = s.end !== undefined && t >= s.end;
   if (over) { s.end = undefined; K.pauseMedia(n); return; }
-  // Here a stream has no more yet.
-  if (s.stream && !s.stream.view.ended && t >= s.stream.reach) { syncStream(n, s); return; }
+  // Here a stream has no more yet, or it is over and has a gap.
+  if (s.stream && t >= s.stream.reach && (!s.stream.view.ended || s.stream.reach < duration)) { syncStream(n, s); return; }
   if (s.rate > 0 && t >= duration) {
     if ($.attr(n, 'loop') !== null) { seekMedia(n, 0); return; }
     freezeMedia(s);
@@ -387,7 +387,7 @@ const forgetMovie = (n, s) => {
   const source = s.stream?.source;
   s.movie = s.pixels = s.stream = null;
   s.presented = 0;
-  if (source) { if (source.close) source.close(); else closeSource(source); }
+  source?.close();
   s.poster = false;
   s.later = null;
   s.index = -1;
@@ -501,7 +501,7 @@ const selectMedia = n => {
     const url = src === '' ? null : mediaURL(src, n);
     if (!url) { s.network = 3; none(); return; }
     s.url = url;
-    if (source) { attachStream(n, s, source, none); return; }
+    if (source) { if (allowed(n, 'media', url)) attachStream(n, s, source, none); else none(); return; }
     s.dangling = dangles(src);
     // Data that holds no media is known at once.
     if (/^data:(?:text\/|,|;)/i.test(url)) s.network = 3;
@@ -526,7 +526,7 @@ const nextSource = (n, s) => {
   if (!url || type && !mediaCanPlay(type) || media && !$.media(media)) { next(); return; }
   s.url = url;
   const source = mediaSourceAt(url);
-  if (source) { attachStream(n, s, source, next); return; }
+  if (source) { if (allowed(n, 'media', url)) attachStream(n, s, source, next); else next(); return; }
   s.dangling = dangles(src);
   fetchMedia(n, s, url, next);
 };

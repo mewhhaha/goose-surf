@@ -2114,7 +2114,46 @@ fn pdf_layout(es: Es&, child: bool, bg: bool) -> i64 {
     return page_at(es, end_y - 0.5) + 1;
 }
 
-fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
+// Reads pageRanges, such as "1-3, 7, 9-", into pairs of a first and a last
+// page. False when it says something else, or a range runs backwards.
+fn pdf_ranges(es: const Es&, text: i64, out: i64[>..]&) -> bool {
+    if text < 0 { return true; }
+    let n = es.strs[text].len;
+    let most = 1000000000;
+    var i = 0;
+    while i <= n {
+        var ends = [-1, -1];
+        var side = 0;
+        while i < n && unit_at(es, text, i) != ',' {
+            let c = unit_at(es, text, i);
+            i += 1;
+            if is_space_unit(c) { continue; }
+            if c == '-' && side == 0 { side = 1; continue; }
+            if c < '0' || c > '9' { return false; }
+            // Two numbers with only a space between them.
+            if ends[side] >= 0 && is_space_unit(unit_at(es, text, i - 2)) { return false; }
+            ends[side] = min(most, max(0, ends[side]) * 10 + c - '0');
+        }
+        i += 1;
+        if side == 0 && ends[0] < 0 { continue; }
+        if ends[0] == 0 || ends[0] < 0 && ends[1] < 0 { return false; }
+        let first = max(1, ends[0]);
+        let last = if side == 0 { first } else if ends[1] < 0 { most } else { ends[1] };
+        if last < first { return false; }
+        out.push(first);
+        out.push(last);
+    }
+    return true;
+}
+fn pdf_in_ranges(ranges: const i64[:], page: i64) -> bool {
+    for i in ranges.len / 2 { if page >= ranges[i * 2] && page <= ranges[i * 2 + 1] { return true; } }
+    return ranges.len == 0;
+}
+
+fn pdf_document(es: Es&, id: i64, pages: i64, ranges: const i64[:], images: PdfImages&, bg: bool) {
+    var shown = 0;
+    for i in pages { if pdf_in_ranges(ranges, i + 1) { shown += 1; } }
+    if shown == 0 { reply_error(es, id, "Page range exceeds page count"); return; }
     var o: u8[>..] = [];
     var at: i64[>..] = [];
     o.append("%PDF-1.4\n");
@@ -2122,9 +2161,9 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
     o.append("<</Type/Catalog/Pages 2 0 R>>\nendobj\n");
     pdf_obj(o, at);
     o.append("<</Type/Pages/Count ");
-    push_int(o, pages);
+    push_int(o, shown);
     o.append("/Kids[");
-    for i in pages { push_int(o, 4 + i * 2); o.append(" 0 R "); }
+    for i in shown { push_int(o, 4 + i * 2); o.append(" 0 R "); }
     o.append("]>>\nendobj\n");
     // The resources name the fonts of all pages, so they are written last.
     at.push(0);
@@ -2139,6 +2178,16 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
     pdf_sheets(es, pages, sheets);
     for i in pages {
         let page = es.page_sheets[i];
+        if !pdf_in_ranges(ranges, i + 1) {
+            // Counters go on over the pages that are left out.
+            if margins.blocks.len > 0 {
+                let margin_mark = pdf_margin_save(es);
+                pdf_margin_advance(es, margins, page, pages);
+                pdf_margin_restore(es, margin_mark);
+            }
+            strip_x += page.w;
+            continue;
+        }
         let pw = page.pw; let ph = page.ph;
         pdf_obj(o, at);
         o.append("<</Type/Page/Parent 2 0 R/Resources 3 0 R/MediaBox[0 0 ");
@@ -2147,7 +2196,7 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
         o.append("]");
         if page.rotate != 0 { o.append("/Rotate "); push_int(o, page.rotate); }
         o.append("/Contents ");
-        push_int(o, 5 + i * 2);
+        push_int(o, at.len + 1);
         o.append(" 0 R>>\nendobj\n");
         var c: u8[>..] = [];
         c.append("1 1 1 rg\n0 0 ");
@@ -2199,8 +2248,8 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
     var next = fonts + 1;
     for font in images.fonts { o.append("/T"); push_int(o, font.id); o.push(' '); push_int(o, next); o.append(" 0 R"); next += 2 + font.n; }
     o.append(">>/ExtGState ");
-    push_int(o, 4 + 2 * pages);
-    o.append(" 0 R/XObject "); push_int(o, 5 + 2 * pages);
+    push_int(o, 4 + 2 * shown);
+    o.append(" 0 R/XObject "); push_int(o, 5 + 2 * shown);
     o.append(" 0 R>>\nendobj\n");
     let xref = o.len;
     o.append("xref\n0 ");
@@ -2369,6 +2418,8 @@ struct PdfScroll { index: i64, x: f64, y: f64, suspend_x: bool, suspend_y: bool 
 recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
     let settings = pdf_paper(es, p);
     if settings.scale <= 0.0 || settings.width <= 0.0 || settings.height <= 0.0 { reply_error(es, id, "invalid print dimensions"); return; }
+    var ranges: i64[>..] = [];
+    if !pdf_ranges(es, param_str(es, p, "pageRanges"), ranges) { reply_error(es, id, "Page range syntax error"); return; }
     let view_w, view_h = paper_view(settings);
     let bg = truthy(es, param(es, p, "printBackground"));
     let realm = es.shown;
@@ -2408,7 +2459,7 @@ recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
             style_update(es);
         }
     }
-    if ok { pdf_capture(es, id, job, settings, child, bg); }
+    if ok { pdf_capture(es, id, job, settings, ranges[..], child, bg); }
     else { reply_error(es, id, "could not sample print animations"); }
     for value in saved { es.css_over.insert(value.key, value.text); }
     for pos in scroll {
@@ -2420,7 +2471,7 @@ recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
     dom_touch(es);
 }
 
-recursive fn pdf_capture(es: Es&, id: i64, job: Val, settings: PrintSettings, child: bool, bg: bool) {
+recursive fn pdf_capture(es: Es&, id: i64, job: Val, settings: PrintSettings, ranges: const i64[:], child: bool, bg: bool) {
     es.page_settings = settings;
     es.page_settings.first_left = es.root_st >= 0 && s_kw(es, es.root_st, X_DIRECTION) == W_RTL;
     es.doc_sx = 0.0; es.doc_sy = 0.0;
@@ -2440,6 +2491,6 @@ recursive fn pdf_capture(es: Es&, id: i64, job: Val, settings: PrintSettings, ch
         for i in 256 { es.pdf_alpha[i] = false; }
         if job.k == VK_OBJ { pdf_import(es, job, images); }
         if child { pdf_export(es, id, images, bg); }
-        else { pdf_document(es, id, pages, images, bg); }
+        else { pdf_document(es, id, pages, ranges, images, bg); }
     }
 }

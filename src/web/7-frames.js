@@ -249,7 +249,7 @@ K.leave = (destroy = false) => {
   if (K.domWatch) { watches.doms.delete(K.domWatch); K.domWatch[4] = true; }
   K.cancelTraversals?.();
   K.dropURL(false);
-  if (ownedURLs) for (const url of ownedURLs) blobs.delete(url);
+  if (ownedURLs) for (const url of ownedURLs) { blobs.delete(url); treeState.sources.delete(url); }
   cancelRefresh();
   // The host discards child frames with their parent. Their elements
   // can still be connected to the old document, so framesGone won't run.

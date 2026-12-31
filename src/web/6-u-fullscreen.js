@@ -128,6 +128,7 @@ mixin(Document, {
   },
   get fullscreen() { return !!fullIn(fullRoot(this)); },
   set fullscreen(_) { fullRoot(this); },
+  get webkitIsFullScreen() { return !!fullIn(fullRoot(this)); },
 });
 mixin(Document, fullscreenElementGet);
 mixin(ShadowRoot, fullscreenElementGet);

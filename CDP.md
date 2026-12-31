@@ -65,6 +65,21 @@ request once, preserving its method and body. Goose does not cache the
 answer for later requests or redirects. Proxy challenges, other schemes
 and cross-origin fetches are outside this support.
 
+## Navigation, print and input details
+
+`Page.navigate` to the address that a frame already shows replaces its history
+entry. `Page.printToPDF` prints the sheets in `pageRanges`, such as `1-3, 7-`,
+in document order. It rejects a malformed range and a selection without a page.
+Page counters go on over sheets that are left out. A `touchEnd` that names
+several touch points lifts them at once. Without any it lifts all of them, one
+by one. `tiltX` and `tiltY` can have fractions, which a pointer event's
+altitude and azimuth keep. A `mousePressed`
+with `release: true`, an addition to the protocol, releases the button in the
+same turn of the page, so no timer runs between. So does a press whose release
+at the same place already waits behind it.
+A script's `window.close()` also closes a tab whose
+history has one entry. The [checks](test/automation-contracts.mjs) run on both hosts.
+
 ## Remote target locations
 
 `Target.setRemoteLocations` validates `locations` (`{ host, port }[]`)
@@ -113,6 +128,10 @@ a window. Background tabs retain their active element. The host updates
 visibility and focus in the document and its child frames, including
 when an emulating client disconnects. Window identifiers distinguish
 separate headless windows. The bounds still describe a fixed viewport.
+`Browser.setWindowBounds` only keeps whether a window is `minimized`, which
+hides its active page until the window is `normal` or a tab in it is activated.
+`Emulation.setDeviceMetricsOverride` takes the window's place for `screenX` and
+`screenY` from `positionX` and `positionY`.
 Run `CHROMIUM=/path/to/chrome node test/target-start.mjs --chromium --tabs`
 with full Chrome for the tab comparison. The shell lacks a tab strip.
 The [browser workflow](.github/workflows/browser-regressions.yml) uses
@@ -193,9 +212,9 @@ the current window’s `log.entryAdded` test hook. It supports the console
 fixtures’ subscriptions and text formatting. The browser does not expose
 a WebDriver BiDi endpoint.
 
-The [local WebDriver Classic smoke](docs/webdriver-classic.md) starts a
-separate test-only HTTP listener for navigation over Surf CDP. Neither
-host exposes Classic routes by default.
+The [WebDriver Classic server](docs/webdriver-classic.md) is a separate test
+tool with its own loopback HTTP listener. It drives a host over CDP. Neither
+host exposes Classic routes.
 
 The [replay check](test/playwright-features.mjs) verifies messages before,
 during and after a subscription against Chromium.

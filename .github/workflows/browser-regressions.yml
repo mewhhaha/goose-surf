@@ -40,6 +40,10 @@ on:
       - 'tools/check-scroll.py'
       - 'tools/bench-browser.mjs'
       - 'tools/chromium-oracle-cache.py'
+      - 'tools/webdriver.mjs'
+      - 'tools/webdriver/**'
+      - 'tools/wpt-product/**'
+      - 'tools/*wpt-wdspec.py'
       - 'tools/probe-browser-aot.sh'
       - 'test/retained.mjs'
       - 'test-engine-gc.py'
@@ -111,6 +115,7 @@ jobs:
           node test/event-dispatch-state.mjs
           python3 -B test/table-order.py
           python3 tools/chromium-oracle-cache.py --self-test
+          python3 -B tools/test-wpt-wdspec.py
       - &deps
         name: Install browser build dependencies
         run: |
@@ -127,6 +132,10 @@ jobs:
           export KITESURF_TEST_DEPS="$GITHUB_WORKSPACE/examples"
           KS_HOST= node test/webdriver-classic.mjs
           KS_HOST=out/ks-serve node test/webdriver-classic.mjs
+          KS_HOST= timeout 120s node test/webdriver-server.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/webdriver-server.mjs
+          KS_HOST= timeout 60s node test/automation-contracts.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/automation-contracts.mjs
           python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
       - &gc
         name: Exercise engine collection and weak references
