@@ -29,9 +29,30 @@ together require 370 distinct passes, including both recovered files.
 
 | Remaining reference differences | Evidence and limits |
 | --- | --- |
-| Style 002, 007, 008, 010, 012, 016 and 021 | These compare regular text with ruby markup. The literal glyph checks cover keyword choice separately. The sesame reference in 010 now differs by 102 pixels, up from 86 when its glyphs were missing. |
-| Ruby 001, 002, 003, 003a, 004 and 004a | These use nested ruby as the reference. Both 003 variants improve from 89 to 68 differing pixels. The loaded-font checks require the marked row to clear the reading. |
-| Punctuation 3 | The full punctuation list differs by 89 pixels. A separate Ahem check verifies the four ASCII exceptions, two excluded punctuation characters and their neighboring letters. It does not prove parity for every script. |
+| Style 002, 007, 008, 010, 012, 016 and 021 | These compare a plain text run with per-character `<ruby>` markup. Each `<ruby>` base IFC ceils to a 1/64 px LayoutUnit (matching Chromium: `70.203` vs `70.219` px for `"sample"`), shifting the single letter `p` across a quarter-pixel rasterization bin (`86` px diff, `worstDelta=64`; `102` px on `010` without CJK fonts). Chromium 1259 fails all seven by `236`–`358` px. |
+| Ruby 001, 002, 003, 003a, 004 and 004a | **Recovered in [#493](https://github.com/mewhhaha/goose-surf/issues/493) (0 px diff on both Node and native hosts, with and without CJK fonts; Chromium 1259 fails all six by `50`–`249` px).** Recording baseline-relative nested annotation reach (`ruby_over` / `ruby_below`) independent of `line-height` leading fixed both `over` collision (when `line-height: 5` kept `ruby_rise == 0`) and `under` half-leading displacement (where `base.h - bx_b1` displaced outer `<rt>` by ~32 px and expanded the container). Paint uses the reach of the positioned rows, including annotation edges and fractional vertical baselines. Only the outer line reserves space for the emphasis mark, so it cannot push an intermediate annotation into the mark. |
+| Punctuation 3 | All 23 CSS Text Decoration 3 §3.1 punctuation exceptions (including compatibility forms) and their emphasis dots match; only `&` differs by `89` px (`worstDelta=64`) because per-`<ruby>` 1/64 px ceiling places `&` at `68.875` vs `68.870` across a quarter-pixel bin boundary. Chromium 1259 fails by `960` px. |
+
+## Follow-up for [#493](https://github.com/mewhhaha/goose-surf/issues/493) (`#206` IDs 13–27)
+
+Audited all 15 pinned `#206` F3 URLs (`ed5a113c628a2fe255aad1861b2b6e6c230b1817`) on Goose Node (`KS_HOST=`), Goose native (`KS_HOST=out/ks-serve`) and Chromium headless shell 1259 (`160.0.8195.19`) with `ONCE=1 VERIFY_MANIFEST=1`:
+
+* **6/15 recovered to strict 0 px PASS on both hosts**: `text-emphasis-ruby-001.html`, `002.html`, `003.html`, `003a.html`, `004.html`, `004a.html` (down from 60, 60, 68, 68, 1,895 and 1,895 differing pixels).
+* **9/15 preserved truthfully as Chromium-shared fixture discrepancies**: `text-decoration-thickness-length-rounding-002.html` (ID 13; both Goose and Chromium 1259 round `2.7px` to `3px` on the exact same pixel rows against the `.tentative.html` `2px` reference), `text-emphasis-punctuation-3.html` (ID 14; 89 px `worstDelta=64` single-character `&` quarter-pixel bin boundary), and `text-emphasis-style-{002,007,008,010,012,016,021}.html` (IDs 21–27; 86 px `worstDelta=64` single-character `p` quarter-pixel bin boundary, 102 px on `010` without CJK fonts).
+* Independent offline regression coverage on both hosts lives in [text-decoration-ruby-emphasis.mjs](../test/text-decoration-ruby-emphasis.mjs) and covers nested ruby stacking (five writing modes, four emphasis positions, opposite and alternating sides, three levels, empty and padded annotations, and relayout), `text-decoration-thickness` rounding (`0.3px`, `2.3px`, `2.7px`, `4px`), all 23 punctuation exceptions and 10 excluded punctuation characters, and all filled/open/string emphasis shapes.
+
+### Merge check against `c08a5ff5`
+
+On both Node and native, the same six ruby references changed from fail to
+pass. No URL lost a pass. With DejaVu as the only system font family, the
+decoration selection went from 372 to 378 passes out of 387. The workflow
+requires 376 specific passes, including 136 of the 144 emphasis tests.
+
+With local Noto CJK fonts available, the count went from 370 to 376.
+Both builds missed `text-emphasis-style-property-003.html` and `004.html`
+in that environment, so the per-URL gate still fails there. All 59 inset
+tests passed in both environments. The separate [ruby selection](ruby-comparison.tsv)
+kept the same 152 passes and 12 failures on both hosts with local fonts.
 
 ## What the reference pairs missed
 

@@ -4750,12 +4750,8 @@ recursive fn lay_new(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, bfc: bool) {
     if es.boxes[b].ext >= 0 {
         let ex = es.boxes[b].ext;
         es.b_ext[ex].cdy = 0.0;
-        es.b_ext[ex].ruby_count = 0;
-        es.b_ext[ex].ruby_rise = 0.0;
+        reset_ruby_line(es, ex);
         es.b_ext[ex].ruby_leading = 0.0;
-        es.b_ext[ex].ruby_under = false;
-        es.b_ext[ex].mark_before = 0.0;
-        es.b_ext[ex].mark_after = 0.0;
         es.b_ext[ex].visible_frags = -1;
         es.b_ext[ex].sl_n = 0;
         es.b_ext[ex].col_skip = 0.0;
@@ -6774,6 +6770,14 @@ fn kern_items(es: Es&, mark: i64) {
         else { last = -1; }
     }
 }
+fn reset_ruby_line(es: Es&, ex: i64) {
+    es.b_ext[ex].ruby_count = 0;
+    es.b_ext[ex].ruby_rise = 0.0;
+    es.b_ext[ex].ruby_over = 0.0;
+    es.b_ext[ex].ruby_below = 0.0;
+    es.b_ext[ex].mark_before = 0.0;
+    es.b_ext[ex].mark_after = 0.0;
+}
 recursive fn lay_inline(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
     if !es.has_fit || es.fit_box == b { return lay_lines(es, b, cw, ch); }
     let way, how, limit = fit_asked(es, es.boxes[b].st);
@@ -6792,6 +6796,13 @@ recursive fn lay_inline(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
         if to != 1.0 && to > 0.0 {
             es.fit_k = to;
             es.clamp = clamp;
+            // The fitted pass bypasses lay_new. Discard the measuring
+            // pass's baselines, wrapped rows and annotation reach.
+            if es.boxes[b].ruby == 2 {
+                bx_set_b0(es, b, -1.0);
+                bx_set_b1(es, b, -1.0);
+                if es.boxes[b].ext >= 0 { reset_ruby_line(es, es.boxes[b].ext); }
+            }
             h = lay_lines(es, b, cw, ch);
         }
     }
@@ -8157,10 +8168,13 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             if lined && top_b < prior_under {
                 da = max(da, floor(prior_under - top_b + 0.5));
             }
-            if es.boxes[b].ruby == 2 && (da > 0.0 || under0 >= 0.0) {
+            if es.boxes[b].ruby == 2 && ((!lined && (da > 0.0 || over < 1.0e8)) || (e == end && under0 >= 0.0)) {
                 let ex = bx_ext_at(es, b);
-                if da > 0.0 { es.b_ext[ex].ruby_rise = da as f32; }
-                if under0 >= 0.0 { es.b_ext[ex].ruby_under = true; }
+                let central = es.axis_box >= 0 && !es.axis_sideways && text_orientation(es, st) >= 0;
+                let base_a = if central { a - middle_drop(es, asc, desc) } else if under_first(es) { if has_atom || has_open { a - (asc - desc) } else { d } } else { a };
+                if !lined && da > 0.0 { es.b_ext[ex].ruby_rise = da as f32; }
+                if !lined && over < 1.0e8 { es.b_ext[ex].ruby_over = max(es.b_ext[ex].ruby_over as f64, base_a - over) as f32; }
+                if e == end && under0 >= 0.0 { es.b_ext[ex].ruby_below = max(es.b_ext[ex].ruby_below as f64, under0 - base_a) as f32; }
             }
             letter_down = da;
             if letter >= 0 && da > 0.0 {
