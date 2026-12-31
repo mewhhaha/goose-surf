@@ -260,7 +260,10 @@ const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false) =
       case 'X':
         if (!CLONES[e[1]]) notCloned('Interface unavailable in this realm.');
         return made[at] = CLONES[e[1]][1](e[2]);
-      case 'Y': return made[at] = copyBuffers ? cloneBuffer(e[1]) : e[1];
+      case 'Y':
+        // Even a single recipient needs a buffer from its own realm.
+        if (copyBuffers || _getProto(e[1]) !== ArrayBuffer.prototype) return made[at] = cloneBuffer(e[1]);
+        return made[at] = e[1];
       case 'H': return made[at] = e[1];
       case 'T': {
         // The record may be from a process that was taken over: with any other
@@ -537,7 +540,7 @@ class BroadcastChannel extends EventTarget {
   constructor(name) {
     need(1, arguments, "construct 'BroadcastChannel'");
     super();
-    hide(this, CAST_NAME, usv(str(name)));
+    hide(this, CAST_NAME, str(name));
     hide(this, '_owner', K);
     // A page that goes away may still tell others, on their own queues.
     hide(this, '_queue', f => queueTask(f));

@@ -169,3 +169,73 @@ export async function messageNavigation({page, context}, base) {
     assert.deepEqual(unrelated, ['local']);
   } finally { await other.close(); }
 }
+
+// The entry page calls a sibling's helper. Only the constructor's window
+// owns the channel, its events and the cloned objects delivered to it.
+export async function channelRealms({page}, base) {
+  await page.goto(base + '/frames');
+  const results = await page.evaluate(async () => {
+    const helper = document.querySelector('iframe');
+    const create = helper.contentWindow.eval('name => new parent.frames[1].BroadcastChannel(name)');
+    const results = [];
+    for (const url of ['/two', 'about:blank', 'about:srcdoc']) {
+      const frame = document.createElement('iframe');
+      if (url === 'about:srcdoc') frame.srcdoc = '<body>';
+      else frame.src = url;
+      await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+      const child = frame.contentWindow;
+      const peer = create('realms'), local = new BroadcastChannel('realms');
+      // Removing the incumbent after construction must leave the channel alive.
+      if (url === 'about:srcdoc') helper.remove();
+      const receive = (channel, realm) => new Promise(resolve => {
+        channel.onmessage = e => {
+          const {bytes, buffer} = e.data;
+          resolve({
+            channel: channel instanceof realm.BroadcastChannel,
+            event: e instanceof realm.MessageEvent,
+            origin: e.origin === location.origin,
+            source: e.source === null,
+            data: e.data instanceof realm.Object,
+            view: bytes instanceof realm.Uint8Array,
+            buffer: buffer instanceof realm.ArrayBuffer,
+            alias: bytes.buffer === buffer,
+            value: bytes[0],
+          });
+        };
+      });
+      const bytes = new Uint8Array([37]);
+      const there = receive(peer, child);
+      local.postMessage({bytes, buffer:bytes.buffer});
+      results.push(await there);
+      const back = receive(local, window);
+      peer.postMessage({bytes, buffer:bytes.buffer});
+      results.push(await back);
+      peer.close();
+      local.close();
+      frame.remove();
+    }
+    return results;
+  });
+  assert.deepEqual(results, Array(6).fill({
+    channel:true, event:true, origin:true, source:true, data:true,
+    view:true, buffer:true, alias:true, value:37,
+  }));
+}
+
+export async function channelNames({page}, base) {
+  await page.goto(base + '/frames');
+  const result = await page.evaluate(async () => {
+    const name = 'channel-\ud800';
+    const sender = new frames[0].BroadcastChannel(name);
+    const wrong = new BroadcastChannel('channel-\ufffd');
+    const right = new BroadcastChannel(name);
+    const seen = [];
+    wrong.onmessage = () => seen.push('replacement');
+    const done = new Promise(resolve => { right.onmessage = () => resolve(); });
+    sender.postMessage(1);
+    await done;
+    for (const c of [sender, wrong, right]) c.close();
+    return [sender.name === name, seen];
+  });
+  assert.deepEqual(result, [true, []]);
+}

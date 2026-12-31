@@ -466,6 +466,51 @@ export function domAcceptance(base) {
       });
       assert.deepEqual(events, ['main','id','div','title','main','main']);
     },
+    async nestedListenerIncumbent({page}) {
+      await page.goto(base + '/frames');
+      const result = await page.evaluate(async () => {
+        const middle = frames[0];
+        const frame = middle.document.createElement('iframe');
+        middle.document.body.append(frame);
+        const child = frame.contentWindow;
+        middle.eval(`
+          const target = frames[0];
+          const respond = target.postMessage.bind(target, 'respond', '*', undefined);
+          target.document.body.addEventListener('click', respond);
+        `);
+        const reply = new Promise(resolve => {
+          child.onmessage = e => resolve([e.data, e.source === middle, e.origin === origin]);
+        });
+        child.eval('document.body.click()');
+        return reply;
+      });
+      assert.deepEqual(result, ['respond', true, true]);
+    },
+
+    async opaqueXmlFrame({page}) {
+      await page.goto(base + '/two');
+      const denied = await page.evaluate(async () => {
+        const frame = document.createElement('iframe');
+        frame.src = "data:text/xml,<html xmlns='http://www.w3.org/1999/xhtml'><foo--/></html>";
+        await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+        const errors = [];
+        for (const key of ['document', 'BroadcastChannel', 'createBroadcastChannel']) {
+          try { void frame.contentWindow[key]; } catch (e) { errors.push(e.name); }
+        }
+        return [frame.contentDocument === null, ...errors];
+      });
+      assert.deepEqual(denied, [true, 'SecurityError', 'SecurityError', 'SecurityError']);
+      // Inspect the opaque document from inside its own frame. The pinned
+      // parent cannot reach the assignment that it intends to test.
+      const xml = await page.frames()[1].evaluate(() => {
+        const foo = document.documentElement.firstChild;
+        let error;
+        try { foo.innerHTML = 'x</foo--><!--y'; } catch (e) { error = e.name; }
+        return [origin, document.contentType, foo.localName, error, foo.innerHTML];
+      });
+      assert.deepEqual(xml, ['null', 'text/xml', 'foo--', 'SyntaxError', '']);
+    },
+
     async listenerIncumbent({page}) {
       await page.goto(base + '/frames');
       const result = await page.evaluate(async () => {
