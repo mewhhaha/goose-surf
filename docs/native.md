@@ -21,8 +21,6 @@ in the page engine. On Ubuntu both come with `libbrotli-dev`.
 `KS_BROTLI=0` disables both WOFF2 decoding and Brotli streams in the
 page process. The host still needs libbrotlidec for HTTP responses.
 
-Install the OpenH264 development files for [local video](#local-video).
-Add libvpx and libaom development files for VP8, VP9 and AV1.
 To build the optional [WebGL renderer](#software-webgl), install EGL and GLES
 development files and Mesa's software driver. Run from the repository root.
 
@@ -524,28 +522,21 @@ The [loading policy](loading-policy.md) applies to workers as well as pages.
 
 ## Local video
 
-**No current build can decode pictures.** The engine is written in Goose
-only, and it has no video decoder in Goose yet. So `canPlayType()` is empty
-for every kind of video, and media sources take only sound. The rest of this
-section describes how films play once `ks_video` in
-[ks_sandbox.goose](../src/ks_sandbox.goose) decodes them, as the C module did
-before `fbc78a15`.
-
-That build looked for `openh264` via pkg-config. Set `KS_VIDEO=1` to
-require the development files or `KS_VIDEO=0` to omit the module.
-The engine resolves `ks-modules/video.so` beside its executable at startup.
-With OpenH264 present, the build also checks for `vpx` and `aom` using
-pkg-config. The module needs the corresponding system libraries at
-runtime. A missing module or linked library leaves `canPlayType('video/mp4')` empty. The page starts
+The browser decodes [VP8](../src/ks_vp8.goose) and
+[VP9](../src/ks_vp9.goose), both written in Goose and part of every build.
+H.264 and AV1 aren't there yet, so most MP4 films don't play: a `<source>`
+with such a film is skipped. VP9 is profile 0 only: 8 bits, and one colour
+sample for four pixels. Pictures of valid films match libvpx 1.12.0 bit for
+bit. One core takes about 9 ms for a picture of 1280 × 720. The page starts
 decoding only after process confinement. Both hosts use the same engine.
 
 [The media element](../src/web/3-n-media.js) chooses sources, keeps the
-clock and reads a bounded response into memory. For MP4 with AVC, VP9 or
-AV1, fragmented or not, it indexes sample times, byte ranges and sync samples. With
-libvpx it also reads WebM files with VP8 or VP9 and a single video track.
+clock and reads a bounded response into memory. For MP4, fragmented or not,
+it indexes sample times, byte ranges and sync samples. It also reads WebM
+files with VP8 or VP9 and a single video track.
 A file without a duration ends where its last block starts. Lacing and
 encrypted tracks are unsupported. It passes one
-access unit at a time to the [codec module](../src/native/video-codec.c),
+access unit at a time to the decoder,
 which says which picture came out. Pictures can be stored in another order
 than they are shown, and change size. The page clock drives frame
 selection and active [WebVTT cues](../src/web/3-l-tracks.js). A seek can replay up to 600 earlier
@@ -554,8 +545,8 @@ eight WebCodecs slots. Pausing releases a slot and the last image remains visibl
 
 Use short local clips up to 16 MiB, 36,000 frames, 2,048 pixels per
 axis and 4 MiB per access unit. The MP4 reader needs 32-bit chunk offsets.
-Conversion assumes limited-range BT.601 for
-4:2:0 video. AV1 can also carry full-resolution RGB planes.
+VP9 films say whether their colours are BT.601 or BT.709, and which range
+they use. Everything else is taken for limited-range BT.601.
 Playback is silent. The media element does not implement audio
 decoding, streaming or visible caption layout.
 
@@ -585,8 +576,10 @@ Malformed configurations reject with `TypeError`. The smoothness indicator
 is a support estimate. It does not measure playback speed or power use.
 
 With the pinned WPT checkout and the test dependencies installed, run
-`node test/video-playback.mjs`. Add `--webm` to check VP8 and VP9 clips
-when libvpx is available. Set `CHROMIUM` to repeat the checks
+`node test/video-playback.mjs`. It checks H.264 too, so
+use `--vp8 --webm`, which only takes VP8 and VP9. The
+[workflow](../.github/workflows/browser-regressions.yml) shows how to make
+its two VP8 clips. Set `CHROMIUM` to repeat the checks
 in Chromium. For builds without the module, run
 `node test/video-playback.mjs --no-video` to check unsupported sources.
 Add `--node` to exercise the Node host with the same engine. Native
@@ -642,30 +635,24 @@ full color management for arbitrary transfer functions remain open.
 
 Secure pages and dedicated workers can use [VideoEncoder and
 VideoDecoder](../src/web/4-media-z-codecs.js). Ask
-`isConfigSupported()` about the desired configuration. Raw frame and
-chunk operations remain available when the module is absent.
+`isConfigSupported()` about the desired configuration. VP8 and VP9
+profile 0 can be decoded. There is no encoder and no H.264 or AV1. Raw frame
+and chunk operations work with every codec.
 
-| Library | Supported subset |
-| --- | --- |
-| OpenH264 | H.264 Baseline, Main and High with AVC or Annex B framing |
-| libvpx | VP8 and VP9 profile 0 |
-| libaom | AV1 Main |
-
-The codecs use software, 8-bit 4:2:0, one picture per packet and
-decode order. The encoder converts pixels in private storage and
-scales to the configured size. Each page process keeps up to eight
+The decoders use software and 8-bit 4:2:0. Pictures come in decode order,
+and hidden ones give no output. Each page process keeps up to eight
 codec sessions. Close unused encoders and decoders to release their
 slots. Opening a ninth evicts the least recently used session. A
 subsequent operation on an evicted WebCodecs session can fail.
 The codec queue runs one task per operation on the calling thread.
 For interactive pages, move the work to a dedicated worker.
 
-With all three libraries installed and `CHROMIUM` pointing to the
-reference executable, run `node test/video-codecs.mjs`. The test
-encodes three frames in each browser and checks colors, dimensions and
-timestamps after decoding them in the other. It also checks frame
-delivery between windows in the same and different agent clusters.
-For a build without the module, run `node test/video-codecs.mjs --no-video`.
+With `CHROMIUM` pointing to the reference executable, run
+`node test/video-codecs.mjs --vp8`. It encodes three frames in Chromium and
+checks colors, dimensions and timestamps after decoding them here. It also
+decodes [small VP9 films](../test/fixtures/vp9.json) with unusual features and
+compares every picture with libvpx, and checks frame delivery between
+windows in the same and different agent clusters.
 
 ## Image decoding
 

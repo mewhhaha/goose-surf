@@ -85,6 +85,31 @@ var vp_cur_klim_mb: u64 = 0;
 var vp_cur_ksh: u64 = 0;
 var vp_mc_tmp64: u64[128] = [0; 128];
 
+// The tables that `pack` turns colours with. Bit 0 of the kind is BT.709
+// instead of BT.601, bit 1 is the full range instead of 16 to 235.
+var vp_colour_kind: i64 = -1;
+const COLOURS: i32[24] = [
+    298, 409, -100, -208, 516, 93664,
+    298, 459, -55, -136, 541, 93664,
+    256, 359, -88, -183, 454, 98432,
+    256, 403, -48, -120, 475, 98432,
+];
+fn colours(kind: i64) {
+    if vp_colour_kind == kind { return; }
+    vp_colour_kind = kind;
+    vp_init_luts();
+    let c = COLOURS[kind * 6..];
+    assert(c.len >= 6);
+    let from: i64 = c[5];
+    for i in 256 {
+        let y = (c[0] * i) as! u64;
+        vp_y3_lut[i] = y | (y << 20) | (y << 40);
+        let d = i - 128;
+        vp_uv_u[i] = (((c[2] * d + 50000) as! u64) << 20) | (((c[4] * d + from) as! u64) << 40);
+        vp_uv_v[i] = ((c[1] * d + from) as! u64) | (((c[3] * d + from - 50000) as! u64) << 20);
+    }
+}
+
 fn vp_init_luts() {
     if vp_lut_ready { return; }
     for i in 1024 {
@@ -100,11 +125,6 @@ fn vp_init_luts() {
         vp_s8_lut[i] = (if v < -128 { -128 } else if v > 127 { 127 } else { v }) as! i8;
     }
     for i in 256 {
-        let yv = (298 * i) as! u64;
-        vp_y3_lut[i] = yv | (yv << 20) | (yv << 40);
-        let d = i - 128;
-        vp_uv_u[i] = (((-100 * d + 50000) as! u64) << 20) | (((516 * d + 93664) as! u64) << 40);
-        vp_uv_v[i] = ((409 * d + 93664) as! u64) | (((-208 * d + 43664) as! u64) << 20);
         let w = if i < 128 { i } else { i - 256 };
         let f4 = (if w + 4 > 127 { 127 } else { w + 4 }) >> 3;
         let f3 = (if w + 3 > 127 { 127 } else { w + 3 }) >> 3;
@@ -167,7 +187,6 @@ inline fn vp_s8_fast(v: i64) -> i64 {
 fn available() -> i64 { return 1; }
 
 fn codec(args: i64[:], data: const u8[:], out: u8[:]) -> i64 {
-    if args.len == 0 { return 2; }
     if args.len != 12 || args[0] != -1 { return 0; }
     var slot = 0;
     for i in 8 {
@@ -300,46 +319,14 @@ fn pack(a: i64[:], out: u8[:], pic: const u8[:], w: i64, h: i64,
             let ur = pic[u0 + hp * us..u0 + hp * us + cw];
             let vr = pic[v0 + hp * us..v0 + hp * us + cw];
             let orow = out[y * stride4..(y + 1) * stride4];
-            for xc in wp {
-                let u: i64 = ur[xc];
-                let v: i64 = vr[xc];
-                let d = u - 128;
-                let e = v - 128;
-                let ro = 409 * e;
-                let go = -100 * d - 208 * e;
-                let bo = 516 * d;
-                let x = xc * 2;
-                let ys0 = yr0[x..];
-                assert(ys0.len >= 2);
-                let y00: i64 = ys0[0];
-                let y01: i64 = ys0[1];
-                let c00 = 298 * y00 + 93664;
-                let c01 = 298 * y01 + 93664;
-                let o0 = orow[x * 4..];
-                assert(o0.len >= 8);
-                o0[0] = vp_clip_lut[((c00 + ro) >> 8) & 1023];
-                o0[1] = vp_clip_lut[((c00 + go) >> 8) & 1023];
-                o0[2] = vp_clip_lut[((c00 + bo) >> 8) & 1023];
-                o0[3] = 255;
-                o0[4] = vp_clip_lut[((c01 + ro) >> 8) & 1023];
-                o0[5] = vp_clip_lut[((c01 + go) >> 8) & 1023];
-                o0[6] = vp_clip_lut[((c01 + bo) >> 8) & 1023];
-                o0[7] = 255;
-            }
-            if odd_w {
-                let u: i64 = ur[wp];
-                let v: i64 = vr[wp];
-                let d = u - 128;
-                let e = v - 128;
-                let x = wp * 2;
-                let y00: i64 = yr0[x];
-                let c00 = 298 * y00 + 93664;
-                let o0 = orow[x * 4..];
-                assert(o0.len >= 4);
-                o0[0] = vp_clip_lut[((c00 + 409 * e) >> 8) & 1023];
-                o0[1] = vp_clip_lut[((c00 - 100 * d - 208 * e) >> 8) & 1023];
-                o0[2] = vp_clip_lut[((c00 + 516 * d) >> 8) & 1023];
-                o0[3] = 255;
+            for x in w {
+                let q = vp_y3_lut[yr0[x]] + vp_uv_u[ur[x >> 1]] + vp_uv_v[vr[x >> 1]];
+                let o = orow[x * 4..];
+                assert(o.len >= 4);
+                o[0] = vp_clip_lut[((q >> 8) & 1023) as! i64];
+                o[1] = vp_clip_lut[((q >> 28) & 1023) as! i64];
+                o[2] = vp_clip_lut[((q >> 48) & 1023) as! i64];
+                o[3] = 255;
             }
         }
         return out.len;
@@ -2886,9 +2873,11 @@ fn decode(s: Session&, pic: u8[>..]&, a: i64[:], data: const u8[:], out: u8[:]) 
     if alt { s.refs[3] = base; }
     if last { s.refs[1] = base; }
     if !show {
-        if a[MODE] == 1 { a[KEY] = 0; return 1; }
-        return 0;
+        a[KEY] = 0;
+        if a[MODE] != 1 { a[WIDTH] = 0; }
+        return 1;
     }
+    colours(0);
     return pack(a, out, pic, s.w, s.h, y0, u0, v0, ys, us);
 }
 
