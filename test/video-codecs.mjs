@@ -166,23 +166,32 @@ async function checkCluster(browser,siteKeyed) {
 // another size, hidden ones, tiles, segments, no loss. Each has the SHA-256
 // of all its pictures as libvpx 1.12.0 decodes them. Some were made by changing
 // headers, so bytes are left over in them, which Chromium refuses.
-async function checkFilms(browser) {
-  const films = JSON.parse(readFileSync(new URL('fixtures/vp9.json', import.meta.url), 'utf8'));
+// The H.264 films are Annex B with a delimiter before each picture, and their
+// pictures are those of FFmpeg in the order of the screen.
+async function checkFilms(browser,file) {
+  const films = JSON.parse(readFileSync(new URL('fixtures/'+file, import.meta.url), 'utf8'));
   const page = await browser.newPage();
   await page.goto(url);
-  for (const {name,film,sha256} of films) {
-    const got = await page.evaluate(async film => {
+  for (const {name,codec = 'vp09.00.10.08',film,sha256} of films) {
+    const got = await page.evaluate(async ([film,codec]) => {
       const bytes = Uint8Array.from(atob(film), c => c.charCodeAt(0)), view = new DataView(bytes.buffer);
       const frames = [];
       let error;
       const decoder = new VideoDecoder({error:e => { error = e; },output:frame => frames.push(frame)});
-      decoder.configure({codec:'vp09.00.10.08'});
-      for (let at=32,n=0;at<bytes.length;n++) {
-        const size = view.getUint32(at,true);
-        at += 12;
-        decoder.decode(new EncodedVideoChunk({type:n ? 'delta' : 'key',timestamp:n*40000,data:bytes.subarray(at,at+size)}));
-        at += size;
+      decoder.configure({codec});
+      const packets = [];
+      if (codec.startsWith('avc')) {
+        const starts = [];
+        for (let i=0;i+4<bytes.length;i++) if (view.getUint32(i) === 1 && bytes[i+4] === 9) starts.push(i);
+        for (const [i,at] of starts.entries()) packets.push(bytes.subarray(at,starts[i+1]));
+      } else {
+        for (let at=32,size;at<bytes.length;at+=12+size) {
+          size = view.getUint32(at,true);
+          packets.push(bytes.subarray(at+12,at+12+size));
+        }
       }
+      for (const [n,data] of packets.entries())
+        decoder.decode(new EncodedVideoChunk({type:n ? 'delta' : 'key',timestamp:n*40000,data}));
       await decoder.flush().catch(e => { error ??= e; });
       if (error) return error.name+': '+error.message;
       const parts = [];
@@ -194,7 +203,7 @@ async function checkFilms(browser) {
       }
       const hash = await crypto.subtle.digest('SHA-256', await new Blob(parts).arrayBuffer());
       return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
-    },film);
+    },[film,codec]);
     assert.equal(got,sha256,name);
   }
   await page.close();
@@ -211,19 +220,19 @@ try {
   const a = await goose.newPage();
   await a.goto(url);
   const disabled = process.argv.includes('--no-video');
-  // --vp8: the decoders written in Goose, VP8 and VP9, and no encoders.
-  const vp8 = process.argv.includes('--vp8');
-  const decodes = f => vp8 && (f.codec === 'vp8' || f.codec.startsWith('vp09'));
-  if (disabled || vp8) {
-    for (const f of formats) {
-      const support = await a.evaluate(async f => [
-        (await VideoEncoder.isConfigSupported({...f,width:64,height:48})).supported,
-        (await VideoDecoder.isConfigSupported(f)).supported
-      ],f);
-      assert.deepEqual(support,[false,decodes(f)],f.codec);
-    }
+  // The decoders are written in Goose. There are no encoders, and no AV1.
+  const decodes = f => !disabled && !f.codec.startsWith('av01');
+  for (const f of formats) {
+    const support = await a.evaluate(async f => [
+      (await VideoEncoder.isConfigSupported({...f,width:64,height:48})).supported,
+      (await VideoDecoder.isConfigSupported(f)).supported
+    ],f);
+    assert.deepEqual(support,[false,decodes(f)],f.codec);
   }
-  if (!disabled) console.log('ok', await checkFilms(goose), 'VP9 films match libvpx');
+  if (!disabled) {
+    console.log('ok', await checkFilms(goose,'vp9.json'), 'VP9 films match libvpx');
+    console.log('ok', await checkFilms(goose,'h264.json'), 'H.264 films match FFmpeg');
+  }
   if (!disabled || process.env.CHROMIUM) {
     chrome = await chromium.launch({executablePath:process.env.CHROMIUM});
     const b = await chrome.newPage();
@@ -236,18 +245,10 @@ try {
     for (const f of formats) {
       if (decodes(f)) {
         await exchange(b,a,f);
-        console.log('ok Chromium encode, Goose decode',f.codec);
-        continue;
-      }
-      if (disabled || vp8) {
+        console.log('ok Chromium encode, Goose decode',f.codec,f.avc?.format ?? '');
+      } else {
         await exchange(b,b,f,a);
-        console.log('ok Chromium encode, Goose chunk copy, Chromium decode',f.codec,f.avc?.format ?? '');
-        continue;
-      }
-      for (const [source,dest] of [[a,b],[b,a]]) {
-        const label = (source===a?'Goose to Chromium':'Chromium to Goose')+' '+f.codec+' '+(f.avc?.format ?? '');
-        await exchange(source,dest,f);
-        console.log('ok',label);
+        console.log('ok Chromium encode, Goose chunk copy, Chromium decode',f.codec);
       }
     }
   }

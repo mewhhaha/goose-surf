@@ -522,13 +522,16 @@ The [loading policy](loading-policy.md) applies to workers as well as pages.
 
 ## Local video
 
-The browser decodes [VP8](../src/ks_vp8.goose) and
-[VP9](../src/ks_vp9.goose), both written in Goose and part of every build.
-H.264 and AV1 aren't there yet, so most MP4 films don't play: a `<source>`
-with such a film is skipped. VP9 is profile 0 only: 8 bits, and one colour
-sample for four pixels. Pictures of valid films match libvpx 1.12.0 bit for
-bit. One core takes about 9 ms for a picture of 1280 × 720. The page starts
-decoding only after process confinement. Both hosts use the same engine.
+The browser decodes [VP8](../src/ks_vp8.goose), [VP9](../src/ks_vp9.goose)
+and [H.264](../src/ks_h264.goose), all written in Goose and part of every
+build. AV1 isn't there yet: a `<source>` with such a film is skipped.
+VP9 is profile 0 only: 8 bits, and one colour sample for four pixels. H.264
+covers the Baseline, Main and High profiles with the same limits, and grey
+films. Interlaced films, slice groups and data partitions are missing, and
+fail like damaged ones. Pictures of valid films match libvpx 1.12.0 and FFmpeg
+6.1 bit for bit. One core takes about 10 ms for a picture of 1280 × 720. The
+page starts decoding only after process confinement. Both hosts use the same
+engine.
 
 [The media element](../src/web/3-n-media.js) chooses sources, keeps the
 clock and reads a bounded response into memory. For MP4, fragmented or not,
@@ -545,8 +548,10 @@ eight WebCodecs slots. Pausing releases a slot and the last image remains visibl
 
 Use short local clips up to 16 MiB, 36,000 frames, 2,048 pixels per
 axis and 4 MiB per access unit. The MP4 reader needs 32-bit chunk offsets.
-VP9 films say whether their colours are BT.601 or BT.709, and which range
-they use. Everything else is taken for limited-range BT.601.
+VP9 and H.264 films say whether their colours are BT.601 or BT.709, and which
+range they use. An H.264 film that doesn't, or not completely, is taken for
+limited-range BT.709 from 720 rows on, as in Chromium. Everything else is
+taken for limited-range BT.601. The `colr` box of MP4 isn't read.
 Playback is silent. The media element does not implement audio
 decoding, streaming or visible caption layout.
 
@@ -576,10 +581,9 @@ Malformed configurations reject with `TypeError`. The smoothness indicator
 is a support estimate. It does not measure playback speed or power use.
 
 With the pinned WPT checkout and the test dependencies installed, run
-`node test/video-playback.mjs`. It checks H.264 too, so
-use `--vp8 --webm`, which only takes VP8 and VP9. The
-[workflow](../.github/workflows/browser-regressions.yml) shows how to make
-its two VP8 clips. Set `CHROMIUM` to repeat the checks
+`node test/video-playback.mjs --webm`. With `--vp8` it also takes two VP8
+clips, and the [workflow](../.github/workflows/browser-regressions.yml) shows
+how to make them. Set `CHROMIUM` to repeat the checks
 in Chromium. For builds without the module, run
 `node test/video-playback.mjs --no-video` to check unsupported sources.
 Add `--node` to exercise the Node host with the same engine. Native
@@ -635,12 +639,13 @@ full color management for arbitrary transfer functions remain open.
 
 Secure pages and dedicated workers can use [VideoEncoder and
 VideoDecoder](../src/web/4-media-z-codecs.js). Ask
-`isConfigSupported()` about the desired configuration. VP8 and VP9
-profile 0 can be decoded. There is no encoder and no H.264 or AV1. Raw frame
+`isConfigSupported()` about the desired configuration. VP8, VP9
+profile 0 and H.264 can be decoded. There is no encoder and no AV1. Raw frame
 and chunk operations work with every codec.
 
-The decoders use software and 8-bit 4:2:0. Pictures come in decode order,
-and hidden ones give no output. Each page process keeps up to eight
+The decoders use software and 8-bit 4:2:0. Pictures come in the order of the
+screen, and hidden ones give no output. An H.264 film that doesn't say how far
+its pictures are out of order may hold up to 16 of them back until `flush()`. Each page process keeps up to eight
 codec sessions. Close unused encoders and decoders to release their
 slots. Opening a ninth evicts the least recently used session. A
 subsequent operation on an evicted WebCodecs session can fail.
@@ -648,10 +653,11 @@ The codec queue runs one task per operation on the calling thread.
 For interactive pages, move the work to a dedicated worker.
 
 With `CHROMIUM` pointing to the reference executable, run
-`node test/video-codecs.mjs --vp8`. It encodes three frames in Chromium and
+`node test/video-codecs.mjs`. It encodes three frames in Chromium and
 checks colors, dimensions and timestamps after decoding them here. It also
-decodes [small VP9 films](../test/fixtures/vp9.json) with unusual features and
-compares every picture with libvpx, and checks frame delivery between
+decodes small [VP9](../test/fixtures/vp9.json) and
+[H.264](../test/fixtures/h264.json) films with unusual features and
+compares every picture with libvpx and FFmpeg, and checks frame delivery between
 windows in the same and different agent clusters.
 
 ## Image decoding

@@ -15,9 +15,9 @@ const { chromium } = createRequire(deps + '/')('playwright-core');
 const root = process.env.WPT_SRC ?? join(homedir(), '.cache/kitesurf-wpt/src');
 const mp4 = await readFile(join(root,'media/green-at-15.mp4'));
 const disabled = process.argv.includes('--no-video');
-// The decoders written in Goose: VP8 and VP9.
-const vp8Only = process.argv.includes('--vp8');
-const webm = vp8Only || process.argv.includes('--webm');
+// --vp8 adds two VP8 clips from out/media to the WebM files.
+const vp8 = process.argv.includes('--vp8');
+const webm = vp8 || process.argv.includes('--webm');
 // Twelve pictures at ten a second, each lighter than the one before. They
 // are stored in another order than they are shown: ffmpeg -bf 3, the same in
 // fragments, and VP9 with invisible pictures.
@@ -25,20 +25,17 @@ const clips = new Map(await Promise.all(['film.mp4','film-parts.mp4','film.webm'
   ['/' + name,await readFile(new URL('fixtures/' + name,import.meta.url))])));
 for (const type of ['mp4','webm']) clips.set('/growing.' + type,await readFile(join(root,`media/400x300-red-resize-200x150-green.${type}`)));
 if (webm) {
-  const vp8 = await readFile(join(root,'css/css-contain/support/white.webm'));
-  clips.set('/vp8',vp8);
-  clips.set('/broken-webm',vp8.subarray(0,100));
+  const white = await readFile(join(root,'css/css-contain/support/white.webm'));
+  clips.set('/vp8',white);
+  clips.set('/broken-webm',white.subarray(0,100));
   clips.set('/vp9',await readFile(join(root,'media/green-at-15.webm')));
 }
-if (vp8Only) {
+if (vp8) {
   clips.set('/green-vp8.webm',await readFile('out/media/green-vp8.webm'));
   clips.set('/film-vp8.webm',await readFile('out/media/film-vp8.webm'));
 }
 const server = createServer((req,res) => {
-  if (req.url === '/vp8-player') {
-    res.setHeader('content-type','text/html');
-    res.end('<!doctype html><body style="margin:0"><video muted><source src="/broken-webm" type="video/webm"><source src="/green-vp8.webm" type="video/webm"></video>');
-  } else if (req.url === '/') {
+  if (req.url === '/') {
     res.setHeader('content-type','text/html');
     res.end('<!doctype html><body style="margin:0"><video muted><source src="/bad" type="video/mp4"><source src="/movie" type="video/mp4"></video>');
   } else if (req.url === '/worker-player') {
@@ -46,10 +43,10 @@ const server = createServer((req,res) => {
     res.end('<!doctype html><video muted></video>');
   } else if (req.url === '/worker.js') {
     res.setHeader('content-type','text/javascript');
-    res.end("importScripts('/tracks.js'); postMessage({track:trackURL, movie:movieURL, vp8:vp8URL});");
+    res.end("importScripts('/tracks.js'); postMessage({track:trackURL, movie:movieURL});");
   } else if (req.url === '/tracks.js') {
     res.setHeader('content-type','text/javascript');
-    res.end("self.trackURL = '/cues.vtt'; self.movieURL = '/vp9'; self.vp8URL = '/green-vp8.webm';");
+    res.end("self.trackURL = '/cues.vtt'; self.movieURL = '/vp9';");
   } else if (req.url === '/cues.vtt') {
     res.setHeader('content-type','text/vtt');
     res.end('WEBVTT\n\n00:00.000 --> 00:15.000\nfirst\n\n00:15.000 --> 00:30.000\nsecond\n');
@@ -97,11 +94,11 @@ async function filmPictures(src) {
 
 // A successful no-CORS load can display the movie, but does not permit
 // reading its pixels. Anonymous loads require permission from the server.
-async function checkMediaOrigin(page,vp8) {
+async function checkMediaOrigin(page) {
   const other = createServer((req,res) => {
-    res.setHeader('content-type',vp8 ? 'video/webm' : 'video/mp4');
+    res.setHeader('content-type','video/mp4');
     if (req.url.startsWith('/allow')) res.setHeader('Access-Control-Allow-Origin','*');
-    res.end(vp8 ? clips.get('/green-vp8.webm') : mp4);
+    res.end(mp4);
   });
   await new Promise(resolve => other.listen(0,'127.0.0.1',resolve));
   try {
@@ -139,17 +136,16 @@ async function check(browser, name, noVideo) {
     const page = await browser.newPage({viewport:{width:320,height:240}});
     page.setDefaultTimeout(8000);
     page.on('pageerror', e => console.error(e.message));
-    const vp8 = vp8Only && name !== 'chromium';
     const base = 'http://127.0.0.1:' + server.address().port;
     await page.goto(base);
     const video = page.locator('video');
     const support = await video.evaluate(v => [v.canPlayType('video/mp4'),v.canPlayType('video/mp4; codecs="avc1.42C01E"'),v.canPlayType('video/mp4; codecs="bogus"')]);
-    assert.deepEqual(support,noVideo ? ['','',''] : ['maybe',vp8 ? '' : 'probably','']);
+    assert.deepEqual(support,noVideo ? ['','',''] : ['maybe','probably','']);
     if (webm) {
       const types = await video.evaluate(v => ['video/webm','video/webm; codecs="vp8"','video/webm; codecs="vp9"','video/webm; codecs="bogus"'].map(t => v.canPlayType(t)));
       assert.deepEqual(types,noVideo ? ['','','',''] : ['maybe','probably','probably','']);
     }
-    if (noVideo || vp8) {
+    if (noVideo) {
       const unavailable = await video.evaluate(async v => {
         v.src = '/movie';
         try { await v.play(); return 'played'; }
@@ -158,11 +154,10 @@ async function check(browser, name, noVideo) {
       assert.deepEqual(unavailable,['NotSupportedError',4,0]);
     }
     if (!noVideo) {
-      if (vp8) await page.goto(base + '/vp8-player');
-      await checkMediaOrigin(page,vp8);
+      await checkMediaOrigin(page);
       await page.waitForFunction(() => document.querySelector('video').readyState >= 2);
       assert.deepEqual(await video.evaluate(v => [new URL(v.currentSrc).pathname,v.videoWidth,v.videoHeight,Math.round(v.duration)]),
-        [vp8 ? '/green-vp8.webm' : '/movie',320,240,30]);
+        ['/movie',320,240,30]);
       const frame = async () => {
         // loadeddata and seeked precede the compositor's frame swap.
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -282,13 +277,15 @@ async function check(browser, name, noVideo) {
         assert.deepEqual(await load('/vp8'),[320,240,10]);
         const white = await frame();
         assert.ok(white.every(c => c >= 245),'VP8 should show a white frame');
-        assert.deepEqual(await load('/vp9'),[320,240,30]);
-        const blue = await frame();
-        assert.ok(dominant(blue,2),'VP9 should start blue: '+blue.subarray(0,3).toString('hex'));
-        await seek(15.01);
-        assert.ok(dominant(await frame(),1),'VP9 should turn green at 15 seconds');
-        await seek(0);
-        assert.ok(blue.equals(await frame()),'backward seek should restore blue');
+        for (const film of ['/vp9',...vp8 ? ['/green-vp8.webm'] : []]) {
+          assert.deepEqual(await load(film),[320,240,30]);
+          const blue = await frame();
+          assert.ok(dominant(blue,2),film+' should start blue: '+blue.subarray(0,3).toString('hex'));
+          await seek(15.01);
+          assert.ok(dominant(await frame(),1),film+' should turn green at 15 seconds');
+          await seek(0);
+          assert.ok(blue.equals(await frame()),film+': backward seek should restore blue');
+        }
         console.log(name,'WebM fallback after truncation, VP8 and VP9 pixels and seeks passed');
       }
     }
@@ -300,10 +297,10 @@ async function check(browser, name, noVideo) {
     assert.equal(error,'NotSupportedError');
     console.log(name,noVideo ? 'decoder disabled, unsupported resource rejected' : 'source fallback, worker import, WebVTT cue transitions, seeking, frame pixels, controls, picture-in-picture, end and replacement passed');
     if (!noVideo) {
-      let films = ['film.mp4','film-parts.mp4'];
-      let growing = ['mp4'];
+      const films = ['film.mp4','film-parts.mp4'];
+      const growing = ['mp4'];
       if (webm) { films.push('film.webm'); growing.push('webm'); }
-      if (vp8) { films = ['film-vp8.webm','film.webm']; growing = ['webm']; }
+      if (vp8) films.push('film-vp8.webm');
       for (const type of films) {
         const {duration, shown, played} = await page.evaluate(filmPictures,'/' + type);
         assert.ok(Math.abs(duration-1.2) < 0.02,`${type} lasts ${duration}`);
@@ -329,19 +326,18 @@ async function check(browser, name, noVideo) {
       // A fresh page gets the movie itself through a worker dependency.
       await page.goto('http://127.0.0.1:' + server.address().port + '/worker-player');
       const urls = await page.evaluate(workerResources);
-      const movie = vp8 ? urls.vp8 : urls.movie;
       await page.evaluate(src => {
         const v = document.querySelector('video');
         v.src = src;
         return v.play();
-      },movie);
+      },urls.movie);
       await page.waitForFunction(() => document.querySelector('video').currentTime >= 0.12);
       assert.deepEqual(await page.evaluate(() => {
         const v = document.querySelector('video');
         v.pause();
         return [new URL(v.currentSrc).pathname,v.videoWidth,v.videoHeight,v.error];
-      }),[vp8 ? '/green-vp8.webm' : '/vp9',320,240,null]);
-      console.log(name,'worker-selected playback passed',movie);
+      }),['/vp9',320,240,null]);
+      console.log(name,'worker-selected playback passed',urls.movie);
     }
   } finally { await browser.close(); }
 }
