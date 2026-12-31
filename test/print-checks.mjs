@@ -777,9 +777,8 @@ async function nestedKeeps(browser, engine) {
     [[0,'ffffff'],[48,'800080'],[96,'ffffff']],
   ],engine+' oversized kept IFC block');
 
-  // Oversized kept float preceded by content breaks onto a fresh sheet;
-  // explicit page-break-before on a float and kept floats inside IFC blocks
-  // move to the next sheet so earlier lines are not indented.
+  // Oversized kept float preceded by content breaks onto a fresh sheet, and
+  // kept floats inside IFC blocks move so earlier lines are not indented.
   const oversizedFloat = `<!doctype html><style>
     @page {size:5in 3in; margin:0.5in;}
     body {margin:0; print-color-adjust:exact}
@@ -791,17 +790,6 @@ async function nestedKeeps(browser, engine) {
     [[0,'ffffff'],[48,'0000ff'],[240,'ffffff']],
     [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
   ],engine+' oversized kept float');
-
-  const forcedFloat = `<!doctype html><style>
-    @page {size:5in 3in; margin:0.5in;}
-    body {margin:0; print-color-adjust:exact}
-    div {height:96px; width:96px; background:green}
-    aside {float:left; width:96px; height:96px; page-break-before:always; background:blue}
-  </style><div></div><aside></aside>`;
-  assert.deepEqual((await render('forced-float-break.html',forcedFloat)).map(s=>bands(s,100)[2]),[
-    [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
-    [[0,'ffffff'],[48,'0000ff'],[144,'ffffff']],
-  ],engine+' forced break-before on float');
 
   const ifcFloat = `<!doctype html><style>
     @page {size:5in 3in; margin:0.5in;}
@@ -896,12 +884,13 @@ async function nestedKeeps(browser, engine) {
     header {height:96px; width:96px; background:green}
     table {display:inline-table; border-spacing:0; page-break-inside:avoid}
     td {padding:0}
-    td div {width:96px; height:240px; background:blue}
-  </style><header></header><table><tr><td><div></div></td></tr></table>`;
+    .a {width:96px; height:192px; background:blue}
+    .b {width:96px; height:48px; background:purple}
+  </style><header></header><table><tr><td><div class="a"></div></td></tr><tr><td><div class="b"></div></td></tr></table>`;
   assert.deepEqual((await render('kept-inline-table.html',keptInlineTable)).map(s=>bands(s,100)[2]),[
     [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
     [[0,'ffffff'],[48,'0000ff'],[240,'ffffff']],
-    [[0,'ffffff'],[48,'0000ff'],[96,'ffffff']],
+    [[0,'ffffff'],[48,'800080'],[96,'ffffff']],
   ],engine+' oversized kept inline-table');
 
   // Check visible paint and the following sibling, not just page counts.
@@ -990,6 +979,20 @@ async function nestedKeeps(browser, engine) {
       await assert.rejects(pdf({paperHeight:1,marginTop:0.5,marginBottom:0.5}),/content area is empty/);
       assert((await pdf({})).data,'printing must recover after empty paper');
     } finally { await page.close(); }
+
+    // WPT CSS2/pagination/float-page-break-inside-avoid-5..8-print-ref.html
+    // put page-break-before:always on floats; Chromium ignores break-before
+    // on floats (following CSS Break 3) and fails those four WPTs.
+    const forcedFloat = `<!doctype html><style>
+      @page {size:5in 3in; margin:0.5in;}
+      body {margin:0; print-color-adjust:exact}
+      div {height:96px; width:96px; background:green}
+      aside {float:left; width:96px; height:96px; page-break-before:always; background:blue}
+    </style><div></div><aside></aside>`;
+    assert.deepEqual((await render('forced-float-break.html',forcedFloat)).map(s=>bands(s,100)[2]),[
+      [[0,'ffffff'],[48,'008000'],[144,'ffffff']],
+      [[0,'ffffff'],[48,'0000ff'],[144,'ffffff']],
+    ],engine+' forced break-before on float');
 
     // Chromium's PDF raster bleeds a scanline into the upper margin.
     await fragmentation('negative-margin-after-forced-break',
