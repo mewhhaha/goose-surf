@@ -917,6 +917,13 @@ fn proxy_compatible(es: Es&, current: Val, d: Val[6], ext: bool) -> bool {
 }
 
 recursive fn apply_descriptor(es: Es&, o: i64, key: i64, d: Val[6]) -> bool, bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return false, throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = apply_descriptor_inner(es, o, key, d);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn apply_descriptor_inner(es: Es&, o: i64, key: i64, d: Val[6]) -> bool, bool {
     if isolated_node_key(es, o, key) {
         return apply_descriptor(es, node_properties(es, o, true), key, d);
     }
@@ -1370,6 +1377,7 @@ recursive fn native_dispatch(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
             radix = trunc_f(n);
             if !(radix >= 2.0 && radix <= 36.0) { throw_range(es, "toString() radix must be between 2 and 36"); return v_undef(), false; }
         }
+        if !big_text_fits(es, b.r, radix as! i64) { return v_undef(), throw_length(es); }
         let s = big_text(es, b.r, radix as! i64);
         if id == 1302 || radix != 10.0 { return v_str(s), true; }
         // thousands, as en-US groups them
@@ -1902,6 +1910,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             if !ok2 { return v_undef(), false; }
             var b: u8[>..] = [];
             b.append("[object ");
+            if tag.k == VK_STR && !text_fits(es, es.strs[tag.r].len * 2) { return v_undef(), throw_length(es); }
             if tag.k == VK_STR { str_utf8(es, tag.r, b); }
             else if is_array { b.append("Array"); }
             else { b.append(obj_class_name(es, o)); }
@@ -2024,6 +2033,9 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
                 if !ok { es.ktmp.resize(mark); return v_undef(), false; }
                 es.ktmp.push(s);
             }
+            var total: i64 = 0;
+            for i in argc { total += es.strs[es.ktmp[mark + i]].len; }
+            if !text_fits(es, total) { es.ktmp.resize(mark); return v_undef(), throw_length(es); }
             var start = es.src.len;
             var fallback = P_FUNCTION;
             if id == 208 { fallback = P_GENERATOR_FUNCTION; es.src.append("(function* anonymous("); }
@@ -3156,8 +3168,9 @@ recursive fn sort_merge_high(es: Es&, st: Sorting&, a: i64, a_len: i64, b: i64, 
 fn repeat_text(es: Es&, s: i64, count: f64) -> Val, bool {
     let text = es.strs[s];
     if text.len == 0 || count == 0.0 { return v_str(A_EMPTY), true; }
-    if count * (text.len as f64) > 200000000.0 { throw_range(es, "Invalid string length"); return v_undef(), false; }
+    if count * (text.len as f64) > 200000000.0 { return v_undef(), throw_length(es); }
     let size = (count as! i64) * text.len;
+    if !text_fits(es, size) { return v_undef(), throw_length(es); }
     let start = es.units.len;
     es.units.resize(start + size, 0);
     es.units[start..start + text.len].copy_from(es.units[text.start..text.start + text.len]);
@@ -3180,6 +3193,8 @@ recursive fn join_array(es: Es&, o: Val, sep: i64, len: i64, locale: bool, local
     var dense = !locale && o.k == VK_OBJ && es.objs[o.r].cls == OC_ARRAY && es.objs[o.r].el_len <= es.objs[o.r].el_cap &&
         es.objs[o.r].count == 0 && plain_array_proto_for(es, es.objs[o.r].proto as i64);
     for i in len {
+        // Each takes as much here as four units.
+        if (i & 65535) == 65535 && !text_fits(es, i * 4) { es.ktmp.resize(mark); return v_undef(), throw_length(es); }
         var v = v_undef();
         if dense && i < es.objs[o.r].el_len {
             let u = es.els[(es.objs[o.r].el_start as i64) + i];
@@ -3216,6 +3231,7 @@ recursive fn join_array(es: Es&, o: Val, sep: i64, len: i64, locale: bool, local
     let sep_start = es.strs[sep].start;
     var total_len: i64 = if len > 1 { sep_len * (len - 1) } else { 0 };
     for i in len { total_len += es.strs[es.ktmp[mark + i]].len; }
+    if !text_fits(es, total_len) { es.ktmp.resize(mark); return v_undef(), throw_length(es); }
     let st = es.units.len;
     es.units.resize(st + total_len, 0);
     var pos = st;

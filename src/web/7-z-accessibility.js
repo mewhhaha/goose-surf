@@ -1,76 +1,201 @@
 // A document-local snapshot for CDP. Use the same backend ids as DOM.resolveNode.
 // Rebuild on demand so script changes to text, labels and form state are visible.
-const axClean = s => (s || '').replace(/\s+/g, ' ').trim();
+const axSpace = s => (s || '').replace(/[\t\n\f\r ]+/g, ' ');
+const axClean = s => axSpace(s).replace(/^ | $/g, '');
 const axInternal = (n, k) => (watchCustom() ? (n[ATTACHED_INTERNALS]?.[INTERNALS_TARGET].aria[k] ?? null) : null);
 const axAttr = (n, k) => $.attr(n, k) ?? axInternal(n, k);
-const axHidden = (n, flags) => {
-  if (axAttr(n, 'aria-hidden') === 'true' || axAttr(n, 'inert') !== null) return true;
-  if (flags === undefined) flags = $.style(n, 4);
-  if (flags >= 0) return (flags & 1) !== 0;
-  return $.style(n, 'display') === 'none' || $.style(n, 'visibility') === 'hidden';
+const axExcluded = n => axAttr(n, 'aria-hidden') === 'true' || axAttr(n, 'inert') !== null;
+// Normalize the slow CSSOM path to the same flags as native_layout.
+// An absent computed display means the node is outside the flat tree.
+const axFlags = n => {
+  let flags = $.style(n, 4);
+  if (flags >= 0) return flags;
+  const display = $.style(n, 'display');
+  if (!display) return -1;
+  if (display === 'none') return 9;
+  flags = 6;
+  if (display === 'inline') flags |= 16;
+  if ($.style(n, 'visibility') === 'hidden') flags |= 1;
+  return flags;
 };
 const axChildren = n => {
   if ($.kind(n) === 1) {
     if (isPermissionTag($.name(n)) && $.ns(n) === 0) return [];
     const shadow = $.shadow(n, false);
     if (shadow) return $.kids(shadow, false);
-    if ($.name(n) === 'slot') return n.assignedNodes({flatten:true});
+    if (isSlot(n) && isRoot($.root(n))) return flattened(n);
   }
   return $.kids(n, false);
 };
-const axGenerated = (n, pseudo) => {
-  const content = $.style(n, 'content', pseudo);
-  if (!content || content === 'none' || content === 'normal' || $.style(n, 'display', pseudo) === 'none') return '';
-  const literal = /^(["'])(.*)\1$/.exec(content);
-  return literal ? literal[2].replace(/\\(["'\\])/g, '$1') : '';
-};
 const axSvgTitle = n => axChildren(n).find(e => $.kind(e) === 1 && $.name(e) === 'title');
-const axText = (n, referenced = false, knownFlags = -2) => {
-  const k = $.kind(n);
-  if (k === 3) return $.data(n);
-  if (k !== 1) return '';
-  let flags = knownFlags;
-  if (!referenced) {
-    if (axAttr(n, 'aria-hidden') === 'true' || axAttr(n, 'inert') !== null) return '';
-    if (flags === -2) flags = $.style(n, 4);
-    if (flags >= 0 ? (flags & 1) !== 0 : ($.style(n, 'display') === 'none' || $.style(n, 'visibility') === 'hidden')) return '';
+const axExplicit = n => lc(axClean(axAttr(n, 'role')).split(' ')[0]);
+const axControlRoles = /^(button|checkbox|listbox|menuitem|menuitemcheckbox|menuitemradio|radio|searchbox|switch|tab|textbox)$/;
+const axAtomic = /^(inline-block|inline-flex|inline-grid)$/;
+const axIsInline = (nm, role) =>
+  !/^(br|wbr|hr|img|input|textarea|select|button|iframe|video|audio|canvas|object|embed|meter|progress|svg|text)$/.test(nm) &&
+  !axControlRoles.test(role);
+
+// Keep a pending separator, so box edges never add leading or trailing
+// whitespace. Explicit labels and generated spaces can supply their own.
+const axAppend = (out, text, separate = false, literal = false) => {
+  if (separate) out.gap = true;
+  let tail = separate;
+  if (!literal && text) {
+    if (/^[\t\n\f\r ]/.test(text)) out.gap = true;
+    if (/[\t\n\f\r ]$/.test(text)) tail = true;
+    text = axClean(text);
   }
-  if ($.ns(n) === 1 && !axAttr(n, 'aria-label')) {
-    const title = axSvgTitle(n);
-    if (title && $.name(n) !== 'title') return $.text(title);
-    if ($.name(n) === 'a' && axAttr(n, 'xlink:title')) return axAttr(n, 'xlink:title');
-  }
-  const direct = axAttr(n, 'aria-label') || axAttr(n, 'alt');
-  if (direct) return direct;
-  if (flags === -2) flags = $.style(n, 4);
-  const before = flags < 0 || (flags & 2) ? axGenerated(n, 'before') : '';
-  const after = flags < 0 || (flags & 4) ? axGenerated(n, 'after') : '';
-  if (!K.shadows && !treeState.anyShadows) {
-    const nm = $.name(n);
-    if (nm !== 'slot' && !(isPermissionTag(nm) && $.ns(n) === 0)) {
-      const first = $.first(n);
-      if (!first) return before + after;
-      if (!$.next(first) && $.kind(first) === 3) return before + $.data(first) + after;
-      let mid = '', i = 0;
-      for (let c = first; c; c = $.next(c)) {
-        if (i++) mid += ' ';
-        mid += axText(c, referenced);
-      }
-      return before + mid + after;
-    }
-  }
-  return before + axChildren(n).map(c => axText(c, referenced)).join(' ') + after;
+  if (!text) return;
+  if (out.gap && out.text) out.text += ' ';
+  out.text += text;
+  out.gap = tail;
 };
-const axRefs = (n, key) => {
+const axGenerated = (n, pseudo, out) => {
+  const part = $.style(n, 5, pseudo);
+  if (!part) return false;
+  const display = $.style(n, 'display', pseudo);
+  if (!display || display === 'none') return false;
+  const [text, alt] = part;
+  const block = display !== 'inline' && !axAtomic.test(display);
+  if (text) {
+    const separate = alt || display !== 'inline';
+    if (separate && pseudo === 'after') out.gap = true;
+    axAppend(out, text, false, !block && !axClean(text));
+    if (separate && pseudo === 'before') out.gap = true;
+  }
+  return block;
+};
+
+// A hidden reference includes hidden descendants. Only display:none
+// removes their inline boxes. Follow slots and closed hosts in both cases.
+const axReference = n => {
+  let hidden = false;
+  for (let cur = n; cur; cur = flatUp(cur)) {
+    if ($.kind(cur) !== 1) continue;
+    const flags = axFlags(cur);
+    if (flags < 0) return null;
+    if (flags & 8) return {hidden:true, none:true};
+    if (axExcluded(cur) || (cur === n && (flags & 1))) hidden = true;
+  }
+  return {hidden, none:false};
+};
+const axRefs = (n, key, out) => {
   const targets = ariaTargets(n, key) || axInternal(n, key);
   if (!targets) return '';
-  // Reflection returns the host. Accessible text follows its shadow reference target.
   const labels = [];
   for (const target of targets) {
     const resolved = resolveRefFinal(target);
-    if (resolved) labels.push(axText(resolved, true));
+    if (!resolved) continue;
+    const ref = axReference(resolved);
+    if (!ref) continue;
+    if (out && !out.visited) out.visited = new Set();
+    const text = axText(resolved, ref, undefined, null, out?.visited);
+    if (text) labels.push(text);
   }
-  return axClean(labels.join(' '));
+  return axSpace(labels.join(' '));
+};
+const axEmbedded = (n, nm, role) => {
+  if (nm === 'input' || nm === 'textarea') {
+    if (n.type === 'password') return '•'.repeat(n.value.length);
+    if (!/^(button|reset|submit|image|checkbox|radio|file)$/.test(n.type)) return n.value;
+  }
+  if (nm === 'select') return [...n.selectedOptions].map(o => o.label).join(' ');
+  if (/^(slider|scrollbar|spinbutton|meter)$/.test(role)) {
+    const value = axAttr(n, 'aria-valuetext') || axAttr(n, 'aria-valuenow');
+    if (value) return value;
+    if (role === 'spinbutton' || role === 'meter') return '0';
+    const min = Number(axAttr(n, 'aria-valuemin') ?? 0);
+    const max = Number(axAttr(n, 'aria-valuemax') ?? 100);
+    return String((min + max) / 2);
+  }
+  return '';
+};
+const axCollect = (n, out, flags, none, root = false) => {
+  if (out.visited?.has(n)) return;
+  if (out.ref && out.visited) out.visited.add(n);
+  const k = $.kind(n);
+  if (k === 3) return axAppend(out, $.data(n), none);
+  if (k !== 1) return;
+  if (n === out.exclude) { out.gap = true; return; }
+  if (flags === undefined) flags = axFlags(n);
+  if (flags < 0) return;
+  const nm = $.name(n), html = $.ns(n) === 0;
+  let invisible = false;
+  if (!out.ref?.hidden) {
+    if (flags & 8) return;
+    if (axExcluded(n)) {
+      if (!(flags & 16) && !axAtomic.test($.style(n, 'display'))) out.gap = true;
+      return;
+    }
+    invisible = !!(flags & 1);
+  }
+  none = none || !!(flags & 8);
+  let role = '';
+  if (!invisible) {
+    role = axExplicit(n);
+    const value = axEmbedded(n, nm, role);
+    if (value) return axAppend(out, value, true);
+    // Never start another labelledby traversal from a reference.
+    if (!root && !out.ref) {
+      const label = axRefs(n, 'aria-labelledby', out);
+      if (label) return axAppend(out, label, true, true);
+    }
+    const label = axAttr(n, 'aria-label');
+    if (axClean(label)) return axAppend(out, label, true, true);
+    if ($.ns(n) === 1) {
+      if (nm === 'desc' && !out.ref) return;
+      const title = axSvgTitle(n);
+      if (title && nm !== 'title') return axAppend(out, $.text(title), true);
+      if (nm === 'a' && axAttr(n, 'xlink:title')) return axAppend(out, axAttr(n, 'xlink:title'), true);
+      if (nm === 'svg' && !$.first(n) && (flags & 16)) return;
+    }
+    if (html && (nm === 'img' || nm === 'input' && n.type === 'image')) {
+      const alt = axAttr(n, 'alt');
+      if (role === 'none' || role === 'presentation' || alt === '') {
+        if (!(flags & 16)) out.gap = true;
+        return;
+      }
+      if (alt) return axAppend(out, alt, true);
+    }
+    if (html && nm === 'input' && /^(button|submit|reset|image)$/.test(n.type) && n.value)
+      return axAppend(out, n.value, true);
+    if (!out.ref && /^(img|image|group|combobox|separator|progressbar|listbox)$/.test(role)) {
+      const title = axAttr(n, 'title');
+      if (title) return axAppend(out, title, true);
+      if (role === 'listbox' || !(flags & 16)) out.gap = true;
+      return;
+    }
+  }
+  const inline = !none && (flags & 16) && (invisible || axIsInline(nm, role));
+  const start = out.text.length, gap = out.gap, boxes = out.boxes;
+  if (!inline) out.gap = true;
+  const generated = !none && !invisible;
+  const before = generated && (flags & 2) && axGenerated(n, 'before', out);
+  if (!K.shadows && !treeState.anyShadows && !(html && isPermissionTag(nm))) {
+    for (let c = $.first(n); c; c = $.next(c)) {
+      if (!invisible || $.kind(c) === 1) axCollect(c, out, undefined, none);
+    }
+  } else {
+    const kids = axChildren(n);
+    if (!kids.length && isSlot(n) && isRoot($.root(n)) && !(flags & 6) &&
+        $.style(n, 'display') === 'contents') { out.gap = gap; return; }
+    for (const c of kids) if (!invisible || $.kind(c) === 1) axCollect(c, out, undefined, none);
+  }
+  const after = generated && (flags & 4) && axGenerated(n, 'after', out);
+  if (start === out.text.length && !invisible && (nm === 'button' || nm === 'img' || role === 'button')) {
+    const title = axAttr(n, 'title');
+    if (title) return axAppend(out, title, true);
+  }
+  // An empty atomic inline vanishes, unless it contains a boundary
+  // of its own (for example a line break or an embedded control).
+  if (start === out.text.length && boxes === out.boxes && !inline && !none && !role && !/^(input|button|select|textarea)$/.test(nm) &&
+      axAtomic.test($.style(n, 'display'))) { out.gap = gap; return; }
+  if (!inline || before || after) { out.gap = true; out.boxes++; }
+};
+const axText = (n, ref = null, flags, exclude = null, visited = null) => {
+  const out = {text:'', gap:false, boxes:0, ref, exclude, visited};
+  axCollect(n, out, flags, !!ref?.none, true);
+  return axSpace(out.text);
 };
 const axTags = {html:'none', body:'none', main:'main', nav:'navigation', aside:'complementary',
   header:'banner', footer:'contentinfo', article:'article', button:'button', textarea:'textbox',
@@ -114,7 +239,7 @@ const axOwnRole = (n, tag) => {
   return Object.prototype.hasOwnProperty.call(axTags, tag) ? axTags[tag] : 'generic';
 };
 const axRoleOf = (n, tag, inGroup) => {
-  const explicit = axClean(axAttr(n, 'role')).split(' ')[0];
+  const explicit = axExplicit(n);
   if (explicit) return {__proto__:null, presentation:'none', img:'image', directory:'list'}[explicit] || explicit;
   const own = axOwnRole(n, tag);
   // A focus group gives its element and its items a role if they have none.
@@ -127,23 +252,26 @@ const axRoleOf = (n, tag, inGroup) => {
   return own;
 };
 const axNameOf = (n, tag, role, inLabel, flags) => {
-  const label = axRefs(n, 'aria-labelledby') || axClean(axAttr(n, 'aria-label'));
-  if (label) return label;
+  const label = axRefs(n, 'aria-labelledby') || axSpace(axAttr(n, 'aria-label'));
+  if (axClean(label)) return label;
   if (isPermissionTag(tag) && $.ns(n) === 0)
     return tag === 'geolocation' ? 'Use location' : tag === 'usermedia' ? 'Use microphone and camera' : 'Install';
   if ($.ns(n) === 1) {
     const title = axSvgTitle(n);
-    if (title) return axClean(axText(title, true));
+    if (title) return axClean(axText(title, axReference(title)));
     if (tag === 'a' && axAttr(n, 'xlink:title')) return axClean(axAttr(n, 'xlink:title'));
   }
   if (labelable(n) && (inLabel || $.attr(n, 'id') !== null || K.shadows || treeState.anyShadows)) {
     const labels = labelsOf(n);
-    if (labels?.length) return axClean([...labels].map(e => axText(e)).join(' '));
+    if (labels?.length) return axClean([...labels].map(e => axText(e, null, undefined, n)).join(' '));
   }
-  if (tag === 'img' || tag === 'input' && n.type === 'image') return axAttr(n, 'alt') || '';
+  if (tag === 'img' || tag === 'input' && n.type === 'image') {
+    const alt = axAttr(n, 'alt');
+    if (alt !== null) return alt;
+  }
   if (tag === 'input' && role === 'button') return n.value;
   if (/^(button|link|heading|checkbox|radio|option|tab|menuitem|switch|cell|gridcell|columnheader|rowheader)$/.test(role)) {
-    const content = axClean(axText(n, false, flags));
+    const content = axText(n, null, flags);
     if (content) return content;
   }
   return axAttr(n, 'title') || axAttr(n, 'placeholder') || '';
@@ -151,7 +279,12 @@ const axNameOf = (n, tag, role, inLabel, flags) => {
 const axValue = (type, value) => ({type, value});
 const axDescribe = (n, tag, role, node, focused) => {
   const prop = (name, type, v) => node.properties.push({name, value:axValue(type, v)});
-  const description = axRefs(n, 'aria-describedby') || axAttr(n, 'aria-description');
+  let description = axRefs(n, 'aria-describedby') || axAttr(n, 'aria-description');
+  // A label can name a button input, leaving its value for the description.
+  if (!description && tag === 'input' && /^(button|submit|reset)$/.test(n.type) &&
+      (axClean(axAttr(n, 'aria-label')) || axRefs(n, 'aria-labelledby') || labelsOf(n)?.length))
+    description = n.value;
+  if (!description && node.name.value !== axAttr(n, 'title')) description = axAttr(n, 'title');
   if (description) node.description = axValue('computedString', description);
   if (n.disabled || axAttr(n, 'aria-disabled') === 'true') prop('disabled', 'boolean', true);
   else if (axMaybeFocusable(n, tag) && focusable(n)) prop('focusable', 'boolean', true);
@@ -182,8 +315,8 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
     let flags = -2;
     if (kind === 1) {
       if (tag === 'head' || tag === 'script' || tag === 'style' || tag === 'template') continue;
-      flags = $.style(n, 4);
-      if (axHidden(n, flags)) continue;
+      flags = axFlags(n);
+      if ((flags & 1) || axExcluded(n)) continue;
     }
     if (parent && rootOnly) {
       parent.childIds.push(base + '.' + ($.backendId(n) + offset));
@@ -247,8 +380,9 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
   return {nodes};
 };
 if (K._prejit) K._prejit.push(
-  G.getComputedStyle, axClean, axInternal, axAttr, axHidden, axChildren, axGenerated,
-  axSvgTitle, axText, axRefs, axMaybeFocusable, axOwnRole, axRoleOf, axNameOf, axValue, axDescribe, readAccessibility
+  G.getComputedStyle, axSpace, axClean, axInternal, axAttr, axExcluded, axFlags, axChildren, axGenerated,
+  axExplicit, axAppend, axReference, axEmbedded, axCollect,
+  axSvgTitle, axIsInline, axText, axRefs, axMaybeFocusable, axOwnRole, axRoleOf, axNameOf, axValue, axDescribe, readAccessibility
 );
 
 // Keep serialized values for inspected nodes only. Snapshot queries do

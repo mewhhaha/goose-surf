@@ -58,10 +58,18 @@ const split = (text, each, nested) => {
     }
     if (!plain) { if (text[i] === '{') i = blockEnd(text, i); i++; continue; }
     if (colon >= 0 && colon < i) {
-      let name = strip(text.slice(s, colon)), v = text.slice(colon + 1, i), imp = false;
+      let name = CSSP.trimCSSWhitespace(text.slice(s, colon)), v = text.slice(colon + 1, i), imp = false;
       const m = /!\s*(?:\/\*[^]*?\*\/\s*)?important\s*(?:\/\*[^]*?\*\/\s*)?$/i.exec(v);
       if (m) { v = v.slice(0, m.index); imp = true; }
-      if (/^-?-?[a-zA-Z_\\\x80-￿][-\w\\\x80-￿]*$/.test(name) || /^--/.test(name)) { if (name.includes('\\')) { const t = CSSV.tokenize(name); if (t.length === 1 && t[0].t === 'i') name = t[0].v; } { const custom = name.startsWith('--'), trimmed = CSSP.stripOuter(v); each(custom ? name : lc(name), custom ? (trimmed === '' ? ' ' : trimmed) : trimmed, imp); } }
+      if (!/^(?:-?[a-zA-Z_][-\w]*|--[-\w]+)$/.test(name)) {
+        const t = CSSV.tokenize(text.slice(s, colon));
+        if (t.length !== 1 || t[0].t !== 'i' || t[0].v === '--') { i++; continue; }
+        name = t[0].v;
+      }
+      v = CSSP.stripOuter(v);
+      if (!name.startsWith('--')) name = lc(name);
+      else if (!v) v = ' ';
+      each(name, v, imp);
     } else if (nested && text[s] === '@') nested(text.slice(s, i), null);
     i++;
   }
@@ -450,7 +458,12 @@ for (const [p, d] of PROPS) {
 }
 // Declarations keep the decoded identifier as their key. Escape it
 // again when a style edit writes the block back to the attribute.
-const declaredName = name => name.startsWith('--') ? CSSV.idText(name) : name;
+const declaredName = name => {
+  if (!name.startsWith('--')) return name;
+  if (!name.includes('\0')) return CSSV.idText(name);
+  // Escape each part as a continuation of the dashed identifier.
+  return name.split('\0').map(part => CSSV.idText('--' + part).slice(2)).join('\\0 ');
+};
 const oneLine = (map, cascade, hint) => {
   if (hint !== undefined && !oneLong.has(hint)) {
     const e = map.get(hint);
@@ -839,6 +852,12 @@ const inlineBlock = el => cached(el, 'inlineBlock', () => {
     }
   };
   const putPlain = t => {
+    // A literal DOMString key can contain NUL or a lone surrogate. Keep the
+    // internal declaration text separate from CSS source and its parse cache.
+    if (t.includes('\\') && /\\(?:0|d[89a-f][\da-f]{2}) /.test(t)) {
+      putResolved(t, ' ' + t);
+      return;
+    }
     if (!treeState.editLog && !observers.length && !el[ATTRS] && !el[UP] && el.setAttribute === Element.prototype.setAttribute) {
       $.setAttr(el, 'style', t);
     } else if (K.attrGuard) {
@@ -1377,6 +1396,9 @@ const finish = (el, p, v, pe, keyframe = false) => {
     case 'position-area': return finishPositionArea(v);
     case 'clip': return v && v.startsWith('rect(') && v.endsWith(')') ? 'rect(' + v.slice(5, -1).split(/[,\s]+/).filter(Boolean).join(', ') + ')' : v;
     case 'clip-path': case 'shape-outside': case 'offset-path': case 'border-shape': return insetsOf(v);
+    case 'cursor':
+      v = v.replace(/-webkit-(grab|grabbing|zoom-in|zoom-out)$/, '$1');
+      return v.includes('image-set(') ? imageSets(v) : v;
     case 'background-image': case 'list-style-image': case 'border-image-source': case 'mask-image': case 'content': return v.includes('image-set(') ? imageSets(v) : v;
     case 'filter': case 'backdrop-filter': return v === 'none' || !v ? v : finishFilter(el, v, pe);
     case 'box-shadow': case 'text-shadow': return v === 'none' || !v ? v : finishShadow(el, p, v, pe);
@@ -1631,13 +1653,6 @@ const resolveStyle = (el, name, pe, plain) => {
     p === 'text-align' ? 'start' : p === 'text-indent' ? '0px' : PROPS.get(p).inherited ? get(el, p, '') : initial(el, p, pe);
   if (p in WHOLE && !plain) { const v = (p.endsWith('-width') || p.endsWith('-height')) && $.style(el, p, pe) !== 'fit-content' ? '' : kept(el, p, pe); if (WHOLE[p].test(v)) return v; }
   if (p === 'caret-color' && !plain) return resolveCaretColor(el, p, pe);
-  if (p === 'outline-color' && !plain) {
-    const cas = $.cascaded(el, p, false, pe);
-    if (cas) {
-      const raw = cas[1].trim();
-      if (raw === 'auto') return $.style(el, 'outline-style', pe) === 'auto' ? 'auto' : $.style(el, 'color', pe);
-    }
-  }
   if (p === 'grid-template-rows' || p === 'grid-template-columns' || p === 'grid-template-areas') {
     const hit = $.cascaded(el, `grid-lanes ${p}`, false, pe);
     if (hit && hit[0] === 'grid-lanes') {
@@ -1677,11 +1692,9 @@ const resolveStyle = (el, name, pe, plain) => {
     if (inl && inl.includes(' ')) return inl;
   }
   if (p === 'outline-offset') {
-    const inl = !pe && $.attr(el, 'style') ? DECLS.get(inlineBlock(el)[0](), 'outline-offset') : '';
-    if (inl === 'inset') return 'inset';
-    const kv = kept(el, p, pe);
-    if (kv === 'inset') return 'inset';
-    const n = parseFloat($.style(el, p, pe)); return (n ? Math.sign(n) * Math.max(1, Math.floor(Math.abs(n))) : 0) + 'px';
+    const raw = $.style(el, p, pe);
+    if (raw === 'inset') return 'inset';
+    const n = parseFloat(raw); return (n ? Math.sign(n) * Math.max(1, Math.floor(Math.abs(n))) : 0) + 'px';
   }
   if ((p === 'color' || p.endsWith('-color')) && !plain && !pe && $.attr(el, 'style')) {
     const e = inlineBlock(el)[0]().get(p);

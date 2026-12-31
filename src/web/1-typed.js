@@ -129,10 +129,11 @@ const viewFromLength = (C, n) => {
 };
 const listFrom = Array.from;
 const arrayValues = Array.prototype[Symbol.iterator], isArray = Array.isArray;
+const isCallable = v => typeof v === 'function' || (typeof v === 'undefined' && v !== undefined);
 const viewInput = src => {
   const iter = src[Symbol.iterator];
-  if (iter == null) return src;
-  if (typeof iter !== 'function') throw new TypeError('Expected an iterator method');
+  if (iter === undefined || iter === null) return src;
+  if (!isCallable(iter)) throw new TypeError('Expected an iterator method');
   // Consume the iterable before converting any values to elements.
   if (iter === arrayValues && isArray(src)) { const out = []; for (let i = 0; i < src.length; i++) out[i] = $.pageGet(src, i); return out; }
   return listFrom({[Symbol.iterator]() { return applyViewCallback(iter, src, []); }});
@@ -148,7 +149,7 @@ const numberOrder = (a, b) => {
   return b !== b ? -1 : 0;
 };
 const sortView = (source, compare, copy) => {
-  if (compare !== undefined && typeof compare !== 'function') throw new TypeError('The comparison function must be a function or undefined');
+  if (compare !== undefined && !isCallable(compare)) throw new TypeError('The comparison function must be a function or undefined');
   const n = $.typedInfo(usable(source), 3);
   const out = copy ? new (intrinsicView(source))(n) : source;
   const items = [];
@@ -318,7 +319,7 @@ class TypedArray {
     return s;
   }
   static from(src, f = undefined, t = undefined) {
-    if (f !== undefined && typeof f !== 'function') throw new TypeError('Mapper is not a function');
+    if (f !== undefined && !isCallable(f)) throw new TypeError('Mapper is not a function');
     if (f === undefined) {
       // Resolve the intrinsic constructor without calling a mutable
       // Array method. A subclass must still run its own constructor.

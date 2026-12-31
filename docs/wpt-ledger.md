@@ -24,6 +24,12 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Competing frame navigation follow-up
+
+For [#512](https://github.com/mewhhaha/goose-surf/issues/512), [build `7bde7777`](https://github.com/mewhhaha/goose-surf/commit/7bde7777392c78bf3ed0fc82f5749376af4acd6c) passed `005.html` through `008.html` in `/html/browsers/browsing-the-web/navigating-across-documents/` on Node, native and Chromium 161. Each URL passed its one assertion on the first attempt. In `007.html`, the target frame delivered `href` without the competing `click` message.
+
+The [eight Surf receipts](wpt-ledger-512.json) belong to a separate local run at the pinned revision below. Run the ledger with `--receipts docs/wpt-ledger-512.json` in a fresh output directory. The [original shard results](wpt-shards.md) and historical counts above remain unchanged.
+
 ## Issue #515 · Test262 first attempts
 
 [Local receipts for PR #522](wpt-ledger-522.json) cover Surf `c80dd91021bfd4cccd7f974768c3f3b56a400d61`
@@ -82,6 +88,29 @@ receipts reproduced all three exports byte for byte. The original and review
 runs have identical `coverage.jsonl` (SHA-256
 `6fc22cfe8005b4529acf3f053e7043dae045e498a364a424613098e4938106c6`).
 
+## Issue #481 · Print-reftest first attempts
+
+[Local receipts for #481](wpt-ledger-481.json) (version 2 normalized envelope) cover Surf
+`d276e609edc17f11853c78b3d5e419a5efbb8335` (tree `ef066ebb7fae544f12f0073d35c82d6372f0b749`)
+at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Keep this run separate from the
+historical #204 sample (`docs/print-ledger.md`). With scripted `testdriver.js` support in
+[`test/print-testdriver.mjs`](../test/print-testdriver.mjs) and version 4 receipts in
+[`tools/print-ledger.py`](../tools/print-ledger.py), all 456 pinned `print-reftest` URLs
+executed on both hosts with 456/456 identical PDFs, 96 dpi rasters, and verdicts.
+
+| Host | Selected | Exercised | Pass | Fail | Unsupported | Timeout or error |
+|---|---:|---:|---:|---:|---:|---:|
+| Node | 456 | 456 | 395 | 61 | 0 | 0 |
+| Native | 456 | 456 | 395 | 61 | 0 | 0 |
+
+`/infrastructure/reftest/testdriver-print.html` passed on both hosts (`2` vs `2` pages,
+identical PDF SHA-256 `1ca6328858b51b39b981d1cba2ae15285666cfac1e06c7f6a4ca4544e9ab6fe3`).
+Both deliberate infrastructure negative controls (`reftest_match_fail-print.html` and
+`reftest_mismatch_fail-print.html`) remained `FAIL`. See [the #481 print report](print-ledger-481.md),
+[current-tree non-pass differences](print-reftest-differences-481.tsv), and
+[per-URL PDF digests](print-evidence-481.tsv). The engine SHA-256 was
+`2538372ff8f08e52ba192ccd0350fd0b336d0d249b8da86cbb0591ddd35dfd02`.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
@@ -111,6 +140,18 @@ The root-relative v9 manifest must have SHA-256 `eafdc124a9e848c038ea79d281224b6
 | Historical join | coverage.jsonl | `86d14e99019885f5da20e2c1d432acf852d11d604ead572e37cd3502eab57b1e` |
 | Historical join | summary.json | `a1c428f0071c84625f2440746c7c39576965c36a1fa2626940cd120a7c61ef83` |
 | Historical join | receipts.json | `596d0d2f5aad52a49ba7b28be38c5cadc55d12729ceb245419968df4b6b181b3` |
+
+## Issue #516 · Accessible names
+
+On Surf `def2eb31758446a8d9ea3917464728627876e415` at WPT
+`ed5a113c628a2fe255aad1861b2b6e6c230b1817`, the first local
+[browser pilot](wpt-accessibility-mappings.md#local-browser-pilot) on each
+host matched Chromium 1259 on 21/21 roles, 21/21 names and 21/21 descriptions.
+Both CDP and Classic returned `From hostLabel 1` for `adjacent-inline`.
+
+Neither host ran any of the 301 `aamtest` URLs. All 301 remain
+`unavailable-platform-api` per host, with zero passes and no change to
+the historical totals.
 
 ## Schema and accounting
 
@@ -187,7 +228,7 @@ Repeat `--pair`, `--archive`, `--shards`, `--print`, `--test262`, `--manual`, `-
 |---|---|---|
 | `--pair RESULTS SUMMARY` / `--archive ZIP SHA256` | Primary (`testharness`, `reftest`, `crashtest`) | Surf `test/wpt-suite.mjs` reports and CI ZIP archives. Verifies `pin`, `commit`, `manifest.ok`, `coverage`, `actual`, and first-attempt provenance. |
 | `--shards REPORT` (optional `--shards-plan DIR`) | Primary (`testharness`, `reftest`, `crashtest`) | Rebuilds the full size-five plan by default. Supply `--shards-plan` for other sizes or selections. Checks the plan digest, every shard file when supplied, membership, deferred URLs and mode, runner and host totals. |
-| `--print RECEIPT` | `print-reftest` | `tools/print-ledger.py` v2/v3 host `results.json` or audited `--local` report JSON. Replays page selection, counts, geometry, RGB hash comparisons, fuzzy bounds, capability exclusions and verdicts. For independent PDF and pixel verification run `print-ledger.py --local` against the original PDFs first. |
+| `--print RECEIPT` | `print-reftest` | `tools/print-ledger.py` v2/v3/v4 host `results.json` or audited `--local` report JSON. Checks the v4 content digest and replays page selection, counts, geometry, RGB hash comparisons, fuzzy bounds, capability exclusions and verdicts. For independent PDF and pixel verification run `print-ledger.py --local` against the original PDFs first. |
 | `--test262 RECEIPT` | `test262` | `tools/wpt-test262.mjs` host adapter receipt JSON. Checks source blobs, selection, negative controls, exclusions, harness scripts, totals and first-attempt trace classification. Supply `--test262-plan out/test262-full.json` for shards beyond 0 and 1. |
 | `--manual AUDIT` / `--manual-evidence AUDIT DIR` | `manual`, `visual` | `tools/manual_wpt.py` card audit JSON or `--summary` JSON for pending, blocked or absent results. Reviewed verdicts require `--manual-evidence` with the card audit, `attempt.json`, original PNGs and a human `review.json` bound to the attempt. Pending captures stay `manual-required`. |
 | `--wdspec RECEIPT` | `wdspec` | Version-1 `wdspec` receipt JSON (`runner`: `"wptrunner-pytest"` or `"unsupported"`). Rejects local Classic smoke and CDP; `pass`/`fail` requires `wptrunner-pytest` and matching `subtests` counts. |

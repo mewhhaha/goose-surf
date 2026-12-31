@@ -12,6 +12,7 @@ import unittest
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+seal_print = runpy.run_path(str(ROOT / 'tools/print-ledger.py'))['seal']
 PIN = json.loads((ROOT / 'test/scorecard-manifest.json').read_bytes())['revisions']['wpt']
 IDENTITY = dict(pin=PIN, run='123', tree='a' * 40)
 SNAPSHOT = dict(IDENTITY, commit='b' * 40, runAttempt=1)
@@ -377,9 +378,17 @@ class UnifiedAllNineTypes(unittest.TestCase):
         rows = self.make_test262_receipt()['rows']
         selected = [[r['url'], r['negative'], None, []] for r in rows]
         selected[-1][2] = 'harness-source'
+        selected_v2 = [
+            [rows[0]['url'], rows[0]['negative'], None, [], 'window'],
+            [rows[1]['url'], rows[1]['negative'], None, [], 'raw'],
+            [rows[2]['url'], rows[2]['negative'], None, [], 'worker'],
+            [rows[3]['url'], rows[3]['negative'], None, [], 'window'],
+            [rows[4]['url'], rows[4]['negative'], None, [], 'window'],
+            [rows[5]['url'], rows[5]['negative'], 'harness-source', [], 'window'],
+        ]
         self.save('tools/wpt-receipt-pins.json', dict(
             manifestSha256=self.manifest_sha, sourcesSha256='9'*64, vendor='d'*40,
-            planSha256='f'*64, shards=[selected], fixtures={
+            planSha256='f'*64, planV2Sha256='e'*64, shards=[selected], shardsV2=[selected_v2], fixtures={
                 '/core-aam/aamtests/role/button.py': ['atspi', 'axapi', 'uia'],
                 '/mathml-aam/aamtests/attribute/mmultiscripts.py': ['axapi'],
             }))
@@ -392,14 +401,15 @@ class UnifiedAllNineTypes(unittest.TestCase):
         path.write_bytes(raw)
         return path, sha256(raw).hexdigest()
 
-    def build_manifest(self):
+    def build_manifest(self, refs=None):
         items = {'support': {'img.png': ['0'*40, []]}}
         for url in self.urls['testharness']:
             source = url.split('?')[0][1:]
             leaf = items.setdefault('testharness', {}).setdefault(source, [self.blobs[url]])
             leaf.append([None if url == '/' + source else url[1:], {}])
         for url in self.urls['reftest']:
-            items.setdefault('reftest', {})[url[1:]] = [self.blobs[url], [None, [['/ref.html', '==']], {}]]
+            links = (refs or {}).get(url, [['/ref.html', '==']])
+            items.setdefault('reftest', {})[url[1:]] = [self.blobs[url], [None, links, {}]]
         for url in self.urls['crashtest']:
             items.setdefault('crashtest', {})[url[1:]] = [self.blobs[url], [None, {}]]
         print_meta = {
@@ -463,7 +473,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
                 '/dom/conflict.html': {'actual': 'FAIL', 'theirs': 'PASS', 'reason': 'diff', 'pass': 0, 'failed': []},
                 '/css/css-display/ref-ok.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'reftest [== 0px]', 'pass': 0, 'failed': []},
                 '/css/css-display/ref-fail.html': {'actual': 'FAIL', 'theirs': 'PASS', 'reason': 'reftest [== 10px]', 'pass': 0, 'failed': []},
-                '/css/css-display/no-crash.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'crashtest: ok', 'pass': 0, 'failed': []},
+                '/css/css-display/no-crash.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'crashtest: loaded without crashing', 'pass': 0, 'failed': []},
                 '/css/css-display/do-crash.html': {'actual': 'CRASH', 'theirs': 'PASS', 'reason': 'crashtest: crash', 'pass': 0, 'failed': []},
             },
             'native': {
@@ -471,6 +481,16 @@ class UnifiedAllNineTypes(unittest.TestCase):
                 '/css/css-display/ref-fail.html': {'actual': 'PASS', 'theirs': 'PASS', 'reason': 'reftest [== 0px]', 'pass': 0, 'failed': []},
             },
         }
+        for host, rows in results_by_host.items():
+            origin = 'http://' + plan['setup']['hosts'][host]['origin'] + ':8000'
+            for url, row in rows.items():
+                if url in self.urls['reftest']:
+                    diff = 10 * int(row['actual'] == 'FAIL')
+                    row['reftest'] = dict(media='', nested=False, comparisons=[{
+                        'from': origin + url, 'to': origin + '/ref.html', 'rel': 'match', 'depth': 1,
+                        'match': not diff, 'diffPixels': diff, 'totalPixels': 100, 'worstDelta': diff,
+                        'fuzzy': None, 'refCached': False, 'reason': row['reason'],
+                    }])
         chosen_shards = []
         hosts_out = {}
         builds = {}
@@ -524,9 +544,14 @@ class UnifiedAllNineTypes(unittest.TestCase):
                     dict(comparisons=[dict(ref=make_print_doc('r2'), status='FAIL',
                                            pairs=[dict(testPage=1, refPage=1, difference='pixels')])]))),
             dict(url='/infrastructure/reftest/testdriver-print.html', feature='/infrastructure/reftest',
-                 refs=[['/ref.html', '==']], meta={'testdriver': True}, status='UNSUPPORTED', reason='testdriver'),
+                 refs=[['/ref.html', '==']], meta={'testdriver': True},
+                 **(dict(status='PASS', test=make_print_doc('td'),
+                         comparisons=[dict(ref=make_print_doc('td'), status='PASS',
+                                           pairs=[dict(testPage=1, refPage=1, difference=None)])])
+                    if version == 4 else
+                    dict(status='UNSUPPORTED', reason='testdriver'))),
         ]
-        if version == 3:
+        if version >= 3:
             results.insert(1, dict(
                 url='/css/css-page/fuzzy-print.html', feature='/css/css-page',
                 refs=[['/ref.html', '==']], meta={'fuzzy': [[None, [[0, 2], [0, 5]]]]}, status='PASS',
@@ -542,7 +567,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
             dpi=96, paper=paper, build=make_build(host),
             selection=[r['url'] for r in results], results=results,
         )
-        return receipt
+        return seal_print(receipt)
 
     def make_test262_receipt(self, host='node'):
         rows = [
@@ -733,12 +758,12 @@ class UnifiedAllNineTypes(unittest.TestCase):
             self.fresh_evidence().normalized(current)
 
     def test_print_pairs_match_rasters_and_all_selected_pages(self):
-        for version in (2, 3):
+        for version in (2, 3, 4):
             for change in ('hash', 'geometry', 'page', 'missing', 'boolean'):
                 data = self.make_print_receipt(version=version)
                 row = data['results'][0]
                 comp = row
-                if version == 3:
+                if version >= 3:
                     comp = row['comparisons'][0]
                 comp['ref']['pdf'] = '8'*64
                 if change == 'hash':
@@ -753,7 +778,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
                 else:
                     comp['pairs'][0]['testPage'] = True
                 with self.subTest(version=version, change=change), self.assertRaises(ValueError):
-                    self.fresh_evidence().print_receipt(data, SNAPSHOT)
+                    self.fresh_evidence().print_receipt(seal_print(data), SNAPSHOT)
         for metrics in [dict(maxDifference=0, totalPixels=0), dict(totalPixels=1),
                         dict(maxDifference=1, totalPixels=9999999)]:
             data = self.make_print_receipt()
@@ -991,6 +1016,89 @@ class UnifiedAllNineTypes(unittest.TestCase):
         bad_vp, _ = self.save('bad-v.json', bad_v)
         self.cli('--snapshot', 'snapshot.json', '--print', str(bad_vp), out='bad-vp', error='print verdict mismatch')
 
+    def test_v4_digest_capability_and_verdict(self):
+        for change in ('pdf', 'capability', 'count', 'status', 'inconsistent', 'feature'):
+            data = self.make_print_receipt(version=4)
+            row = data['results'][-1]
+            if change == 'pdf':
+                row['test']['pdf'] = '8'*64
+            elif change == 'capability':
+                row['print_capability'] = 'unsupported'
+            elif change == 'count':
+                row['test']['count'] = True
+            elif change == 'status':
+                data['results'][2]['status'] = 'PASS'
+            elif change == 'inconsistent':
+                for doc in (row['test'], row['comparisons'][0]['ref']):
+                    doc['pdf'] = data['results'][0]['test']['pdf']
+            else:
+                row['feature'] = '/wrong'
+            if change != 'pdf':
+                seal_print(data)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.fresh_evidence().print_receipt(data, SNAPSHOT)
+
+    def test_print_v4_testdriver_receipt_and_audited_report(self):
+        p4_node = self.make_print_receipt('node', version=4)
+        p4_native = self.make_print_receipt('native', version=4)
+        p4n_path, _ = self.save('p4-node.json', p4_node)
+        p4nat_path, _ = self.save('p4-native.json', p4_native)
+        out_v4 = self.cli('--snapshot', 'snapshot.json', '--print', str(p4n_path), '--print', str(p4nat_path),
+                          out='out-p4')
+        rep = json.loads((out_v4 / 'summary.json').read_bytes())
+        for host in ('node', 'native'):
+            self.assertEqual(rep['types']['print-reftest']['hosts'][host]['first'], {'pass': 3, 'fail': 1})
+        rows_by_url = {json.loads(line)['url']: json.loads(line)
+                       for line in (out_v4 / 'coverage.jsonl').read_bytes().splitlines()}
+        self.assertEqual(rows_by_url['/infrastructure/reftest/testdriver-print.html']['hosts']['node']['first'], 'pass')
+        self.assertEqual(rows_by_url['/infrastructure/reftest/testdriver-print.html']['hosts']['native']['first'], 'pass')
+        # Byte-identical replay from normalized v2 receipts.json.
+        out_replay = self.cli('--receipts', str(out_v4 / 'receipts.json'), out='out-p4-replay')
+        for p in out_v4.iterdir():
+            self.assertEqual(p.read_bytes(), (out_replay / p.name).read_bytes())
+        # v4 audited report also ingests cleanly.
+        aud_rows = []
+        for url in sorted(self.urls['print-reftest']):
+            n_res = next(r for r in p4_node['results'] if r['url'] == url)
+            nat_res = next(r for r in p4_native['results'] if r['url'] == url)
+            aud_rows.append(dict(
+                url=url, support='supported', reason=None, refs=n_res['refs'], meta=n_res['meta'],
+                receipts=dict(
+                    node={k: v for k, v in n_res.items() if k not in ('url', 'feature', 'refs', 'meta')},
+                    native={k: v for k, v in nat_res.items() if k not in ('url', 'feature', 'refs', 'meta')},
+                ),
+            ))
+        audited = dict(
+            version=4, pin=PIN, manifestSha256=self.manifest_sha, dpi=96, paper=p4_node['paper'],
+            snapshot=dict(
+                tree=SNAPSHOT['tree'], commit=SNAPSHOT['commit'], engine='e'*64,
+                selection=p4_node['selection'],
+                hosts=dict(
+                    node=dict(sha256='3'*64, build=make_build('node'), run='r1',
+                              totals=dict(Counter(r['status'] for r in p4_node['results']))),
+                    native=dict(sha256='4'*64, build=make_build('native'), run='r2',
+                                totals=dict(Counter(r['status'] for r in p4_native['results']))),
+                ),
+            ),
+            rows=aud_rows, totals={'supported': len(aud_rows)},
+        )
+        aud_path, _ = self.save('p4-audited.json', seal_print(audited))
+        out_aud = self.cli('--snapshot', 'snapshot.json', '--print', str(aud_path), out='out-p4-aud')
+        self.assertEqual(json.loads((out_aud / 'summary.json').read_bytes())['types']['print-reftest'],
+                         rep['types']['print-reftest'])
+        audited['rows'][-1]['support'] = 'unsupported'
+        with self.assertRaisesRegex(ValueError, 'capability mismatch'):
+            self.fresh_evidence().print_receipt(seal_print(audited), SNAPSHOT)
+        # In v4, reporting UNSUPPORTED for testdriver-print.html must be rejected!
+        bad_unsup = json.loads(json.dumps(p4_node))
+        bad_unsup['results'][-1] = dict(
+            url='/infrastructure/reftest/testdriver-print.html', feature='/infrastructure/reftest',
+            refs=[['/ref.html', '==']], meta={'testdriver': True}, status='UNSUPPORTED', reason='testdriver',
+        )
+        bad_path, _ = self.save('p4-bad-unsup.json', seal_print(bad_unsup))
+        self.cli('--snapshot', 'snapshot.json', '--print', str(bad_path), out='bad-p4-u',
+                 error='unexpected print status')
+
     def test_test262_trace_and_integrity_rejection(self):
         base = self.make_test262_receipt('node')
         # Forged pass on a failing assertion trace must be rejected.
@@ -1019,6 +1127,52 @@ class UnifiedAllNineTypes(unittest.TestCase):
         dup['rows'].append(dict(dup['rows'][0]))
         p, _ = self.save('t262-dup.json', dup)
         self.cli('--snapshot', 'snapshot.json', '--test262', str(p), out='bad-t4', error='duplicate or unknown')
+
+    def test_test262_v2_raw_and_worker_validation(self):
+        v2 = json.loads(json.dumps(self.make_test262_receipt('node')))
+        v2['version'] = 2
+        v2['planSha256'] = 'e' * 64
+        execs = ['window', 'raw', 'worker', 'window', 'window', 'window']
+        for row, ex in zip(v2['rows'], execs, strict=True):
+            row['execution'] = ex
+        # Raw row has zero harness scripts in trace.
+        v2['rows'][1]['trace']['scripts'] = ['/resources/testharness.js', '/resources/testharnessreport.js']
+        # Worker row includes its .test262-worker.js bootstrap script.
+        v2['rows'][2]['trace']['scripts'].append('/infrastructure/test262/basic-failure.test262-worker.js')
+        p_ok, _ = self.save('t262-v2-ok.json', v2)
+        out = self.cli('--snapshot', 'snapshot.json', '--test262', str(p_ok), out='ok-v2')
+        summary = json.loads((out / 'summary.json').read_bytes())
+        self.assertEqual(summary['types']['test262']['hosts']['node']['first'],
+                         {'fail': 1, 'pass': 2, 'setup_error': 1, 'timeout': 1, 'unsupported': 1})
+
+        # Raw row with forbidden harness script injected must fail verification unless classified harness_setup.
+        bad_raw = json.loads(json.dumps(v2))
+        bad_raw['rows'][1]['trace']['scripts'].append('/third_party/test262/harness/assert.js')
+        p_br, _ = self.save('t262-v2-bad-raw.json', bad_raw)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_br), out='bad-v2-r', error='raw harness mismatch')
+
+        bad_helper = json.loads(json.dumps(v2))
+        bad_helper['rows'][1]['trace']['failed'].append('/third_party/test262/harness/propertyHelper.js')
+        helper, _ = self.save('t262-v2-helper.json', bad_helper)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(helper), out='bad-v2-h', error='raw harness mismatch')
+
+        # Worker row missing .test262-worker.js must fail verification unless classified harness_setup.
+        bad_worker = json.loads(json.dumps(v2))
+        bad_worker['rows'][2]['trace']['scripts'].remove('/infrastructure/test262/basic-failure.test262-worker.js')
+        p_bw, _ = self.save('t262-v2-bad-worker.json', bad_worker)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_bw), out='bad-v2-w', error='worker bootstrap mismatch')
+
+        # Wrong execution mode must be rejected.
+        bad_exec = json.loads(json.dumps(v2))
+        bad_exec['rows'][1]['execution'] = 'window'
+        p_be, _ = self.save('t262-v2-bad-exec.json', bad_exec)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_be), out='bad-v2-e', error='execution mode mismatch')
+
+        # v2 receipt referencing v1 planSha256 must be rejected.
+        bad_pin = json.loads(json.dumps(v2))
+        bad_pin['planSha256'] = 'f' * 64
+        p_bp, _ = self.save('t262-v2-bad-pin.json', bad_pin)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(p_bp), out='bad-v2-p', error='identity mismatch')
 
     def test_manual_and_visual_evidence_rejection(self):
         manual_path, ev_dir, audit_obj = self.make_manual_evidence()
@@ -1110,6 +1264,423 @@ class UnifiedAllNineTypes(unittest.TestCase):
         self.save('foreign-receipts.json', dict(version=1, pin=PIN, tree='c'*40, run=SNAPSHOT['run'], rows=[]))
         self.cli('--receipts', 'foreign-receipts.json', '--snapshot', 'snapshot.json',
                  '--test262', str(t_ok), out='mx4', error='mixed trees or runs')
+
+    def test_nested_reftest_evidence_pair_and_v2_replay(self):
+        # Verify Surf --pair receipts carrying nested reftest link comparisons and
+        # cycle-rejected ERROR outcomes ingest into v2 receipts and replay identically.
+        self.urls['reftest'].append('/mid.html')
+        self.blobs['/mid.html'] = 'a' * 40
+        self.build_manifest({'/css/css-display/ref-ok.html': [['/mid.html', '==']],
+                             '/mid.html': [['/notref.html', '!=']],
+                             '/css/css-display/ref-fail.html': [['/css/css-display/ref-fail.html', '==']]})
+        pair_res = {
+            '/css/css-display/ref-ok.html': {
+                'actual': 'PASS', 'theirs': 'UNLISTED', 'pass': 0, 'failed': [],
+                'reason': 'reftest [mismatch] [d1 match] byte-equal; [d2 mismatch] diff=67',
+                'reftest': {
+                    'rel': 'mismatch', 'href': 'http://web-platform.test:8000/notref.html',
+                    'nested': True, 'fuzzy': None, 'diffPixels': 67, 'totalPixels': 480000,
+                    'worstDelta': 255, 'refCached': False,
+                    'comparisons': [
+                        {'from': 'http://web-platform.test:8000/css/css-display/ref-ok.html',
+                         'to': 'http://web-platform.test:8000/mid.html', 'rel': 'match',
+                         'depth': 1, 'match': True, 'diffPixels': 0, 'worstDelta': 0},
+                        {'from': 'http://web-platform.test:8000/mid.html',
+                         'to': 'http://web-platform.test:8000/notref.html', 'rel': 'mismatch',
+                         'depth': 2, 'match': True, 'diffPixels': 67, 'worstDelta': 255},
+                    ],
+                },
+            },
+            '/css/css-display/ref-fail.html': {
+                'actual': 'ERROR', 'theirs': 'UNLISTED', 'pass': 0, 'failed': [],
+                'reason': 'reftest [cycle] reftest cycle detected',
+                'reftest': {
+                    'rel': 'match', 'href': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                    'nested': True, 'fuzzy': None, 'diffPixels': 0, 'totalPixels': 0,
+                    'worstDelta': 0, 'refCached': False,
+                    'comparisons': [
+                        {'from': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                         'to': 'http://web-platform.test:8000/css/css-display/ref-fail.html',
+                         'rel': 'match', 'depth': 1, 'cycle': True, 'error': 'reftest cycle detected'},
+                    ],
+                },
+            },
+        }
+        row = pair_res['/css/css-display/ref-ok.html']
+        for link in row['reftest']['comparisons']:
+            link.update(totalPixels=480000, fuzzy=None, refCached=False, reason='compared')
+        p_res, _ = self.save('nested-node.json', pair_res)
+        p_sum, _ = self.save('nested-node-summary.json', summary(
+            total=2, actual={'PASS': 1, 'ERROR': 1},
+            coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
+        ))
+        out1 = self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum), out='nested-v2')
+        rec = json.loads((out1 / 'receipts.json').read_bytes())
+        self.assertEqual(rec['version'], 2)
+        self.assertEqual(rec['commit'], SNAPSHOT['commit'])
+        self.assertEqual(
+            {r['url']: r['status'] for r in rec['rows']},
+            {'/css/css-display/ref-ok.html': 'pass', '/css/css-display/ref-fail.html': 'harness_error'},
+        )
+        row['reftest']['comparisons'].pop()
+        self.save('nested-node.json', pair_res)
+        self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum),
+                 out='truncated', error='missing reftest link evidence')
+        del row['reftest']
+        self.save('nested-node.json', pair_res)
+        self.cli('--snapshot', 'snapshot.json', '--pair', str(p_res), str(p_sum),
+                 out='absent', error='missing reftest link evidence')
+        out2 = self.cli('--receipts', str(out1 / 'receipts.json'), out='nested-v2-replay')
+        for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((out1 / name).read_bytes(), (out2 / name).read_bytes())
+
+    def test_compact_shard_cannot_substitute_crash_or_print_results(self):
+        _, report = self.make_shards_plan_and_report()
+        for url, change, error in [
+            ('/dom/conflict.html', {'actual': 'PASS', 'reason': 'crashtest: loaded without crashing'}, 'misrouted'),
+            ('/dom/conflict.html', {'actual': 'PASS'}, 'harness assertions'),
+            ('/css/css-display/ref-ok.html', {'media': 'print'}, 'non-screen media'),
+            ('/css/css-display/no-crash.html', {'reason': 'crashtest: navigation failed HTTP 503'}, 'missing crashtest'),
+        ]:
+            rows = json.loads(json.dumps(report['hosts']['node']['results']))
+            if 'media' in change:
+                rows[url]['reftest'].update(change)
+            else:
+                rows[url].update(change)
+            mod = runpy.run_path(str(self.root / 'tools/wpt-shards.py'))
+            plan, _ = mod['generate'](self.root / 'manifest.json', 'all', 2)
+            bad = mod['build_report'](plan, report['run'], {'node': rows, 'native': report['hosts']['native']['results']})
+            path, _ = self.save('bad-routing.json', bad)
+            self.cli('--snapshot', 'snapshot.json', '--shards', str(path), '--shards-plan', 'plan',
+                     out='bad-routing', error=error)
+
+    def test_crashtest_shard_print_media_and_timeout_guards(self):
+        self.urls['crashtest'].append('/css/css-page/crashtests/negative-margin-print.html')
+        self.blobs['/css/css-page/crashtests/negative-margin-print.html'] = 'f' * 40
+        self.build_manifest()
+        plan_dir = self.root / 'crash-plan'
+        shards_mod = runpy.run_path(str(self.root / 'tools/wpt-shards.py'))
+        plan, files = shards_mod['generate'](self.root / 'manifest.json', 'all', 5)
+        plan_dir.mkdir()
+        for name, data in files.items():
+            (plan_dir / name).write_bytes(data)
+        p_url = '/css/css-page/crashtests/negative-margin-print.html'
+        p_shard = next(s['tests'] for s in plan['hosts']['node']['shards']
+                       if p_url in json.loads(files[s['tests']]))
+
+        def make_report(actual, reason):
+            row = {'actual': actual, 'theirs': 'UNLISTED', 'reason': reason, 'pass': 0, 'failed': []}
+            res = {'node': {p_url: row}, 'native': {}}
+            run = dict(planSha256=sha256(files['plan.json']).hexdigest(),
+                       shards=[p_shard], builds={'node': make_build('node')})
+            return shards_mod['build_report'](plan, run, res)
+
+        # Valid print-media crashtest PASS ingests and replays identically.
+        ok_rep, _ = self.save('crash-ok.json', make_report('PASS', 'crashtest: loaded and printed without crashing'))
+        out_ok = self.cli('--snapshot', 'snapshot.json', '--shards', str(ok_rep), '--shards-plan', str(plan_dir),
+                          out='crash-v2')
+        out_rep = self.cli('--receipts', str(out_ok / 'receipts.json'), out='crash-v2-replay')
+        for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((out_ok / name).read_bytes(), (out_rep / name).read_bytes())
+
+        # Print crashtest PASS without print execution or timeout masquerading as PASS must be rejected.
+        bad1, _ = self.save('crash-bad1.json', make_report('PASS', 'crashtest: loaded without crashing'))
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(bad1), '--shards-plan', str(plan_dir),
+                 out='crash-b1', error='missing print-media crashtest')
+        bad2, _ = self.save('crash-bad2.json', make_report('PASS', 'crashtest: test-wait never cleared'))
+        self.cli('--snapshot', 'snapshot.json', '--shards', str(bad2), '--shards-plan', str(plan_dir),
+                 out='crash-b2', error='missing print-media crashtest')
+
+
+class JsShellLedger(unittest.TestCase):
+    """Offline controls for --jsshell receipt validation and unified replay."""
+
+    VALID_IDENTITY = {
+        'environment': 'jsshell',
+        'hasWindow': False,
+        'hasDocument': False,
+        'hasWindowCtor': False,
+        'hasDocumentCtor': False,
+        'hasWorkerGlobalScope': False,
+        'hasDedicatedWorkerGlobalScope': False,
+        'hasSharedWorkerGlobalScope': False,
+        'hasServiceWorkerGlobalScope': False,
+        'hasNavigator': False,
+        'hasLocation': False,
+        'hasFetch': False,
+        'hasEventTarget': False,
+        'hasAddEventListener': False,
+        'selfIsGlobalThis': True,
+        'globalProtoIsObjectProto': True,
+        'globalIsWindow': False,
+        'globalIsWorker': False,
+        'globalIsShadowRealm': False,
+        'globalIsJsshell': True,
+    }
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'tools/print-ledger.py',
+                     'tools/manual_wpt.py', 'tools/aam_wpt.py', 'tools/wpt-non-automatic.py',
+                     'tools/wpt-conformance.py', 'test/scorecard-manifest.json'):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, self.root / name)
+        self.js_urls = [
+            '/wasm/jsapi/constructor/compile.any.js',
+            '/wasm/jsapi/constructor/toStringTag.any.js',
+            '/wasm/jsapi/esm-integration/exports.tentative.any.js',
+            '/wasm/jsapi/memory/grow.any.js',
+            '/wasm/jsapi/table/get-set.any.js',
+        ]
+        self.window_url = '/wasm/jsapi/constructor/compile.any.html'
+        self.blobs = {u: sha256(u.encode()).hexdigest()[:40] for u in self.js_urls}
+        self.js_scripts = {
+            self.js_urls[0]: [
+                '/resources/testharness.js',
+                '/wasm/jsapi/wasm-module-builder.js',
+                '/wasm/jsapi/constructor/helper.js',
+                self.js_urls[0],
+            ],
+            self.js_urls[1]: ['/resources/testharness.js', self.js_urls[1]],
+            self.js_urls[2]: ['/resources/testharness.js', self.js_urls[2]],
+            self.js_urls[3]: ['/resources/testharness.js', self.js_urls[3]],
+            self.js_urls[4]: ['/resources/testharness.js', '/wasm/jsapi/assertions.js', self.js_urls[4]],
+        }
+        items = {'support': {'img.png': ['0'*40, []]}, 'testharness': {}}
+        for u in self.js_urls:
+            extras = {'jsshell': True}
+            if u == self.js_urls[0]:
+                extras['script_metadata'] = [
+                    ['global', 'window,dedicatedworker,jsshell'],
+                    ['script', '/wasm/jsapi/wasm-module-builder.js'],
+                    ['script', 'helper.js'],
+                ]
+            elif u == self.js_urls[4]:
+                extras['script_metadata'] = [
+                    ['global', 'window,dedicatedworker,jsshell'],
+                    ['script', '../assertions.js'],
+                ]
+            variants = [[None, extras]]
+            if u == self.js_urls[0]:
+                variants.append([self.window_url[1:], {}])
+            items['testharness'][u[1:]] = [self.blobs[u], *variants]
+        all_urls = sorted([*self.js_urls, self.window_url])
+        _, self.manifest_sha = self.save('manifest.json', dict(version=9, url_base='/', items=items))
+        counts = dict(types={'support': [1, 0, 0], 'testharness': [len(self.js_urls), len(all_urls), len(all_urls)]},
+                      areas={'wasm': len(all_urls)})
+        self.save('tools/wpt-shards-baseline.json', dict(
+            wpt=PIN,
+            sourceFiles=1 + len(self.js_urls),
+            allUrls=len(all_urls),
+            runnerUrls=len(all_urls),
+            manifestSha256=self.manifest_sha,
+            countsSha256=sha256((json.dumps(counts, sort_keys=True, indent=2) + '\n').encode()).hexdigest(),
+            runnerSha256=sha256(''.join(u + '\n' for u in all_urls).encode()).hexdigest(),
+            missingReceipts=dict(node=len(all_urls), native=len(all_urls), either=len(all_urls)),
+        ))
+        self.save('snapshot.json', SNAPSHOT)
+
+    def save(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(data).encode()
+        path.write_bytes(raw)
+        return path, sha256(raw).hexdigest()
+
+    def cli(self, *options, out='out', error=None):
+        proc = subprocess.run([sys.executable, '-B', 'tools/wpt-ledger.py', 'manifest.json', out, *options],
+                              cwd=self.root, capture_output=True, text=True)
+        directory = self.root / out
+        if error:
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(error, proc.stderr)
+            self.assertFalse(directory.exists())
+            return None
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return directory
+
+    def make_receipt(self, host='node'):
+        rows = [
+            dict(url=self.js_urls[0], source=self.js_urls[0], blob=self.blobs[self.js_urls[0]],
+                 scripts=list(self.js_scripts[self.js_urls[0]]),
+                 expectedScripts=list(self.js_scripts[self.js_urls[0]]),
+                 identity=dict(self.VALID_IDENTITY),
+                 harness=dict(status=0, statusName='OK', message=None),
+                 subtests={'pass': 3},
+                 assertions=[dict(name=f't{i}', status='pass', message=None) for i in range(3)],
+                 uncaughtErrors=[], status='pass', reason=None, attempt=1, runAttempt=1),
+            dict(url=self.js_urls[1], source=self.js_urls[1], blob=self.blobs[self.js_urls[1]],
+                 scripts=list(self.js_scripts[self.js_urls[1]]),
+                 expectedScripts=list(self.js_scripts[self.js_urls[1]]),
+                 identity=dict(self.VALID_IDENTITY),
+                 harness=dict(status=0, statusName='OK', message=None),
+                 subtests={'pass': 1, 'fail': 1},
+                 assertions=[dict(name='ok', status='pass', message=None),
+                             dict(name='bad', status='fail', message='mismatch')],
+                 uncaughtErrors=[], status='fail', reason=None, attempt=1, runAttempt=1),
+            dict(url=self.js_urls[2], source=self.js_urls[2], blob=self.blobs[self.js_urls[2]],
+                 scripts=list(self.js_scripts[self.js_urls[2]]),
+                 expectedScripts=list(self.js_scripts[self.js_urls[2]]),
+                 identity=dict(self.VALID_IDENTITY),
+                 harness=dict(status=1, statusName='ERROR', message='Uncaught ReferenceError: boom'),
+                 subtests={}, assertions=[],
+                 uncaughtErrors=[dict(kind='error', message='ReferenceError: boom')],
+                 status='harness_error', reason='Uncaught ReferenceError: boom', attempt=1, runAttempt=1),
+            dict(url=self.js_urls[3], source=self.js_urls[3], blob=self.blobs[self.js_urls[3]],
+                 scripts=[], expectedScripts=list(self.js_scripts[self.js_urls[3]]),
+                 identity=None, harness=None, subtests={}, assertions=[], uncaughtErrors=[],
+                 status='timeout', reason='timeout', attempt=1, runAttempt=1),
+            dict(url=self.js_urls[4], source=self.js_urls[4], blob=self.blobs[self.js_urls[4]],
+                 scripts=[], expectedScripts=list(self.js_scripts[self.js_urls[4]]),
+                 identity=None, harness=None, subtests={}, assertions=[], uncaughtErrors=[],
+                 status='setup_error', reason='script-load:404', attempt=1, runAttempt=1),
+        ]
+        return dict(
+            version=1, type='jsshell', wpt=PIN, manifestSha256=self.manifest_sha,
+            tree=SNAPSHOT['tree'], commit=SNAPSHOT['commit'], host=host,
+            build=make_build(host), timeoutMs=31000, attempt=1, runAttempt=1,
+            totals=dict(cohort=5, selected=5, **{'pass': 1, 'fail': 1, 'timeout': 1, 'harness_error': 1, 'setup_error': 1}),
+            rows=rows,
+        )
+
+    def test_jsshell_ingest_replay_and_conformance(self):
+        p_node, sha_node = self.save('js-node.json', self.make_receipt('node'))
+        p_nat, sha_nat = self.save('js-native.json', self.make_receipt('native'))
+        out = self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p_node), '--jsshell', str(p_nat), out='cur')
+        summary = json.loads((out / 'summary.json').read_bytes())
+        receipts = json.loads((out / 'receipts.json').read_bytes())
+        self.assertEqual(receipts['version'], 2)
+        self.assertEqual(sorted(receipts['evidenceSha256']['jsshell']), sorted([sha_node, sha_nat]))
+        for host in ('node', 'native'):
+            self.assertEqual(summary['totals']['hosts'][host]['first'],
+                             {'pass': 1, 'fail': 1, 'timeout': 1, 'harness_error': 1, 'setup_error': 1, 'unrun': 1})
+        # Byte-identical replay from v2 receipts.
+        replay = self.cli('--receipts', str(out / 'receipts.json'), out='replay')
+        for name in ('coverage.jsonl', 'summary.json', 'receipts.json'):
+            self.assertEqual((out / name).read_bytes(), (replay / name).read_bytes())
+        # Verify current-tree conformance audit accepts the ledger directory.
+        conf = subprocess.run(
+            [sys.executable, '-B', 'tools/wpt-conformance.py', '--current-tree',
+             '--manifest', 'manifest.json', '--ledger', str(replay)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(conf.returncode, 0, conf.stderr)
+        conf_path = self.root / 'conformance.json'
+        conf_path.write_text(conf.stdout)
+        verify = subprocess.run(
+            [sys.executable, '-B', 'tools/wpt-conformance.py', '--current-tree',
+             '--manifest', 'manifest.json', '--ledger', str(replay), '--verify', str(conf_path)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(verify.returncode, 0, verify.stderr)
+
+    def test_jsshell_rejects_window_wrapper_and_forgeries(self):
+        # Window wrapper substitution claiming pass must be rejected.
+        bad_win = self.make_receipt('node')
+        bad_win['rows'][0]['identity']['hasWindow'] = True
+        p, _ = self.save('bad-win.json', bad_win)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b1', error='invalid JS-shell execution identity')
+
+        # Document presence or globalIsJsshell=False must be rejected even on fail.
+        bad_doc = self.make_receipt('node')
+        bad_doc['rows'][1]['identity']['hasDocument'] = True
+        p, _ = self.save('bad-doc.json', bad_doc)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b2', error='invalid JS-shell execution identity')
+
+        bad_flag = self.make_receipt('node')
+        bad_flag['rows'][0]['identity']['globalIsJsshell'] = False
+        p, _ = self.save('bad-flag.json', bad_flag)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b3', error='invalid JS-shell execution identity')
+
+        # Worker wrapper substitution must be rejected.
+        bad_wk = self.make_receipt('node')
+        bad_wk['rows'][0]['identity']['hasWorkerGlobalScope'] = True
+        bad_wk['rows'][0]['identity']['globalIsWorker'] = True
+        p, _ = self.save('bad-wk.json', bad_wk)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b4', error='invalid JS-shell execution identity')
+
+        # Non-jsshell URL (.any.html) must be rejected.
+        bad_url = self.make_receipt('node')
+        bad_url['rows'][0]['url'] = self.window_url
+        p, _ = self.save('bad-url.json', bad_url)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b5', error='non-jsshell URL')
+
+        # Empty assertions claiming pass must be rejected.
+        bad_empty = self.make_receipt('node')
+        bad_empty['rows'][0]['assertions'] = []
+        bad_empty['rows'][0]['subtests'] = {}
+        p, _ = self.save('bad-empty.json', bad_empty)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b6', error='empty jsshell assertions')
+
+        # Failing assertion claiming pass must be rejected.
+        bad_verdict = self.make_receipt('node')
+        bad_verdict['rows'][1]['status'] = 'pass'
+        bad_verdict['totals']['pass'] += 1
+        bad_verdict['totals']['fail'] -= 1
+        p, _ = self.save('bad-verdict.json', bad_verdict)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b7', error='fail verdict mismatch')
+
+        # Retry attempt=2 must be rejected.
+        bad_retry = self.make_receipt('node')
+        bad_retry['attempt'] = 2
+        p, _ = self.save('bad-retry.json', bad_retry)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b8', error='retry substitution')
+
+        # Omitting a required META: script helper from both scripts and expectedScripts must be rejected.
+        bad_omit = self.make_receipt('node')
+        bad_omit['rows'][0]['scripts'] = ['/resources/testharness.js', self.js_urls[0]]
+        bad_omit['rows'][0]['expectedScripts'] = ['/resources/testharness.js', self.js_urls[0]]
+        p, _ = self.save('bad-omit.json', bad_omit)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b9', error='jsshell expectedScripts mismatch')
+
+        # Substituting a different helper in both scripts and expectedScripts must be rejected.
+        bad_sub = self.make_receipt('node')
+        forged_scripts = ['/resources/testharness.js', '/wasm/jsapi/fake.js',
+                          '/wasm/jsapi/constructor/helper.js', self.js_urls[0]]
+        bad_sub['rows'][0]['scripts'] = list(forged_scripts)
+        bad_sub['rows'][0]['expectedScripts'] = list(forged_scripts)
+        p, _ = self.save('bad-sub.json', bad_sub)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b10', error='jsshell expectedScripts mismatch')
+
+        # Mismatched harness integer code vs statusName must be rejected.
+        bad_hcode = self.make_receipt('node')
+        bad_hcode['rows'][0]['harness'] = dict(status=1, statusName='OK', message=None)
+        p, _ = self.save('bad-hcode.json', bad_hcode)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b11', error='invalid jsshell harness status')
+
+        # Blank deadline timeout with non-empty scripts must be rejected.
+        bad_timeout = self.make_receipt('node')
+        bad_timeout['rows'][3]['scripts'] = ['/resources/testharness.js']
+        p, _ = self.save('bad-timeout.json', bad_timeout)
+        self.cli('--snapshot', 'snapshot.json', '--jsshell', str(p), out='b12', error='invalid JS-shell execution identity')
+
+        # META: script path traversal escaping WPT root in manifest must be rejected.
+        ledger_mod = runpy.run_path(str(ROOT / 'tools/wpt-ledger.py'))
+        with self.assertRaisesRegex(ValueError, 'escapes WPT root'):
+            ledger_mod['resolve_jsshell_script']('/wasm/a.any.js', '../../../etc/passwd')
+        with self.assertRaisesRegex(ValueError, 'invalid jsshell META script path'):
+            ledger_mod['resolve_jsshell_script']('/wasm/a.any.js', '/\\evil.test/x.js')
+
+    def test_jsshell_server_confines_symlinks_and_prefix_escapes(self):
+        srv = runpy.run_path(str(ROOT / 'tools/wpt-jsshell-server.py'))
+        confine = srv['confine_path']
+        wpt_root = self.root / 'wpt'
+        sibling = self.root / 'wpt-secret'
+        wpt_root.mkdir()
+        sibling.mkdir()
+        (wpt_root / 'ok.js').write_text('ok();')
+        (sibling / 'leak.txt').write_text('SECRET')
+        (wpt_root / 'sym-leak.js').symlink_to(sibling / 'leak.txt')
+        (wpt_root / 'with-bad-headers.js').write_text('ok();')
+        (wpt_root / 'with-bad-headers.js.headers').symlink_to(sibling / 'leak.txt')
+        self.assertIsNotNone(confine(str(wpt_root), '/ok.js'))
+        self.assertIsNone(confine(str(wpt_root), '/../wpt-secret/leak.txt'))
+        self.assertIsNone(confine(str(wpt_root), '/%2e%2e/wpt-secret/leak.txt'))
+        self.assertIsNone(confine(str(wpt_root), '/%2f' + str(sibling).lstrip('/') + '/leak.txt'))
+        self.assertIsNone(confine(str(wpt_root), '//' + str(sibling).lstrip('/') + '/leak.txt'))
+        self.assertIsNone(confine(str(wpt_root), '/sym-leak.js'))
+        self.assertIsNone(confine(str(wpt_root), '/with-bad-headers.js'))
+        self.assertIsNone(confine(str(wpt_root), '/'))
 
 
 if __name__ == '__main__':

@@ -207,8 +207,8 @@ adds(G.Math, {
   const { queueMicrotask: soon, atob, btoa, setTimeout: st, setInterval: si, clearTimeout: ct, clearInterval: ci } = G;
   const replace = (k, f) => Object.defineProperty(G, k, { value: f, writable: true, enumerable: true, configurable: true });
   replace('queueMicrotask', function queueMicrotask(f) { checkGlobal(this); need(1, arguments, "'queueMicrotask' on 'Window'"); if (typeof f !== 'function') throw new TypeError("Failed to execute 'queueMicrotask' on 'Window': parameter 1 is not of type 'Function'."); soon(f); });
-  replace('btoa', function (s) { checkGlobal(this); need(1, arguments, "'btoa' on 'Window'"); s = str(s); try { return btoa(s); } catch { fail('InvalidCharacterError', "Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range."); } });
-  replace('atob', function (s) { checkGlobal(this); need(1, arguments, "'atob' on 'Window'"); s = str(s).replace(/[\t\n\f\r ]+/g, ''); if (s.length % 4 === 0) s = s.replace(/==?$/, ''); if (s.length % 4 === 1 || /[^A-Za-z0-9+\/]/.test(s)) fail('InvalidCharacterError', "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); try { return atob(s); } catch { fail('InvalidCharacterError', "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); } });
+  replace('btoa', function (s) { checkGlobal(this); need(1, arguments, "'btoa' on 'Window'"); s = str(s); try { return btoa(s); } catch (e) { if (e instanceof RangeError) throw e; fail('InvalidCharacterError', "Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range."); } });
+  replace('atob', function (s) { checkGlobal(this); need(1, arguments, "'atob' on 'Window'"); s = str(s).replace(/[\t\n\f\r ]+/g, ''); if (s.length % 4 === 0) s = s.replace(/==?$/, ''); if (s.length % 4 === 1 || /[^A-Za-z0-9+\/]/.test(s)) fail('InvalidCharacterError', "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); try { return atob(s); } catch (e) { if (e instanceof RangeError) throw e; fail('InvalidCharacterError', "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); } });
   // Check the original receiver before converting a handler to a string.
   for (const [name, raw] of [['setTimeout',st],['setInterval',si]]) {
     replace(name, { [name](handler, timeout = 0, ...args) {
@@ -288,7 +288,7 @@ adds(G.Math, {
       const {k, size} = waitLocation(a, i);
       const exp = waitValue(size, expected);
       const t = waitTimeout(timeout);
-      if (!K.WorkerGlobalScope || K.inServiceWorker) throw new TypeError('Atomics.wait cannot be called in this context');
+      if ((!K.WorkerGlobalScope && !K.isJsShell) || K.inServiceWorker) throw new TypeError('Atomics.wait cannot be called in this context');
       if (a[k] !== exp) return 'not-equal';
       if (t === 0) return 'timed-out';
       return K.ask('atomicsWait', {timeout: t === Infinity ? null : t});

@@ -90,7 +90,9 @@ fn event_close(es: Es&) { out(es, "}\n"); }
 // Bytes go behind the line as they are: "#B <length> <line>", then the bytes,
 // those of a buffer or one from each unit of a string. `at` and `size` choose
 // a part of a buffer.
-fn host_post(es: Es&, kind: i64, json: i64, raw: Val, at: Val, size: Val) {
+fn host_post(es: Es&, kind: i64, json: i64, given: Val, at: Val, size: Val) {
+    // A view can say that anything is its `buffer`.
+    let raw = if given.k == VK_OBJ && es.objs[given.r].cls != OC_BUFFER { v_undef() } else { given };
     var from: i64 = 0;
     var count: i64 = 0;
     if raw.k == VK_OBJ {
@@ -506,6 +508,11 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             out(es, ",\"payload\":"); out_q(es, web_str(es, a0));
             out(es, ",\"executionContextId\":"); out_int(es, es.objs[f].c); out(es, "}");
             event_close(es);
+            return v_undef(), true;
+        },
+        2168 => {
+            // A controlled GC binding installed only via CDP Kitesurf.setGcBinding.
+            if es.objs[f].d > 0 { gc_force_sync(es); }
             return v_undef(), true;
         },
         _ => { return v_undef(), true; },
@@ -2718,6 +2725,7 @@ recursive fn cdp_call(es: Es&, id: i64, m: i64, p: Val) {
         reply_empty(es, id);
         return;
     }
+    if str_eq_ascii(es, m, "Host.revokeGc") { revoke_gc(es, p); reply_empty(es, id); return; }
     if str_eq_ascii(es, m, "Runtime.addBinding") { add_binding(es, p); reply_empty(es, id); return; }
     if str_eq_ascii(es, m, "Runtime.awaitPromise") {
         let source = handle_index(es, param_str(es, p, "promiseObjectId"));
@@ -2878,6 +2886,22 @@ fn str_ends_ascii(es: const Es&, s: i64, p: const u8[:]) -> bool {
     for c, i in p { if es.units[st.start + st.len - p.len + i] as i64 != c as i64 { return false; } }
     return true;
 }
+// Revoke saved references too, even if a script deleted or replaced the global.
+recursive fn revoke_gc(es: Es&, p: Val) {
+    let token = param_num(es, p, "token", 0.0) as! i64;
+    let offset = param_num(es, p, "world", 0.0) as! i64;
+    let r = es.realms[es.realm];
+    for i in es.objs.len {
+        let o = es.objs[i];
+        if o.cls != OC_NATIVE || o.a != 2168 || o.d != token || o.c != r.ctx + offset { continue; }
+        es.objs[i].d = 0;
+        let target = if offset > 0 { world_iso(es, world_make(es.realm, offset)) } else { r.global };
+        let idx = own_prop(es, target, o.b);
+        if idx >= 0 && es.props[idx].v == val_pack(v_obj(i)) {
+            let _deleted = delete_prop(es, target, o.b);
+        }
+    }
+}
 recursive fn add_binding(es: Es&, binding: Val) {
     // Older pipe clients send only a name. CDP can request a particular
     // isolated context, which must own the binding and receive its events.
@@ -2889,11 +2913,13 @@ recursive fn add_binding(es: Es&, binding: Val) {
     }
     if name < 0 { return; }
     let k = intern(es, name);
-    let f = make_native_anon(es, 1499, 1);
+    let is_gc = binding.k != VK_STR && param_true(es, binding, "gc");
+    let f = make_native_anon(es, if is_gc { 2168 } else { 1499 }, if is_gc { 0 } else { 1 });
     es.objs[f].b = k;
     if offset > 0 { ensure_world(es, es.realm, offset); }
     let r = es.realms[es.realm];
     es.objs[f].c = r.ctx + offset;
+    if is_gc { es.objs[f].d = param_num(es, binding, "token", 0.0) as! i64; }
     let target = if offset > 0 { world_iso(es, world_make(es.realm, offset)) } else { r.global };
     put_prop(es, target, k, v_obj(f), PF_DEFAULT);
 }
