@@ -133,3 +133,19 @@ In the last group, the three `network/*/*_cached.py` files count one event for a
 stylesheet that their page names three times, and two of them also count a
 request for a module in a `<script>` that is never closed.
 `network/continue_with_auth/action.py` expects a password dialog to stay open.
+
+### Both protocols in one session
+
+[Build `97aa6d6a`](https://github.com/mewhhaha/goose-surf/commit/97aa6d6a5058e69a922f0a9d75ff1e454c602778)
+ran the 6 interoperability URLs once per host, with the same outcome on both.
+The [ledger](wpt-ledger.md#webdriver-classic-with-bidi-first-attempts-490) has
+the receipts.
+
+| File | Tests passed | What didn't |
+| --- | ---: | --- |
+| `beforeunload_prompt.py` | 5 of 5 | |
+| `bidi_upgrade.py` | 3 of 4 | One asks for `acceptInsecureCerts`. Certificates are always checked, so it gets no session. |
+| `frames.py` | 1 of 1 | |
+| `set_scrollbar_type_override.py` | 0 of 1 | It needs `classic` scrollbars, which this browser doesn't have. |
+| `shared_id_node.py` | 7 of 7 | |
+| `shared_id_window.py` | 5 of 5 | |

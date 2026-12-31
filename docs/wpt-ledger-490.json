@@ -1,0 +1,14 @@
+{"builds":{"native":{"gitCommit":"97aa6d6a5058e69a922f0a9d75ff1e454c602778","hostMode":"native","hostSha256":"2c50fb4f33758c78e3b3ce5ed1b5dd0910ed5ecc0d5bbda9fc418adfa6acab73","ksEngineSha256":"f0f50042718968e3168e3d4443fee942db35f5d3990cea7c5e8827a58ae486ec"},"node":{"gitCommit":"97aa6d6a5058e69a922f0a9d75ff1e454c602778","hostMode":"node","hostSha256":"d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081","ksEngineSha256":"f0f50042718968e3168e3d4443fee942db35f5d3990cea7c5e8827a58ae486ec"}},"commit":"97aa6d6a5058e69a922f0a9d75ff1e454c602778","contentSha256":"8a659929b47d2617d644ccbd26d6e57079b7cb50100721440ed7d5b47a47f61d","evidenceSha256":{"snapshot":"9038bb1f1bfa87d9b27289b5e93eae97d5dba6eeea11b8af2c3e9b5eb860c61c","wdspec":["c69a24ecb6500791ae339929f1429b3f331cabd1be5cc95fa94023b2a70c3f01","c7d2b9b1e7d8162e13fac9fb16f6c57980f1cac5150b54bf4adecd2cf79884d4"]},"manifestSha256":"eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4","pin":"ed5a113c628a2fe255aad1861b2b6e6c230b1817","run":"local-490-97aa6d6a","runAttempt":1,"tree":"68c59c9d5ff27caf886d697b804986ffd259a325","version":2,"rows":[
+{"attempt":1,"host":"native","runAttempt":1,"status":"pass","url":"/webdriver/tests/interop/beforeunload_prompt.py"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"pass","url":"/webdriver/tests/interop/beforeunload_prompt.py"},
+{"attempt":1,"host":"native","runAttempt":1,"status":"setup_error","url":"/webdriver/tests/interop/bidi_upgrade.py"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"setup_error","url":"/webdriver/tests/interop/bidi_upgrade.py"},
+{"attempt":1,"host":"native","runAttempt":1,"status":"pass","url":"/webdriver/tests/interop/frames.py"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"pass","url":"/webdriver/tests/interop/frames.py"},
+{"attempt":1,"host":"native","runAttempt":1,"status":"fail","url":"/webdriver/tests/interop/set_scrollbar_type_override.py"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"fail","url":"/webdriver/tests/interop/set_scrollbar_type_override.py"},
+{"attempt":1,"host":"native","runAttempt":1,"status":"pass","url":"/webdriver/tests/interop/shared_id_node.py"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"pass","url":"/webdriver/tests/interop/shared_id_node.py"},
+{"attempt":1,"host":"native","runAttempt":1,"status":"pass","url":"/webdriver/tests/interop/shared_id_window.py"},
+{"attempt":1,"host":"node","runAttempt":1,"status":"pass","url":"/webdriver/tests/interop/shared_id_window.py"}
+]}
