@@ -2217,6 +2217,13 @@ fn svg_style(es: Es&, root: i64) {
     if es.nodes[root].style >= 0 { return; }
     let top = node_root(es, root);
     uses_sync(es, top);
+    // A picture has its own style root. Keep it out of the embedding
+    // document's cascade, even when it is first painted during printing.
+    let doc_st = es.root_st;
+    let vars = es.root_vars;
+    let named = es.named_use.len;
+    let regs = es.reg_use.len;
+    let funcs = es.func_use.len;
     let n = es.act.len;
     es.act_held.clear();
     for i in n { let a = es.act[i]; es.act_held.push(a); }
@@ -2230,6 +2237,13 @@ fn svg_style(es: Es&, root: i64) {
     style_tree(es, top);
     es.font_doc = font_doc;
     es.root_fs = fs;
+    es.root_st = doc_st;
+    // The index was rebuilt for the image. Fall back to the variable
+    // chain until the next document cascade builds a fresh index.
+    if es.root_vars != vars { es.root_vars = -1; es.root_var_at.clear(); }
+    es.named_use.resize(named); es.named_roots.resize(named);
+    es.reg_use.resize(regs);
+    es.func_use.resize(funcs); es.func_roots.resize(funcs);
     es.act.clear();
     es.rule_stale = true;
     for i in n { let a = es.act_held[i]; es.act.push(a); }

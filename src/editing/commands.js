@@ -1246,7 +1246,9 @@ function getActiveRange() {
     || (end.nodeType != Node.TEXT_NODE && end.nodeType != Node.ELEMENT_NODE)
     || !start.ownerDocument || !start.isConnected
     || (start != end && (!end.ownerDocument || !end.isConnected))) {
-        throw "Invalid active range; test bug?";
+        // A selection can be rooted at Document or lose its editor during
+        // replacement. Document-wide commands still work without an edit range.
+        return null;
     }
     return ret;
 }
@@ -5304,7 +5306,8 @@ function deleteSelection(flags) {
         && isHtmlElement(startBlock, "div") && !startBlock.attributes.length
         && isEditingHost(startBlock.parentNode) && !startBlock.previousSibling && !startBlock.nextSibling
         && isHtmlElement(startBlock.firstChild, "br") && startBlock.firstChild == startBlock.lastChild
-        && isEditable(startBlock.firstChild)) {
+        && isEditable(startBlock.firstChild)
+        && !nodeList.some(function(n) { return isHtmlElement(n, ["ol", "ul"]); })) {
             // Deleting all content of the host's only anonymous paragraph
             // leaves its placeholder at the host level. Keep the saved
             // typing overrides for the deleted inline formatting below.
@@ -7413,6 +7416,11 @@ commands["delete"] = {
 
             var from = node.nodeType == Node.TEXT_NODE
                 ? richDeleteRange(node, offset, false)[0] : offset - 1;
+            if (node.nodeType != Node.TEXT_NODE && isHtmlElement(node.childNodes[offset - 1], "hr")
+            && offset >= 2 && isHtmlElement(node.childNodes[offset - 2], "br")
+            && isEditable(node.childNodes[offset - 2]) && isExtraneousLineBreak(node.childNodes[offset - 2])) {
+                from = offset - 2;
+            }
             getSelection().extend(node, from);
             getActiveRange().setStart(node, from);
 
@@ -8055,8 +8063,19 @@ commands.forwarddelete = {
 
             // "Call extend(node, offset + 1) on the context object's
             // Selection."
-            getSelection().extend(node, offset + 1);
-            getActiveRange().setEnd(node, offset + 1);
+            var endNode_ = node, endOffset_ = offset + 1;
+            if (isHtmlElement(node.childNodes[offset], "hr") && isInlineNode(node.childNodes[offset - 1])) {
+                var afterHr = node.childNodes[offset + 1];
+                if (afterHr && afterHr.nodeType == Node.TEXT_NODE && isEditable(afterHr)) {
+                    var leadHr = textEdge(afterHr, true);
+                    if (leadHr > 0 && leadHr < afterHr.length) {
+                        endNode_ = afterHr;
+                        endOffset_ = leadHr;
+                    }
+                }
+            }
+            getSelection().extend(endNode_, endOffset_);
+            getActiveRange().setEnd(endNode_, endOffset_);
 
             // "Delete the selection."
             deleteSelection();
@@ -10240,4 +10259,4 @@ commandNames.forEach(function(command) {
 //@}
 
 
-return { blockDeleteRange: blockDeleteRange, emptyLineRange: emptyLineRange, execCommand: myExecCommand, queryCommandEnabled: myQueryCommandEnabled, queryCommandIndeterm: myQueryCommandIndeterm, queryCommandState: myQueryCommandState, queryCommandSupported: myQueryCommandSupported, queryCommandValue: myQueryCommandValue };
+return { atCollapsedEdge: atCollapsedEdge, blockDeleteRange: blockDeleteRange, emptyLineRange: emptyLineRange, execCommand: myExecCommand, queryCommandEnabled: myQueryCommandEnabled, queryCommandIndeterm: myQueryCommandIndeterm, queryCommandState: myQueryCommandState, queryCommandSupported: myQueryCommandSupported, queryCommandValue: myQueryCommandValue };
