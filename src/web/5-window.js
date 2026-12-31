@@ -147,7 +147,10 @@ const nameWindow = name => {
 K.windowName = () => windowName;
 getter('name', () => windowName, v => { nameWindow(str(v)); });
 getter('status', () => windowStatus, v => { windowStatus = str(v); });
-const screenSize = () => (K.frameParent ? K.frameParent.screenSize() : vpDim());
+const screenSize = () => {
+  if (K.emulated.screen) return [K.emulated.screen.width, K.emulated.screen.height];
+  return K.frameParent ? K.frameParent.screenSize() : vpDim();
+};
 K.screenSize = screenSize;
 const screenObj = { get width() { return screenSize()[0]; }, get height() { return screenSize()[1]; }, get availWidth() { return screenSize()[0]; }, get availHeight() { return screenSize()[1]; }, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary', angle: 0, addEventListener() {} } };
 getter('screen', () => screenObj);
@@ -184,15 +187,25 @@ getter('visualViewport', () => visualViewportObj);
   Object.defineProperty(c, Symbol.toStringTag, { value: 'console', configurable: true });
 }
 roGetter('crossOriginIsolated', () => !!K.crossOriginIsolated);
-const navigatorLanguages = Object.freeze(['en-US']);
+// A controller's list may have weights, as the header has: de-DE,de;q=0.9
+const defaultLanguages = Object.freeze(['en-US']);
+let languagesFor, languageList = defaultLanguages;
+const navigatorLanguages = () => {
+  const wanted = K.emulated.acceptLanguage;
+  if (wanted !== languagesFor) {
+    languagesFor = wanted;
+    languageList = wanted ? Object.freeze(wanted.split(',').map(l => l.split(';')[0].trim())) : defaultLanguages;
+  }
+  return languageList;
+};
 class Navigator {
   constructor() { illegal(); }
   get userAgent() { return K.userAgent || 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/140.0.0.0 Safari/537.36'; }
   get appVersion() { return this.userAgent.slice(8); }
   get platform() { return 'Linux x86_64'; }
   get vendor() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return 'Google Inc.'; }
-  get language() { return 'en-US'; }
-  get languages() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return navigatorLanguages; }
+  get language() { return navigatorLanguages()[0]; }
+  get languages() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return navigatorLanguages(); }
   get onLine() { return !K.offline; }
   get cookieEnabled() { return true; }
   get hardwareConcurrency() { return 4; }
@@ -3414,6 +3427,9 @@ const seal = () => {
   K.cookieSet = () => fail('SecurityError', "Failed to set the 'cookie' property on 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag.");
 };
 // The host calls start(url, html, options) to commit a document.
+// Called with the new settings and those before, when a document starts and at each change.
+K.emulationWatchers = [];
+K.emulated = {};
 K.start = (url, html, o) => {
   K.navigating = false;
   if (o.initialWindow && K.initialBlank) {
@@ -3479,7 +3495,7 @@ K.start = (url, html, o) => {
     delete G.ImageTrack;
     delete G.ImageTrackList;
   }
-  K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; } if (o.frame) K.enterFrame(o.frame); if (o.worker) { K.enterWorker(o); return; } if (o.jsshell) { K.enterJsShell(o); return; } K.serviceClient(o.service); K.statusCode = o.status ?? (/^https?:/.test(url) ? 200 : 0); K.setPolicies(o.csp ?? (embedder && /^about:/.test(url) ? embedder.policyList() : []), o.endpoints); if (o.links) headerLinks(o.links); K.times.domLoading = 0;
+  K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.emulated = o.emulated ?? embedder?.emulated ?? {}; for (const changed of K.emulationWatchers) changed(K.emulated, {}); K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; } if (o.frame) K.enterFrame(o.frame); if (o.worker) { K.enterWorker(o); return; } if (o.jsshell) { K.enterJsShell(o); return; } K.serviceClient(o.service); K.statusCode = o.status ?? (/^https?:/.test(url) ? 200 : 0); K.setPolicies(o.csp ?? (embedder && /^about:/.test(url) ? embedder.policyList() : []), o.endpoints); if (o.links) headerLinks(o.links); K.times.domLoading = 0;
   K.times.url = K.url;
   if (o.times) K.navigationTimes(o.times);
   K.localLoad = o.frame?.localLoad;

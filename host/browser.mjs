@@ -12,6 +12,7 @@ import { HttpCache, Logins } from './network.mjs';
 import { Page, USER_AGENT } from './page.mjs';
 import { runJsShell } from './jsshell.mjs';
 import { isBlank, newId } from './common.mjs';
+import { PermissionGrants } from './emulation.mjs';
 
 // Message ports that left the process they were made in: which engine each is
 // in now, or what is waiting for it while it travels.
@@ -128,6 +129,7 @@ class Context {
     return {error:'blob not found'};
   }
   downloads = null;
+  permissions = new PermissionGrants();
   constructor(id) { this.id = id; }
 }
 
@@ -825,7 +827,14 @@ export class Browser {
         const bounds = {left:0, top:0, width:1280, height:720, windowState:'normal'};
         return method === 'Browser.getWindowBounds' ? {bounds} : {windowId:window.id, bounds};
       }
-      case 'Browser.setWindowBounds': case 'Browser.setContentsSize': case 'Browser.grantPermissions': case 'Browser.resetPermissions': case 'Browser.setPermission': return {};
+      case 'Browser.setWindowBounds': case 'Browser.setContentsSize': return {};
+      case 'Browser.grantPermissions': case 'Browser.resetPermissions': case 'Browser.setPermission': {
+        const context = this.#context(p.browserContextId);
+        if (method === 'Browser.grantPermissions') context.permissions.grant(p.origin, p.permissions);
+        else if (method === 'Browser.setPermission') context.permissions.set(p.origin, p.permission, p.setting);
+        else context.permissions.reset();
+        return Promise.all([...this.#pages.values()].filter(q => q.context === context).map(q => q.emulation.tell())).then(() => ({}));
+      }
       case 'Browser.setDownloadBehavior': this.#context(p.browserContextId).downloads = p; return {};
       case 'Browser.cancelDownload': return {};
       case 'Target.setDiscoverTargets': {

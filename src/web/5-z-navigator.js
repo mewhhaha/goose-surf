@@ -759,7 +759,7 @@ class ScreenOrientation extends EventTarget {
 tag(ScreenOrientation, 'ScreenOrientation');
 onHandlers(ScreenOrientation.prototype, ['change']);
 // A window without a page has no screen.
-const screenArea = () => (K.left ? [0, 0] : vp());
+const screenArea = () => (K.left ? [0, 0] : K.screenSize());
 class Screen {
   constructor() { illegal(); }
   get width() { navOwn(this, Screen); return screenArea()[0]; }
@@ -1132,8 +1132,8 @@ K.setupWorkerNavigator = secure => {
     get product() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return 'Gecko'; }
     get appName() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return 'Netscape'; }
     get appCodeName() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return 'Mozilla'; }
-    get language() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return 'en-US'; }
-    get languages() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return navigatorLanguages; }
+    get language() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return navigatorLanguages()[0]; }
+    get languages() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return navigatorLanguages(); }
     get onLine() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return !K.offline; }
     get hardwareConcurrency() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return 4; }
     get deviceMemory() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return 8; }
