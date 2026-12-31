@@ -145,6 +145,7 @@
     if (!result) fail('EncodingError','Video decoding failed');
     const [bytes,handle,w,h] = result;
     s.handle = handle;
+    if (!w) return null; // a picture that only others refer to
     const init = {format:'I420',codedWidth:w,codedHeight:h,timestamp,transfer:[bytes],
       colorSpace:c.colorSpace || sd,rotation:c.rotation,flip:c.flip};
     if (duration !== null) init.duration = duration;
@@ -203,7 +204,10 @@
         else {
           s.count--;
           if (s.audio) audioCodecs.process(s,msg.frame,emit);
-          else emit(...process(s,msg.frame,msg.key));
+          else {
+            const out = process(s,msg.frame,msg.key);
+            if (out) emit(...out);
+          }
           if (s.epoch === epoch) fireSimple(s.target,'dequeue');
         }
       } catch (e) {

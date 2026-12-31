@@ -15,6 +15,7 @@ const { chromium } = createRequire(deps + '/')('playwright-core');
 const root = process.env.WPT_SRC ?? join(homedir(), '.cache/kitesurf-wpt/src');
 const mp4 = await readFile(join(root,'media/green-at-15.mp4'));
 const disabled = process.argv.includes('--no-video');
+// The decoders written in Goose: VP8 and VP9.
 const vp8Only = process.argv.includes('--vp8');
 const webm = vp8Only || process.argv.includes('--webm');
 // Twelve pictures at ten a second, each lighter than the one before. They
@@ -143,11 +144,10 @@ async function check(browser, name, noVideo) {
     await page.goto(base);
     const video = page.locator('video');
     const support = await video.evaluate(v => [v.canPlayType('video/mp4'),v.canPlayType('video/mp4; codecs="avc1.42C01E"'),v.canPlayType('video/mp4; codecs="bogus"')]);
-    assert.deepEqual(support,noVideo || vp8 ? ['','',''] : ['maybe','probably','']);
+    assert.deepEqual(support,noVideo ? ['','',''] : ['maybe',vp8 ? '' : 'probably','']);
     if (webm) {
       const types = await video.evaluate(v => ['video/webm','video/webm; codecs="vp8"','video/webm; codecs="vp9"','video/webm; codecs="bogus"'].map(t => v.canPlayType(t)));
-      if (vp8) assert.deepEqual(types,['maybe','probably','','']);
-      else assert.deepEqual(types,noVideo ? ['','','',''] : ['maybe','probably','probably','']);
+      assert.deepEqual(types,noVideo ? ['','','',''] : ['maybe','probably','probably','']);
     }
     if (noVideo || vp8) {
       const unavailable = await video.evaluate(async v => {
@@ -282,18 +282,14 @@ async function check(browser, name, noVideo) {
         assert.deepEqual(await load('/vp8'),[320,240,10]);
         const white = await frame();
         assert.ok(white.every(c => c >= 245),'VP8 should show a white frame');
-        if (vp8) {
-          assert.equal(await load('/vp9'),'error');
-        } else {
-          assert.deepEqual(await load('/vp9'),[320,240,30]);
-          const blue = await frame();
-          assert.ok(dominant(blue,2),'VP9 should start blue: '+blue.subarray(0,3).toString('hex'));
-          await seek(15.01);
-          assert.ok(dominant(await frame(),1),'VP9 should turn green at 15 seconds');
-          await seek(0);
-          assert.ok(blue.equals(await frame()),'backward seek should restore blue');
-          console.log(name,'WebM fallback after truncation, VP8 and VP9 pixels and seeks passed');
-        }
+        assert.deepEqual(await load('/vp9'),[320,240,30]);
+        const blue = await frame();
+        assert.ok(dominant(blue,2),'VP9 should start blue: '+blue.subarray(0,3).toString('hex'));
+        await seek(15.01);
+        assert.ok(dominant(await frame(),1),'VP9 should turn green at 15 seconds');
+        await seek(0);
+        assert.ok(blue.equals(await frame()),'backward seek should restore blue');
+        console.log(name,'WebM fallback after truncation, VP8 and VP9 pixels and seeks passed');
       }
     }
     const error = await video.evaluate(async v => {
@@ -307,7 +303,7 @@ async function check(browser, name, noVideo) {
       let films = ['film.mp4','film-parts.mp4'];
       let growing = ['mp4'];
       if (webm) { films.push('film.webm'); growing.push('webm'); }
-      if (vp8) { films = ['film-vp8.webm']; growing = ['webm']; }
+      if (vp8) { films = ['film-vp8.webm','film.webm']; growing = ['webm']; }
       for (const type of films) {
         const {duration, shown, played} = await page.evaluate(filmPictures,'/' + type);
         assert.ok(Math.abs(duration-1.2) < 0.02,`${type} lasts ${duration}`);

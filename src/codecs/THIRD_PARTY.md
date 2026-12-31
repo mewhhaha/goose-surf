@@ -46,3 +46,12 @@ reference to [Go internal/zstd](https://github.com/golang/go/tree/6e676ab2b809d4
 especially fse.go and huff.go. See [Go's BSD license](licenses/go-zstd-BSD).
 The Goose implementation uses bounded independent block buffers, explicit
 bit positions and resumable frame state. No Go compiler or runtime is used.
+
+## VP9 decoder
+
+`src/ks_vp9.goose` and `src/ks_vp9_tables.goose` follow
+[libvpx v1.12.0](https://github.com/webmproject/libvpx/tree/v1.12.0/vp9).
+The probabilities, scan orders, filters and quantizer steps are its tables.
+The transforms were generated from its C functions. See the
+[BSD license and patent grant](licenses/libvpx-BSD). No libvpx code is
+compiled into the browser.
