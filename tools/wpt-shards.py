@@ -172,7 +172,19 @@ def load_cases(inventory, selection, pin):
     return [cases[url] for url in sorted(cases)], baseline, dependencies
 
 
-def defer(case, host, *, defer_nested=False):
+def is_print_crashtest(url):
+    path = urlsplit(url).path
+    if re.search(r'\.(?:any(?:\.[\w-]+)?|window|worker|shadowrealm(?:-in-[\w-]+)?|serviceworker(?:-module)?)\.html$',
+                 path, re.ASCII | re.IGNORECASE):
+        return False
+    name = path.rsplit('/', 1)[-1]
+    if not re.search(r'\.(?:html?|xht|xhtml|xml|svg)$', name, re.ASCII | re.IGNORECASE):
+        return False
+    stem = name.rsplit('.', 1)[0]
+    return '-' in stem and stem.rsplit('-', 1)[1].split('.', 1)[0].lower() == 'print'
+
+
+def defer(case, host, *, defer_nested=False, defer_routing=False):
     kind, url = case['type'], case['url']
     if kind == 'print-reftest':
         return 'print comparison unavailable'
@@ -184,13 +196,13 @@ def defer(case, host, *, defer_nested=False):
         return 'requires JS shell'
     if case['subdomain'] or case['metadata'][-1].get('pac'):
         return 'subdomain or proxy setup unavailable'
-    # Match the pinned executor's classification, including the suffix check
-    # on the complete variant. A harness timeout is not a crash comparison.
-    crash = '/crashtests/' in url or bool(re.search(r'-crash(?:\.[\w-]+)*\.x?html?$', url, re.ASCII))
-    if crash != (kind == 'crashtest'):
-        return 'crashtest routing mismatch'
-    if url.startswith('/css/printing/') or re.search(r'-print(?:-ref)?(?:\.tentative)?\.html$', url):
-        return 'print media routing'
+    if defer_routing:
+        # Frozen #203 filename-only routing deferrals used only for historical replay.
+        crash = '/crashtests/' in url or bool(re.search(r'-crash(?:\.[\w-]+)*\.x?html?$', url, re.ASCII))
+        if crash != (kind == 'crashtest'):
+            return 'crashtest routing mismatch'
+        if url.startswith('/css/printing/') or re.search(r'-print(?:-ref)?(?:\.tentative)?\.html$', url):
+            return 'print media routing'
     # Match the actual routing decision in test/wpt-suite.mjs. Never rewrite a URL.
     route = 'http'
     if '.https.' in url:
@@ -202,13 +214,13 @@ def defer(case, host, *, defer_nested=False):
     return None
 
 
-def generate(inventory, selection, size, *, historical_setup=None, defer_nested=False):
+def generate(inventory, selection, size, *, historical_setup=None, defer_nested=False, defer_routing=False):
     config = setup()
     if historical_setup is not None:
         config = {**config, **historical_setup}
     cases, baseline, dependencies = load_cases(inventory, selection, config['wpt'])
     files = {}
-    version = 2 if (historical_setup is not None or defer_nested) else 3
+    version = 2 if (historical_setup is not None or defer_nested or defer_routing) else 3
     plan = {'version': version, 'setup': config, 'size': size, 'baseline': baseline,
             'coverageSha256': digest(encode(cases)), 'cases': cases, 'hosts': {}}
     if dependencies and version == 3:
@@ -217,7 +229,7 @@ def generate(inventory, selection, size, *, historical_setup=None, defer_nested=
         groups = defaultdict(list)
         deferred = {}
         for case in cases:
-            reason = defer(case, host, defer_nested=defer_nested)
+            reason = defer(case, host, defer_nested=defer_nested, defer_routing=defer_routing)
             if reason:
                 deferred[case['url']] = reason
             else:
@@ -409,9 +421,10 @@ def execute(directory, dest, host, shard, config):
         env = dict(os.environ, **config['env'], TMPDIR=tmp, SAMPLE='1',
                    KS_HOST=HOSTS[host]['KS_HOST'], WPT_HOST=HOSTS[host]['origin'],
                    WPT_LOOPBACK_SITES=HOSTS[host]['WPT_LOOPBACK_SITES'],
+                   WPT_TEST_TYPE=shard['type'],
                    TESTS=str(directory / shard['tests']), RESULTS=str(dest / 'results.json'),
                    SUMMARY=str(dest / 'summary.json'))
-        for key in ('SAVE_DIFF', 'TSV'):
+        for key in ('SAVE_DIFF', 'TSV', 'WPT_TEST_TYPES', 'WPT_MANIFEST'):
             env.pop(key, None)
         try:
             process = subprocess.run(['node', 'test/wpt-suite.mjs', '--list'], cwd=ROOT, env=env,
@@ -513,6 +526,47 @@ def check_reftest(url, result, refs, host):
     check(passed == (actual == 'PASS'), f'{url}: conflicting reftest verdict')
 
 
+def check_crashtest(url, result):
+    actual = result.get('actual')
+    reason = str(result.get('reason') or '')
+    check(actual != 'FAIL', f'{url}: crashtest cannot report FAIL')
+    if actual == 'PASS':
+        if is_print_crashtest(url):
+            check(reason == 'crashtest: loaded and printed without crashing',
+                  f'{url}: missing print-media crashtest completion')
+        else:
+            check(reason in ('crashtest: loaded without crashing',
+                             'crashtest: test document finished before navigation, replacement responsive'),
+                  f'{url}: missing crashtest completion')
+    elif actual in ('TIMEOUT', 'CRASH'):
+        check(bool(reason.strip()), f'{url}: missing crashtest {actual.lower()} reason')
+
+
+def check_shard_result(url, result, kind, refs, host):
+    """Keep compact reports subject to the same routing checks as raw shard receipts."""
+    check(result.get('manifestType', kind) == kind, f'{url}: mismatched manifestType')
+    if kind == 'reftest':
+        check_reftest(url, result, refs, HOSTS[host]['origin'])
+        evidence = result.get('reftest')
+        if evidence is not None:
+            check(evidence.get('media') == '', f'{url}: missing or non-screen media')
+    elif kind == 'crashtest':
+        check(not result.get('pass') and not result.get('failed') and not result.get('counts'),
+              f'{url}: unexpected harness assertions on crashtest')
+        check_crashtest(url, result)
+    else:
+        check(not str(result.get('reason') or '').startswith('crashtest:')
+              and result.get('source') != 'crashtest' and not result.get('reftest'),
+              f'{url}: testharness misrouted as crashtest or reftest')
+        if result['actual'] == 'PASS':
+            counts = result.get('counts') or {}
+            check(not result.get('failed') and (
+                (not counts and type(result.get('pass')) is int and result['pass'] > 0)
+                or (not result.get('pass') and isinstance(counts, dict) and set(counts) == {'PASS'}
+                    and type(counts['PASS']) is int and counts['PASS'] > 0)),
+                f'{url}: missing or conflicting harness assertions')
+
+
 def reconcile(dest, host, shard, urls, config, build, refs):
     checked_path(dest)
     check(all(p.is_file() and not p.is_symlink() for p in dest.iterdir()),
@@ -530,6 +584,7 @@ def reconcile(dest, host, shard, urls, config, build, refs):
           and type(summary['workers']) is int and summary['workers'] == int(env['WORKERS'])
           and type(summary['timeoutMs']) is int and summary['timeoutMs'] == int(env['TIMEOUT'])
           and summary['freshContext'] is False and not summary.get('serialWorkers')
+          and summary.get('testType') == shard['type']
           and summary['wptHost'] == HOSTS[host]['origin'] and summary['build'] == build,
           'wrong setup, build or first attempt')
     if host == 'native':
@@ -559,28 +614,32 @@ def reconcile(dest, host, shard, urls, config, build, refs):
             reason = harness.get('message')
         check(result['actual'] == actual and result['reason'] == reason and result['failed'] == failed
               and type(result['pass']) is int and result['pass'] == len(subtests) - len(failed), f'{url}: conflicting per-test output')
+        check(row.get('manifestType') == shard['type'], f'{url}: mismatched manifestType')
         if shard['type'] == 'reftest':
             if actual in ('PASS', 'FAIL'):
                 check(str(reason).startswith('reftest ['), f'{url}: missing screenshot comparison')
             check(encode(result.get('reftest')) == encode(row.get('reftest')),
                   f'{url}: conflicting reftest comparison evidence')
-            check_reftest(url, result, refs, HOSTS[host]['origin'])
+        elif shard['type'] == 'crashtest':
+            check(not subtests and not row.get('counts'), f'{url}: unexpected harness assertions on crashtest')
+            check(row.get('source') == 'crashtest', f'{url}: wrong crashtest source')
         elif actual in ('PASS', 'FAIL'):
-            if shard['type'] == 'crashtest':
-                check(str(reason).startswith('crashtest:'), f'{url}: missing crash check')
-            else:
-                # The executor falls back to aggregate counts only when the
-                # harness did not render individual assertion rows.
-                outcomes = row.get('counts') or {}
-                check(harness.get('status') == 'OK' and (subtests or outcomes),
-                      f'{url}: missing harness assertions')
-                check(isinstance(outcomes, dict) and not (subtests and outcomes)
-                      and all(type(n) is int and n > 0 for n in outcomes.values()),
-                      f'{url}: invalid harness counts')
-                if subtests:
-                    outcomes = Counter(s['status'] for s in subtests)
-                check((actual == 'PASS') == (set(outcomes) == {'PASS'}),
-                      f'{url}: conflicting harness verdict')
+            check(not str(reason or '').startswith('crashtest:') and row.get('source') != 'crashtest',
+                  f'{url}: testharness misrouted as crashtest')
+            # The executor falls back to aggregate counts only when the
+            # harness did not render individual assertion rows.
+            outcomes = row.get('counts') or {}
+            check(harness.get('status') == 'OK' and (subtests or outcomes),
+                  f'{url}: missing harness assertions')
+            check(isinstance(outcomes, dict) and not (subtests and outcomes)
+                  and all(type(n) is int and n > 0 for n in outcomes.values()),
+                  f'{url}: invalid harness counts')
+            if subtests:
+                outcomes = Counter(s['status'] for s in subtests)
+            check((actual == 'PASS') == (set(outcomes) == {'PASS'}),
+                  f'{url}: conflicting harness verdict')
+        check((row.get('counts') or {}) == (result.get('counts') or {}), f'{url}: conflicting aggregate counts')
+        check_shard_result(url, result, shard['type'], refs, host)
     expected = dict(byOutcome=dict(counts), total=len(urls), expected=counts['PASS'],
                     unexpectedFail=len(urls) - counts['PASS'], unexpectedPass=0)
     check(encode(dict(counts)) == encode(summary['actual'])
@@ -682,6 +741,7 @@ def validate_report_data(data, plan, files, index, run_attempt=1):
     check(isinstance(hosts_data, dict) and set(hosts_data) == set(HOSTS), 'invalid shard hosts')
     remaining = set(names)
     refs = reference_index(plan)
+    kinds = {c['url']: c['type'] for c in plan['cases']}
     results_by_host = {}
     for host in HOSTS:
         entry = plan['hosts'][host]
@@ -699,8 +759,7 @@ def validate_report_data(data, plan, files, index, run_attempt=1):
         check((host in builds) == bool(selected), f'unattributed shard build: {host}')
         for url, row in results.items():
             check_no_retry_row(row, url, run_attempt)
-            if url in refs:
-                check_reftest(url, row, refs, HOSTS[host]['origin'])
+            check_shard_result(url, row, kinds[url], refs, host)
             check(row.get('url', url) == url and row.get('host', host) == host
                   and row.get('hostMode', host) == host, f'{url}: mismatched host or url')
             check(row.get('actual') in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP')

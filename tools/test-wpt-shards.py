@@ -69,8 +69,8 @@ class Shards(unittest.TestCase):
         fingerprint = sha256(''.join(url + '\n' for url in runner).encode()).hexdigest()
         types = Counter(row['type'] for row in self.cases)
         counts = {'types': {kind: [len(items[kind]), count, count] for kind, count in types.items()},
-                  'areas': Counter(row['url'].split('/')[1] for row in self.cases)}
-        counts['areas']['css/css-display'] = counts['areas'].pop('css')
+                  'areas': Counter('/'.join(row['url'].split('/')[1:3 if row['url'].startswith('/css/') else 2])
+                                   for row in self.cases)}
         self.baseline = self.root / 'tools/wpt-shards-baseline.json'
         self.baseline.write_text(json.dumps({
             'wpt': pin, 'manifestSha256': sha256((self.root / 'inventory').read_bytes()).hexdigest(),
@@ -193,7 +193,7 @@ class Shards(unittest.TestCase):
             if reftest_res is None:
                 reftest_res = reftest_raw
             summary = dict(suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
-                           workers=5, timeoutMs=31000, freshContext=False, wptHost='web-platform.test',
+                           workers=5, timeoutMs=31000, freshContext=False, testType='reftest', wptHost='web-platform.test',
                            build=build, coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
                            total=1, actual={actual: 1})
             raw = dict(
@@ -201,7 +201,7 @@ class Shards(unittest.TestCase):
                              unexpectedFail=int(actual != 'PASS'), unexpectedPass=0),
                 truncated=False, requested=1,
                 results=[dict(test=url, expected='PASS', unexpected=(actual != 'PASS'),
-                              actual=actual, reason=reason, subtests=[], reftest=reftest_raw)],
+                              actual=actual, reason=reason, subtests=[], manifestType='reftest', reftest=reftest_raw)],
             )
             rows = {url: dict(theirs='UNLISTED', actual=actual, reason=reason, failed=[], reftest=reftest_res)}
             rows[url]['pass'] = 0
@@ -211,6 +211,7 @@ class Shards(unittest.TestCase):
             (dest / 'exit-code').write_text(f'{int(actual != "PASS")}\n')
 
         good_reftest = dict(
+            media='',
             rel='mismatch', href='http://web-platform.test:8000/ref.html', nested=True,
             comparisons=[
                 dict(from_='http://web-platform.test:8000' + url, to='http://web-platform.test:8000' + target,
@@ -303,12 +304,189 @@ class Shards(unittest.TestCase):
                             self.assertEqual(shard[field], cases[url][field])
                     urls.extend(batch)
                 self.assertCountEqual(urls, list(cases))
-                for i in [8, 9, 11, 14, 15, 16, 17, 18]:
+                for i in [8, 9, 14, 15, 16, 17, 18]:
                     self.assertIn(self.cases[i]['url'], entry['deferred'])
-                for i in [10, 13]:
+                for i in [10, 11, 13]:
                     self.assertNotIn(self.cases[i]['url'], entry['deferred'])
                 if scope == 'all':
                     self.assertIn(self.cases[12]['url'], entry['deferred'])
+
+    def test_manifest_type_routing_plans_crash_and_print_media_cases(self):
+        self.cases.extend([
+            case('/IndexedDB/crashtests/create-index.any.html', 'testharness'),
+            case('/IndexedDB/crashtests/create-index.any.serviceworker.html', 'testharness'),
+            case('/WebCryptoAPI/import_export/crashtests/importKey-unsettled-promise.https.any.html', 'testharness'),
+            case('/streams/readable-streams/cross-realm-crash.window.html', 'testharness'),
+            case('/svg/animations/animated-classname-crash.svg', 'crashtest'),
+            case('/xml/xslt/strip-space-crash.xml', 'crashtest'),
+            case('/css/css-page/crashtests/negative-margin-print.html', 'crashtest'),
+            case('/css/printing/animated-image-print-image-orientation-none.html', 'reftest'),
+        ])
+        self.inputs()
+        (self.root / 'selection').unlink()
+        self.cli(output='routed', selection='all')
+        self.cli('verify', output='routed', selection='all')
+        plan = json.loads((self.root / 'routed/plan.json').read_bytes())
+        planned_by_host = {
+            host: {
+                url
+                for s in entry['shards']
+                for url in json.loads((self.root / 'routed' / s['tests']).read_bytes())
+            }
+            for host, entry in plan['hosts'].items()
+        }
+        # Both hosts plan the HTTP testharness mismatches, SVG/XML crashtests, print crashtests, and /css/printing/ reftest.
+        for url in (
+            '/IndexedDB/crashtests/create-index.any.html',
+            '/streams/readable-streams/cross-realm-crash.window.html',
+            '/svg/animations/animated-classname-crash.svg',
+            '/xml/xslt/strip-space-crash.xml',
+            '/css/css-page/crashtests/negative-margin-print.html',
+            '/css/printing/animated-image-print-image-orientation-none.html',
+        ):
+            self.assertIn(url, planned_by_host['node'], url)
+            self.assertIn(url, planned_by_host['native'], url)
+            self.assertNotIn(url, plan['hosts']['node']['deferred'], url)
+            self.assertNotIn(url, plan['hosts']['native']['deferred'], url)
+        # .https. testharness mismatch is planned on Node, explicitly deferred on Native (#95).
+        https_url = '/WebCryptoAPI/import_export/crashtests/importKey-unsettled-promise.https.any.html'
+        self.assertIn(https_url, planned_by_host['node'])
+        self.assertEqual(plan['hosts']['native']['deferred'][https_url], 'native HTTPS unavailable')
+        # .any.serviceworker.html moves from crashtest mismatch to protocol routing deferral (#485).
+        sw_url = '/IndexedDB/crashtests/create-index.any.serviceworker.html'
+        for host in ('node', 'native'):
+            self.assertEqual(plan['hosts'][host]['deferred'][sw_url], 'other protocol or routing')
+
+        # Historical replay mode (defer_routing=True) retains the frozen #203 filename deferrals.
+        spec = importlib.util.spec_from_file_location('wpt_shards_hist_r4', self.root / 'tools/wpt-shards.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.ROOT = self.root
+        hist_plan, _ = mod.generate(self.root / 'inventory', 'all', 2, defer_routing=True)
+        self.assertEqual(hist_plan['version'], 2)
+        self.assertEqual(hist_plan['hosts']['node']['deferred']['/IndexedDB/crashtests/create-index.any.html'],
+                         'crashtest routing mismatch')
+        self.assertEqual(hist_plan['hosts']['node']['deferred']['/svg/animations/animated-classname-crash.svg'],
+                         'crashtest routing mismatch')
+        self.assertEqual(hist_plan['hosts']['node']['deferred']['/css/css-page/crashtests/negative-margin-print.html'],
+                         'print media routing')
+        self.assertEqual(hist_plan['hosts']['node']['deferred']['/css/printing/animated-image-print-image-orientation-none.html'],
+                         'print media routing')
+
+    def test_reconcile_crashtest_print_media_and_manifest_type_guards(self):
+        self.cases.extend([
+            case('/svg/animations/animated-classname-crash.svg', 'crashtest'),
+            case('/css/css-page/crashtests/negative-margin-print.html', 'crashtest'),
+            case('/IndexedDB/crashtests/create-index.any.html', 'testharness'),
+            case('/css/printing/animated-image-print-image-orientation-none.html', 'reftest'),
+        ])
+        self.inputs()
+        (self.root / 'selection').unlink()
+        self.cli(output='out', selection='all')
+        plan = json.loads((self.root / 'out/plan.json').read_bytes())
+        build = dict(hostMode='node', gitCommit='c' * 40, ksEngineSha256='e' * 64, hostSha256='a' * 64)
+        plan_sha = sha256((self.root / 'out/plan.json').read_bytes()).hexdigest()
+
+        def write_shard(shard, raw_row, result_row, *, summary_extra=None):
+            name = shard['tests']
+            dest = self.root / 'receipts' / Path(name).stem
+            if (self.root / 'receipts').exists():
+                shutil.rmtree(self.root / 'receipts')
+            dest.mkdir(parents=True)
+            (self.root / 'receipts/run.json').write_text(json.dumps(
+                dict(planSha256=plan_sha, shards=[name], builds={'node': build})))
+            actual = raw_row['actual']
+            summary = dict(suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
+                           workers=5, timeoutMs=31000, freshContext=False, testType=shard['type'],
+                           wptHost='web-platform.test', build=build,
+                           coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
+                           total=1, actual={actual: 1})
+            summary.update(summary_extra or {})
+            raw = dict(summary=dict(total=1, byOutcome={actual: 1}, expected=int(actual == 'PASS'),
+                                    unexpectedFail=int(actual != 'PASS'), unexpectedPass=0),
+                       truncated=False, requested=1, results=[raw_row])
+            (dest / 'summary.json').write_text(json.dumps(summary))
+            (dest / 'http-report.json').write_text(json.dumps(raw))
+            (dest / 'results.json').write_text(json.dumps({raw_row['test']: result_row}))
+            (dest / 'exit-code').write_text(f'{int(actual != "PASS")}\n')
+
+        def find_shard(url):
+            for s in plan['hosts']['node']['shards']:
+                if url in json.loads((self.root / 'out' / s['tests']).read_bytes()):
+                    return s
+            raise AssertionError(url)
+
+        # Print crashtest PASS requires 'printed' in reason; plain screen load PASS is rejected.
+        p_url = '/css/css-page/crashtests/negative-margin-print.html'
+        p_shard = find_shard(p_url)
+        good_print_raw = dict(test=p_url, expected='PASS', unexpected=False, actual='PASS',
+                              source='crashtest', manifestType='crashtest',
+                              reason='crashtest: loaded and printed without crashing', subtests=[])
+        good_print_res = dict(theirs='UNLISTED', actual='PASS', reason=good_print_raw['reason'], failed=[])
+        good_print_res['pass'] = 0
+        write_shard(p_shard, good_print_raw, good_print_res)
+        self.cli('report', selection='all', extra=['--receipts', 'receipts'])
+
+        missing = dict(good_print_raw)
+        del missing['manifestType']
+        write_shard(p_shard, missing, good_print_res)
+        self.cli('report', selection='all', extra=['--receipts', 'receipts'], error='mismatched manifestType')
+
+        bad_screen_raw = dict(good_print_raw, reason='crashtest: loaded without crashing')
+        write_shard(p_shard, bad_screen_raw, dict(good_print_res, reason=bad_screen_raw['reason']))
+        self.cli('report', selection='all', extra=['--receipts', 'receipts'], error='missing print-media crashtest')
+
+        # Timeout text masquerading as PASS on a crashtest must be rejected; genuine TIMEOUT & CRASH pass.
+        c_url = '/svg/animations/animated-classname-crash.svg'
+        c_shard = find_shard(c_url)
+        fake_pass = dict(test=c_url, expected='PASS', unexpected=False, actual='PASS',
+                         source='crashtest', manifestType='crashtest',
+                         reason='crashtest: test-wait never cleared', subtests=[])
+        fake_res = dict(theirs='UNLISTED', actual='PASS', reason=fake_pass['reason'], failed=[])
+        fake_res['pass'] = 0
+        write_shard(c_shard, fake_pass, fake_res)
+        self.cli('report', selection='all', extra=['--receipts', 'receipts'], error='missing crashtest completion')
+
+        for actual, reason in (('TIMEOUT', 'crashtest: test-wait never cleared'),
+                               ('CRASH', 'crashtest: page unreachable: Target closed')):
+            row = dict(test=c_url, expected='PASS', unexpected=True, actual=actual,
+                       source='crashtest', manifestType='crashtest', reason=reason, subtests=[])
+            res = dict(theirs='UNLISTED', actual=actual, reason=reason, failed=[])
+            res['pass'] = 0
+            write_shard(c_shard, row, res)
+            self.cli('report', selection='all', extra=['--receipts', 'receipts'])
+
+        # Mismatched summary testType must be rejected.
+        write_shard(c_shard, dict(test=c_url, expected='PASS', unexpected=False, actual='PASS',
+                                  source='crashtest', manifestType='crashtest',
+                                  reason='crashtest: loaded without crashing', subtests=[]),
+                    {'theirs': 'UNLISTED', 'actual': 'PASS', 'reason': 'crashtest: loaded without crashing', 'pass': 0, 'failed': []},
+                    summary_extra={'testType': 'testharness'})
+        self.cli('report', selection='all', extra=['--receipts', 'receipts'], error='wrong setup')
+
+        # Testharness under /crashtests/ misrouted as crashtest must be rejected.
+        t_url = '/IndexedDB/crashtests/create-index.any.html'
+        t_shard = find_shard(t_url)
+        misrouted = dict(test=t_url, expected='PASS', unexpected=False, actual='PASS',
+                         source='crashtest', manifestType='testharness', reason='crashtest: loaded without crashing', subtests=[])
+        misrouted_res = {'theirs': 'UNLISTED', 'actual': 'PASS', 'reason': misrouted['reason'], 'pass': 0, 'failed': []}
+        write_shard(t_shard, misrouted, misrouted_res)
+        self.cli('report', selection='all', extra=['--receipts', 'receipts'], error='misrouted as crashtest')
+
+        # Screen reftest under /css/printing/ run with print media must be rejected.
+        r_url = '/css/printing/animated-image-print-image-orientation-none.html'
+        r_shard = find_shard(r_url)
+        origin = 'http://web-platform.test:8000'
+        ref_ev = dict(rel='match', href=origin + '/ref.html', media='print', nested=False,
+                      comparisons=[dict(**{'from': origin + r_url}, to=origin + '/ref.html', rel='match', depth=1,
+                                        match=True, diffPixels=0, totalPixels=100, worstDelta=0,
+                                        fuzzy=None, refCached=False, reason='byte-equal')])
+        r_raw = dict(test=r_url, expected='PASS', unexpected=False, actual='PASS',
+                     source='reftest', manifestType='reftest', reason='reftest [match] byte-equal',
+                     subtests=[], reftest=ref_ev)
+        r_res = {'theirs': 'UNLISTED', 'actual': 'PASS', 'reason': r_raw['reason'], 'pass': 0, 'failed': [], 'reftest': ref_ev}
+        write_shard(r_shard, r_raw, r_res)
+        self.cli('report', selection='all', extra=['--receipts', 'receipts'], error='non-screen media')
 
     def receipts(self):
         self.cli()
@@ -321,16 +499,16 @@ class Shards(unittest.TestCase):
         (dest.parent / 'run.json').write_text(json.dumps(run))
         actual = dict(FAIL=1, ERROR=1)
         summary = dict(suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
-                       workers=5, timeoutMs=31000, freshContext=False, wptHost='web-platform.test',
+                       workers=5, timeoutMs=31000, freshContext=False, testType='testharness', wptHost='web-platform.test',
                        build=build, coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
                        total=2, actual=actual)
         (dest / 'summary.json').write_text(json.dumps(summary))
         subtest = dict(name='assertion', status='FAIL', message='expected blue')
         raw = dict(summary=dict(total=2, byOutcome=actual, expected=0, unexpectedFail=2, unexpectedPass=0),
                    truncated=False, requested=2, results=[
-                       dict(test=urls[0], expected='PASS', unexpected=True, actual='FAIL',
+                       dict(test=urls[0], manifestType='testharness', expected='PASS', unexpected=True, actual='FAIL',
                             harness=dict(status='OK'), subtests=[subtest, subtest]),
-                       dict(test=urls[1], expected='PASS', unexpected=True, actual='ERROR',
+                       dict(test=urls[1], manifestType='testharness', expected='PASS', unexpected=True, actual='ERROR',
                             harness=dict(status='ERROR', message='fixture setup failed'), subtests=[]),
                    ])
         (dest / 'http-report.json').write_text(json.dumps(raw))
@@ -414,6 +592,8 @@ class Shards(unittest.TestCase):
         result.update(subtests=[], counts={'FAIL': 1})
         self.assertEqual(replay('conflicting harness verdict'), 0)
         result['counts'] = {'PASS': 2}
+        self.assertEqual(replay('conflicting aggregate counts'), 0)
+        row['counts'] = result['counts']
         self.assertEqual(replay(), 1)
 
     def test_partial_run_and_setup_errors(self):
@@ -619,7 +799,7 @@ class ScheduledResumableShards(unittest.TestCase):
                 link = {'from': origin + url, 'to': origin + '/ref.html', 'rel': 'match', 'depth': 1,
                         'match': actual == 'PASS', 'diffPixels': diff, 'totalPixels': 100, 'worstDelta': diff,
                         'fuzzy': None, 'refCached': False, 'reason': reason}
-                rows[url]['reftest'] = raw_results[-1]['reftest'] = dict(nested=False, comparisons=[link])
+                rows[url]['reftest'] = raw_results[-1]['reftest'] = dict(media='', nested=False, comparisons=[link])
             else:
                 if actual == 'PASS':
                     subtests = [dict(name='ok', status='PASS', message=None)]
@@ -643,8 +823,10 @@ class ScheduledResumableShards(unittest.TestCase):
                                         actual=actual, harness=harness, subtests=subtests))
                 rows[url] = dict(theirs='UNLISTED', actual=actual, reason=reason, failed=failed)
                 rows[url]['pass'] = passed
+        for raw_row in raw_results:
+            raw_row['manifestType'] = shard['type']
         summary = dict(
-            suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
+            testType=shard['type'], suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
             workers=5, timeoutMs=31000, freshContext=False,
             wptHost='web-platform.test' if host == 'node' else 'localhost',
             build=build,

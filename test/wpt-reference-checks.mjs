@@ -18,8 +18,9 @@ export async function checkReferences(dir, upstream) {
   const parts = readFileSync(file,'utf8').split('\nmain().catch(');
   assert.equal(parts.length,2);
   writeFileSync(file, parts[0].replace('function readReftest() {',
-    'function readReftest(document, location) {') + '\nexport {readReftest, runReftest, PNG};\n');
-  const {readReftest,runReftest,PNG} = await import(pathToFileURL(file));
+    'function readReftest(document, location) {') +
+    '\nexport {readReftest, runReftest, runCrashTest, runOne, classifyTest, setManifestTypes, PNG};\n');
+  const {readReftest,runReftest,runCrashTest,runOne,classifyTest,setManifestTypes,PNG} = await import(pathToFileURL(file));
   const images = [0,200].map(level => {
     const png = new PNG({width:2,height:1});
     png.data.fill(255);
@@ -447,4 +448,377 @@ export async function checkReferences(dir, upstream) {
     }
   }
   console.log('WPT reference combinations checked',count,'plus missing and fuzzy reference controls');
+
+  // --- Issue #478: Authoritative manifest-type routing & genuine crash completion ---
+  // 1. Explicit manifest types override filename heuristics in both directions.
+  for (const url of [
+    '/IndexedDB/crashtests/create-index.any.html',
+    '/IndexedDB/crashtests/create-index.any.worker.html',
+    '/WebCryptoAPI/import_export/crashtests/importKey-unsettled-promise.https.any.html',
+    '/streams/readable-streams/cross-realm-crash.window.html',
+    '/webtransport/datagram-cancel-crash.https.sub.window.html',
+    '/crashtests/forced-testharness-crash.html',
+  ]) {
+    const r = classifyTest(url, 'testharness');
+    assert.deepEqual(r, {
+      manifestType: 'testharness', isCrashTest: false, wantsPrintMedia: false,
+      isPrintCrashTest: false, requireReftest: false, skipReftestDetect: true,
+    }, url);
+  }
+  for (const url of [
+    '/svg/animations/animated-classname-crash.svg',
+    '/svg/styling/font-size-number-calc-crash.svg',
+    '/xml/xslt/strip-space-crash.xml',
+    '/xml/xslt/xslt-reparent-custom-element-crash.xml',
+    '/xml/xslt/xslt-reparent-root-crash.xml',
+    '/custom/no-suffix-crashtest.html',
+  ]) {
+    const r = classifyTest(url, 'crashtest');
+    assert.deepEqual(r, {
+      manifestType: 'crashtest', isCrashTest: true, wantsPrintMedia: false,
+      isPrintCrashTest: false, requireReftest: false, skipReftestDetect: true,
+    }, url);
+  }
+  for (const url of [
+    '/css/css-multicol/crashtests/multicol-at-page-boundary-print.html',
+    '/css/css-page/crashtests/negative-margin-print.html',
+    '/css/css-page/crashtests/root-element-remove-print.html',
+  ]) {
+    const r = classifyTest(url, 'crashtest');
+    assert.deepEqual(r, {
+      manifestType: 'crashtest', isCrashTest: true, wantsPrintMedia: false,
+      isPrintCrashTest: true, requireReftest: false, skipReftestDetect: true,
+    }, url);
+  }
+  assert.deepEqual(
+    classifyTest('/css/printing/animated-image-print-image-orientation-none.html', 'reftest'),
+    {
+      manifestType: 'reftest', isCrashTest: false, wantsPrintMedia: false,
+      isPrintCrashTest: false, requireReftest: true, skipReftestDetect: false,
+    },
+  );
+  assert.deepEqual(
+    classifyTest('/css/css-page/page-box-001-print.html', 'print-reftest'),
+    {
+      manifestType: 'print-reftest', isCrashTest: false, wantsPrintMedia: true,
+      isPrintCrashTest: false, requireReftest: true, skipReftestDetect: false,
+    },
+  );
+  assert.throws(() => classifyTest('/a.html', 'invalid-type'), /invalid manifest type/);
+
+  // Fallback without manifest mirrors WPT sourcefile.py (no /css/printing/ or wrapper false positives).
+  assert.equal(classifyTest('/IndexedDB/crashtests/create-index.any.html', null).isCrashTest, false);
+  assert.equal(classifyTest('/streams/readable-streams/cross-realm-crash.window.html', null).isCrashTest, false);
+  assert.equal(classifyTest('/svg/animations/animated-classname-crash.svg', null).isCrashTest, true);
+  assert.equal(classifyTest('/xml/xslt/strip-space-crash.xml', null).isCrashTest, true);
+  assert.equal(
+    classifyTest('/html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.transfercontrol.to.offscreen-crash.html', null).isCrashTest,
+    true,
+  );
+  assert.equal(classifyTest('/css/printing/animated-image-print-image-orientation-none.html', null).wantsPrintMedia, false);
+  assert.equal(classifyTest('/css/css-page/crashtests/negative-margin-print.html', null).isPrintCrashTest, true);
+  assert.equal(classifyTest('/css/css-break/abspos-in-clipped-overflow-print.html', null).wantsPrintMedia, true);
+
+  // 2. Genuine crash completion vs timeouts (hung test-wait / reftest-wait / loading), HTTP errors, and CRASH.
+  const makeCrashPage = ({ states = [], evalError = null, cdpCalls = [], pdfResult = { data: 'JVBERi0xLjQK' }, pdfError = null, mediaError = null } = {}) => {
+    let idx = 0;
+    let dispatched = 0;
+    const session = {
+      async send(method, params) {
+        cdpCalls.push([method, params]);
+        if (method === 'Emulation.setEmulatedMedia' && mediaError) throw mediaError;
+        if (method === 'Page.printToPDF') {
+          if (pdfError) throw pdfError;
+          return pdfResult;
+        }
+        return {};
+      },
+      async detach() { cdpCalls.push(['detach', null]); },
+    };
+    return {
+      get dispatched() { return dispatched; },
+      on() {}, off() {},
+      async evaluateOnNewDocument() { return { identifier: '1' }; },
+      async removeScriptToEvaluateOnNewDocument() {},
+      async goto() { return { status: () => 200 }; },
+      target: () => ({ createCDPSession: async () => session }),
+      async evaluate(fn, arg) {
+        if (evalError) {
+          const err = typeof evalError === 'function' ? evalError(idx++) : evalError;
+          if (err) throw err;
+        }
+        if (typeof fn === 'string') return 1;
+        if (fn.length === 0) {
+          cdpCalls.push(['paint']);
+          return true;
+        }
+        const state = states[Math.min(idx++, states.length - 1)];
+        const out = { ...state, settled: false, dispatched: false };
+        if (out.ready !== 'complete') return out;
+        if (out.waiting) {
+          if (arg) {
+            out.dispatched = true;
+            dispatched++;
+          }
+          return out;
+        }
+        out.settled = true;
+        return out;
+      },
+    };
+  };
+
+  // Normal settled SVG crashtest -> PASS.
+  {
+    const p = makeCrashPage({
+      states: [{ ready: 'complete', waiting: false, waitClass: null, origin: 'http://web-platform.test:8000', path: '/svg/a-crash.svg', url: 'http://web-platform.test:8000/svg/a-crash.svg' }],
+    });
+    const res = await runCrashTest(p, '/svg/a-crash.svg', Date.now() + 2000);
+    assert.equal(res.actual, 'PASS');
+    assert.equal(res.source, 'crashtest');
+    assert.match(res.reason, /^crashtest: loaded without crashing/);
+  }
+  // Crashtest clearing test-wait after TestRendered -> dispatches once and returns PASS.
+  {
+    const baseState = { ready: 'complete', origin: 'http://web-platform.test:8000', path: '/wait-crash.html', url: 'http://web-platform.test:8000/wait-crash.html' };
+    const p = makeCrashPage({
+      states: [
+        { ...baseState, waiting: true, waitClass: 'test-wait' },
+        { ...baseState, waiting: false, waitClass: null },
+      ],
+    });
+    const res = await runCrashTest(p, '/wait-crash.html', Date.now() + 2000);
+    assert.equal(res.actual, 'PASS');
+    assert.equal(p.dispatched, 1);
+  }
+  // Hung test-wait -> TIMEOUT (never PASS!).
+  {
+    const p = makeCrashPage({
+      states: [{ ready: 'complete', waiting: true, waitClass: 'test-wait', origin: 'http://web-platform.test:8000', path: '/hung-tw-crash.html', url: 'http://web-platform.test:8000/hung-tw-crash.html' }],
+    });
+    const res = await runCrashTest(p, '/hung-tw-crash.html', Date.now() + 180);
+    assert.equal(res.actual, 'TIMEOUT');
+    assert.match(res.reason, /test-wait never cleared/);
+  }
+  // Hung reftest-wait -> TIMEOUT (never PASS!).
+  {
+    const p = makeCrashPage({
+      states: [{ ready: 'complete', waiting: true, waitClass: 'reftest-wait', origin: 'http://web-platform.test:8000', path: '/hung-rw-crash.html', url: 'http://web-platform.test:8000/hung-rw-crash.html' }],
+    });
+    const res = await runCrashTest(p, '/hung-rw-crash.html', Date.now() + 180);
+    assert.equal(res.actual, 'TIMEOUT');
+    assert.match(res.reason, /reftest-wait never cleared/);
+  }
+  // Stuck at readyState === 'loading' -> TIMEOUT (never PASS!).
+  {
+    const p = makeCrashPage({
+      states: [{ ready: 'loading', waiting: false, waitClass: null, origin: 'http://web-platform.test:8000', path: '/xml/xslt/strip-space-crash.xml', url: 'http://web-platform.test:8000/xml/xslt/strip-space-crash.xml' }],
+    });
+    const res = await runCrashTest(p, '/xml/xslt/strip-space-crash.xml', Date.now() + 180);
+    assert.equal(res.actual, 'TIMEOUT');
+    assert.match(res.reason, /never finished loading/);
+  }
+  // Browser/target crash during probe -> CRASH.
+  {
+    const p = makeCrashPage({ evalError: new Error('Session closed. Most likely the page has been closed.') });
+    const res = await runCrashTest(p, '/boom-crash.html', Date.now() + 2000);
+    assert.equal(res.actual, 'CRASH');
+    assert.match(res.reason, /page unreachable/);
+  }
+  // A stale variant or an about:blank replacement cannot satisfy a print test.
+  {
+    const p = makeCrashPage({ states: [{ ready: 'complete', url: 'http://web-platform.test:8000/a.html?old' }] });
+    const res = await runCrashTest(p, '/a.html?new', Date.now() + 100);
+    assert.equal(res.actual, 'TIMEOUT');
+    const blank = makeCrashPage({ states: [{ ready: 'complete', url: 'about:blank' }] });
+    const replaced = await runCrashTest(blank, '/a-print.html', Date.now() + 100,
+      { departed: () => true, printMedia: true });
+    assert.equal(replaced.actual, 'TIMEOUT');
+  }
+  try {
+    setManifestTypes({ defaultType: 'crashtest', byPath: null });
+    const printPath = '/css/css-page/crashtests/negative-margin-print.html';
+    const states = [{ ready: 'complete', url: 'http://web-platform.test:8000' + printPath }];
+    for (const [options, expected, message] of [
+      [{}, 'PASS', /loaded and printed without crashing/],
+      [{ pdfError: new Error('Target closed') }, 'CRASH', /Target closed/],
+      [{ pdfError: new Error('Protocol error (Page.printToPDF): Printing failed') }, 'ERROR', /Printing failed/],
+      [{ pdfResult: { data: '' } }, 'ERROR', /empty PDF/],
+      [{ pdfResult: { data: '   ' } }, 'ERROR', /empty PDF/],
+      [{ pdfResult: { data: 'YmFk' } }, 'ERROR', /invalid PDF header/],
+      [{ pdfError: new Error('timed out') }, 'TIMEOUT', /timed out/],
+    ]) {
+      const cdpCalls = [];
+      const page = makeCrashPage({ states, cdpCalls, ...options });
+      const result = await runOne(page, printPath, 'PASS', 2000, null, null);
+      assert.equal(result.actual, expected);
+      assert.match(result.reason, message);
+      const sequence = ['', 'print', 'paint', 'Page.printToPDF', ''];
+      if (expected === 'PASS') sequence.push('paint');
+      sequence.push('detach');
+      assert.deepEqual(cdpCalls.map(([method, params]) => params?.media ?? method), sequence);
+    }
+    {
+      const cdpCalls = [];
+      const page = makeCrashPage({ states, cdpCalls, mediaError: new Error('media unavailable') });
+      assert.equal((await runOne(page, printPath, 'PASS', 2000)).actual, 'ERROR');
+      assert.deepEqual(cdpCalls.map(([method]) => method), ['Emulation.setEmulatedMedia', 'detach']);
+    }
+
+    {
+      const page = makeCrashPage({ states });
+      let detached = false;
+      let resets = 0;
+      const session = await page.target().createCDPSession();
+      const send = session.send;
+      session.send = async (method, params) => {
+        if (params.media === '' && ++resets > 1) throw new Error('restore failed');
+        return send(method, params);
+      };
+      session.detach = async () => { detached = true; };
+      const result = await runOne(page, printPath, 'PASS', 2000);
+      assert.equal(result.actual, 'ERROR');
+      assert.equal(result.recyclePage, true);
+      assert(detached);
+    }
+    {
+      const page = makeCrashPage({ states });
+      let notifyCrash;
+      page.on = (event, fn) => { if (event === 'error') notifyCrash = fn; };
+      page.goto = async () => {
+        notifyCrash(new Error('Page crashed!'));
+        return { status: () => 200 };
+      };
+      assert.equal((await runOne(page, printPath, 'PASS', 2000)).actual, 'CRASH');
+    }
+
+    const makeRunOnePage = ({ gotoResult, gotoError, scraped, mediaLog = [], reftestInfo = null, refPngs = {} }) => {
+      let currentUrl = 'about:blank';
+      const session = {
+        async send(method, params) {
+          if (method === 'Emulation.setEmulatedMedia') mediaLog.push(params.media);
+          return {};
+        },
+        async detach() { mediaLog.push('detach'); },
+      };
+      return {
+        on() {},
+        off() {},
+        url: () => currentUrl,
+        target: () => ({ createCDPSession: async () => session }),
+        async evaluateOnNewDocument() { return { identifier: '1' }; },
+        async removeScriptToEvaluateOnNewDocument() {},
+        async goto(u) {
+          currentUrl = u;
+          if (gotoError) throw gotoError;
+          return gotoResult ?? { status: () => 200 };
+        },
+        async evaluate(fn) {
+          if (typeof fn === 'string') {
+            if (fn.includes('__ks_wpt_result')) return scraped;
+            if (fn === 'location.pathname') return new URL(currentUrl).pathname;
+            return 0;
+          }
+          if (fn === readReftest) return reftestInfo && currentUrl === reftestInfo.url ? reftestInfo.data : null;
+          return false;
+        },
+        async screenshot() { return refPngs[currentUrl] ?? images[0]; },
+      };
+    };
+
+    // Testharness inside /crashtests/ with failing assertion -> MUST return FAIL with subtests, NOT crashtest PASS!
+    setManifestTypes({ defaultType: 'testharness', byPath: null });
+    {
+      const mediaLog = [];
+      const p = makeRunOnePage({
+        mediaLog,
+        scraped: {
+          source: 'hook',
+          value: {
+            initialPath: '/IndexedDB/crashtests/create-index.any.html',
+            harness: { status: 0, message: null },
+            subtests: [{ name: 'index check', status: 1, message: 'boom' }],
+          },
+        },
+      });
+      const r = await runOne(p, '/IndexedDB/crashtests/create-index.any.html', 'PASS', 2000, null, null);
+      assert.equal(r.actual, 'FAIL');
+      assert.equal(r.manifestType, 'testharness');
+      assert.equal(r.subtests.length, 1);
+      assert.deepEqual(mediaLog, ['', 'detach']);
+    }
+
+    // Reftest under /css/printing/ -> MUST emulate screen media (""), NOT "print"!
+    setManifestTypes({ defaultType: 'reftest', byPath: null });
+    {
+      const mediaLog = [];
+      const url = 'http://web-platform.test:8000/css/printing/animated-image-print-image-orientation-none.html';
+      const refUrl = 'http://web-platform.test:8000/css/reference/blank.html';
+      const p = makeRunOnePage({
+        mediaLog,
+        reftestInfo: {
+          url,
+          data: {
+            rel: 'mismatch', href: refUrl, baseURI: url,
+            location: '/css/printing/animated-image-print-image-orientation-none.html',
+            alternatives: [], fuzzy: null, fuzzySpecs: [], waiting: false,
+          },
+        },
+        refPngs: { [url]: images[0], [refUrl]: images[1] },
+      });
+      const r = await runOne(p, '/css/printing/animated-image-print-image-orientation-none.html', 'PASS', 2000, null, null);
+      assert.equal(r.actual, 'PASS');
+      assert.equal(r.manifestType, 'reftest');
+      assert.equal(r.reftest.media, '');
+      assert.deepEqual(mediaLog, ['', 'detach']);
+    }
+
+    // Print-reftest -> MUST keep "print" active during goto/reftest and restore "" in finally!
+    setManifestTypes({ defaultType: 'print-reftest', byPath: null });
+    {
+      const mediaLog = [];
+      const url = 'http://web-platform.test:8000/css/css-page/page-001-print.html';
+      const refUrl = 'http://web-platform.test:8000/css/reference/blank.html';
+      const p = makeRunOnePage({
+        mediaLog,
+        reftestInfo: {
+          url,
+          data: {
+            rel: 'mismatch', href: refUrl, baseURI: url,
+            location: '/css/css-page/page-001-print.html',
+            alternatives: [], fuzzy: null, fuzzySpecs: [], waiting: false,
+          },
+        },
+        refPngs: { [url]: images[0], [refUrl]: images[1] },
+      });
+      const r = await runOne(p, '/css/css-page/page-001-print.html', 'PASS', 2000, null, null);
+      assert.equal(r.actual, 'PASS');
+      assert.equal(r.manifestType, 'print-reftest');
+      assert.equal(r.reftest.media, 'print');
+      assert.deepEqual(mediaLog, ['print', '', 'detach']);
+    }
+
+    // Crashtest HTTP 404 -> ERROR (never PASS!), goto TimeoutError -> TIMEOUT, goto Target closed -> CRASH.
+    setManifestTypes({ defaultType: 'crashtest', byPath: null });
+    {
+      const p404 = makeRunOnePage({ gotoResult: { status: () => 404 } });
+      const r404 = await runOne(p404, '/xml/xslt/strip-space-crash.xml', 'PASS', 2000, null, null);
+      assert.equal(r404.actual, 'ERROR');
+      assert.match(r404.reason, /HTTP 404/);
+
+      const toErr = Object.assign(new Error('Navigation timeout of 2000 ms exceeded'), { name: 'TimeoutError' });
+      const pTo = makeRunOnePage({ gotoError: toErr });
+      const rTo = await runOne(pTo, '/xml/xslt/strip-space-crash.xml', 'PASS', 2000, null, null);
+      assert.equal(rTo.actual, 'TIMEOUT');
+      assert.match(rTo.reason, /navigation timed out/);
+
+      const pCrash = makeRunOnePage({ gotoError: new Error('Target closed') });
+      const rCrash = await runOne(pCrash, '/svg/animations/animated-classname-crash.svg', 'PASS', 2000, null, null);
+      assert.equal(rCrash.actual, 'CRASH');
+      assert.match(rCrash.reason, /crashed during navigation/);
+    }
+  } finally {
+    setManifestTypes({ defaultType: null, byPath: null });
+  }
+  console.log('WPT manifest-type routing & genuine crash completion checks passed');
 }
