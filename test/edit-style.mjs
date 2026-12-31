@@ -221,6 +221,7 @@ export async function formattingSteps({page,reference}) {
     assert.equal(f12.justifyFull, '<div style="text-align: justify"> ' + lockedSpans + '</div>');
     assert.equal(f12.justifyRight, '<div style="text-align: right"> ' + lockedSpans + '</div>');
     await typingStyles(page);
+    await typingBoundaries(page);
   }
 }
 
@@ -272,4 +273,77 @@ async function typingStyles(page) {
     [[italic,italic], cleared],
     [[italic,italic], '<div><b><i>a</i></b><i>x<br></i><b><br></b></div>'],
   ]);
+}
+
+async function typingBoundaries(page) {
+  await page.setContent('<!doctype html><div contenteditable></div>');
+  const results = await page.evaluate(() => {
+    const host = document.querySelector('div'), sel = getSelection();
+    host.focus();
+    function edit(command, value = '') {
+      if (!document.execCommand(command, false, value)) throw Error(command);
+    }
+    function start(html) {
+      host.innerHTML = html;
+      sel.collapse(document.createTreeWalker(host, NodeFilter.SHOW_TEXT).nextNode(), 1);
+    }
+    const sizes = [];
+    for (const css of ['true', 'false']) {
+      edit('styleWithCSS', css);
+      for (const tag of ['sub', 'sup']) {
+        const open = '<' + tag + '><b><i>' + '<span>'.repeat(12);
+        const close = '</span>'.repeat(12) + '</i></b></' + tag + '>';
+        for (const html of [open + 'ab' + close, '<' + tag + '><font size="4"><b>ab</b></font></' + tag + '>',
+          '<' + tag + '><span style="font-size:20px"><i>ab</i></span></' + tag + '>']) {
+          start(html);
+          edit('fontSize', '2');
+          const pending = document.queryCommandValue('fontSize');
+          edit('insertText', 'x');
+          sizes.push([pending, document.queryCommandValue('fontSize'), host.innerHTML === html.replace('ab', 'axb'),
+            document.queryCommandState('subscript'), document.queryCommandState('superscript')]);
+        }
+      }
+    }
+    const neighbors = [];
+    const locked = '<span contenteditable="false" style="display:none">c</span><b>d</b>';
+    for (const tail of ['<b><i>c</i></b>', '<i><b>c</b></i>', '<b><i class="c">c</i></b>',
+      '<span style="font-style:italic;color:red">c</span>', locked]) {
+      start('a' + tail);
+      edit('bold');
+      edit('italic');
+      edit('insertText', 'x');
+      neighbors.push([host.innerHTML, sel.anchorOffset, sel.anchorNode.parentNode.nodeName]);
+    }
+    start('a<i>c</i>');
+    try {
+      Object.prototype.bold = true;
+      Object.prototype.fontsize = 'xx-large';
+      Object.prototype.typingWrapper = {};
+      Array.prototype.italic = true;
+      edit('bold');
+      edit('italic');
+      edit('insertText', 'x');
+      return {sizes, neighbors, inherited: [host.innerHTML, document.queryCommandValue('fontSize'),
+        document.queryCommandSupported('constructor')]};
+    } finally {
+      delete Object.prototype.bold;
+      delete Object.prototype.fontsize;
+      delete Object.prototype.typingWrapper;
+      delete Array.prototype.italic;
+    }
+  });
+  const expected = [];
+  for (const sub of [true, false, true, false]) {
+    for (const unchanged of [true, false, false]) expected.push(['2', '2', unchanged, sub, !sub]);
+  }
+  assert.deepEqual(results.sizes, expected);
+  const typed = 'a<b><i>x</i></b>';
+  assert.deepEqual(results.neighbors, [
+    ['a<b><i>xc</i></b>', 1, 'I'],
+    [typed + '<i><b>c</b></i>', 1, 'I'],
+    ['a<b><i>x</i><i class="c">c</i></b>', 1, 'I'],
+    [typed + '<span style="font-style:italic;color:red">c</span>', 1, 'I'],
+    [typed + '<span contenteditable="false" style="display:none">c</span><b>d</b>', 1, 'I'],
+  ]);
+  assert.deepEqual(results.inherited, [typed + '<i>c</i>', '3', false]);
 }
