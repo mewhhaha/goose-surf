@@ -38,16 +38,16 @@ URL (such as `.any.html`) is strictly rejected.
 
 ## First-attempt results across all 80 pinned URLs
 
-Tested on clean commit `4a4837170c66f6d62b639c2b8ceac34a25c41328`
-(Git tree `71edd22f6e26d8aad3cb92757f6ec21db67ba14c`) against pinned WPT
+Tested on clean commit `8024a44f8469bbbb2630c1a05bdeb5c81b3fbdef`
+(Git tree `50bcc756fee441dfc94099c771f99f72116e3b51`) against pinned WPT
 `ed5a113c628a2fe255aad1861b2b6e6c230b1817` (v9 manifest SHA-256
 `eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4`), once per URL,
 31-second deadline, zero retries:
 
 | Host | Artifact SHA-256 | Engine SHA-256 | Pass | Fail | Timeout | Harness error | Setup error | Named assertions |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| Node (`host/ks-serve.mjs`) | `d856882f...` | `2538372f...` | 80 | 0 | 0 | 0 | 0 | 1,116 / 1,116 |
-| Native (`out/ks-serve`) | `6f421c1f...` | `2538372f...` | 80 | 0 | 0 | 0 | 0 | 1,116 / 1,116 |
+| Node (`host/ks-serve.mjs`) | `d856882f...` | `714fdcf0...` | 80 | 0 | 0 | 0 | 0 | 1,116 / 1,116 |
+| Native (`out/ks-serve`) | `479259e8...` | `714fdcf0...` | 80 | 0 | 0 | 0 | 0 | 1,116 / 1,116 |
 
 | Subgroup | URLs | Node pass | Native pass | Named assertions |
 |---|---:|---:|---:|---:|
@@ -70,8 +70,8 @@ Tested on clean commit `4a4837170c66f6d62b639c2b8ceac34a25c41328`
 ## Verified v2 receipts and reproduction
 
 Normalized version-2 receipts are checked in at [wpt-ledger-479.json](wpt-ledger-479.json)
-(SHA-256 `d7fc3eb5233affa504a420dd2a71542dda4ffdd20d88d66c5d60a9e35852f7d8`,
-content SHA-256 `e26a80d64d318387359c652ba6f0e18755e3b4af6074933088e0bbc6c41715d4`).
+(SHA-256 `8db49dbe2c23ad56bdd2409620be5d59cb4f6d9bb0d6378518d37242f0a11766`,
+content SHA-256 `e18c5b31b2c9aedc665d2ea0d272863d5acc4a9a4bb40360037bf0ed1f8a67ad`).
 
 ```sh
 # 1. Offline unit + live Node/native shell identity, ESM-Wasm, negative controls and #95 checks
