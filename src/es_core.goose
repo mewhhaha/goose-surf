@@ -4184,6 +4184,8 @@ fn world_iso(es: const Es&, w: i64) -> i64 {
     if off == 1 { return es.realms[w >> 8].alone; }
     return dict_or(es.iso_worlds, w, -1);
 }
+// Code that sees the built-ins as they were: the prelude and isolated worlds.
+fn clean_side(es: const Es&, t: i64) -> bool { return is_prelude(es, t) || world_off(es.tmpls[t].world as i64) != 0; }
 fn realm_this(es: const Es&, world: i64) -> i64 {
     if world_off(world) != 0 { return world_iso(es, world); }
     let proxy = es.realms[world_realm(world)].window_proxy;

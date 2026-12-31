@@ -2838,7 +2838,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     es.jit_ic.push(JIC { key: -1, obj: rest_slot as i32, prop: f64_mark as i32, off: const_mark as i32, ver: rest_idx as i32, kind: nregs as i32 });
 
     var jflags: u16 = tmpl.flags & 0x03FF;
-    if is_prelude(es, t) { jflags = jflags | JF_PRELUDE; }
+    if clean_side(es, t) { jflags = jflags | JF_PRELUDE; }
     if max_arg_idx >= 0 || rest_idx >= 0 { jflags = jflags & (~(TF_SIMPLE_PARAMS as u16)); }
     if rest_idx >= 0 { jflags = jflags | JF_HAS_REST; }
     // For a function this short, entering compiled code takes longer than interpreting it.
@@ -8013,7 +8013,7 @@ recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64,
     let iso = if is_iso { world_iso(es, world) } else { -1 };
     let world_key = if is_iso { iso } else { global };
     let no_trap = true;
-    let is_pre = is_prelude(es, tmpl);
+    let is_pre = clean_side(es, tmpl);
     let lver = jit_lver(es, is_pre);
     if world_key >= 0 && no_trap {
         let ic = es.jit_ic[ic_idx];
