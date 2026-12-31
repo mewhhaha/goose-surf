@@ -129,6 +129,7 @@ export class Frame {
   _fastReqSite = '';
   _fastReqRp = '';
   _fastReqUa = '';
+  _fastReqLanguage = '';
   _fastReqOrig = '';
   _fastReqRef = null;
   _fastLastProf = undefined;
@@ -1602,7 +1603,7 @@ export class Frame {
         hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, crossOriginIsolated: !!this.crossOriginIsolated, fullscreenAllowed: !!this.fullscreenAllowed,
         type: mime, charset, originAgentCluster, mediaCluster: this.mediaCluster,
         blockHiddenPlayback: this.blockHiddenPlayback,
-        referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
+        referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, emulated: page.emulation.for(this.origin), touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
         // The window of an initial empty document stays for the next one.
         ...(this.windowName !== undefined ? { windowName: this.windowName } : {}),
         initialWindow:!this.rewritten && (this.main ? wasInitial && this._doc === 2 : this._doc === 1) && !this.object && this.engine instanceof Seat &&

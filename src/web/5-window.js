@@ -161,7 +161,10 @@ const nameWindow = name => {
 K.windowName = () => windowName;
 getter('name', () => windowName, v => { nameWindow(str(v)); });
 getter('status', () => windowStatus, v => { windowStatus = str(v); });
-const screenSize = () => (K.frameParent ? K.frameParent.screenSize() : vpDim());
+const screenSize = () => {
+  if (K.emulated.screen) return [K.emulated.screen.width, K.emulated.screen.height];
+  return K.frameParent ? K.frameParent.screenSize() : vpDim();
+};
 K.screenSize = screenSize;
 const screenObj = { get width() { return screenSize()[0]; }, get height() { return screenSize()[1]; }, get availWidth() { return screenSize()[0]; }, get availHeight() { return screenSize()[1]; }, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary', angle: 0, addEventListener() {} } };
 getter('screen', () => screenObj);
@@ -198,15 +201,25 @@ getter('visualViewport', () => visualViewportObj);
   Object.defineProperty(c, Symbol.toStringTag, { value: 'console', configurable: true });
 }
 roGetter('crossOriginIsolated', () => !!K.crossOriginIsolated);
-const navigatorLanguages = Object.freeze(['en-US']);
+// A controller's list may have weights, as the header has: de-DE,de;q=0.9
+const defaultLanguages = Object.freeze(['en-US']);
+let languagesFor, languageList = defaultLanguages;
+const navigatorLanguages = () => {
+  const wanted = K.emulated.acceptLanguage;
+  if (wanted !== languagesFor) {
+    languagesFor = wanted;
+    languageList = wanted ? Object.freeze(wanted.split(',').map(l => l.split(';')[0].trim())) : defaultLanguages;
+  }
+  return languageList;
+};
 class Navigator {
   constructor() { illegal(); }
   get userAgent() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return K.userAgent || 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/140.0.0.0 Safari/537.36'; }
   get appVersion() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return this.userAgent.slice(8); }
   get platform() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return 'Linux x86_64'; }
   get vendor() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return 'Google Inc.'; }
-  get language() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return 'en-US'; }
-  get languages() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return navigatorLanguages; }
+  get language() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return navigatorLanguages()[0]; }
+  get languages() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return navigatorLanguages(); }
   get onLine() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return !K.offline; }
   get cookieEnabled() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return true; }
   get hardwareConcurrency() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return 4; }
@@ -788,7 +801,7 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
 };
 const opensAlone = (n, t) => { const rel = $.attr(n, 'rel') || ''; return /\bno(?:opener|referrer)\b/i.test(rel) || lc(t) === '_blank' && !/\bopener\b/i.test(rel); };
 expose('moveTo', () => {});
-for (const [name, by] of [['scrollTo', false], ['scroll', false], ['scrollBy', true]]) exposeEnum(name, { [name](...a) { if (this != null && this !== G) return Promise.reject(new TypeError('Illegal invocation')); return K.scrolls(a, by); } }[name]);
+for (const [name, by] of [['scrollTo', false], ['scroll', false], ['scrollBy', true]]) exposeEnum(name, { [name](...a) { if (this != null && !isGlobal(this)) return Promise.reject(new TypeError('Illegal invocation')); return K.scrolls(a, by); } }[name]);
 const MQL_LAST = $.symbol('mql last');
 const MQL_BORN = $.symbol('mql born');
 let mediaBorn = 0;
@@ -3530,7 +3543,7 @@ K.start = (url, html, o) => {
     delete G.ImageTrackList;
     delete G.Worklet;
   }
-  K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; }
+  K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.emulated = o.emulated ?? embedder?.emulated ?? {}; for (const changed of K.emulationWatchers) changed(K.emulated, {}); K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; }
   if (o.frame) K.enterFrame(o.frame);
   if (o.worker) { K.enterWorker(o); return; }
   if (o.jsshell) { K.enterJsShell(o); return; }

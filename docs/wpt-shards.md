@@ -274,15 +274,12 @@ python3 -B tools/wpt-shards.py progress out/MANIFEST.json all out/shards --size 
 
 ### Scheduled workflow (`.github/workflows/wpt-shards-scheduled.yml`)
 
-The workflow still pins the #477 plan (`ab1897cb…`). Until that pin is
-updated separately, its plan verification will stop scheduled execution.
-
 The workflow runs on `schedule` (every 6 hours) and `workflow_dispatch`
 with configurable `host`, `start_shard`, `shard_count`, `batch_index`,
 `feature_filter`, `time_budget`, and `resume_from_cache` inputs. It builds
 Goose Surf once so Node and native share one exact `ksEngineSha256`,
-verifies `MANIFEST.json` (`eafdc124...`) and the size-five plan
-(`ab1897cb...`), advances same-build checkpoints via `actions/cache` only
+verifies `MANIFEST.json` (`eafdc124...`) and the version-3 size-five plan
+(`d6755f82...`), advances same-build checkpoints via `actions/cache` only
 on `runAttempt=1`, retains raw per-shard reports, logs, exit codes and
 build hashes in per-host `wpt-shards-raw-*` artifacts even on partial or
 errored runs, and publishes the merged unified current-tree ledger,

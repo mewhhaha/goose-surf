@@ -1614,7 +1614,7 @@ recursive fn has_prototype(es: Es&, obj: i64, wanted: i64) -> bool, bool {
 }
 
 // ---------------------------------------------------------------------------
-// Date (UTC only)
+// Date. A controller can set a time zone, see set_date_zone; without one, local time is UTC.
 
 fn init_date(es: Es&) {
     let c = def_ctor(es, "Date", 1000, 7, P_DATE);
@@ -1636,14 +1636,14 @@ fn init_date(es: Es&) {
     def_fn(es, P_DATE, "getMilliseconds", 1022, 0);
     def_fn(es, P_DATE, "getTimezoneOffset", 1023, 0);
     def_fn(es, P_DATE, "getYear", 1024, 0);
-    def_fn(es, P_DATE, "getUTCFullYear", 1015, 0);
-    def_fn(es, P_DATE, "getUTCMonth", 1016, 0);
-    def_fn(es, P_DATE, "getUTCDate", 1017, 0);
-    def_fn(es, P_DATE, "getUTCDay", 1018, 0);
-    def_fn(es, P_DATE, "getUTCHours", 1019, 0);
-    def_fn(es, P_DATE, "getUTCMinutes", 1020, 0);
-    def_fn(es, P_DATE, "getUTCSeconds", 1021, 0);
-    def_fn(es, P_DATE, "getUTCMilliseconds", 1022, 0);
+    def_fn(es, P_DATE, "getUTCFullYear", 1050, 0);
+    def_fn(es, P_DATE, "getUTCMonth", 1051, 0);
+    def_fn(es, P_DATE, "getUTCDate", 1052, 0);
+    def_fn(es, P_DATE, "getUTCDay", 1053, 0);
+    def_fn(es, P_DATE, "getUTCHours", 1054, 0);
+    def_fn(es, P_DATE, "getUTCMinutes", 1055, 0);
+    def_fn(es, P_DATE, "getUTCSeconds", 1056, 0);
+    def_fn(es, P_DATE, "getUTCMilliseconds", 1057, 0);
     def_fn(es, P_DATE, "setTime", 1030, 1);
     def_fn(es, P_DATE, "setFullYear", 1031, 3);
     def_fn(es, P_DATE, "setMonth", 1032, 2);
@@ -1652,13 +1652,13 @@ fn init_date(es: Es&) {
     def_fn(es, P_DATE, "setMinutes", 1035, 3);
     def_fn(es, P_DATE, "setSeconds", 1036, 2);
     def_fn(es, P_DATE, "setMilliseconds", 1037, 1);
-    def_fn(es, P_DATE, "setUTCFullYear", 1031, 3);
-    def_fn(es, P_DATE, "setUTCMonth", 1032, 2);
-    def_fn(es, P_DATE, "setUTCDate", 1033, 1);
-    def_fn(es, P_DATE, "setUTCHours", 1034, 4);
-    def_fn(es, P_DATE, "setUTCMinutes", 1035, 3);
-    def_fn(es, P_DATE, "setUTCSeconds", 1036, 2);
-    def_fn(es, P_DATE, "setUTCMilliseconds", 1037, 1);
+    def_fn(es, P_DATE, "setUTCFullYear", 1061, 3);
+    def_fn(es, P_DATE, "setUTCMonth", 1062, 2);
+    def_fn(es, P_DATE, "setUTCDate", 1063, 1);
+    def_fn(es, P_DATE, "setUTCHours", 1064, 4);
+    def_fn(es, P_DATE, "setUTCMinutes", 1065, 3);
+    def_fn(es, P_DATE, "setUTCSeconds", 1066, 2);
+    def_fn(es, P_DATE, "setUTCMilliseconds", 1067, 1);
     def_fn(es, P_DATE, "toDateString", 1040, 0);
     def_fn(es, P_DATE, "toTimeString", 1041, 0);
     def_fn(es, P_DATE, "toLocaleDateString", 1042, 0);
@@ -1702,16 +1702,128 @@ fn civil_from_days(z0: i64) -> i64, i64, i64 {
     if m <= 2 { yy += 1; }
     return yy, m, d;
 }
-fn make_time(y: f64, mo: f64, d: f64, h: f64, mi: f64, s: f64, ms: f64) -> f64 {
+// Milliseconds of a date and a time of day. They can be out of range by the offset of a zone.
+fn make_day_time(y: f64, mo: f64, d: f64, h: f64, mi: f64, s: f64, ms: f64) -> f64 {
     if !num_is_finite(y) || !num_is_finite(mo) || !num_is_finite(d) || !num_is_finite(h) || !num_is_finite(mi) || !num_is_finite(s) || !num_is_finite(ms) { return 0.0 / 0.0; }
+    if abs(y) > 1000000.0 || abs(mo) > 10000000.0 { return 0.0 / 0.0; }
     let yi = trunc_f(y) as! i64;
     let moi = trunc_f(mo) as! i64;
     let ym = yi + floor_div(moi, 12);
     let mn = moi - floor_div(moi, 12) * 12;
     let days = days_from_civil(ym, mn + 1, 1) as f64 + trunc_f(d) - 1.0;
     let t = days * 86400000.0 + trunc_f(h) * 3600000.0 + trunc_f(mi) * 60000.0 + trunc_f(s) * 1000.0 + trunc_f(ms);
+    if abs(t) > 8.7e15 { return 0.0 / 0.0; }
+    return t;
+}
+fn time_clip(t: f64) -> f64 {
     if abs(t) > 8.64e15 { return 0.0 / 0.0; }
     return t + 0.0;
+}
+
+// The zone's offset from UTC, from each change of it on. The host has the data; asking it for
+// every getter would take too long. One process shows one page, so all its realms share the zone.
+struct ZoneSpan { from: i64, offset: i64, summer: bool }
+var zone_on: bool = false;
+var zone_asked: u8[>..] = [];
+var zone_id: u8[>..] = [];
+var zone_spans: ZoneSpan[>..] = [];
+var zone_last: i64 = 0; // the span of the last answer
+var zone_standard: u8[>..] = [];
+var zone_summer: u8[>..] = [];
+
+// dateZone(): UTC. dateZone(asked): puts a zone in force that is known, and returns its id.
+// dateZone(asked, id, spans, standard, summer): its spans as "from,offset,summer;", and its names.
+fn set_date_zone(es: Es&, ab: i64, argc: i64) -> Val {
+    zone_on = false;
+    if argc == 0 { return v_undef(); }
+    var asked: u8[>..] = [];
+    str_utf8(es, arg(es, ab, argc, 0).r, asked);
+    if argc == 1 {
+        zone_on = zone_spans.len > 0 && asked[..] == zone_asked[..];
+        if !zone_on { return v_undef(); }
+        return v_str(js_new(es, zone_id[..]));
+    }
+    zone_asked.clear(); zone_asked.append(asked[..]);
+    zone_id.clear(); str_utf8(es, arg(es, ab, argc, 1).r, zone_id);
+    zone_standard.clear(); str_utf8(es, arg(es, ab, argc, 3).r, zone_standard);
+    zone_summer.clear(); str_utf8(es, arg(es, ab, argc, 4).r, zone_summer);
+    zone_spans.clear();
+    zone_last = 0;
+    var text: u8[>..] = [];
+    str_utf8(es, arg(es, ab, argc, 2).r, text);
+    var nums: i64[3] = [0; 3];
+    var k: i64 = 0;
+    var minus = false;
+    for c in text {
+        if c == '-' { minus = true; }
+        else if c >= '0' && c <= '9' { nums[k] = nums[k] * 10 + (c - '0') as i64; }
+        else {
+            if minus { nums[k] = -nums[k]; }
+            minus = false;
+            k += 1;
+            if c == ';' {
+                zone_spans.push(ZoneSpan { from: nums[0], offset: nums[1], summer: nums[2] != 0 });
+                k = 0;
+            }
+            if k > 2 { break; }
+            if k == 0 { nums = [0; 3]; }
+        }
+    }
+    zone_on = zone_spans.len > 0;
+    return v_undef();
+}
+fn zone_span_at(t: i64) -> i64 {
+    let n = zone_spans.len;
+    let i = zone_last;
+    if (i == 0 || t >= zone_spans[i].from) && (i + 1 == n || t < zone_spans[i + 1].from) { return i; }
+    var lo: i64 = 0;
+    var hi = n;
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if zone_spans[mid].from <= t { lo = mid; } else { hi = mid; }
+    }
+    zone_last = lo;
+    return lo;
+}
+// The same moment of a year from 2008 to 2035 that has the same days of the week, and so the
+// same days of change by the rules of now.
+fn zone_like_now(t: i64) -> i64 {
+    let y, _m, _d = civil_from_days(floor_div(t, 86400000));
+    let first = days_from_civil(y, 1, 1);
+    var wd = (first + 4) % 7;
+    if wd < 0 { wd += 7; }
+    var like = 1967 + (wd * 12) % 28;
+    if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { like -= 11; }
+    return t + (days_from_civil(2008 + (like + 84 - 2008) % 28, 1, 1) - first) * 86400000;
+}
+const ZONE_RULES_FROM: i64 = 4070908800000; // 2099: a zone that changes after it does so forever
+const ZONE_TABLE_END: i64 = 4102444800000;  // 2100
+const YEARS_56: i64 = 1767225600000;
+fn zone_offset(t: i64) -> i64 {
+    if t >= ZONE_TABLE_END && zone_spans[zone_spans.len - 1].from >= ZONE_RULES_FROM {
+        return zone_spans[zone_span_at(zone_like_now(t) + YEARS_56)].offset;
+    }
+    return zone_spans[zone_span_at(t)].offset;
+}
+// The name for a time. As in V8, those that 31 bits of seconds don't hold use the rules of now.
+fn zone_label_at(t: i64) -> const u8[:] {
+    var at = t;
+    if t < 0 || t > 2147483647000 { at = zone_like_now(t); }
+    if zone_spans[zone_span_at(at)].summer { return zone_summer[..]; }
+    return zone_standard[..];
+}
+fn local_from_utc(t: f64) -> f64 {
+    if !zone_on || t != t { return t; }
+    return t + zone_offset(t as! i64) as f64;
+}
+// An hour that comes twice means the first one. One that is skipped counts on from before the change.
+fn utc_from_local(t: f64) -> f64 {
+    if !zone_on || t != t { return time_clip(t); }
+    let ti = t as! i64;
+    let before = zone_offset(ti - 86400000);
+    let after = zone_offset(ti + 86400000);
+    if before != after && zone_offset(ti - before) != before && zone_offset(ti - after) == after { return time_clip(t - after as f64); }
+    return time_clip(t - before as f64);
 }
 struct DateParts { y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64, ms: i64, wd: i64 }
 fn date_parts(t: f64) -> DateParts {
@@ -1723,18 +1835,24 @@ fn date_parts(t: f64) -> DateParts {
     if wd < 0 { wd += 7; }
     return DateParts { y: y, mo: m - 1, d: d, h: msday / 3600000, mi: (msday / 60000) % 60, s: (msday / 1000) % 60, ms: msday % 1000, wd: wd };
 }
-// What the getters 1010 to 1024 answer for a time.
+// What the getters answer for a time: 1010 to 1024, and in UTC 1050 to 1057.
 fn date_get(id: i64, t: f64) -> f64 {
     if id <= 1011 || t != t { return t; }
+    var at = t;
+    if zone_on && id < 1050 {
+        let offset = zone_offset(t as! i64);
+        if id == 1023 { return (0 - offset) as f64 / 60000.0; }
+        at = t + offset as f64;
+    }
     if id == 1023 { return 0.0; }
-    let p = date_parts(t);
+    let p = date_parts(at);
     let part = match id {
-        1015 => p.y, 1016 => p.mo, 1017 => p.d, 1018 => p.wd,
-        1019 => p.h, 1020 => p.mi, 1021 => p.s, 1024 => p.y - 1900, _ => p.ms,
+        1015, 1050 => p.y, 1016, 1051 => p.mo, 1017, 1052 => p.d, 1018, 1053 => p.wd,
+        1019, 1054 => p.h, 1020, 1055 => p.mi, 1021, 1056 => p.s, 1024 => p.y - 1900, _ => p.ms,
     };
     return part as f64;
 }
-fn date_getter(id: i64) -> bool { return id == 1010 || id == 1011 || (id >= 1015 && id <= 1024); }
+fn date_getter(id: i64) -> bool { return id >= 1010 && id <= 1057 && (id <= 1011 || id >= 1050 || (id >= 1015 && id <= 1024)); }
 fn pad_num(out: u8[>..]&, v: i64, w: i64) {
     var sc: u8[>..] = [];
     format(sc, abs(v));
@@ -1759,7 +1877,9 @@ fn date_iso(es: Es&, t: f64) -> i64, bool {
 }
 fn date_string(es: Es&, t: f64, mode: i64) -> i64 {
     if t != t { return atom(es, "Invalid Date"); }
-    let p = date_parts(t);
+    var at = t;
+    if mode != 3 { at = local_from_utc(t); }
+    let p = date_parts(at);
     let days = "SunMonTueWedThuFriSat";
     let months = "JanFebMarAprMayJunJulAugSepOctNovDec";
     es.buf.clear();
@@ -1770,6 +1890,7 @@ fn date_string(es: Es&, t: f64, mode: i64) -> i64 {
         es.buf.push(' ');
         es.buf.append(months[p.mo * 3..p.mo * 3 + 3]);
         es.buf.push(' ');
+        if p.y < 0 { es.buf.push('-'); }
         pad_num(es.buf, p.y, 4);
         es.buf.push(' ');
         pad_num(es.buf, p.h, 2); es.buf.push(':'); pad_num(es.buf, p.mi, 2); es.buf.push(':'); pad_num(es.buf, p.s, 2);
@@ -1796,119 +1917,347 @@ fn date_string(es: Es&, t: f64, mode: i64) -> i64 {
     if mode == 0 { es.buf.push(' '); }
     if mode != 1 {
         pad_num(es.buf, p.h, 2); es.buf.push(':'); pad_num(es.buf, p.mi, 2); es.buf.push(':'); pad_num(es.buf, p.s, 2);
-        es.buf.append(" GMT+0000 (Coordinated Universal Time)");
+        if zone_on {
+            let minutes = (at - t) as! i64 / 60000;
+            es.buf.append(" GMT");
+            if minutes < 0 { es.buf.push('-'); } else { es.buf.push('+'); }
+            pad_num(es.buf, abs(minutes) / 60, 2); pad_num(es.buf, abs(minutes) % 60, 2);
+            es.buf.append(" ("); es.buf.append(zone_label_at(t as! i64)); es.buf.push(')');
+        } else { es.buf.append(" GMT+0000 (Coordinated Universal Time)"); }
     }
     return js_new(es, es.buf[..]);
 }
 
-// Parse ISO-8601 and a few common formats.
+// Reads dates as V8 does: the format of the standard first, and what doesn't fit goes on in the
+// loose one, where words before the first number and text in parentheses don't count.
+const DT_END: i64 = 0;
+const DT_NUMBER: i64 = 1;
+const DT_SYMBOL: i64 = 2; // : - + . )
+const DT_SPACE: i64 = 3;
+const DT_WORD: i64 = 4;
+const DT_OTHER: i64 = 5;
+const DW_NONE: i64 = 0;
+const DW_MONTH: i64 = 1;
+const DW_HALF: i64 = 2; // am and pm
+const DW_ZONE: i64 = 3;
+const DW_T: i64 = 4;
+struct DateReader {
+    at: i64 = 0,
+    // the token that comes next
+    kind: i64 = 0, len: i64 = 0, n: i64 = 0, word: i64 = 0,
+    days: i64[3] = [0; 3], day_count: i64 = 0, month: i64 = 0, iso: bool = false,
+    times: i64[4] = [0; 4], time_count: i64 = 0, half: i64 = -1,
+    // the offset from UTC, -1 where nothing is known
+    sign: i64 = 0, zone_hour: i64 = -1, zone_minute: i64 = -1,
+}
+fn date_space(b: const u8[:], i: i64) -> i64 {
+    let c = b[i];
+    if c == ' ' || (c >= 9 && c <= 13) { return 1; }
+    if c < 0x80 { return 0; }
+    if c == 0xC2 && i + 1 < b.len && b[i + 1] == 0xA0 { return 2; }
+    if i + 2 >= b.len { return 0; }
+    let d = b[i + 1]; let e = b[i + 2];
+    if c == 0xE2 && d == 0x80 && (e <= 0x8A || e == 0xA8 || e == 0xA9 || e == 0xAF) { return 3; }
+    if (c == 0xE2 && d == 0x81 && e == 0x9F) || (c == 0xE3 && d == 0x80 && e == 0x80) || (c == 0xE1 && d == 0x9A && e == 0x80) || (c == 0xEF && d == 0xBB && e == 0xBF) { return 3; }
+    return 0;
+}
+fn date_word(r: DateReader&, w: const u8[:], len: i64) {
+    r.word = DW_NONE;
+    let months = "janfebmaraprmayjunjulaugsepoctnovdec";
+    if len >= 3 {
+        for m in 12 { if w[..3] == months[m * 3..m * 3 + 3] { r.word = DW_MONTH; r.n = m + 1; return; } }
+    }
+    if len == 2 && w[1] == 'm' && (w[0] == 'a' || w[0] == 'p') { r.word = DW_HALF; r.n = if w[0] == 'p' { 12 } else { 0 }; return; }
+    r.n = 0;
+    if (len == 2 && w[..2] == "ut") || (len == 3 && (w[..3] == "utc" || w[..3] == "gmt")) { r.word = DW_ZONE; return; }
+    if len != 3 || w[2] != 't' || (w[1] != 's' && w[1] != 'd') { return; }
+    let zones = "ecmp";
+    for k in 4 {
+        if w[0] == zones[k] { r.word = DW_ZONE; r.n = -5 - k; if w[1] == 'd' { r.n += 1; } }
+    }
+}
+// Reads the token after the one at hand.
+fn date_next(r: DateReader&, b: const u8[:]) {
+    let start = r.at;
+    r.n = 0;
+    r.len = 0;
+    if start >= b.len { r.kind = DT_END; return; }
+    let c = b[start];
+    if c >= '0' && c <= '9' {
+        r.kind = DT_NUMBER;
+        var i = start;
+        while i < b.len && b[i] == '0' { i += 1; }
+        let first = i;
+        var n: i64 = 0;
+        while i < b.len && b[i] >= '0' && b[i] <= '9' {
+            if i - first < 9 { n = n * 10 + (b[i] - '0') as i64; }
+            i += 1;
+        }
+        r.n = n;
+        r.at = i;
+        r.len = i - start;
+        return;
+    }
+    if c == ':' || c == '-' || c == '+' || c == '.' || c == ')' { r.kind = DT_SYMBOL; r.n = c as i64; r.at += 1; return; }
+    if c >= 'A' && c < 0x80 && (start + 1 == b.len || b[start + 1] < 'A') { // a T or Z, mostly
+        r.kind = DT_WORD;
+        r.len = 1;
+        r.at += 1;
+        r.word = DW_NONE;
+        if (c | 32) == 't' { r.word = DW_T; } else if (c | 32) == 'z' { r.word = DW_ZONE; }
+        return;
+    }
+    let space = date_space(b, start);
+    if space > 0 { r.kind = DT_SPACE; r.at += space; return; }
+    if c >= 'A' {
+        r.kind = DT_WORD;
+        var w: u8[3] = [0; 3];
+        while r.at < b.len && b[r.at] >= 'A' && date_space(b, r.at) == 0 {
+            if r.len < 3 { w[r.len] = b[r.at] | 32; }
+            r.len += 1;
+            r.at += 1;
+        }
+        date_word(r, w[..], r.len);
+        return;
+    }
+    r.kind = DT_OTHER;
+    r.at += 1;
+    if c == '(' {
+        var open: i64 = 1;
+        while r.at < b.len && open > 0 {
+            if b[r.at] == '(' { open += 1; } else if b[r.at] == ')' { open -= 1; }
+            r.at += 1;
+        }
+    }
+}
+fn date_symbol(r: const DateReader&, c: u8) -> bool { return r.kind == DT_SYMBOL && r.n == c as i64; }
+fn date_sign(r: const DateReader&) -> bool { return date_symbol(r, '+') || date_symbol(r, '-'); }
+fn date_skip(r: DateReader&, b: const u8[:], c: u8) -> bool {
+    if !date_symbol(r, c) { return false; }
+    date_next(r, b);
+    return true;
+}
+fn date_fixed(r: const DateReader&, len: i64, least: i64, most: i64) -> bool {
+    return r.kind == DT_NUMBER && r.len == len && r.n >= least && r.n <= most;
+}
+fn date_add_day(r: DateReader&, n: i64) -> bool {
+    if r.day_count == 3 { return false; }
+    r.days[r.day_count] = n;
+    r.day_count += 1;
+    return true;
+}
+fn date_add_time(r: DateReader&, n: i64) -> bool {
+    if r.time_count == 4 { return false; }
+    r.times[r.time_count] = n;
+    r.time_count += 1;
+    return true;
+}
+// The number at hand, behind a point, in milliseconds.
+fn date_fraction(r: const DateReader&) -> i64 {
+    if r.len == 1 { return r.n * 100; }
+    if r.len == 2 { return r.n * 10; }
+    var n = r.n;
+    for _i in max(0, min(r.len, 9) - 3) { n = n / 10; }
+    return n;
+}
+// Reads the standard's format as far as it goes. False if there is no date in the text.
+fn date_standard(r: DateReader&, b: const u8[:]) -> bool {
+    if date_sign(r) {
+        let minus = date_symbol(r, '-');
+        let sign_at = r.at;
+        date_next(r, b);
+        let fits = date_fixed(r, 6, 0, 999999);
+        if !fits || (minus && r.n == 0) {
+            // The sign goes to the loose format, where it says nothing before a number. As in V8,
+            // the year -000000 is lost.
+            if !fits { r.at = sign_at; }
+            r.kind = DT_SYMBOL;
+            r.n = if minus { '-' as i64 } else { '+' as i64 };
+            return true;
+        }
+        let _a = date_add_day(r, if minus { -r.n } else { r.n });
+    } else if date_fixed(r, 4, 0, 9999) { let _a = date_add_day(r, r.n); }
+    else { return true; }
+    date_next(r, b);
+    if date_skip(r, b, '-') {
+        if !date_fixed(r, 2, 1, 12) { return true; }
+        let _a = date_add_day(r, r.n);
+        date_next(r, b);
+        if date_skip(r, b, '-') {
+            if !date_fixed(r, 2, 1, 31) { return true; }
+            let _b = date_add_day(r, r.n);
+            date_next(r, b);
+        }
+    }
+    if r.kind == DT_WORD && r.word == DW_T {
+        date_next(r, b);
+        if !date_fixed(r, 2, 0, 24) { return false; }
+        let last = r.n == 24;
+        let _a = date_add_time(r, r.n);
+        date_next(r, b);
+        if !date_skip(r, b, ':') { return false; }
+        if !date_fixed(r, 2, 0, if last { 0 } else { 59 }) { return false; }
+        let _b = date_add_time(r, r.n);
+        date_next(r, b);
+        if date_skip(r, b, ':') {
+            if !date_fixed(r, 2, 0, if last { 0 } else { 59 }) { return false; }
+            let _c = date_add_time(r, r.n);
+            date_next(r, b);
+            if date_skip(r, b, '.') {
+                if r.kind != DT_NUMBER || (last && r.n > 0) { return false; }
+                let _d = date_add_time(r, date_fraction(r));
+                date_next(r, b);
+            }
+        }
+        if r.kind == DT_WORD && r.word == DW_ZONE && r.len == 1 {
+            r.sign = 1; r.zone_hour = 0; r.zone_minute = 0;
+            date_next(r, b);
+        } else if date_sign(r) {
+            r.sign = if date_symbol(r, '+') { 1 } else { -1 };
+            date_next(r, b);
+            if r.kind == DT_NUMBER && r.len == 4 {
+                if r.n / 100 > 23 || r.n % 100 > 59 { return false; }
+                r.zone_hour = r.n / 100;
+                r.zone_minute = r.n % 100;
+            } else {
+                if !date_fixed(r, 2, 0, 23) { return false; }
+                r.zone_hour = r.n;
+                date_next(r, b);
+                if !date_skip(r, b, ':') { return false; }
+                if !date_fixed(r, 2, 0, 59) { return false; }
+                r.zone_minute = r.n;
+            }
+            date_next(r, b);
+        }
+        if r.kind != DT_END { return false; }
+    } else if r.kind != DT_END { return true; }
+    // A date alone is in UTC, one with a time is local.
+    if r.sign == 0 && r.time_count == 0 { r.sign = 1; r.zone_hour = 0; r.zone_minute = 0; }
+    r.iso = true;
+    return true;
+}
+// Each step begins with a token at hand, and leaves the one it hasn't used.
+fn date_loose(r: DateReader&, b: const u8[:]) -> bool {
+    var numbers = r.day_count > 0;
+    while r.kind != DT_END {
+        if r.kind == DT_NUMBER {
+            numbers = true;
+            let n = r.n;
+            let next = r.time_count;
+            let time = (next == 1 && n < 60) || (next == 2 && n < 60) || (next == 3 && n < 1000);
+            date_next(r, b);
+            if date_skip(r, b, ':') {
+                if date_skip(r, b, ':') {
+                    if r.time_count > 0 { return false; }
+                    let _a = date_add_time(r, n) && date_add_time(r, 0);
+                } else {
+                    if !date_add_time(r, n) { return false; }
+                    let _p = date_skip(r, b, '.');
+                }
+            } else if date_symbol(r, '.') && time {
+                date_next(r, b);
+                let _a = date_add_time(r, n);
+                if r.kind != DT_NUMBER { return false; }
+                let ms = date_fraction(r);
+                let _b = date_add_time(r, ms);
+                while date_add_time(r, 0) {}
+                date_next(r, b);
+            } else if r.zone_hour >= 0 && r.zone_minute < 0 && n < 60 { r.zone_minute = n; }
+            else if time {
+                while date_add_time(r, if r.time_count == next { n } else { 0 }) {}
+                if r.kind != DT_END && r.kind != DT_SPACE && !date_sign(r) && !(r.kind == DT_WORD && r.word == DW_ZONE && r.len == 1) { return false; }
+            } else {
+                if !date_add_day(r, n) { return false; }
+                let _d = date_skip(r, b, '-');
+            }
+        } else if r.kind == DT_WORD {
+            let word = r.word;
+            let n = r.n;
+            date_next(r, b);
+            if word == DW_HALF && r.time_count > 0 { r.half = n; }
+            else if word == DW_MONTH { r.month = n; let _d = date_skip(r, b, '-'); }
+            else if word == DW_ZONE && numbers { r.sign = if n < 0 { -1 } else { 1 }; r.zone_hour = abs(n); r.zone_minute = 0; }
+            else if numbers || r.kind == DT_NUMBER { return false; }
+        } else if date_sign(r) && ((r.zone_hour == 0 && r.zone_minute == 0) || r.time_count > 0) {
+            r.sign = if date_symbol(r, '+') { 1 } else { -1 };
+            numbers = true;
+            date_next(r, b);
+            var n: i64 = 0;
+            var len: i64 = 0;
+            if r.kind == DT_NUMBER { n = r.n; len = r.len; date_next(r, b); }
+            if date_symbol(r, ':') { r.zone_hour = n; r.zone_minute = -1; }
+            else if len == 1 || len == 2 { r.zone_hour = n; r.zone_minute = 0; }
+            else if len == 3 || len == 4 { r.zone_hour = n / 100; r.zone_minute = n % 100; }
+            else { return false; }
+        } else if (date_sign(r) || date_symbol(r, ')')) && numbers { return false; }
+        else { date_next(r, b); }
+    }
+    return true;
+}
+// Two digits, or a large negative number.
+fn date_two(u: const u16[:], i: i64) -> i64 {
+    let a = u[i] as i64 - '0' as i64; let b = u[i + 1] as i64 - '0' as i64;
+    if a < 0 || a > 9 || b < 0 || b > 9 { return -100000; }
+    return a * 10 + b;
+}
+// The most common texts: those of toISOString, with or without milliseconds, and a date alone.
+fn date_quick(u: const u16[:]) -> f64, bool {
+    let n = u.len;
+    if (n != 10 && n != 20 && n != 24) || u[4] != '-' || u[7] != '-' { return 0.0, false; }
+    let y = date_two(u, 0) * 100 + date_two(u, 2);
+    let mo = date_two(u, 5); let d = date_two(u, 8);
+    if y < 0 || mo < 1 || mo > 12 || d < 1 || d > 31 { return 0.0, false; }
+    let days = days_from_civil(y, mo, d);
+    if n == 10 { return days as f64 * 86400000.0, true; }
+    if u[10] != 'T' || u[13] != ':' || u[16] != ':' || u[n - 1] != 'Z' { return 0.0, false; }
+    let h = date_two(u, 11); let mi = date_two(u, 14); let sec = date_two(u, 17);
+    var ms: i64 = 0;
+    if n == 24 {
+        if u[19] != '.' || u[22] < '0' || u[22] > '9' { return 0.0, false; }
+        ms = date_two(u, 20) * 10 + (u[22] - '0') as i64;
+    }
+    if h < 0 || h > 23 || mi < 0 || mi > 59 || sec < 0 || sec > 59 || ms < 0 { return 0.0, false; }
+    return ((((days * 24 + h) * 60 + mi) * 60 + sec) * 1000 + ms) as f64, true;
+}
 fn date_parse(es: Es&, s: i64) -> f64 {
+    let nan = 0.0 / 0.0;
+    let text = es.strs[s];
+    let quick, known = date_quick(es.units[text.start..text.start + text.len]);
+    if known { return quick; }
     var b: u8[>..] = [];
     str_utf8(es, s, b);
-    var i: i64 = 0;
-    let n = b.len;
-    var sign: i64 = 1;
-    var y: i64 = 0;
-    var mo: i64 = 1;
-    var d: i64 = 1;
-    var h: i64 = 0;
-    var mi: i64 = 0;
-    var sec: i64 = 0;
-    var ms: i64 = 0;
-    var tz: i64 = 0;
-    if n == 0 { return 0.0 / 0.0; }
-    if b[0] == '+' || b[0] == '-' { if b[0] == '-' { sign = -1; } i = 1; }
-    var digits: i64 = 0;
-    while i < n && b[i] >= '0' && b[i] <= '9' { y = y * 10 + (b[i] - '0') as i64; i += 1; digits += 1; }
-    if digits < 4 {
-        // Try "Mon DD YYYY" style
-        return date_parse_text(b[..]);
+    var r = DateReader {};
+    date_next(r, b[..]);
+    if !date_standard(r, b[..]) || (!r.iso && !date_loose(r, b[..])) || r.day_count == 0 { return nan; }
+    while r.day_count < 3 { let _a = date_add_day(r, 1); }
+    let one = r.days[0]; let two = r.days[1]; let three = r.days[2];
+    var y: i64 = 0; var mo: i64 = 0; var d: i64 = 0;
+    if r.month > 0 {
+        mo = r.month;
+        if one < 1 || one > 31 { y = one; d = two; } else { d = one; y = two; }
+    } else if r.iso || one < 1 || one > 31 { y = one; mo = two; d = three; }
+    else { mo = one; d = two; y = three; }
+    if !r.iso {
+        if y >= 0 && y <= 49 { y += 2000; } else if y >= 50 && y <= 99 { y += 1900; }
     }
-    y = y * sign;
-    if i < n && b[i] == '-' {
-        i += 1;
-        mo = 0;
-        while i < n && b[i] >= '0' && b[i] <= '9' { mo = mo * 10 + (b[i] - '0') as i64; i += 1; }
-        if i < n && b[i] == '-' {
-            i += 1;
-            d = 0;
-            while i < n && b[i] >= '0' && b[i] <= '9' { d = d * 10 + (b[i] - '0') as i64; i += 1; }
-        }
+    if mo < 1 || mo > 12 || d < 1 || d > 31 { return nan; }
+    while r.time_count < 4 { let _a = date_add_time(r, 0); }
+    var h = r.times[0]; let mi = r.times[1]; let sec = r.times[2]; let ms = r.times[3];
+    if r.half >= 0 {
+        if h > 12 { return nan; }
+        h = h % 12 + r.half;
     }
-    var local = false;
-    if i < n && (b[i] == 'T' || b[i] == ' ') {
-        i += 1;
-        local = true;
-        h = 0;
-        while i < n && b[i] >= '0' && b[i] <= '9' { h = h * 10 + (b[i] - '0') as i64; i += 1; }
-        if i < n && b[i] == ':' { i += 1; while i < n && b[i] >= '0' && b[i] <= '9' { mi = mi * 10 + (b[i] - '0') as i64; i += 1; } }
-        if i < n && b[i] == ':' { i += 1; while i < n && b[i] >= '0' && b[i] <= '9' { sec = sec * 10 + (b[i] - '0') as i64; i += 1; } }
-        if i < n && b[i] == '.' {
-            i += 1;
-            var k: i64 = 0;
-            while i < n && b[i] >= '0' && b[i] <= '9' { if k < 3 { ms = ms * 10 + (b[i] - '0') as i64; } k += 1; i += 1; }
-            while k < 3 { ms = ms * 10; k += 1; }
-        }
-        if i < n && b[i] == 'Z' { i += 1; local = false; }
-        else if i < n && (b[i] == '+' || b[i] == '-') {
-            let sg = b[i];
-            i += 1;
-            var th: i64 = 0;
-            var tm: i64 = 0;
-            var k: i64 = 0;
-            while i < n && b[i] >= '0' && b[i] <= '9' && k < 2 { th = th * 10 + (b[i] - '0') as i64; i += 1; k += 1; }
-            if i < n && b[i] == ':' { i += 1; }
-            k = 0;
-            while i < n && b[i] >= '0' && b[i] <= '9' && k < 2 { tm = tm * 10 + (b[i] - '0') as i64; i += 1; k += 1; }
-            tz = th * 60 + tm;
-            if sg == '+' { tz = -tz; }
-        }
-    }
-    let _l = local;
-    if i != n { return 0.0 / 0.0; }
-    if mo < 1 || mo > 12 || d < 1 || d > 31 || h > 24 || mi > 59 || sec > 59 { return 0.0 / 0.0; }
-    let t = make_time(y as f64, (mo - 1) as f64, d as f64, h as f64, mi as f64, sec as f64, ms as f64);
-    return t + (tz as f64) * 60000.0;
-}
-fn date_parse_text(b: const u8[:]) -> f64 {
-    let months = "janfebmaraprmayjunjulaugsepoctnovdec";
-    var mo: i64 = -1;
-    var nums: i64[>..] = [];
-    var i: i64 = 0;
-    while i < b.len {
-        let c = b[i];
-        if c >= '0' && c <= '9' {
-            var v: i64 = 0;
-            while i < b.len && b[i] >= '0' && b[i] <= '9' { v = v * 10 + (b[i] - '0') as i64; i += 1; }
-            nums.push(v);
-            continue;
-        }
-        if (c | 32) >= 'a' && (c | 32) <= 'z' {
-            let st = i;
-            while i < b.len && (b[i] | 32) >= 'a' && (b[i] | 32) <= 'z' { i += 1; }
-            if i - st >= 3 && mo < 0 {
-                for m in 12 {
-                    if (b[st] | 32) == months[m * 3] && (b[st + 1] | 32) == months[m * 3 + 1] && (b[st + 2] | 32) == months[m * 3 + 2] { mo = m; }
-                }
-            }
-            continue;
-        }
-        i += 1;
-    }
-    if mo < 0 || nums.len < 2 { return 0.0 / 0.0; }
-    var h: i64 = 0;
-    var mi: i64 = 0;
-    var s: i64 = 0;
-    if nums.len >= 3 { h = nums[2]; }
-    if nums.len >= 4 { mi = nums[3]; }
-    if nums.len >= 5 { s = nums[4]; }
-    return make_time(nums[1] as f64, mo as f64, nums[0] as f64, h as f64, mi as f64, s as f64, 0.0);
+    if (h > 23 || mi > 59 || sec > 59 || ms > 999) && !(h == 24 && mi == 0 && sec == 0 && ms == 0) { return nan; }
+    let t = make_day_time(y as f64, (mo - 1) as f64, d as f64, h as f64, mi as f64, sec as f64, ms as f64);
+    if r.sign == 0 { return utc_from_local(t); }
+    let offset = (max(r.zone_hour, 0) * 60 + max(r.zone_minute, 0)) * r.sign;
+    return time_clip(t - offset as f64 * 60000.0);
 }
 
 fn date_from_parts(es: const Es&, pb: i64) -> f64 {
     var yv = es.stack[pb].n;
     if yv == yv && trunc_f(yv) >= 0.0 && trunc_f(yv) <= 99.0 { yv = 1900.0 + trunc_f(yv); }
-    return make_time(yv, es.stack[pb + 1].n, es.stack[pb + 2].n, es.stack[pb + 3].n, es.stack[pb + 4].n, es.stack[pb + 5].n, es.stack[pb + 6].n);
+    return make_day_time(yv, es.stack[pb + 1].n, es.stack[pb + 2].n, es.stack[pb + 3].n, es.stack[pb + 4].n, es.stack[pb + 5].n, es.stack[pb + 6].n);
 }
 
 recursive fn this_time(es: Es&, this: Val) -> f64, bool {
@@ -1939,7 +2288,7 @@ recursive fn native_date(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 if i < argc { let n, ok2 = to_number(es, es.stack[ab + i]); if !ok2 { es.sp = pb; return v_undef(), false; } push(es, v_num(n)); }
                 else if i == 2 { push(es, v_num(1.0)); } else { push(es, v_num(0.0)); }
             }
-            t = date_from_parts(es, pb);
+            t = utc_from_local(date_from_parts(es, pb));
             es.sp = pb;
         }
         es.objs[o].pv = val_pack_num(t);
@@ -1953,7 +2302,7 @@ recursive fn native_date(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if i < argc { let n, ok2 = to_number(es, es.stack[ab + i]); if !ok2 { es.sp = pb; return v_undef(), false; } push(es, v_num(n)); }
             else if i == 2 { push(es, v_num(1.0)); } else { push(es, v_num(0.0)); }
         }
-        let t = date_from_parts(es, pb);
+        let t = time_clip(date_from_parts(es, pb));
         es.sp = pb;
         return v_num(t), true;
     }
@@ -1993,7 +2342,9 @@ recursive fn native_date(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.objs[this.r].pv = val_pack_num(nt2);
             return v_num(nt2), true;
         },
-        1031, 1032, 1033, 1034, 1035, 1036, 1037 => {
+        1031, 1032, 1033, 1034, 1035, 1036, 1037, 1061, 1062, 1063, 1064, 1065, 1066, 1067 => {
+            let utc = id >= 1061;
+            let part = if utc { id - 30 } else { id };
             let vb = es.sp;
             for i in argc { let n, ok2 = to_number(es, es.stack[ab + i]); if !ok2 { es.sp = vb; return v_undef(), false; } push(es, v_num(n)); }
             let nv = es.sp - vb;
@@ -2001,18 +2352,20 @@ recursive fn native_date(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             var vals: f64[8] = [0.0 / 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
             for i in min(nv, 8) { vals[i] = es.stack[vb + i].n; }
             var base = t;
-            if base != base { if id == 1031 { base = 0.0; } else { return v_num(base), true; } }
+            if !utc { base = local_from_utc(t); }
+            if base != base { if part == 1031 { base = 0.0; } else { return v_num(base), true; } }
             let p = date_parts(base);
             var y = p.y as f64; var mo = p.mo as f64; var d = p.d as f64;
             var h = p.h as f64; var mi = p.mi as f64; var s = p.s as f64; var ms = p.ms as f64;
-            if id == 1031 { y = vals[0]; if nv > 1 { mo = vals[1]; } if nv > 2 { d = vals[2]; } }
-            if id == 1032 { mo = vals[0]; if nv > 1 { d = vals[1]; } }
-            if id == 1033 { d = vals[0]; }
-            if id == 1034 { h = vals[0]; if nv > 1 { mi = vals[1]; } if nv > 2 { s = vals[2]; } if nv > 3 { ms = vals[3]; } }
-            if id == 1035 { mi = vals[0]; if nv > 1 { s = vals[1]; } if nv > 2 { ms = vals[2]; } }
-            if id == 1036 { s = vals[0]; if nv > 1 { ms = vals[1]; } }
-            if id == 1037 { ms = vals[0]; }
-            let nt2 = make_time(y, mo, d, h, mi, s, ms);
+            if part == 1031 { y = vals[0]; if nv > 1 { mo = vals[1]; } if nv > 2 { d = vals[2]; } }
+            if part == 1032 { mo = vals[0]; if nv > 1 { d = vals[1]; } }
+            if part == 1033 { d = vals[0]; }
+            if part == 1034 { h = vals[0]; if nv > 1 { mi = vals[1]; } if nv > 2 { s = vals[2]; } if nv > 3 { ms = vals[3]; } }
+            if part == 1035 { mi = vals[0]; if nv > 1 { s = vals[1]; } if nv > 2 { ms = vals[2]; } }
+            if part == 1036 { s = vals[0]; if nv > 1 { ms = vals[1]; } }
+            if part == 1037 { ms = vals[0]; }
+            let made = make_day_time(y, mo, d, h, mi, s, ms);
+            let nt2 = if utc { time_clip(made) } else { utc_from_local(made) };
             es.objs[this.r].pv = val_pack_num(nt2);
             return v_num(nt2), true;
         },

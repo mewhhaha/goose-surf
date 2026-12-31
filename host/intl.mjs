@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { nativeIntl } from './native-intl.mjs';
+import { nativeIntl, zoneTable } from './native-intl.mjs';
 import { canonicalLocale, localeData } from './locale.mjs';
 import { durationText } from './duration.mjs';
 
@@ -77,6 +77,23 @@ const repairExponent = text => text.replace(/([\uD800-\uDBFF])\1+([\uDC00-\uDFFF
     const digits = trails.split('').map(t => lead + t).join('');
     return /^\p{Decimal_Number}+$/u.test(digits) ? digits : run;
   });
+// The offsets of a zone up to the year 2100: when each begins, and what it is.
+const zoneChanges = timeZone => {
+  const format = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName:'longOffset' }), step = 5 * 86400;
+  const offsetAt = second => {
+    const [, sign, hours, minutes, seconds = 0] = /GMT(?:(.)(\d\d):(\d\d)(?::(\d\d))?)?$/.exec(format.format(second * 1000));
+    return sign ? (sign === '-' ? -1000 : 1000) * (hours * 3600 + minutes * 60 + +seconds) : 0;
+  };
+  const start = Date.UTC(1840, 0) / 1000, rows = [[-9e15, offsetAt(start)]];
+  for (let at = start; at < Date.UTC(2100, 11, 31) / 1000; at += step) {
+    const was = rows.at(-1)[1], now = offsetAt(at + step);
+    if (now === was) continue;
+    let low = at, high = at + step;
+    while (high - low > 1) { const middle = Math.floor((low + high) / 2); if (offsetAt(middle) === was) low = middle; else high = middle; }
+    rows.push([high * 1000, now]);
+  }
+  return rows;
+};
 const run = ({ cls, method, locales, options, args }) => {
   if (cls === 'Temporal') {
     const cal = options.calendar === 'islamicc' ? 'islamic-civil' : options.calendar === 'ethiopic-amete-alem' ? 'ethioaa' : options.calendar;
@@ -117,6 +134,7 @@ const run = ({ cls, method, locales, options, args }) => {
     if (method === 'lower') return args[0].toLocaleLowerCase(locales);
     if (method === 'upper') return args[0].toLocaleUpperCase(locales);
     if (method === 'validateTimeZone') return new Intl.DateTimeFormat('en', {timeZone:args[0]}).resolvedOptions().timeZone;
+    if (method === 'zoneTable') return zoneTable(args[0], () => zoneChanges(args[0]));
     if (method === 'supportedValuesOf') {
       const list = Intl.supportedValuesOf(args[0]);
       return args[0] === 'calendar' ? list.filter(c => c !== 'islamic' && c !== 'islamic-rgsa') : list;
@@ -277,7 +295,7 @@ const run = ({ cls, method, locales, options, args }) => {
 
 export const intl = o => {
   if (service === undefined) service = loadService();
-  if (service) return nativeIntl(o, service);
+  if (service && o.method !== 'zoneTable') return nativeIntl(o, service);
   try {
     // Without the ICU adapter, Node still has dictionary word boundaries.
     if (o.cls === 'TextLayout') {
