@@ -162,8 +162,9 @@ const recorder = (list, seen, forStorage) => {
       return;
     }
     if (isFileList(v)) {
+      const items = v[FILE_LIST];
       const e = put(['FL', []]);
-      for (let i = 0, n = $.count(v); i < n; i++) e[1].push(ref(v[i]));
+      for (let i = 0; i < items.length; i++) e[1].push(ref(items[i]));
       return;
     }
     const cls = $.classOf(v);
@@ -244,7 +245,16 @@ const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false) =
         if (e[4]) Object.defineProperty(o, 'cause', { value: val(e[5]), writable: true, enumerable: false, configurable: true });
         return o;
       }
-      case 'FL': return made[at] = fileList(e[1].map(val));
+      case 'FL': {
+        if (!Array.isArray(e[1])) notCloned('Not a file list.');
+        made[at] = null;
+        const items = e[1].map(r => {
+          const f = val(r);
+          if (!isWebFile(f)) notCloned('Not a file.');
+          return f;
+        });
+        return made[at] = fileList(items);
+      }
       case 'B': return made[at] = CLONES.ImageBitmap[1]([e[1], e[2], e[3]]);
       case 'C': return made[at] = landCanvas(e);
       case 'X':

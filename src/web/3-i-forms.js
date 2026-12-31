@@ -272,7 +272,7 @@ const flawsOf = n => {
     if (k === 'select') s.valueMissing = !selectedOptions(n).some(o => !(o === placeholderOf(n)));
     else if (k === 'textarea') { if (on) s.valueMissing = v === ''; }
     else if (t === 'checkbox') s.valueMissing = !n.checked;
-    else if (t === 'file') s.valueMissing = !(n[FILES] && n[FILES].length);
+    else if (t === 'file') { const f = filesOf(n); s.valueMissing = !(f && f.length); }
     else if (TYPED.includes(t)) { if (on) s.valueMissing = v === ''; }
   }
   // Radios with no non-empty name do not participate in group validation.
@@ -548,7 +548,7 @@ K.typeChanged = (n, old, now) => {
     $.setValue(n, null);
   }
   else if (is === 'value' && was !== 'value') { $.setValue(n, null); hide(n, DIRTY, false); }
-  else if (is === 'filename') hide(n, FILES, []);
+  if (was === 'filename' || is === 'filename') hide(n, FILES, []);
   if (is === 'value') { const v = $.value(n); if (v !== null) { const w = sanitize(n, v, b); if (w !== v) $.setValue(n, w); } }
   if (!TEXTY.includes(a) && TEXTY.includes(b)) hide(n, SELR, { start: 0, end: 0, dir: 'none' });
   if (b === 'radio' && n.checked) n.checked = true;
@@ -580,7 +580,7 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
   get value() {
     checkInputReceiver(this);
     const t = this.type, m = valueMode(t);
-    if (m === 'filename') { const f = this[FILES]; return f && f.length ? 'C:\\fakepath\\' + f[0].name : ''; }
+    if (m === 'filename') { const f = filesOf(this); return f && f.length ? 'C:\\fakepath\\' + f[0][FILE_META].name : ''; }
     if (m === 'on') { const v = $.attr(this, 'value'); return v === null ? 'on' : v; }
     if (m === 'default') return $.attr(this, 'value') || '';
     const v = $.value(this);
@@ -610,7 +610,14 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
     const d = new Date(x);
     setInputValue(this, t === 'month' ? WRITE.month((d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : WRITE[t](x));
   },
-  get files() { checkInputReceiver(this); if (this.type !== 'file') return null; const f = this[FILES] || hide(this, FILES, []); return fileList(f); },
+  get files() {
+    checkInputReceiver(this);
+    if (this.type !== 'file') return null;
+    const f = this[FILES] || hide(this, FILES, []);
+    if (isFileList(f)) return f;
+    const w = peerRealm(this), k = w && keeperOf(w);
+    return (k && k.fileList ? k.fileList : fileList)(f);
+  },
   set files(v) {
     checkInputReceiver(this);
     if (v !== null && v !== undefined && !isFileList(v)) throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
@@ -626,21 +633,33 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
 });
 // A list of files; the same one while the files are.
 // FileList instances can cross same-origin frames, so brand them with a
-// shared private symbol like Blob and File.
+// shared private symbol holding the immutable backing list like Blob and File.
 const FILE_LIST = $.symbol('file list');
 const isFileList = v => v !== null && typeof v === 'object' && !$.isProxy(v) && _hasOwn.call(v, FILE_LIST);
+const filesOf = n => { const f = n[FILES]; return !f ? null : isFileList(f) ? f[FILE_LIST] : f; };
 const fileList = f => {
   if (isFileList(f)) return f;
   if (f[ELEMENT]) return f[ELEMENT];
-  const l = $.list(f, FileList.prototype);
-  hide(l, FILE_LIST, true);
+  const items = [];
+  const l = Object.create(FileList.prototype);
+  for (let i = 0; i < f.length; i++) {
+    items.push(f[i]);
+    _defProp(l, i, { value: f[i], writable: false, enumerable: true, configurable: false });
+  }
+  hide(l, FILE_LIST, items);
   Reflect.defineProperty(f, ELEMENT, { value: l, configurable: true });
   return l;
 };
+K.fileList = fileList;
 class FileList {
   constructor() { illegal(); }
-  get length() { if (!isFileList(this)) throw new TypeError('Illegal invocation'); return $.count(this); }
-  item(i) { if (!isFileList(this)) throw new TypeError('Illegal invocation'); need(1, arguments, "'item' on 'FileList'"); return this[toULong(i)] || null; }
+  get length() { if (!isFileList(this)) throw new TypeError('Illegal invocation'); return this[FILE_LIST].length; }
+  item(i) {
+    if (!isFileList(this)) throw new TypeError('Illegal invocation');
+    need(1, arguments, "'item' on 'FileList'");
+    const items = this[FILE_LIST], idx = toULong(i);
+    return idx < items.length ? items[idx] : null;
+  }
 }
 hide(FileList.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
 tag(FileList, 'FileList');
