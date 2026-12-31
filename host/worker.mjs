@@ -7,6 +7,9 @@ import { answer, scriptHash } from './encoding.mjs';
 import { referrerPolicyOf } from './network.mjs';
 
 const CONTEXT = 1;
+// What a process may say about a worker that it wants. Whose it is and what
+// kind the host knows itself.
+export const workerWish = ({ id, url, text, name, module, credentials, csp }) => ({ id, url, text, name, module, credentials, csp });
 
 export class Worker {
   id = newId();
@@ -48,6 +51,8 @@ export class Worker {
   constructor(frame, { id, url, text, name, module, credentials = 'same-origin', service, shared, parent = null, csp, endpoints = '' }) {
     // Clients get both, and may end over anything else.
     if (typeof url !== 'string' || typeof (name ?? '') !== 'string') throw new TypeError('Not text');
+    const by = parent || frame;
+    if (/^https?:/i.test(url) && new URL(url).origin !== by.origin && !by.opaque && by.origin !== 'null') throw new TypeError('Not its own worker');
     this.#shared = shared;
     this.#service = service;
     this.#parent = parent;
@@ -158,7 +163,7 @@ export class Worker {
     else if (m.post === 'ask') this.#ask(m.data);
     else if (/^socket/.test(m.post ?? '')) this.#sockets.post(this.#frame, m.post, m.data, (id, r) => { if (!this.#closed) this.#engine.fetched(id, r); });
     else if (m.post === 'cancel') this.#streams.get(m.data.id)?.control.abort();
-    else if (m.post === 'worker') this.workers.set(m.data.id, new Worker(this.#frame, { ...m.data, parent: this }));
+    else if (m.post === 'worker') this.workers.set(m.data.id, new Worker(this.#frame, { ...workerWish(m.data), parent: this }));
     else if (m.post === 'workerMessage') this.workers.get(m.data.id)?.message(m.data);
     else if (m.post === 'workerGone') { this.workers.get(m.data.id)?.close(); this.workers.delete(m.data.id); }
     else if (m.post === 'blobURL') this.context.blobURL(this.#engine,this.#origin,m.data,this.#originKey);
@@ -672,7 +677,7 @@ export class SharedWorkers {
         for (const [f,ids] of shared.documents) for (const i of ids) notify(f,i,event);
         if (event.plain) shared.worker.close();
       };
-      shared.worker = new Worker(source,{...data,shared:{closed,tell}});
+      shared.worker = new Worker(source,{...workerWish(data),shared:{closed,tell}});
     }
     clearTimeout(shared.timer);
     if (!shared.documents.size) shared.source.page = frame.page;
