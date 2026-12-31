@@ -390,13 +390,16 @@ adds(G.Math, {
 // The host makes the formats: it has the world's locale data.
 (() => {
   const Intl = {}, STATE = $.symbol('intl'), { RangeError, BigInt, isNaN } = G;
+  // The languages that sort plain letters and digits as English does.
+  const plainOrder = /^(?:a[fmr]|b[gn]|ca|de|e[lns]|f[ir]|gu|h[ei]|i[dt]|ja|k[no]|m[lrs]|nl|p[lt]|r[ou]|s[lvw]|t[ae]|u[kr]|vi|zh)(?:-(?:[A-Z]{2}|\d{3}))?$/;
   // The controller's locale decides, not navigator.language, which can differ from it.
-  let spokenFor, spoken = 'en-US';
+  let spokenFor, spoken = 'en-US', plain = true;
   const speak = () => {
     const wanted = K.emulated?.locale;
     if (wanted !== spokenFor) {
       // As a default, the POSIX locale is plain American English.
       spoken = wanted ? languageTag(wanted).replace(/^en-US-u-va-posix$/, 'en-US') : 'en-US';
+      plain = plainOrder.test(spoken);
       spokenFor = wanted;
     }
     return spoken;
@@ -1319,12 +1322,10 @@ adds(G.Math, {
     toLocaleUpperCase(l = undefined) { return mapCase(this,l,true); },
   });
   const simple = String.prototype.localeCompare;
-  // The languages that sort plain letters and digits as English does.
-  const plainOrder = /^(?:a[fmr]|b[gn]|ca|de|e[lns]|f[ir]|gu|h[ei]|i[dt]|ja|k[no]|m[lrs]|nl|p[lt]|r[ou]|s[lvw]|t[ae]|u[kr]|vi|zh)(?:-(?:[A-Z]{2}|\d{3}))?$/;
   replace(String.prototype, { localeCompare(that, l = undefined, o = undefined) {
     if (this === null || this === undefined) throw new TypeError('String.prototype.localeCompare called on null or undefined');
     const a = str(this), b = str(that);
-    if (l === undefined && o === undefined && plainOrder.test(speak())) {
+    if (l === undefined && o === undefined && (speak(), plain)) {
       const order = simple.call(a, b, true);
       if (order !== undefined) return order;
     }
