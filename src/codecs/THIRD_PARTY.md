@@ -55,3 +55,12 @@ The probabilities, scan orders, filters and quantizer steps are its tables.
 The transforms were generated from its C functions. See the
 [BSD license and patent grant](licenses/libvpx-BSD). No libvpx code is
 compiled into the browser.
+
+## H.264 decoder
+
+`src/ks_h264.goose` is written from ITU-T H.264. The context values, code
+tables and filter limits in `src/ks_h264_tables.goose` were taken from
+[OpenH264 v2.4.1](https://github.com/cisco/openh264/tree/v2.4.1) and
+goose-h264. See [OpenH264's BSD license](licenses/openh264-BSD). No OpenH264
+code is compiled into the browser. FFmpeg and Chromium only serve as
+references in the tests.
