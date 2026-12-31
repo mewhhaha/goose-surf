@@ -1,0 +1,334 @@
+{
+  "evidenceSha256": {
+    "snapshot": "10e673c2a3e8c0aa3bac178e746c5b9f03d80db2c0dbb371e02077058a7a716a",
+    "test262": [
+      "16abbf2e4fba0e995d2fc26779f76c4eac5691cfbbb9e4cada9b0666cfdcc572",
+      "32009ea47939e55bbc38119c5ef92281aa0e183b900f025c0f091181679faf1b"
+    ]
+  },
+  "historical": {
+    "separate": true,
+    "summary": "docs/wpt-conformance/summary.json",
+    "summarySha256": "a975f09240bbcb301e16376cf92775f125d08fcebd2a6a189aa3ca6ef63d8cfd"
+  },
+  "hosts": {
+    "native": {
+      "coverage": "53513/133634",
+      "exercised": 53513,
+      "first": {
+        "fail": 5775,
+        "pass": 47736,
+        "setup_error": 80,
+        "timeout": 2,
+        "unrun": 79776,
+        "unsupported": 265
+      },
+      "notExercised": 80121,
+      "primaryExercised": 0,
+      "retries": {},
+      "types": {
+        "aamtest": {
+          "exercised": 0,
+          "first": {
+            "unrun": 301
+          },
+          "notExercised": 301,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 301,
+          "urls": 301,
+          "withReceipt": 0
+        },
+        "crashtest": {
+          "exercised": 0,
+          "first": {
+            "unrun": 2159
+          },
+          "notExercised": 2159,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 2159,
+          "urls": 2159,
+          "withReceipt": 0
+        },
+        "manual": {
+          "exercised": 0,
+          "first": {
+            "unrun": 3047
+          },
+          "notExercised": 3047,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 3047,
+          "urls": 3047,
+          "withReceipt": 0
+        },
+        "print-reftest": {
+          "exercised": 0,
+          "first": {
+            "unrun": 456
+          },
+          "notExercised": 456,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 456,
+          "urls": 456,
+          "withReceipt": 0
+        },
+        "reftest": {
+          "exercised": 0,
+          "first": {
+            "unrun": 29669
+          },
+          "notExercised": 29669,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 29669,
+          "urls": 29669,
+          "withReceipt": 0
+        },
+        "test262": {
+          "exercised": 53513,
+          "first": {
+            "fail": 5775,
+            "pass": 47736,
+            "setup_error": 80,
+            "timeout": 2,
+            "unsupported": 265
+          },
+          "notExercised": 345,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 0,
+          "urls": 53858,
+          "withReceipt": 53858
+        },
+        "testharness": {
+          "exercised": 0,
+          "first": {
+            "unrun": 40732
+          },
+          "notExercised": 40732,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 40732,
+          "urls": 40732,
+          "withReceipt": 0
+        },
+        "visual": {
+          "exercised": 0,
+          "first": {
+            "unrun": 2714
+          },
+          "notExercised": 2714,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 2714,
+          "urls": 2714,
+          "withReceipt": 0
+        },
+        "wdspec": {
+          "exercised": 0,
+          "first": {
+            "unrun": 698
+          },
+          "notExercised": 698,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 698,
+          "urls": 698,
+          "withReceipt": 0
+        }
+      },
+      "unattributed": {},
+      "unrun": 79776,
+      "urls": 133634,
+      "withReceipt": 53858
+    },
+    "node": {
+      "coverage": "53519/133634",
+      "exercised": 53519,
+      "first": {
+        "fail": 5743,
+        "pass": 47773,
+        "setup_error": 74,
+        "timeout": 3,
+        "unrun": 79776,
+        "unsupported": 265
+      },
+      "notExercised": 80115,
+      "primaryExercised": 0,
+      "retries": {},
+      "types": {
+        "aamtest": {
+          "exercised": 0,
+          "first": {
+            "unrun": 301
+          },
+          "notExercised": 301,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 301,
+          "urls": 301,
+          "withReceipt": 0
+        },
+        "crashtest": {
+          "exercised": 0,
+          "first": {
+            "unrun": 2159
+          },
+          "notExercised": 2159,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 2159,
+          "urls": 2159,
+          "withReceipt": 0
+        },
+        "manual": {
+          "exercised": 0,
+          "first": {
+            "unrun": 3047
+          },
+          "notExercised": 3047,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 3047,
+          "urls": 3047,
+          "withReceipt": 0
+        },
+        "print-reftest": {
+          "exercised": 0,
+          "first": {
+            "unrun": 456
+          },
+          "notExercised": 456,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 456,
+          "urls": 456,
+          "withReceipt": 0
+        },
+        "reftest": {
+          "exercised": 0,
+          "first": {
+            "unrun": 29669
+          },
+          "notExercised": 29669,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 29669,
+          "urls": 29669,
+          "withReceipt": 0
+        },
+        "test262": {
+          "exercised": 53519,
+          "first": {
+            "fail": 5743,
+            "pass": 47773,
+            "setup_error": 74,
+            "timeout": 3,
+            "unsupported": 265
+          },
+          "notExercised": 339,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 0,
+          "urls": 53858,
+          "withReceipt": 53858
+        },
+        "testharness": {
+          "exercised": 0,
+          "first": {
+            "unrun": 40732
+          },
+          "notExercised": 40732,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 40732,
+          "urls": 40732,
+          "withReceipt": 0
+        },
+        "visual": {
+          "exercised": 0,
+          "first": {
+            "unrun": 2714
+          },
+          "notExercised": 2714,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 2714,
+          "urls": 2714,
+          "withReceipt": 0
+        },
+        "wdspec": {
+          "exercised": 0,
+          "first": {
+            "unrun": 698
+          },
+          "notExercised": 698,
+          "retries": {},
+          "unattributed": {},
+          "unrun": 698,
+          "urls": 698,
+          "withReceipt": 0
+        }
+      },
+      "unattributed": {},
+      "unrun": 79776,
+      "urls": 133634,
+      "withReceipt": 53858
+    }
+  },
+  "ledgerSha256": {
+    "coverage.jsonl": "9575c68dc40cfcf071bf76c31b748a954d4b8e2ca23e6d045a95bf88f73aaec7",
+    "receipts.json": "20051bb23f1a0207c5171aa7bee2d1a48e83e94d6a76d569f298f1ded1025c8c",
+    "summary.json": "de62baf91c8d43a51b9a72c927d9b4325194acf6cbb6466e89fe121938acd3d5"
+  },
+  "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+  "partition": {
+    "gaps": 0,
+    "nonAutomatic": 60618,
+    "otherTypes": {
+      "aamtest": 301,
+      "manual": 3047,
+      "test262": 53858,
+      "visual": 2714,
+      "wdspec": 698
+    },
+    "overlap": 0,
+    "primary": 73016,
+    "primaryTypes": {
+      "crashtest": 2159,
+      "print-reftest": 456,
+      "reftest": 29669,
+      "testharness": 40732
+    },
+    "total": 133634
+  },
+  "runnerUrlsSha256": "78dcb7033c248b6805c9332ac9216b10be0bf183b6afdab0c66c4dfa009b6e21",
+  "scope": "single-tree unified WPT ledger across all nine manifest types",
+  "snapshot": {
+    "builds": {
+      "native": {
+        "gitCommit": "2fec51cce33edfbe4f9fd314b23d8febd00e988d",
+        "hostMode": "native",
+        "hostSha256": "6772db90aeb91bec8bc5a6c5d5468dfdb24655ae1644d631e7e24e7a968c369e",
+        "ksEngineSha256": "f44a47194cd34b8f138cdb92370e8376a3d515d7108199cab9366953c55d0ca9"
+      },
+      "node": {
+        "gitCommit": "2fec51cce33edfbe4f9fd314b23d8febd00e988d",
+        "hostMode": "node",
+        "hostSha256": "d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081",
+        "ksEngineSha256": "f44a47194cd34b8f138cdb92370e8376a3d515d7108199cab9366953c55d0ca9"
+      }
+    },
+    "commit": "2fec51cce33edfbe4f9fd314b23d8febd00e988d",
+    "run": "52971413726",
+    "runAttempt": 1,
+    "tree": "a6eec601612fce2e42e393097f931faf16e57dc2"
+  },
+  "sourceFiles": 169235,
+  "unmatched": [],
+  "version": 2,
+  "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817"
+}
