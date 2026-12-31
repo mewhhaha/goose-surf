@@ -917,6 +917,13 @@ fn proxy_compatible(es: Es&, current: Val, d: Val[6], ext: bool) -> bool {
 }
 
 recursive fn apply_descriptor(es: Es&, o: i64, key: i64, d: Val[6]) -> bool, bool {
+    es.depth += 1;
+    if too_deep(es) { es.depth -= 1; return false, throw_range(es, "Maximum call stack size exceeded"); }
+    let r, ok = apply_descriptor_inner(es, o, key, d);
+    es.depth -= 1;
+    return r, ok;
+}
+recursive fn apply_descriptor_inner(es: Es&, o: i64, key: i64, d: Val[6]) -> bool, bool {
     if isolated_node_key(es, o, key) {
         return apply_descriptor(es, node_properties(es, o, true), key, d);
     }

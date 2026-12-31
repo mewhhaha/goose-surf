@@ -108,7 +108,7 @@ fn font_woff2(es: Es&) -> bool {
                 if ends.len == 0 || t.size != (ends.len + 1) * (if be16(es, tables[glyf].from + 6) == 0 { 2 } else { 4 }) { return false; }
                 fd32(es, 0); for x in ends { fd32(es, x); } }
             else if i == hmtx && t.packed {
-                if hhea < 0 || maxp < 0 { return false; }
+                if hhea < 0 || maxp < 0 || tables[hhea].len < 36 || tables[maxp].len < 6 { return false; }
                 let nh = be16(es, tables[hhea].from + 34);
                 let ng = be16(es, tables[maxp].from + 4);
                 var q = W2Read { at: t.from };

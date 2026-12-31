@@ -509,17 +509,23 @@ export class Browser {
     const guid = newId().toLowerCase();
     const to = page.context.downloads ?? this.#default.downloads;
     this.send({ method: 'Browser.downloadWillBegin', params: { frameId: page.id, guid, url, suggestedFilename: name } });
-    let state = 'canceled';
+    let state = 'canceled', filePath;
     if (to?.downloadPath && to.behavior !== 'deny') {
       try {
         await mkdir(to.downloadPath, { recursive: true });
         // a name from the network must stay inside the directory
         const file = to.behavior === 'allowAndName' ? guid : name.replace(/[/\\\0]/g, '_').replace(/^\.+/, '_');
-        await writeFile(join(to.downloadPath, file), bytes);
+        // The page chooses the name, so a file that is there stays as it is.
+        const dot = file.lastIndexOf('.'), end = dot > 0 ? dot : file.length;
+        for (let n = 0; ; n++) {
+          const free = n ? `${file.slice(0, end)} (${n})${file.slice(end)}` : file;
+          try { await writeFile(join(to.downloadPath, free), bytes, { flag: 'wx' }); filePath = `${to.downloadPath}/${free}`; break; }
+          catch (e) { if (e.code !== 'EEXIST' || n === 100) throw e; }
+        }
         state = 'completed';
       } catch {}
     }
-    this.send({ method: 'Browser.downloadProgress', params: { guid, totalBytes: bytes.length, receivedBytes: bytes.length, state } });
+    this.send({ method: 'Browser.downloadProgress', params: { guid, totalBytes: bytes.length, receivedBytes: bytes.length, state, filePath } });
   }
 
   // ------------------------------------------------------------ messages

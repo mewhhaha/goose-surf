@@ -257,10 +257,12 @@ fn emoji_pic(es: Es&, face: i64, g: i64) -> i64 {
     let f = es.faces[face];
     // the largest size it has
     var size: i64 = -1;
-    for i in fu32(es, f.cblc + 4) { let s = f.cblc + 8 + i * 48; if size < 0 || fu8(es, s + 44) > fu8(es, size + 44) { size = s; } }
+    for i in min(fu32(es, f.cblc + 4), 1024) { let s = f.cblc + 8 + i * 48; if size < 0 || fu8(es, s + 44) > fu8(es, size + 44) { size = s; } }
     if size < 0 { return id; }
     let list = f.cblc + fu32(es, size);
-    for i in fu32(es, size + 8) {
+    // The counts are what the file says, so together they get this many steps.
+    var steps: i64 = 1000000;
+    for i in min(fu32(es, size + 8), 65536) {
         let a = fu16(es, list + i * 8);
         let z = fu16(es, list + i * 8 + 2);
         if g < a || g > z { continue; }
@@ -272,15 +274,16 @@ fn emoji_pic(es: Es&, face: i64, g: i64) -> i64 {
         if kind == 1 { from = base + fu32(es, t + 8 + (g - a) * 4); if fu32(es, t + 12 + (g - a) * 4) == fu32(es, t + 8 + (g - a) * 4) { from = -1; } }
         else if kind == 2 { from = base + fu32(es, t + 8) * (g - a); }
         else if kind == 3 { from = base + fu16(es, t + 8 + (g - a) * 2); }
-        else if kind == 4 { for k in fu32(es, t + 8) { if fu16(es, t + 12 + k * 4) == g { from = base + fu16(es, t + 14 + k * 4); } } }
-        else if kind == 5 { for k in fu32(es, t + 20) { if fu16(es, t + 24 + k * 2) == g { from = base + fu32(es, t + 8) * k; } } }
+        else if kind == 4 { let n = min(fu32(es, t + 8), steps); steps -= n; for k in n { if fu16(es, t + 12 + k * 4) == g { from = base + fu16(es, t + 14 + k * 4); } } }
+        else if kind == 5 { let n = min(fu32(es, t + 20), steps); steps -= n; for k in n { if fu16(es, t + 24 + k * 2) == g { from = base + fu32(es, t + 8) * k; } } }
         if from < 0 || form != 17 && form != 18 && form != 19 { continue; }
         var left = 0.0; var top = 0.0;
         if form < 19 { left = signed8(fu8(es, from + 2)); top = signed8(fu8(es, from + 3)); from += if form == 17 { 5 } else { 8 }; }
         else { left = signed8(fu8(es, t + 14)); top = signed8(fu8(es, t + 15)); }
         let len = fu32(es, from);
         es.isrc.clear();
-        for k in len { let x = fu8(es, from + 4 + k); es.isrc.push(x as! u8); }
+        // Beyond the file there are only zeros, up to 4 GB of them.
+        for k in max(0, min(len, es.fdata.len - from - 4)) { let x = fu8(es, from + 4 + k); es.isrc.push(x as! u8); }
         let img = png_decode(es, -1);
         es.isrc.clear();
         if img >= 0 { es.emojis[id] = Emoji { img: img, left: left, top: top, ppem: fu8(es, size + 44) as f64 }; }

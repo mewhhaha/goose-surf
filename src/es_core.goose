@@ -2589,6 +2589,7 @@ root struct Es {
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
     jit_depth: i64 = 0,      // how many jit_exec run, one within the other
+    gen_depth: i64 = 0,      // how many generators run, one resumed within the other
     jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
     jit_ret_kept: u64[>..] = [],
     jit_pre_tmpls: i64 = 0,
