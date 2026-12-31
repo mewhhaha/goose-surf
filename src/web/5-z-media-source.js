@@ -2,7 +2,6 @@
 // element to play. A source keeps the frames that its buffers were given. The
 // element sees a view of them: {ready, live, ended, duration, ranges, runs,
 // w, h}, where a run is a series of pictures that one decoder can go through.
-const SOURCES = new Map(); // by the URLs that were made for them
 const SOURCE_MOST = 16, SOUND_MOST = 12 << 20, VIDEO_MOST = 150 << 20;
 const sourceEvent = (o, type) => queueTask(() => fireSimple(o, type));
 const plainObject = C => Object.setPrototypeOf(new EventTarget(), C.prototype);
@@ -98,6 +97,8 @@ const closeSource = m => {
   empty(m.all);
   setSourceReady(m, 'closed');
 };
+// What an element attaches to, which can be in another frame.
+const nearSource = m => ({ open: link => openSource(m, link), close: () => closeSource(m) });
 const dropBuffer = b => {
   if (b.updating) {
     b.run++;
@@ -139,10 +140,12 @@ const pictureRuns = t => {
 const sourceView = m => {
   const active = m.active[MEDIA_SOURCE].list, pictures = active.flatMap(b => b.tracks).find(t => t.video);
   const runs = !pictures ? [] : pictures.runsDirty < Infinity ? pictureRuns(pictures) : pictures.runs;
-  // (Until then the element knows only a duration that a page set.)
+  // (Until then the element knows only a duration that a page set. What it
+  // knows stays when buffers come or go.)
   const ready = m.buffers.length > 0 && m.buffers.every(b => b.tracks.length > 0);
+  if (ready) m.asked = m.duration;
   return {
-    ready, live: m.live, ended: m.ready === 'ended', duration: ready ? m.duration : m.asked,
+    ready, live: m.live, ended: m.ready === 'ended', duration: m.asked,
     ranges: commonRanges(active.map(bufferRanges), m.ready === 'ended'), runs, w: pictures?.made?.w || 0, h: pictures?.made?.h || 0, pictures: !!pictures,
   };
 };
