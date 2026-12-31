@@ -528,3 +528,84 @@ export const mediaSourceQuota = async ({ page, reference }) => {
     return [before, after];
   }), ['QuotaExceededError', 'fine']);
 };
+
+// What stays known when the last buffer goes, and where a stream that is over
+// still has a gap.
+export const mediaSourceGaps = async ({ page }) => {
+  await withTools(page);
+  assert.deepEqual(await page.evaluate(async () => {
+    const { append, near, ranges, wait } = T, out = {}, log = [];
+    const [v, source] = await T.open(), b = source.addSourceBuffer('audio/mpeg');
+    await append(b, T.mp3(60));
+    await T.remove(b, 0.4, 1);
+    source.endOfStream();
+    for (const t of ['waiting', 'ended']) v.addEventListener(t, () => log.push(t));
+    out.held = v.buffered.length;
+    await v.play();
+    log.length = 0;
+    await wait(900);
+    out.gap = [log.join(' '), v.readyState, v.paused, v.ended, Math.abs(v.currentTime - v.buffered.end(0)) < 0.1].join(' ');
+    const over = T.once(v, 'ended');
+    v.currentTime = 1.4;
+    await over;
+    out.over = [v.ended, near(v.currentTime) === near(v.duration)].join(' ');
+    const [w, other] = await T.open(), c = other.addSourceBuffer('audio/mpeg');
+    await append(c, T.mp3(60));
+    await wait(50);
+    let told = 0;
+    w.addEventListener('durationchange', () => told++);
+    other.removeSourceBuffer(c);
+    await wait(50);
+    out.gone = [near(w.duration), near(other.duration), ranges(w.seekable), w.readyState > 0, told].join(' ');
+    return out;
+  }), {
+    gap: 'waiting 2 false false true',
+    gone: 'Infinity Infinity none true 0',
+    held: 2,
+    over: 'true true',
+  });
+};
+
+// A policy about media holds for sources too, and a source plays in another
+// frame of the page.
+export const mediaSourceReach = async ({ page }, base) => {
+  await page.goto(base + '/');
+  await withTools(page);
+  assert.deepEqual(await page.evaluate(async () => {
+    const { wait } = T, out = {}, frame = document.createElement('iframe');
+    document.body.append(frame);
+    const far = frame.contentWindow, source = new far.MediaSource(), url = far.URL.createObjectURL(source);
+    const play = async (url, child) => {
+      const v = document.createElement('audio');
+      if (child) v.append(Object.assign(document.createElement('source'), { src: url })); else v.src = url;
+      document.body.append(v);
+      await wait(200);
+      return v;
+    };
+    const v = await play(url);
+    out.frame = [source.readyState, v.error?.code];
+    const b = source.addSourceBuffer('audio/mpeg');
+    await T.append(b, T.mp3(10));
+    await wait(50);
+    out.frame.push(T.ranges(v.buffered), v.readyState > 0);
+    v.removeAttribute('src');
+    v.load();
+    out.frame.push(source.readyState);
+    const revoked = far.URL.createObjectURL(new far.MediaSource());
+    far.URL.revokeObjectURL(revoked);
+    out.revoked = (await play(revoked)).error?.code;
+    const said = [];
+    document.addEventListener('securitypolicyviolation', e => said.push(e.effectiveDirective + ' ' + e.blockedURI));
+    document.head.append(Object.assign(document.createElement('meta'), { httpEquiv: 'Content-Security-Policy', content: "media-src 'none'" }));
+    for (const child of [false, true]) {
+      const own = new MediaSource(), v = await play(URL.createObjectURL(own), child);
+      out[child ? 'child' : 'own'] = [own.readyState, v.networkState, v.error?.code, said.splice(0).join()].join(' ');
+    }
+    return out;
+  }), {
+    child: 'closed 3  media-src blob',
+    frame: ['open', undefined, '0-0.261', true, 'closed'],
+    own: 'closed 3 4 media-src blob',
+    revoked: 4,
+  });
+};
