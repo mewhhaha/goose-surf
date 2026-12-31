@@ -293,6 +293,79 @@ two 65,536-iteration RegExp BMP loop tests (`RegExp-leading-escape-BMP.js` and
 historical pilot receipts (`docs/wpt-test262/{node,native}.json`) and
 `docs/wpt-conformance/summary.json` remain unchanged.
 
+## Test262 v2 plan, exclusion resolution and formal dispositions (#483)
+
+Issue #483 adds a versioned Test262 v2 plan (`--full --v2` / `--plan-version 2`,
+SHA-256 `61abff7dfc417262ecc768ed00897f287b572dc51c946dfa7426939d48f51f59`)
+while leaving the v1 default (`37bed5adea85d457f319bb4b913da8b6b07346fb29949aa220ab06dabf4d1bf6`),
+shard membership (423 shards), historical receipts and `#95` loading isolation
+unchanged. Five of the seven exclusion buckets (110 URLs) are resolved with
+authentic engine and runner semantics:
+
+- **`IsHTMLDDA` (42 → 0)**: engine `[[IsHTMLDDA]]` support on `document.all`
+  (`typeof === 'undefined'`, falsy in boolean conversions, loosely equal to
+  `null`/`undefined`, callable non-constructor), wired to `$262.IsHTMLDDA`
+  including cross-realm `$262.createRealm()` and `TypedArray.from` / `sort`.
+- **`raw-with-wrapper-harness` (32 → 0)**: raw classic (30) and module (2)
+  tests run inside an isolated iframe with zero Test262 harness, provider or
+  reporter scripts injected; classification and `tools/wpt-ledger.py` reject
+  traces containing any injected harness script as `unexpected-raw-harness`.
+  Also fixes an engine OOB crash on malformed `#\041`/`#\x21` and invalid
+  `\u0023\u0021` Unicode escape identifier starts.
+- **`host-gc` (15 → 0)**: CDP-only `Kitesurf.setGcBinding` wires `$262.gc()`
+  directly to Goose's synchronous collector (`gc_force_sync`), scoped to the
+  authorized CDP session and never exposed to ordinary web pages.
+- **`AbstractModuleSource` (12 → 0)**: `$262.AbstractModuleSource` wired to
+  `Object.getPrototypeOf(WebAssembly.Module)` with spec-compliant
+  `get [Symbol.toStringTag]` descriptor.
+- **`blocking-mode` (9 → 0)**: `CanBlockIsFalse` (2) runs on `Window` where
+  `Atomics.wait` throws `TypeError`; `CanBlockIsTrue` (7) runs in a real
+  Dedicated Web Worker (`importScripts` bootstrap `.test262-worker.js`)
+  observed over standard non-flattened CDP (`Target.setAutoAttach` +
+  `Target.sendMessageToTarget`).
+
+| Exclusion bucket | v1 excluded | v2 excluded | Disposition |
+| --- | ---: | ---: | --- |
+| `IsHTMLDDA` | 42 | 0 | Resolved (`document.all` `[[IsHTMLDDA]]` + `$262.IsHTMLDDA`) |
+| `raw-with-wrapper-harness` | 32 | 0 | Resolved (zero-harness raw classic/module execution) |
+| `host-gc` | 15 | 0 | Resolved (CDP-gated `Kitesurf.setGcBinding` → `gc_force_sync`) |
+| `AbstractModuleSource` | 12 | 0 | Resolved (`Object.getPrototypeOf(WebAssembly.Module)`) |
+| `blocking-mode` | 9 | 0 | Resolved (Window `CanBlockIsFalse` + Dedicated Worker `CanBlockIsTrue`) |
+| `harness-source` | 43 | 43 | Formal non-test disposition (`third_party/test262/harness/*.js` shared helpers, never executable tests) |
+| `agents` | 112 | 112 | Remaining unsupported (109 require cross-process `SharedArrayBuffer` shared memory across separate `ks-engine` OS processes; 3 call `atomicsHelper.js`'s unbound `$262.agent.setTimeout = setTimeout`, which throws WebIDL `Illegal invocation` on `$262.agent`) |
+| **Total unsupported** | **265** | **155** | **53,703 / 53,858 eligible (+110 newly executable URLs)** |
+
+### Measured v2 dual-host verification (23 shards covering all 110 newly executable URLs)
+
+Measured on Linux x64 at Surf commit `5c4a049d8a9c545e59e7a7cef4c8c2a4289ed440`
+(tree `6cc75f29701200a525065e32456b919e5643bbc6`, engine SHA-256
+`a8cf85e90bfbd76d7e9e7b35d4fc66233959162126439cb4002b66ee41ac49ad`) across
+shards `0 1 2 3 4 7 8 10 40 41 228 229 230 330 331 333 413 414 415 419 420 421 422`
+(2,658 URLs per host, `--workers 6`, zero retries). Verified first-attempt
+unified ledger receipts are stored in [wpt-ledger-483.json](wpt-ledger-483.json)
+(SHA-256 `dc1956bcd8858ce8b3513633f9d7a10a458ca0c76045d4b451ca29899b66b956`).
+
+| Newly executable bucket (both hosts identical) | URLs | Pass | Fail | Setup | Timeout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `IsHTMLDDA` | 42 | 38 | 4 | 0 | 0 |
+| `raw-with-wrapper-harness` | 32 | 32 | 0 | 0 | 0 |
+| `host-gc` | 15 | 14 | 1 | 0 | 0 |
+| `AbstractModuleSource` | 12 | 8 | 4 | 0 | 0 |
+| `blocking-mode` | 9 | 9 | 0 | 0 | 0 |
+| **Newly executable total (Node & Native)** | **110** | **101** | **9** | **0** | **0** |
+
+| Host (all 23 shards) | Selected | Attempted | Pass | Fail | Setup error | Timeout | Unsupported | Wall time | Receipt SHA-256 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Node (`KS_HOST=`) | 2,658 | 2,511 | 2,133 | 375 | 3 | 0 | 147 | 54 s | `51b7d567ef292aa734f3a994f16dbf53931a8064ae48ed8cc5ae31e91d0e385a` |
+| Native (`KS_HOST=out/ks-serve`) | 2,658 | 2,511 | 2,132 | 375 | 4 | 0 | 147 | 146 s | `912abbd72c3e4f797a8a6461fb6f3c7cbf97ef174ca433e22b08f35bdefd58be` |
+
+The 9 failures among the 110 newly executable URLs are preserved truthfully:
+4 pre-existing `yield*` `.throw()`/`.return()` delegation gaps (`3 IsHTMLDDA` +
+`1 host-gc` `iteration.js`), 1 pre-existing parser rule (`nullish-coalescing.js`),
+and 4 upstream `source-phase-import` fixtures containing unresolved
+`"<module source>"` specifiers. All 8 `built-ins/AbstractModuleSource/*`,
+all 32 `raw`, and all 9 `blocking-mode` tests pass on both hosts.
+
 ## Original offline six-URL pilot
 
 
