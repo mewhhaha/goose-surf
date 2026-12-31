@@ -13,6 +13,29 @@ const isBytes = s => {
   return true;
 };
 
+// A host timer can fire before the requested interval has elapsed. Keep
+// the waiter eligible for notification until the deadline, including when
+// the delay exceeds the largest interval supported by setTimeout.
+export const waitTimeout = (ms, expire) => {
+  if (ms === Infinity) return () => {};
+  if (!(Number.isFinite(ms) && ms > 0)) throw new RangeError('Invalid wait timeout');
+  let canceled = false;
+  const deadline = performance.now() + ms;
+  const arm = remaining => setTimeout(tick, Math.max(1, Math.min(Math.ceil(remaining), 2 ** 31 - 1)));
+  function tick() {
+    if (canceled) return;
+    const remaining = deadline - performance.now();
+    if (remaining > 0) timer = arm(remaining);
+    else expire();
+  }
+  let timer = arm(ms);
+  return () => {
+    if (canceled) return;
+    canceled = true;
+    clearTimeout(timer);
+  };
+};
+
 export class SharedMemory {
   #stores = new Map();
   #next = 0;
@@ -24,14 +47,14 @@ export class SharedMemory {
       store.members.delete(agent);
       for (const w of store.waiters) {
         if (w.agent === agent) {
-          if (w.timer !== undefined) clearTimeout(w.timer);
+          w.cancel?.();
           store.waiters.delete(w);
           this.#waiters--;
         }
       }
       if (!store.members.size) {
         for (const w of store.waiters) {
-          if (w.timer !== undefined) clearTimeout(w.timer);
+          w.cancel?.();
           this.#waiters--;
         }
         store.waiters.clear();
@@ -132,23 +155,16 @@ export class SharedMemory {
     if (timeout === 0) return reply('timed-out');
     if (timeout !== null && !(Number.isFinite(timeout) && timeout > 0)) return deny();
     if (this.#waiters >= MAX_WAITERS) return deny();
-    const w = {agent, offset, timer:undefined, finish: result => {
+    const w = {agent, offset, cancel:undefined, finish: result => {
       if (!waiters.delete(w)) return;
       this.#waiters--;
-      if (w.timer !== undefined) clearTimeout(w.timer);
+      w.cancel?.();
       if (async) agent.engine.fetched(-1, {sharedWake:{ticket, result}});
       else reply(result);
     }};
     waiters.add(w);
     this.#waiters++;
-    const sleep = remaining => {
-      const delay = Math.min(remaining, 2 ** 31 - 1);
-      w.timer = setTimeout(() => {
-        if (remaining > delay) sleep(remaining - delay);
-        else w.finish('timed-out');
-      }, delay);
-    };
-    if (timeout !== null) sleep(Math.ceil(timeout));
+    if (timeout !== null) w.cancel = waitTimeout(timeout, () => w.finish('timed-out'));
     if (async) reply('waiting');
   }
 }

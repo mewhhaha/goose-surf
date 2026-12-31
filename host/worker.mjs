@@ -2,6 +2,7 @@
 // workers also have a target of their own for the clients of their page.
 import { Engine, matchesTargetFilter, DebugSupport, sendAnswer } from './engine.mjs';
 import { newId } from './common.mjs';
+import { waitTimeout } from './shared-memory.mjs';
 import { Sockets } from './socket.mjs';
 import { answer, scriptHash } from './encoding.mjs';
 import { referrerPolicyOf } from './network.mjs';
@@ -30,7 +31,7 @@ export class Worker {
   #waiting = new Set(); // sessions that have not let the script run yet
   #script = null;
   #closed = false;
-  #waitTimer;
+  #cancelWait;
   #sockets = new Sockets();
   #streams = new Map();
   #debuggers = new Set();
@@ -202,16 +203,13 @@ export class Worker {
       // A local-only buffer cannot be notified by another agent.
       // Hold the worker's synchronous reply without blocking the host.
       if (o.timeout === null) return;
-      const sleep = remaining => {
-        const delay = Math.min(remaining, 2 ** 31 - 1);
-        this.#waitTimer = setTimeout(() => {
-          if (this.#closed) return;
-          if (remaining > delay) return sleep(remaining - delay);
-          this.#waitTimer = undefined;
-          this.#engine.answerDialog(true, JSON.stringify('timed-out'));
-        }, delay);
-      };
-      sleep(Math.ceil(o.timeout));
+      if (o.timeout === 0) return this.#engine.answerDialog(true, JSON.stringify('timed-out'));
+      if (!(Number.isFinite(o.timeout) && o.timeout > 0)) return this.#engine.answerDialog(true, 'null');
+      this.#cancelWait?.();
+      this.#cancelWait = waitTimeout(o.timeout, () => {
+        this.#cancelWait = undefined;
+        if (!this.#closed) this.#engine.answerDialog(true, JSON.stringify('timed-out'));
+      });
       return;
     }
     this.#refers(o);
@@ -243,7 +241,8 @@ export class Worker {
   close() {
     if (this.#closed) return;
     this.#closed = true;
-    clearTimeout(this.#waitTimer);
+    this.#cancelWait?.();
+    this.#cancelWait = undefined;
     if (this.sharedMemory) {
       const creator = this.#parent || this.#frame;
       const closed = creator.closedSharedWorkers ??= new Set();

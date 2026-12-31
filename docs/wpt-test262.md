@@ -328,7 +328,7 @@ Actions artifact `test262-merged-ledger-52971413726-1` (ID `18332809814`):
 `wpt-ledger/receipts.json` (`20051bb23f1a0207c5171aa7bee2d1a48e83e94d6a76d569f298f1ded1025c8c`),
 and `wpt-ledger/summary.json` (`de62baf91c8d43a51b9a72c927d9b4325194acf6cbb6466e89fe121938acd3d5`).
 The 265 v1 exclusions are tracked under [#483](https://github.com/mewhhaha/goose-surf/issues/483)
-(110 of which already execute under `--v2` below).
+(110 resolved by v2, 112 by v3 and 43 formally classified as helper sources).
 
 ## Test262 v2 plan, exclusion resolution and formal dispositions (#483)
 
@@ -416,6 +416,107 @@ parser rejects unparenthesized mixtures of `??` and `&&` or `||`. These fixes
 account for the five additional passes. The four unresolved module-source
 fixtures still fail. The earlier 23-shard receipts above retain their original
 build identity and outcomes.
+
+## Test262 v3 and the final 112 agent URLs (#483)
+
+`--full --v3` and `--full --plan-version 3` produce SHA-256
+`0fca9acd8d6b6b87bf22ff0818ad6cb6a5f42ac645b2a63715ee74ad3482c3fe`.
+The original 423 shards retain their exact membership and order. The
+scheduled sweep still defaults to v1. The v1 and v2 hashes above are unchanged.
+
+| Plan | Eligible / 53,858 | Capability exclusions | Non-test harness sources |
+| --- | ---: | ---: | ---: |
+| v1 (default) | 53,593 | 222 | 43 |
+| v2 | 53,703 | 112 | 43 |
+| v3 | **53,815** | **0** | **43** |
+
+All 43 `third_party/test262/harness/*.js` sources supply shared helpers.
+They retain `unsupported: "harness-source"` in the inventory and get no
+execution or pass credit. The other 222 original exclusions have executable
+wrappers, including 110 introduced by v2.
+
+### Agent execution
+
+The loopback server isolates the outer page and iframe with
+`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`. The WPT iframe starts a
+same-origin dedicated worker as coordinator. This lets the unmodified
+`atomicsHelper.js` validate a waitable view with a real `Atomics.wait`
+before broadcasting. The coordinator imports the harness and test as
+separate scripts. Async completion goes through the pinned
+`doneprintHandle.js` and iframe reporter. Audit and ledger replay require
+worker debugger evidence for the bootstrap, agent support, includes and target.
+
+Each `start` launches a nested dedicated worker. Broadcasts carry the
+brokered buffer and a signed 32-bit ID. The coordinator waits for delivery
+acknowledgments. A shared FIFO holds up to 4,096 UTF-16 code units including
+lengths. Writers publish whole reports under a lock, and overflow raises
+an error. A polling coordinator can read reports synchronously even when
+its event loop cannot dispatch messages. Leaving closes the agent. Iframe
+completion terminates the coordinator and its descendants, with page
+closure and the runner deadline as backstops.
+
+Three async tests start no workers of their own. They are
+`Atomics/waitAsync/true-for-timeout.js`, its `bigint/` variant and
+`returns-result-object-value-is-promise-resolves-to-timed-out.js`.
+The helper copies `setTimeout` to `$262.agent`, so a method call supplies
+the agent object as receiver. The adapter binds that assignment to the
+coordinator global. Window still rejects an unrelated receiver with
+`TypeError`. No browser loading, isolation or sandbox rule changed.
+
+### First attempts on both hosts
+
+Use the pinned inputs above, set `KITESURF_SRC` to a separate checkout
+such as `out/upstream` when using the full build, and run in a clean tree.
+
+```sh
+./build.sh
+node tools/wpt-test262.mjs --full --v3 "$MANIFEST" >out/v3.json
+node tools/wpt-test262.mjs --verify "$MANIFEST" out/v3.json
+export GITHUB_RUN_ATTEMPT=1
+KS_HOST= node tools/wpt-test262.mjs --run "$MANIFEST" out/v3.json --workers 3 39..41 >out/node.json
+KS_HOST=out/ks-serve node tools/wpt-test262.mjs --run "$MANIFEST" out/v3.json --workers 3 39..41 >out/native.json
+```
+
+Both commands exited 1 with complete receipts. Audit the pair using the
+printed digests as in the pilot. Filter the audited URLs by v2 reason
+`agents` or v3 execution mode `agent`. These sets match exactly.
+
+Measured at commit `c81f86b63a95c13ba9b98bb3cd0496d93a11c650`, tree
+`456dd45af84a708239883069557f04b856ef8b24`, on Linux x64 with three
+runner processes per host, 31-second deadlines and zero retries.
+The [normalized receipts](wpt-ledger-483-agents.json) contain all 384
+URLs per host. The 112 agent traces matched between hosts.
+
+| Host and selection | Attempted | Pass | Fail | Setup | Timeout | Unsupported |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node agents | 112 | 112 | 0 | 0 | 0 | 0 |
+| Native agents | 112 | 112 | 0 | 0 | 0 | 0 |
+| Node shards 39–41 (43 s) | 384 | 375 | 9 | 0 | 0 | 0 |
+| Native shards 39–41 (64 s) | 384 | 375 | 9 | 0 | 0 | 0 |
+
+All 109 agent-starting tests and three timer-only tests passed on each
+host. The nine Window failures per host cover eight immutable-buffer
+cases and `Atomics.notify.length` (2 instead of 3). The other 53,474
+Test262 URLs remain unrun per host in this snapshot.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Engine | `210b7f792672f2f0d3aa2ef22e64e6d327db0efc219172caf083f5fd30dcb7eb` |
+| Node receipt | `83db8b884742862c6eb81fcfe51e1861ef317d4daaf7fcb1ddc368f59a121419` |
+| Native receipt | `b11f1f6fc08a80eff30278663e08b5f99154f4f163ed132953c9382eb40eb96c` |
+| Joined audit | `494b78f0dd7c69b783c4b9eee1942323fb60726a1147e47698dc204185588738` |
+| Unified receipts | `44a9ca8b9844ec62fb68efb141aa5293631d89b8f85a963a4195202fdeae6153` |
+
+The earlier build `a1c2d01cae7ac07de0bafc9ab011315cd4b5255f` passed
+110/112 on Node and 112/112 on Native. Node reported async failures in
+`waitAsync/no-spurious-wakeup-on-or.js` and `no-spurious-wakeup-on-sub.js`.
+Both assert a minimum elapsed time. The reporter records failure without
+identifying the assertion. A separate Node broker probe measured 46/100
+early completions at 200 ms (minimum 198.41 ms). Rechecking the deadline
+before expiring a waiter reduced that to 0/100 (minimum 200.01 ms).
+Each build was audited separately. No result from the earlier build
+contributes to the fixed build's ledger.
 
 ## Original offline six-URL pilot
 

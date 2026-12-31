@@ -455,3 +455,35 @@ failed with `DataCloneError` while both timeouts passed.
 The isolated same-origin HTTP equivalents passed all four assertions on
 each host. Only the Node HTTPS results count toward the pinned ledger.
 Replay them with `--receipts docs/wpt-ledger-509.json` in a fresh directory.
+
+## Test262 agent first attempts (#483)
+
+[Build `c81f86b6`](https://github.com/mewhhaha/goose-surf/commit/c81f86b63a95c13ba9b98bb3cd0496d93a11c650)
+ran [v3](wpt-test262.md#test262-v3-and-the-final-112-agent-urls-483) shards
+39–41 at the pinned WPT revision. Plan SHA-256
+`0fca9acd8d6b6b87bf22ff0818ad6cb6a5f42ac645b2a63715ee74ad3482c3fe`
+leaves 43 non-test helper sources and zero capability exclusions.
+The [768 normalized first attempts](wpt-ledger-483-agents.json) include
+every URL previously excluded as `agents` and all neighboring shard rows.
+
+| Host | Agents passed | All attempted | Pass | Fail | Setup | Timeout | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | 112/112 | 384 | 375 | 9 | 0 | 0 | 0 |
+| Native | 112/112 | 384 | 375 | 9 | 0 | 0 | 0 |
+
+The nine failures per host are Window tests for immutable buffers and
+`Atomics.notify.length`. This snapshot leaves 133,250 of 133,634 WPT
+URLs unrun per host. Keep it separate from the earlier v2 build.
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-483-agents \
+  --receipts docs/wpt-ledger-483-agents.json
+python3 -B tools/wpt-conformance.py --manifest "$MANIFEST" --current-tree \
+  --ledger out/ledger-483-agents >out/conformance-483-agents.json
+python3 -B tools/wpt-conformance.py --manifest "$MANIFEST" --current-tree \
+  --ledger out/ledger-483-agents --verify out/conformance-483-agents.json
+```
+
+Replay reproduced the original coverage, receipts and summary byte for
+byte. The normalized receipt SHA-256 is
+`44a9ca8b9844ec62fb68efb141aa5293631d89b8f85a963a4195202fdeae6153`.
