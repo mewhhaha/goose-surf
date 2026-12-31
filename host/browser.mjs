@@ -47,7 +47,8 @@ class Ports {
 
 // A window keeps its tab order when the selection changes. Closing the
 // selected tab chooses its right-hand neighbor, or the last remaining tab.
-// Of the windows of a context, one has the focus.
+// Of the windows of a context, one is the focused one. The others only show it
+// where a client asked for that.
 class Tabs {
   pages = [];
   active = null;
@@ -162,6 +163,7 @@ class Context {
 export class Browser {
   blockRequest = null;
   layoutMode = 'full';
+  oneFocus = false;
   renderer = {enabled:true, active:false, framesRendered:0, partialFramesRendered:0,
     relaunchCount:0, rendererWasmBytes:null, rendererWasmDeltaBytes:null, initialRes:null, partialRaster:true};
   #pages = new Map();
@@ -796,6 +798,12 @@ export class Browser {
           return {ok:true};
         } catch (e) { return {ok:false,error:e.message}; }
       case 'Kitesurf.setStorageState': return this.#importStores(p);
+      // Like Chrome's, every window here has the focus. A client may have it
+      // that one of a context's does.
+      case 'Kitesurf.setWindowFocus':
+        if (this.#pages.size) throw new Error('A page is open already');
+        this.oneFocus = !!p.exclusive;
+        return {};
       case 'Kitesurf.getRendererInfo': return {...this.renderer};
       case 'Kitesurf.setPartialRaster':
         this.renderer.partialRaster = p.enabled !== false;

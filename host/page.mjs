@@ -202,7 +202,7 @@ export class Page {
   // Every focus-emulating client keeps the document visible. Chromium
   // applies the most recent focus setting to the whole page, however.
   get hidden() { return this.background && !this.#focusClients.size; }
-  get tabBlurred() { return (this.background || !this.tabs.focused) && !this.#emulatedFocus; }
+  get tabBlurred() { return (this.background || this.browser.oneFocus && !this.tabs.focused) && !this.#emulatedFocus; }
   setBackground(background) { this.changeSight(() => { this.background = background; }); }
   changeSight(change) {
     const hidden = this.hidden, blurred = this.tabBlurred;

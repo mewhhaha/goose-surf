@@ -27,6 +27,7 @@ export class Session {
   // `handlers` are the user prompt handlers that a BiDi client asked for.
   static async create(cdp, capabilities, onEnd, handlers) {
     const session = new Session(cdp, capabilities, onEnd);
+    await cdp.send('Kitesurf.setWindowFocus', { exclusive: true });
     if (handlers) {
       session.bidi = new Bidi(session, handlers);
       await session.bidi.start();
