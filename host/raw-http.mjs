@@ -62,6 +62,8 @@ function pooledFetch(u, { method, headers, body, signal, fresh }) {
     if (body != null) outgoing['Content-Length'] = Buffer.byteLength(body);
     else if (method === 'POST' || method === 'PUT') outgoing['Content-Length'] = 0;
     const req = client.request(u, { method, headers: outgoing, signal, ...(fresh ? { agent: false } : {}),
+      // The certificate is for where the request goes, whatever Host says.
+      ...(client === https && has('host') ? { servername: net.isIP(u.hostname.replace(/^\[|\]$/g, '')) ? '' : u.hostname } : {}),
       // What the parser rejects is asked for again by hand, but a write can't be.
       insecureHTTPParser: method !== 'GET' && method !== 'HEAD' });
     // Node uppercases extension methods and defaults some of them to an

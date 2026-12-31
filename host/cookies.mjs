@@ -31,6 +31,12 @@ const cookieDate = text => {
 };
 // The key of what is stored under a top-level site: its scheme and domain.
 export const partitionOf = href => new URL(href).protocol + site(href);
+const describe = c => ({
+  name: c.name, value: c.value, domain: c.hostOnly ? c.domain : '.' + c.domain, path: c.path, expires: c.expires,
+  size: c.name.length + c.value.length, httpOnly: c.httpOnly, secure: c.secure, session: c.expires === -1, ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+  priority: 'Medium', sourceScheme: c.secure ? 'Secure' : 'NonSecure', sourcePort: -1,
+  ...c.partition && { partitionKey: { topLevelSite: c.partition.replace(':', '://'), hasCrossSiteAncestor: false } },
+});
 const isSecure = url => url.protocol === 'https:' || url.hostname === 'localhost' || url.hostname === '127.0.0.1';
 
 export class CookieJar {
@@ -115,6 +121,11 @@ export class CookieJar {
     const same = from === null || site(href) === site(from);
     return this.#for(href, partition).filter(c => same || c.sameSite === 'None' || (topLevel && c.sameSite !== 'Strict')).map(c => (c.name ? `${c.name}=${c.value}` : c.value)).join('; ');
   }
+  // What there is to know of the cookies in such a header.
+  sent(href, header, partition) {
+    const pairs = header.split('; ');
+    return this.#for(href, partition).filter(c => pairs.includes(c.name ? `${c.name}=${c.value}` : c.value)).map(c => ({ blockedReasons: [], cookie: describe(c) }));
+  }
   // [name, value] pairs that scripts on the page may read.
   forScript(href, partition) {
     if (this.#cookies.length === 0 || !/^https?:/.test(href)) return [];
@@ -123,12 +134,7 @@ export class CookieJar {
 
   list(urls = null, partition) {
     const all = urls ? [...new Set(urls.filter(u => /^https?:/.test(u)).flatMap(u => this.#for(u, partition)))] : this.#live();
-    return all.map(c => ({
-      name: c.name, value: c.value, domain: c.hostOnly ? c.domain : '.' + c.domain, path: c.path, expires: c.expires,
-      size: c.name.length + c.value.length, httpOnly: c.httpOnly, secure: c.secure, session: c.expires === -1, ...(c.sameSite ? { sameSite: c.sameSite } : {}),
-      priority: 'Medium', sourceScheme: c.secure ? 'Secure' : 'NonSecure', sourcePort: -1,
-      ...c.partition && { partitionKey: { topLevelSite: c.partition.replace(':', '://'), hasCrossSiteAncestor: false } },
-    }));
+    return all.map(describe);
   }
 
   remove({ name, url, domain, path, partitionKey }) {

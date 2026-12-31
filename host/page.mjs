@@ -399,7 +399,7 @@ export class Page {
     let found = '';
     for (const [id, domains] of this.sessions) {
       if (domains.has('Network')) {
-        if (found || this.browser.isWrapped(id)) { this._netState = null; return; }
+        if (found || this.browser.isWrapped(id) || this.network.detailed) { this._netState = null; return; }
         found = id;
       }
     }
@@ -1749,7 +1749,7 @@ export class Page {
       if (f?.engine) f.call('Host.revokeGc', grant.binding).catch(() => {});
     }
   }
-  detached(sessionId) { this.revokeGc(null, sessionId); this.syncNetState(); this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.#jsCoverage.stop(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableBodies(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
+  detached(sessionId) { this.revokeGc(null, sessionId); this.network.disableBodies(sessionId); this.syncNetState(); this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.#jsCoverage.stop(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
   resetScene() { this.#scenes?.navigation(); }
   detachScene(owner) { this.#scenes?.stop(owner); }
   sceneCommand(method,p,owner) {
@@ -1959,6 +1959,7 @@ export class Page {
       if (domain === 'WebMCP') this.#dropTools(sessionId);
       if (domain === 'Network') {
         this.network.disableBodies(sessionId);
+        this.syncNetState();
         await this.cacheOverride(sessionId,false);
       }
       if (domain === 'DOM') {
@@ -2478,6 +2479,8 @@ export class Page {
       case 'Fetch.enable': this.network.enableFetch(sessionId,p); domains.add('Fetch'); return {};
       case 'Fetch.continueWithAuth': return this.network.continueWithAuth(sessionId,p);
       case 'Fetch.continueRequest': return this.network.continueRequest(sessionId,p);
+      case 'Fetch.continueResponse': return this.network.continueResponse(sessionId,p);
+      case 'Fetch.getResponseBody': return this.network.stoppedBody(sessionId,p);
       case 'Fetch.fulfillRequest': return this.network.fulfillRequest(sessionId,p);
       case 'Fetch.failRequest': return this.network.failRequest(sessionId,p);
       case 'DOM.setFileInputFiles': {
