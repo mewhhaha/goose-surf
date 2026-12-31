@@ -168,5 +168,37 @@
       ["/third_party/test262/test/built-ins/Atomics/wait/false-for-timeout.test262.html", null, null, [], "worker"],
       ["/third_party/test262/harness/assert.test262.html", null, "harness-source", [], "window"]
     ]
+  ],
+  "shardsV3": [
+    [
+      ["/third_party/test262/test/intl402/NumberFormat/prototype/format/default-value.test262.html", null, null, [], "window"],
+      ["/third_party/test262/test/intl402/NumberFormat/constructor-options-numberingSystem-invalid.test262.html", null, null, [], "window"],
+      ["/third_party/test262/test/language/statements/with/strict-script.test262.strict.html", {"phase": "parse", "type": "SyntaxError"}, null, [], "window"],
+      ["/third_party/test262/test/language/module-code/export-default-generator-declaration-binding.test262-module.html", null, null, [], "window"],
+      ["/third_party/test262/test/language/line-terminators/comment-single-lf.test262.html", {"phase": "runtime", "type": "Test262Error"}, null, [], "window"],
+      ["/third_party/test262/test/language/expressions/this/S11.1.1_A3.1.test262.html", null, null, [], "window"]
+    ],
+    [
+      ["/infrastructure/test262/basic.test262.html", null, null, [], "window"],
+      ["/infrastructure/test262/basic-failure.test262.html", null, null, [], "window"],
+      ["/infrastructure/test262/negative-parse.test262.html", {"type": "SyntaxError", "phase": "parse"}, null, [], "window"],
+      ["/infrastructure/test262/negative-early.test262.html", {"type": "SyntaxError", "phase": "early"}, null, [], "window"],
+      ["/infrastructure/test262/negative-resolution.test262-module.html", {"type": "SyntaxError", "phase": "resolution"}, null, [], "window"],
+      ["/infrastructure/test262/negative.test262.html", {"phase": "runtime", "type": "Test262Error"}, null, [], "window"],
+      ["/infrastructure/test262/negative-error.test262.html", {"phase": "runtime", "type": "TypeError"}, null, [], "window"],
+      ["/infrastructure/test262/negative-failure.test262.html", {"phase": "runtime", "type": "Test262Error"}, null, [], "window"],
+      ["/infrastructure/test262/module.test262-module.html", null, null, [], "window"],
+      ["/infrastructure/test262/module-failure.test262-module.html", null, null, [], "window"],
+      ["/infrastructure/test262/strict-failure.test262.strict.html", null, null, [], "window"],
+      ["/infrastructure/test262/async.test262.html", null, null, ["third_party/test262/harness/doneprintHandle.js"], "window"],
+      ["/third_party/test262/test/built-ins/Array/isArray/descriptor.test262.html", null, null, ["third_party/test262/harness/propertyHelper.js"], "window"],
+      ["/third_party/test262/test/annexB/built-ins/Date/prototype/getYear/length.test262.html", null, null, ["third_party/test262/harness/propertyHelper.js"], "window"],
+      ["/third_party/test262/test/language/eval-code/indirect/parse-failure-2.test262.html", {"phase": "runtime", "type": "SyntaxError"}, null, [], "window"],
+      ["/third_party/test262/test/language/export/escaped-default.test262-module.html", {"phase": "parse", "type": "SyntaxError"}, null, [], "window"],
+      ["/third_party/test262/test/language/module-code/instn-named-err-not-found.test262-module.html", {"phase": "resolution", "type": "SyntaxError"}, null, [], "window"],
+      ["/third_party/test262/test/language/module-code/eval-self-abrupt.test262-module.html", {"phase": "runtime", "type": "Test262Error"}, null, [], "window"],
+      ["/third_party/test262/test/built-ins/Atomics/wait/false-for-timeout.test262.html", null, null, [], "worker"],
+      ["/third_party/test262/harness/assert.test262.html", null, "harness-source", [], "window"]
+    ]
   ]
 }

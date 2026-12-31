@@ -446,6 +446,42 @@ async function budgetAndAtomicity() {
   return [partialErr, got8, multiErr, got8b, overCapErr];
 }
 
+async function deadlinesAndHugeTimeouts() {
+  const sab = new SharedArrayBuffer(16), i32 = new Int32Array(sab);
+  const w = start(`onmessage = ({data:b}) => {
+    const si = new Int32Array(b), li = new Int32Array(new SharedArrayBuffer(4));
+    let sharedEarly = 0, localEarly = 0;
+    for (let i = 0; i < 10; i++) {
+      const t0 = performance.now();
+      if (Atomics.wait(si, 1, 0, 20) !== 'timed-out') return postMessage({err:'shared'});
+      if (performance.now() - t0 < 20) sharedEarly++;
+      const t1 = performance.now();
+      if (Atomics.wait(li, 0, 0, 20) !== 'timed-out') return postMessage({err:'local'});
+      if (performance.now() - t1 < 20) localEarly++;
+    }
+    postMessage({sharedEarly, localEarly});
+  }`);
+  const workerRes = await trip(w, sab);
+  let asyncEarly = 0;
+  for (let i = 0; i < 10; i++) {
+    const t0 = performance.now();
+    if (await Atomics.waitAsync(i32, 0, 0, 20).value !== 'timed-out') throw new Error('async');
+    if (performance.now() - t0 < 20) asyncEarly++;
+  }
+  const huge = [];
+  for (const t of [Infinity, NaN, 2 ** 31, 2 ** 32, Number.MAX_SAFE_INTEGER, Number.MAX_VALUE]) {
+    const r = Atomics.waitAsync(i32, 0, 0, t);
+    let settled = null;
+    r.value.then(v => { settled = v; });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    const before = settled;
+    const woken = Atomics.notify(i32, 0, 1);
+    huge.push([r.async, before, woken, await r.value]);
+  }
+  w.terminate();
+  return [asyncEarly, workerRes, huge];
+}
+
 const host = process.env.KS_HOST;
 const child = spawn(host || process.execPath, [...(host ? [] : ['host/ks-serve.mjs']), '--port', '0'], {stdio:['ignore','pipe','inherit']});
 let browser;
@@ -483,6 +519,10 @@ try {
     ['TypeError', 'TypeError', 'TypeError', 'TypeError'], 5, true, true, 0,
     [0, 0, 0, {async:false, value:'timed-out'}, {async:false, value:'timed-out'}],
     null, null, 314, 'DataCloneError', 8, 0,
+  ]);
+  assert.deepEqual(await page.evaluate(deadlinesAndHugeTimeouts), [
+    0, {sharedEarly:0, localEarly:0},
+    Array.from({length:6}, () => [true, null, 1, 'ok']),
   ]);
   console.log('ok iframe sharing, engine fast paths, Wasm clones, pollution resilience and Atomics edge cases');
   await page.reload();
@@ -543,6 +583,8 @@ try {
       {op:'notify', id:1, offset:1, size:4, count:1}, {op:'notify', id:1, offset:0, size:4, count:NaN},
       {op:'notify', id:1, offset:0, size:4, count:-1}, {op:'wait', id:1, offset:0, size:4, expected:'ABCD', timeout:null, ticket:true},
       {op:'wait', id:1, offset:0, size:4, expected:'ABCD', timeout:-1, ticket:1},
+      {op:'wait', id:1, offset:0, size:4, expected:'ABCD', timeout:NaN, ticket:1},
+      {op:'wait', id:1, offset:0, size:4, expected:'ABCD', timeout:Infinity, ticket:1},
     ]) { br.answer(w1, f1, bad); assert.equal(w1.json(), null); }
     br.answer(f1, null, {op:'wait', id:1, offset:0, size:4, expected:'ABCD', timeout:null, ticket:false});
     assert.equal(f1.json(), null);

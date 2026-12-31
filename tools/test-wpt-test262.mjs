@@ -13,7 +13,7 @@ import {
   parseShardSelection, parseRunOptions, mergeReceipts,
 } from './wpt-test262.mjs';
 import { classify, sourceURL, workerURL, observe, runPool, runWorker, MAX_WORKERS } from './wpt-test262-adapter.mjs';
-import { SharedMemory } from '../host/shared-memory.mjs';
+import { SharedMemory, waitTimeout } from '../host/shared-memory.mjs';
 import { ROOT } from '../test/manifest.mjs';
 
 const url = '/synthetic.test262.strict.html';
@@ -885,6 +885,150 @@ test('an early host timer leaves the shared waiter eligible for notification', t
   assert.equal(pending, null);
 });
 
+test('waitTimeout clamps huge intervals, validates inputs and stays cancelled across re-arms and release', t => {
+  let now = 10;
+  const timers = new Map();
+  let nextId = 1, clears = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (callback, ms) => {
+    const id = nextId++;
+    timers.set(id, {callback, ms});
+    return id;
+  });
+  t.mock.method(globalThis, 'clearTimeout', id => {
+    clears++;
+    timers.delete(id);
+  });
+
+  // Invalid inputs reject loudly; Infinity returns an inert no-op canceler.
+  for (const bad of [0, -1, -Infinity, NaN, '10'])
+    assert.throws(() => waitTimeout(bad, () => {}), RangeError, String(bad));
+  const cancelInf = waitTimeout(Infinity, () => assert.fail('Infinity expired'));
+  assert.equal(timers.size, 0);
+  cancelInf();
+  assert.equal(clears, 0);
+
+  // Huge timeouts clamp to signed 32-bit max and re-arm until the deadline passes.
+  let expired = 0;
+  const cancelHuge = waitTimeout(2 ** 31 + 50, () => expired++);
+  assert.equal(timers.size, 1);
+  let [id, entry] = [...timers.entries()][0];
+  assert.equal(entry.ms, 2 ** 31 - 1);
+  now += 2 ** 31 - 1;
+  timers.delete(id);
+  entry.callback();
+  assert.equal(expired, 0);
+  assert.equal(timers.size, 1);
+  [id, entry] = [...timers.entries()][0];
+  assert.equal(entry.ms, 51);
+  // Idempotent cancellation clears the active re-armed timer once and ignores stale callbacks.
+  cancelHuge();
+  cancelHuge();
+  assert.equal(timers.size, 0);
+  assert.equal(clears, 1);
+  now += 100;
+  entry.callback();
+  assert.equal(expired, 0);
+
+  // Number.MAX_SAFE_INTEGER / Number.MAX_VALUE clamp cleanly and release() cancels leaked timers.
+  const broker = new SharedMemory();
+  const wakes = [];
+  const agent = {sharedMemory:broker, engine:{answerDialog() {}, fetched(_, m) { wakes.push(m); }}};
+  const parent = {sharedMemory:broker};
+  const expected = '\0'.repeat(4);
+  broker.answer(agent, parent, {op:'share', value:expected});
+  for (const [i, timeout] of [Number.MAX_SAFE_INTEGER, Number.MAX_VALUE, 2 ** 31].entries()) {
+    broker.answer(agent, parent, {op:'wait', id:1, offset:0, size:4, expected, timeout, ticket:i + 1});
+  }
+  assert.equal(timers.size, 3);
+  for (const {ms} of timers.values()) assert.equal(ms, 2 ** 31 - 1);
+  broker.release(agent);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(wakes, []);
+});
+
+test('agent runtime resists prototype pollution, report overflow, non-function timers and failed-worker messages', () => {
+  const source = readFileSync(join(ROOT, 'tools/wpt-test262-agent.js'), 'utf8');
+  const messages = [];
+  const workers = [];
+  class Worker {
+    constructor(pathname) {
+      this.closed = false;
+      this.listeners = {};
+      this.scope = realm(pathname, this);
+      this.scope.close = () => { this.closed = true; };
+      workers.push(this);
+    }
+    postMessage(data) {
+      if (this.closed) return;
+      try {
+        this.scope.onmessage({data:structuredClone(data)});
+      } catch (err) {
+        this.listeners.error?.({message:err.message});
+      }
+    }
+  }
+  function realm(pathname, host) {
+    const scope = {
+      location:{pathname}, Worker, SharedArrayBuffer,
+      performance:{now:() => performance.now()}, crossOriginIsolated:true,
+      addEventListener(type, fn) { if (host) host.listeners[type] = fn; },
+      postMessage:data => messages.push(data),
+    };
+    runInNewContext('globalThis.self = globalThis;\n' + source, scope);
+    return scope;
+  }
+
+  // Non-function setTimeout assignment and Object.prototype descriptor pollution.
+  const main = realm('/test.test262-worker.js');
+  runInNewContext(`
+    Object.prototype.get = () => 'bad';
+    $262.agent.setTimeout = null;
+    if ($262.agent.setTimeout !== null) throw new Error('expected null');
+    delete Object.prototype.get;
+  `, main);
+
+  // Prototype & global pollution in both coordinator and agent must not break $262.agent.
+  const sab = new SharedArrayBuffer(4);
+  main.$262.agent.start(`
+    Array.prototype.push = () => { throw new Error('polluted push'); };
+    Array.prototype.shift = () => { throw new Error('polluted shift'); };
+    Atomics.load = Atomics.store = Atomics.wait = Atomics.notify = Atomics.compareExchange =
+      () => { throw new Error('polluted Atomics'); };
+    String.prototype.charCodeAt = () => 65;
+    $262.agent.receiveBroadcast((s, id) => {
+      $262.agent.report('clean:' + id);
+      $262.agent.leaving();
+    });
+  `);
+  runInNewContext(`
+    Array.prototype.push = () => { throw new Error('polluted coord push'); };
+    Atomics.load = Atomics.store = Atomics.wait = () => { throw new Error('polluted coord Atomics'); };
+    String.fromCharCode = () => 'X';
+    String.prototype.startsWith = () => false;
+    performance.now = () => { throw new Error('polluted perf'); };
+    SharedArrayBuffer = function() { throw new Error('polluted SAB'); };
+  `, main);
+  main.$262.agent.broadcast(sab, 12);
+  assert.equal(main.$262.agent.getReport(), 'clean:12');
+  assert.equal(typeof main.$262.agent.monotonicNow(), 'number');
+  main.print('Test262:AsyncTestFailure:fail');
+  assert.deepEqual(messages.map(m => m.output), ['Test262:AsyncTestFailure:fail']);
+
+  // Report queue overflow fails the agent cleanly, closes it and surfaces through getReport().
+  const over = realm('/overflow.test262-worker.js');
+  over.$262.agent.start('$262.agent.report("a".repeat(4096));');
+  assert.equal(workers.at(-1).closed, true);
+  assert.throws(() => over.$262.agent.getReport(), /Test262 agent failed/);
+
+  // Receipt pins expose v1, v2 and v3 plan digests and shards 0..1 consistently.
+  const pins = JSON.parse(readFileSync(join(ROOT, 'tools/wpt-receipt-pins.json'), 'utf8'));
+  assert.equal(pins.planSha256, '37bed5adea85d457f319bb4b913da8b6b07346fb29949aa220ab06dabf4d1bf6');
+  assert.equal(pins.planV2Sha256, '61abff7dfc417262ecc768ed00897f287b572dc51c946dfa7426939d48f51f59');
+  assert.equal(pins.planV3Sha256, '0fca9acd8d6b6b87bf22ff0818ad6cb6a5f42ac645b2a63715ee74ad3482c3fe');
+  assert.deepEqual(pins.shardsV3, pins.shardsV2);
+});
+
 test('agent reports survive synchronous polling, repeated broadcasts, leaving and timer receivers', () => {
   const source = readFileSync(join(ROOT, 'tools/wpt-test262-agent.js'), 'utf8');
   assert.throws(() => runInNewContext(source, {crossOriginIsolated:false}), /isolation/);
@@ -957,6 +1101,14 @@ test('pinned agent wrappers isolate both documents and wait for async completion
     const plain = await fetch(origin + '/infrastructure/test262/basic.test262.html');
     assert(plain.ok);
     assert.equal(plain.headers.get('cross-origin-opener-policy'), null);
+    const blockingWorker = await fetch(origin + '/third_party/test262/test/built-ins/Atomics/wait/false-for-timeout.test262.html');
+    assert(blockingWorker.ok);
+    assert.equal(blockingWorker.headers.get('cross-origin-opener-policy'), null);
+    assert.equal(blockingWorker.headers.get('cross-origin-embedder-policy'), null);
+    const blockingScript = await fetch(origin + '/third_party/test262/test/built-ins/Atomics/wait/false-for-timeout.test262-worker.js');
+    assert(blockingScript.ok);
+    assert.equal(blockingScript.headers.get('cross-origin-embedder-policy'), null);
+    assert.doesNotMatch(await blockingScript.text(), /surf-agent\.js/);
   } finally {
     server.stdin.end();
     await closed;

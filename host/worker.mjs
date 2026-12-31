@@ -203,9 +203,12 @@ export class Worker {
       // A local-only buffer cannot be notified by another agent.
       // Hold the worker's synchronous reply without blocking the host.
       if (o.timeout === null) return;
+      if (o.timeout === 0) return this.#engine.answerDialog(true, JSON.stringify('timed-out'));
+      if (!(Number.isFinite(o.timeout) && o.timeout > 0)) return this.#engine.answerDialog(true, 'null');
+      this.#cancelWait?.();
       this.#cancelWait = waitTimeout(o.timeout, () => {
         this.#cancelWait = undefined;
-        this.#engine.answerDialog(true, JSON.stringify('timed-out'));
+        if (!this.#closed) this.#engine.answerDialog(true, JSON.stringify('timed-out'));
       });
       return;
     }
@@ -239,6 +242,7 @@ export class Worker {
     if (this.#closed) return;
     this.#closed = true;
     this.#cancelWait?.();
+    this.#cancelWait = undefined;
     if (this.sharedMemory) {
       const creator = this.#parent || this.#frame;
       const closed = creator.closedSharedWorkers ??= new Set();

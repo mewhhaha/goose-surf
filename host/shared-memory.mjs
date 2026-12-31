@@ -17,15 +17,23 @@ const isBytes = s => {
 // the waiter eligible for notification until the deadline, including when
 // the delay exceeds the largest interval supported by setTimeout.
 export const waitTimeout = (ms, expire) => {
+  if (ms === Infinity) return () => {};
+  if (!(Number.isFinite(ms) && ms > 0)) throw new RangeError('Invalid wait timeout');
+  let canceled = false;
   const deadline = performance.now() + ms;
-  const arm = remaining => setTimeout(tick, Math.min(Math.ceil(remaining), 2 ** 31 - 1));
+  const arm = remaining => setTimeout(tick, Math.max(1, Math.min(Math.ceil(remaining), 2 ** 31 - 1)));
   function tick() {
+    if (canceled) return;
     const remaining = deadline - performance.now();
     if (remaining > 0) timer = arm(remaining);
     else expire();
   }
   let timer = arm(ms);
-  return () => clearTimeout(timer);
+  return () => {
+    if (canceled) return;
+    canceled = true;
+    clearTimeout(timer);
+  };
 };
 
 export class SharedMemory {

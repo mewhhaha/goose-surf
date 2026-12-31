@@ -15,6 +15,7 @@ from tools.serve import serve
 
 _YAML_RE = re.compile(r'/\*---(.*?)---\*/', re.S)
 _CTRL_RE = re.compile(r'[\x7f-\x9f]')
+_AGENT_RE = re.compile(r'\$262\.agent\b')
 
 
 def _frontmatter(path):
@@ -28,7 +29,7 @@ def _frontmatter(path):
         attrs.get('flags') or [],
         attrs.get('includes') or [],
         attrs.get('negative'),
-        'atomicsHelper.js' in (attrs.get('includes') or []) or '$262.agent' in source[match.end():],
+        'atomicsHelper.js' in (attrs.get('includes') or []) or bool(_AGENT_RE.search(source[match.end():])),
     )
 
 
@@ -122,6 +123,9 @@ class SurfTest262WindowTestHandler(serve.Test262WindowTestHandler):
             worker_path = request.url_parts.path.replace('.test262-test.html', '.test262-worker.js')
             for k, v in self.headers:
                 response.headers.set(k, v)
+            if agents:
+                response.headers.set('Cross-Origin-Opener-Policy', 'same-origin')
+                response.headers.set('Cross-Origin-Embedder-Policy', 'require-corp')
             response.headers.set('Content-Type', 'text/html; charset=utf-8')
             response.content = f"""<!doctype html>
 <meta charset=utf-8>
@@ -134,7 +138,10 @@ window.Test262Error = function Test262Error(m) {{ this.message = m || ""; }};
 test262Setup();
 (function() {{
     const w = new Worker({json.dumps(worker_path)});
+    let settled = false;
     w.onmessage = function(ev) {{
+        if (settled) return;
+        settled = true;
         const msg = ev.data;
         w.terminate();
         if (msg && typeof msg.output === 'string') {{
@@ -156,6 +163,8 @@ test262Setup();
         setTimeout(function() {{ throw err; }}, 0);
     }};
     w.onerror = function(ev) {{
+        if (settled) return;
+        settled = true;
         w.terminate();
         const err = (ev && ev.error) || new Error((ev && ev.message) || "Worker error");
         setTimeout(function() {{ throw err; }}, 0);
@@ -198,8 +207,9 @@ class SurfTest262WorkerHandler(serve.Test262StrictHandler):
             harness_urls.append('/third_party/test262/harness/doneprintHandle.js')
         urls = [*harness_urls, script_path]
         response.headers.set('Content-Type', 'text/javascript; charset=utf-8')
-        response.headers.set('Cross-Origin-Embedder-Policy', 'require-corp')
-        response.headers.set('Cross-Origin-Resource-Policy', 'same-origin')
+        if agents:
+            response.headers.set('Cross-Origin-Embedder-Policy', 'require-corp')
+            response.headers.set('Cross-Origin-Resource-Policy', 'same-origin')
         complete = 'postMessage({ok: true});'
         if 'async' in flags:
             complete = ''
