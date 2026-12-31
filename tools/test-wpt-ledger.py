@@ -1151,6 +1151,11 @@ class UnifiedAllNineTypes(unittest.TestCase):
         p_br, _ = self.save('t262-v2-bad-raw.json', bad_raw)
         self.cli('--snapshot', 'snapshot.json', '--test262', str(p_br), out='bad-v2-r', error='raw harness mismatch')
 
+        bad_helper = json.loads(json.dumps(v2))
+        bad_helper['rows'][1]['trace']['failed'].append('/third_party/test262/harness/propertyHelper.js')
+        helper, _ = self.save('t262-v2-helper.json', bad_helper)
+        self.cli('--snapshot', 'snapshot.json', '--test262', str(helper), out='bad-v2-h', error='raw harness mismatch')
+
         # Worker row missing .test262-worker.js must fail verification unless classified harness_setup.
         bad_worker = json.loads(json.dumps(v2))
         bad_worker['rows'][2]['trace']['scripts'].remove('/infrastructure/test262/basic-failure.test262-worker.js')

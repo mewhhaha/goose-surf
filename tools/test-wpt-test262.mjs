@@ -349,6 +349,46 @@ test('hostile thrown values cannot fake a matching constructor or suppress the e
   }
 });
 
+test('raw wrappers run without init scripts and detaching releases pending worker commands', async () => {
+  const handlers = new Map(), commands = [], injected = [];
+  const cdp = {
+    on(event, fn) { handlers.set(event, fn); },
+    off(event, fn) { assert.equal(handlers.get(event), fn); handlers.delete(event); },
+    async send(method) { commands.push(method); },
+  };
+  const host = {
+    child:{exitCode:null, signalCode:null}, stop() {},
+    browser:{
+      isConnected:() => true, close() {},
+      newPage() {
+        return {
+          setDefaultTimeout() {}, on() {}, close() {},
+          context:() => ({newCDPSession:() => cdp}),
+          addInitScript(fn) { injected.push(fn); },
+          goto(url) {
+            if (url.includes('raw')) {
+              assert.deepEqual(injected, []);
+              assert.deepEqual(commands, ['Debugger.enable', 'Runtime.enable']);
+            } else {
+              const sessionId = 'worker';
+              handlers.get('Target.attachedToTarget')({sessionId, targetInfo:{type:'worker'}});
+              handlers.get('Target.detachedFromTarget')({sessionId});
+            }
+            return null;
+          },
+        };
+      },
+    },
+  };
+  const rows = [{...sample('raw'), execution:'raw'}, {...sample('worker'), execution:'worker'}];
+  const events = await runPool(rows, 1, (_, next, record, signal) =>
+    runWorker(next, record, signal, '', async () => host));
+  assert.deepEqual(events, [{problem:'navigation'}, {problem:'navigation'}]);
+  assert(commands.includes('Target.sendMessageToTarget'));
+  assert(!commands.includes('Kitesurf.setGcBinding'));
+  assert(![...handlers.keys()].some(event => event.startsWith('Target.')));
+});
+
 test('each timeout, transport failure or failed close recycles only for the next URL', async () => {
   const visits = [], stopped = [];
   let started = 0;
@@ -774,21 +814,9 @@ test('v2 raw and worker classification enforce zero-harness and worker-bootstrap
     assert.deepEqual(classify(rawRow, bad), {status:'harness_setup', reason:'unexpected-raw-harness'});
   }
 
-  // observe({raw:true}) must not inject $262 or require test262Setup and must report via parent.__surf262RawDone.
-  const reported = [];
-  const parent = {__surf262RawDone(errors) { reported.push(errors); }};
-  const rawChild = runInNewContext(`
-    const window = {}, handlers = {};
-    function addEventListener(name, fn) { handlers[name] = fn; }
-    (${observe})({raw:true});
-    handlers.error({target:window, error:new SyntaxError('bad')});
-    handlers.load();
-    ({has262: '$262' in window, hasSetup: 'test262Setup' in window, trace: window.__surf262})
-  `, {parent, top:parent});
-  assert.equal(rawChild.has262, false);
-  assert.equal(rawChild.hasSetup, false);
-  assert.equal(rawChild.trace.started, true);
-  assert.deepEqual(JSON.parse(JSON.stringify(reported)), [[{setup:false, type:'SyntaxError'}]]);
+  const failedHarness = rawTrace(rawRow);
+  failedHarness.failed.push('/third_party/test262/harness/propertyHelper.js');
+  assert.equal(classify(rawRow, failedHarness).reason, 'unexpected-raw-harness');
 
   const workerRow = sampleV2('wait-ok', undefined, {flags:['CanBlockIsTrue']});
   const wt = trace(workerRow);

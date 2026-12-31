@@ -314,7 +314,9 @@ authentic engine and runner semantics:
   `\u0023\u0021` Unicode escape identifier starts.
 - **`host-gc` (15 → 0)**: CDP-only `Kitesurf.setGcBinding` wires `$262.gc()`
   directly to Goose's synchronous collector (`gc_force_sync`), scoped to the
-  authorized CDP session and never exposed to ordinary web pages.
+  authorized CDP session. By default the binding applies to the current
+  main document. The adapter requests one exact iframe URL for tests that
+  need GC. Navigation, removal or session detach revokes the grant.
 - **`AbstractModuleSource` (12 → 0)**: `$262.AbstractModuleSource` wired to
   `Object.getPrototypeOf(WebAssembly.Module)` with spec-compliant
   `get [Symbol.toStringTag]` descriptor.
@@ -366,8 +368,19 @@ and 4 upstream `source-phase-import` fixtures containing unresolved
 `"<module source>"` specifiers. All 8 `built-ins/AbstractModuleSource/*`,
 all 32 `raw`, and all 9 `blocking-mode` tests pass on both hosts.
 
-## Original offline six-URL pilot
+### Focused review of the 110 newly executable URLs
 
+A separate run selected the exact URLs excluded by v1 and supported by v2.
+Node and Native produced identical traces for all 110 on engine
+`ee36128e4e7058e6f5c9610259091b6c6c89ad194f185a5beb5fedb8db33dc66`.
+Each host passed 106 with four failures and no setup errors or timeouts.
+Synchronous `yield*` now forwards `throw` and `return` to the delegate, and the
+parser rejects unparenthesized mixtures of `??` and `&&` or `||`. These fixes
+account for the five additional passes. The four unresolved module-source
+fixtures still fail. The earlier 23-shard receipts above retain their original
+build identity and outcomes.
+
+## Original offline six-URL pilot
 
 The original offline workflow maps six reviewed URLs out of the 53,858 Test262 URLs in the pinned
 WPT manifest. It reads metadata and existing Surf reports. It runs no browser

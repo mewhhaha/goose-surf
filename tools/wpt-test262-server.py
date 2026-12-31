@@ -38,7 +38,12 @@ def _raw_outer_html(iframe_path, negative):
 <script src="/resources/testharnessreport.js"></script>
 <script>
 const t = async_test(document.title);
+const trace = window.__surf262 = {{reports:[], completion:null}};
+add_completion_callback((tests, harness) => {{
+    trace.completion = {{status:harness.status, tests:tests.map(t => [t.name,t.status])}};
+}});
 window.test262HarnessDone = t.step_func_done(function(status, message) {{
+    trace.reports.push(status);
     if (status === 1) {{
         throw new Error(message || "Test failed");
     }} else if (status === 2) {{

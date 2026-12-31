@@ -55,12 +55,6 @@ TEST262_RAW_BOOTSTRAP = (
     '/resources/testharness.js',
     '/resources/testharnessreport.js',
 )
-TEST262_RAW_FORBIDDEN = (
-    '/resources/test262/test262-reporter.js',
-    '/resources/test262/test262-provider.js',
-    '/third_party/test262/harness/assert.js',
-    '/third_party/test262/harness/sta.js',
-)
 
 
 def require(ok, message):
@@ -343,7 +337,8 @@ def verify_test262_row(row, extra_harness, execution='window'):
         if not all(s in scripts for s in TEST262_RAW_BOOTSTRAP):
             require(status == 'harness_setup' and row.get('reason') == 'missing-harness', 'test262 harness mismatch')
             return TEST262_STATUS[status]
-        if any(s in scripts for s in TEST262_RAW_FORBIDDEN):
+        if any(s.startswith(('/resources/test262/', '/third_party/test262/harness/'))
+               for s in scripts + failed):
             require(status == 'harness_setup' and row.get('reason') == 'unexpected-raw-harness', 'test262 raw harness mismatch')
             return TEST262_STATUS[status]
     else:
