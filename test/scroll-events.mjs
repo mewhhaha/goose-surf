@@ -259,3 +259,148 @@ export async function scrollPinch({page, context, reference}) {
     await session.detach();
   }
 }
+
+// Independent overlay-scrollbar geometry and iframe child-scroll controls for
+// WPT #206 ID 36 (scrollend-event-fires-to-iframe-window.html).
+export async function iframeChildScrollAndGutter({page, context}) {
+  await page.setContent(`<!doctype html><style>
+    body { margin: 0; }
+    .box { width: 200px; height: 200px; overflow: scroll; border: 1px solid red; }
+    .bb { box-sizing: border-box; }
+    .stable { scrollbar-gutter: stable; }
+    .both { scrollbar-gutter: stable both-edges; }
+    .thin { scrollbar-gutter: stable; scrollbar-width: thin; }
+    .none { scrollbar-gutter: stable; scrollbar-width: none; }
+    .inner { width: 400px; height: 400px; }
+  </style>
+  <div id=a class="box"><div class=inner></div></div>
+  <div id=b class="box bb"><div class=inner></div></div>
+  <div id=c class="box stable"><div class=inner></div></div>
+  <div id=d class="box both"><div class=inner></div></div>
+  <div id=e class="box thin"><div class=inner></div></div>
+  <div id=f class="box none"><div class=inner></div></div>`);
+  const geom = await page.evaluate(() => ['a','b','c','d','e','f'].map(id => {
+    const el = document.getElementById(id);
+    return [id, el.offsetWidth, el.clientWidth, el.clientLeft, el.offsetHeight, el.clientHeight, el.clientTop];
+  }));
+  console.log('#496 scrollbar geometry', JSON.stringify(geom));
+  assert.deepEqual(geom, [
+    ['a', 202, 200, 1, 202, 200, 1],
+    ['b', 200, 198, 1, 200, 198, 1],
+    ['c', 202, 185, 1, 202, 200, 1],
+    ['d', 202, 170, 16, 202, 200, 1],
+    ['e', 202, 190, 1, 202, 200, 1],
+    ['f', 202, 200, 1, 202, 200, 1],
+  ]);
+
+  // Exact iframe geometry from scrollend-event-fires-to-iframe-window.html.
+  await page.setContent('<!doctype html><body style="margin:0"><iframe id="frame" style="width:300px;height:300px"></iframe></body>');
+  await page.evaluate(async () => {
+    const frame = document.getElementById('frame');
+    const loaded = new Promise(resolve => { frame.onload = resolve; });
+    frame.srcdoc = `<!doctype html><style>
+      body { margin: 0; }
+      #spacer { height: 120vh; width: 120vw; border: solid 1px black; }
+      #scroller { height: 200px; width: 200px; overflow: scroll; border: solid 1px red; }
+      #inner-spacer { height: 400px; width: 400px; border: solid 1px black; }
+    </style><body><div id="scroller" tabindex=0><div id="inner-spacer"></div></div><div id="spacer"></div></body>`;
+    await loaded;
+    const doc = frame.contentDocument, div = doc.getElementById('scroller');
+    window.scrollEnds = [];
+    window.addEventListener('scrollend', () => scrollEnds.push(['outer']));
+    div.addEventListener('scrollend', () => scrollEnds.push(['div', div.scrollTop]));
+    doc.addEventListener('scrollend', () => scrollEnds.push(['doc', doc.scrollingElement.scrollTop]));
+    frame.contentWindow.addEventListener('scrollend', () => scrollEnds.push(['win', doc.scrollingElement.scrollTop]));
+  });
+  await frames(page);
+
+  // WPT computes child coordinates but sends them in the top viewport.
+  // With the iframe border, its click actually lands inside the content.
+  const gutter = await page.evaluate(() => {
+    const frame = document.getElementById('frame'), doc = frame.contentDocument;
+    const div = doc.getElementById('scroller'), bounds = div.getBoundingClientRect();
+    const width = div.offsetWidth - div.clientWidth;
+    const x = bounds.right - width / 2, y = bounds.bottom - 20;
+    const childX = x - frame.getBoundingClientRect().left - frame.clientLeft;
+    const childY = y - frame.getBoundingClientRect().top - frame.clientTop;
+    return [width, x, y, childX, childY, doc.elementFromPoint(childX, childY).id];
+  });
+  assert.deepEqual(gutter, [2, 201, 182, 199, 180, 'inner-spacer']);
+  await page.mouse.click(gutter[1], gutter[2]);
+  await frames(page);
+  assert.deepEqual(await page.evaluate(() => [
+    document.getElementById('frame').contentDocument.getElementById('scroller').scrollTop,
+    window.scrollEnds,
+  ]), [0, []]);
+
+  // Touch drag inside the iframe scroller fires scrollend only on the scroller.
+  const session = await context.newCDPSession(page);
+  await session.send('Emulation.setTouchEmulationEnabled', {enabled:true, maxTouchPoints:1});
+  try {
+    for (const [type, y] of [['touchStart', 150], ['touchMove', 110], ['touchMove', 60], ['touchEnd']]) {
+      await session.send('Input.dispatchTouchEvent', {type, touchPoints: y ? [{x: 100, y}] : []});
+      await page.waitForTimeout(90);
+    }
+    await page.waitForFunction(() => window.scrollEnds.length > 0, null, {timeout: 3000});
+    await frames(page);
+    const touchRes = await page.evaluate(() => {
+      const div = document.getElementById('frame').contentDocument.getElementById('scroller');
+      return [div.scrollTop, window.scrollEnds.splice(0)];
+    });
+    console.log('#496 iframe touch', JSON.stringify(touchRes));
+    assert.ok(touchRes[0] > 0);
+    assert.deepEqual(touchRes[1], [['div', touchRes[0]]]);
+  } finally {
+    await session.send('Emulation.setTouchEmulationEnabled', {enabled:false});
+    await session.detach();
+  }
+
+  // Reset scroller before mousewheel and keyboard checks.
+  await page.evaluate(() => new Promise(resolve => {
+    const div = document.getElementById('frame').contentDocument.getElementById('scroller');
+    div.addEventListener('scrollend', () => { window.scrollEnds.splice(0); resolve(); }, {once: true});
+    div.scrollTop = 0;
+  }));
+  await frames(page);
+
+  // Mousewheel at center of frame (152, 152) scrolls child scroller only.
+  await page.mouse.move(152, 152);
+  await page.mouse.wheel(0, 40);
+  await page.waitForFunction(() => window.scrollEnds.length > 0, null, {timeout: 3000});
+  await frames(page);
+  const wheelDiv = await page.evaluate(() => {
+    const doc = document.getElementById('frame').contentDocument;
+    return [doc.getElementById('scroller').scrollTop, doc.scrollingElement.scrollTop, window.scrollEnds.splice(0)];
+  });
+  console.log('#496 iframe wheel child', JSON.stringify(wheelDiv));
+  assert.deepEqual(wheelDiv, [40, 0, [['div', 40]]]);
+
+  // Programmatic focus on child scroller + ArrowDown scrolls child scroller only.
+  await page.evaluate(() => {
+    const div = document.getElementById('frame').contentDocument.getElementById('scroller');
+    div.focus();
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => window.scrollEnds.length > 0, null, {timeout: 3000});
+  await frames(page);
+  const keyDiv = await page.evaluate(() => {
+    const doc = document.getElementById('frame').contentDocument;
+    return [doc.getElementById('scroller').scrollTop, doc.scrollingElement.scrollTop, window.scrollEnds.splice(0)];
+  });
+  console.log('#496 iframe key child', JSON.stringify(keyDiv));
+  assert.ok(keyDiv[0] > 40);
+  assert.equal(keyDiv[1], 0);
+  assert.deepEqual(keyDiv[2], [['div', keyDiv[0]]]);
+
+  // Mousewheel outside child scroller (222, 20) scrolls iframe window and fires scrollend to iframe document/window only.
+  await page.mouse.move(222, 20);
+  await page.mouse.wheel(0, 30);
+  await page.waitForFunction(() => window.scrollEnds.length >= 2, null, {timeout: 3000});
+  await frames(page);
+  const wheelWin = await page.evaluate(() => {
+    const doc = document.getElementById('frame').contentDocument;
+    return [doc.scrollingElement.scrollTop, window.scrollY, window.scrollEnds.splice(0)];
+  });
+  console.log('#496 iframe wheel window', JSON.stringify(wheelWin));
+  assert.deepEqual(wheelWin, [30, 0, [['doc', 30], ['win', 30]]]);
+}
