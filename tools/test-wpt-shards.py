@@ -60,7 +60,7 @@ class Shards(unittest.TestCase):
             if url != source:
                 variant[0] = url[1:]
             if kind in ('reftest', 'print-reftest'):
-                variant.append([[case.get('ref', '/ref.html'), '==']])
+                variant.append([[case.get('ref', '/ref.html'), case.get('rel', '==')]])
             leaf.append([*variant, case.get('metadata', {})])
         manifest = {'version': 9, 'url_base': '/', 'items': items}
         (self.root / 'inventory').write_text(json.dumps(manifest))
@@ -117,10 +117,157 @@ class Shards(unittest.TestCase):
         self.inputs()
         self.cli()
         plan = json.loads((self.root / 'out/plan.json').read_bytes())
+        self.assertEqual(plan['version'], 3)
         row = next(c for c in plan['cases'] if c['url'] == self.urls[3])
+        self.assertTrue(row['nested'])
         self.assertEqual(row['metadata'], [[[target, '==']], {'timeout': 'long'}])
         for entry in plan['hosts'].values():
+            self.assertNotIn(self.urls[3], entry['deferred'])
+            planned = [u for s in entry['shards'] for u in json.loads((self.root / 'out' / s['tests']).read_bytes())]
+            self.assertIn(self.urls[3], planned)
+
+        # Historical mode (used by wpt-conformance.py for frozen #203 replay) still defers nested chains.
+        spec = importlib.util.spec_from_file_location('wpt_shards_hist', self.root / 'tools/wpt-shards.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.ROOT = self.root
+        hist_plan, _ = mod.generate(self.root / 'inventory', self.root / 'selection', 2, defer_nested=True)
+        self.assertEqual(hist_plan['version'], 2)
+        for entry in hist_plan['hosts'].values():
             self.assertEqual(entry['deferred'][self.urls[3]], 'nested reference chain')
+
+    def test_graph_replay_requires_each_successful_branch(self):
+        spec = importlib.util.spec_from_file_location('planner', self.root / 'tools/wpt-shards.py')
+        planner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(planner)
+        refs = {
+            '/root': [[['/bad', '=='], ['/left', '=='], ['/right', '!=']], {}],
+            '/left': [[['/shared', '!=']], {}],
+            '/right': [[['/shared', '==']], {}],
+            '/shared': [[['/leaf', '==']], {}],
+        }
+        origin = 'http://localhost:8000'
+
+        def link(source, target, depth, delta=0, rel='match'):
+            return {'from': origin + source, 'to': origin + target, 'rel': rel,
+                    'depth': depth, 'match': (delta == 0) == (rel == 'match'),
+                    'diffPixels': int(bool(delta)), 'totalPixels': 100, 'worstDelta': delta,
+                    'fuzzy': None, 'refCached': False, 'reason': 'compared'}
+
+        links = [link('/root', '/bad', 1, 255), link('/root', '/left', 1),
+                 link('/left', '/shared', 2, 255, 'mismatch'), link('/shared', '/leaf', 3),
+                 link('/root', '/right', 1, 255, 'mismatch'), link('/right', '/shared', 2),
+                 link('/shared', '/leaf', 3)]
+
+        def replay(records):
+            row = dict(actual='PASS', reftest=dict(nested=True, comparisons=records))
+            planner.check_reftest('/root', row, refs, 'localhost')
+
+        replay(links)
+        # One depth-3 branch cannot cover a missing mandatory sibling or its child.
+        for n in (4, 5, 6):
+            with self.assertRaisesRegex(ValueError, 'missing reftest link'):
+                replay(links[:n])
+        refs['/shared'][0][0][0] = '/root'
+        with self.assertRaisesRegex(ValueError, 'cyclic link'):
+            replay(links[:3] + [link('/shared', '/root', 3)])
+
+    def test_reconcile_nested_reftest_link_evidence(self):
+        target = '/svg/shapes/second.svg'
+        self.cases[3].update(ref=target)
+        self.cases.append(dict(case(target, 'reftest'), rel='!='))
+        self.inputs()
+        self.cli()
+        plan = json.loads((self.root / 'out/plan.json').read_bytes())
+        reftest_shard = next(s for s in plan['hosts']['node']['shards'] if s['type'] == 'reftest')
+        shard_name = reftest_shard['tests']
+        dest = self.root / 'receipts' / Path(shard_name).stem
+        dest.mkdir(parents=True)
+        build = dict(hostMode='node', gitCommit='c' * 40, ksEngineSha256='e' * 64, hostSha256='a' * 64)
+        run = dict(planSha256=sha256((self.root / 'out/plan.json').read_bytes()).hexdigest(),
+                   shards=[shard_name], builds={'node': build})
+        (dest.parent / 'run.json').write_text(json.dumps(run))
+        url = self.urls[3]
+
+        def write_evidence(actual, reason, reftest_raw, reftest_res=None):
+            if reftest_res is None:
+                reftest_res = reftest_raw
+            summary = dict(suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
+                           workers=5, timeoutMs=31000, freshContext=False, wptHost='web-platform.test',
+                           build=build, coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
+                           total=1, actual={actual: 1})
+            raw = dict(
+                summary=dict(total=1, byOutcome={actual: 1}, expected=int(actual == 'PASS'),
+                             unexpectedFail=int(actual != 'PASS'), unexpectedPass=0),
+                truncated=False, requested=1,
+                results=[dict(test=url, expected='PASS', unexpected=(actual != 'PASS'),
+                              actual=actual, reason=reason, subtests=[], reftest=reftest_raw)],
+            )
+            rows = {url: dict(theirs='UNLISTED', actual=actual, reason=reason, failed=[], reftest=reftest_res)}
+            rows[url]['pass'] = 0
+            (dest / 'summary.json').write_text(json.dumps(summary))
+            (dest / 'http-report.json').write_text(json.dumps(raw))
+            (dest / 'results.json').write_text(json.dumps(rows))
+            (dest / 'exit-code').write_text(f'{int(actual != "PASS")}\n')
+
+        good_reftest = dict(
+            rel='mismatch', href='http://web-platform.test:8000/ref.html', nested=True,
+            comparisons=[
+                dict(from_='http://web-platform.test:8000' + url, to='http://web-platform.test:8000' + target,
+                     rel='match', depth=1, match=True, diffPixels=0),
+                dict(from_='http://web-platform.test:8000' + target, to='http://web-platform.test:8000/ref.html',
+                     rel='mismatch', depth=2, match=True, diffPixels=42),
+            ],
+        )
+        for c in good_reftest['comparisons']:
+            c['from'] = c.pop('from_')
+            c.update(fuzzy=None, refCached=False, totalPixels=480000,
+                     worstDelta=255 * int(bool(c['diffPixels'])), reason='compared')
+
+        # Valid depth-2 nested pass reconciles cleanly.
+        write_evidence('PASS', 'reftest [mismatch] [d1 match] byte-equal; [d2 mismatch] diff=42', good_reftest)
+        rep = self.report()
+        self.assertEqual(rep['hosts']['node']['firstAttempt'], {'PASS': 1})
+
+        write_evidence('PASS', 'reftest [match] no links', None)
+        self.report('missing reftest link evidence')
+        first, second = good_reftest['comparisons']
+        for field, value, error in [
+            ('depth', 33, 'depth'),
+            ('depth', 3, 'link'),
+            ('from', first['from'], 'link'),
+            ('to', first['from'], 'link'),
+            ('rel', 'match', 'link'),
+            ('match', False, 'verdict'),
+            ('diffPixels', -1, 'pixels'),
+            ('worstDelta', 0, 'pixels'),
+            ('fuzzy', {'maxDiff': 255}, 'fuzzy'),
+        ]:
+            bad = dict(good_reftest, comparisons=[first, dict(second, **{field:value})])
+            write_evidence('PASS', 'reftest [mismatch] ...', bad)
+            self.report(error)
+
+        # Shallow depth-1 PASS for a nested reftest must be rejected.
+        shallow = dict(good_reftest, nested=False, comparisons=[good_reftest['comparisons'][0]])
+        write_evidence('PASS', 'reftest [match] byte-equal', shallow)
+        self.report('missing reftest link evidence')
+
+        # Passing reftest with a cycle or error link must be rejected.
+        cyclic_pass = dict(good_reftest, comparisons=[
+            good_reftest['comparisons'][0],
+            dict(good_reftest['comparisons'][1], cycle=True, error='cycle detected'),
+        ])
+        write_evidence('PASS', 'reftest [cycle] ...', cyclic_pass)
+        self.report('incomplete or cyclic link')
+
+        # Conflicting reftest metadata between raw report and results.json must be rejected.
+        write_evidence('PASS', 'reftest [mismatch] ok', good_reftest, shallow)
+        self.report('conflicting reftest comparison evidence')
+
+        # Cyclic nested reftest recorded as ERROR with cycle evidence reconciles cleanly.
+        write_evidence('ERROR', 'reftest [cycle] detected', cyclic_pass)
+        rep_err = self.report()
+        self.assertEqual(rep_err['hosts']['node']['firstAttempt'], {'ERROR': 1})
 
     def test_complete_inventory_and_modes(self):
         # The four-type set includes print tests even where no PDF comparison exists.
@@ -467,6 +614,12 @@ class ScheduledResumableShards(unittest.TestCase):
                                         actual=actual, reason=reason, subtests=[]))
                 rows[url] = dict(theirs='UNLISTED', actual=actual, reason=reason, pass_=0, failed=[])
                 rows[url]['pass'] = rows[url].pop('pass_')
+                origin = 'http://' + self.plan['setup']['hosts'][host]['origin'] + ':8000'
+                diff = 4 * int(actual != 'PASS')
+                link = {'from': origin + url, 'to': origin + '/ref.html', 'rel': 'match', 'depth': 1,
+                        'match': actual == 'PASS', 'diffPixels': diff, 'totalPixels': 100, 'worstDelta': diff,
+                        'fuzzy': None, 'refCached': False, 'reason': reason}
+                rows[url]['reftest'] = raw_results[-1]['reftest'] = dict(nested=False, comparisons=[link])
             else:
                 if actual == 'PASS':
                     subtests = [dict(name='ok', status='PASS', message=None)]
@@ -1094,7 +1247,7 @@ class ScheduledResumableShards(unittest.TestCase):
         # Verify pinned WPT commit, manifest digest, size-five plan digest, and Kitesurf pin.
         self.assertIn('ed5a113c628a2fe255aad1861b2b6e6c230b1817', text)
         self.assertIn('eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4', text)
-        self.assertIn('767d3a0d0c043b0840ff136accb34e9fe8f1dbf9c68ef20eb16990e4a9361072', text)
+        self.assertIn('ab1897cbcebc77ecbb051524ec0ba502b550489518e4f826accd4c5edb1db555', text)
         self.assertIn('7c050cb21480ae52cc9a811806bcdf9bc76f69be', text)
 
         # Verify workflow wires tools/wpt-shards.py, wpt-ledger.py, wpt-conformance.py --current-tree --verify,

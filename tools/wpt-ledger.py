@@ -142,7 +142,7 @@ def inventory_full(path):
                               'protocol': protocol(url), 'global': shards['global_for'](source, url)}
                 if kind in ('test262', 'visual', 'manual'):
                     details[url] = blob
-                elif kind == 'print-reftest':
+                elif kind in ('reftest', 'print-reftest'):
                     details[url] = variant[1:]
         counts[kind] = (sources, entries, entries)
     shards['check_totals'](baseline, counts, features, runner)
@@ -411,6 +411,8 @@ class Evidence:
         self.manifest_sha = manifest_sha
         self.cases = cases
         self.details = details or {}
+        self.references = {u: meta for u, meta in self.details.items()
+                           if cases and cases[u]['type'] == 'reftest'}
         self.snapshot = None
         self.commit = None
         self.run_attempt = None
@@ -573,6 +575,14 @@ class Evidence:
             require(status in SURF, f'unknown Surf status: {status}')
             require(url not in self.cases or self.cases[url]['type'] in PRIMARY_TYPES[:3],
                     f'non-primary Surf URL: {url}')
+            if url in self.references:
+                links, metadata = self.references[url]
+                # Legacy one-level pairs predate structured comparisons. Nested and
+                # reference-specific passes have always required link evidence.
+                if ('reftest' in result or any(target in self.references for target, _ in links)
+                        or any(key for key, _ in metadata.get('fuzzy', []))):
+                    origin = summary.get('wptHost', shards['HOSTS'][host]['origin'])
+                    shards['check_reftest'](url, result, self.references, origin)
             self.add(url, host, snapshot['runAttempt'], attempt, SURF[status])
         for url in missing:
             self.add(url, host, snapshot['runAttempt'], 1, 'incomplete')
@@ -663,6 +673,8 @@ class Evidence:
                 actual = res['actual']
                 require(actual in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP'),
                         f'unknown shard status: {actual}')
+                if url in self.references:
+                    shards['check_reftest'](url, res, self.references, shards['HOSTS'][host]['origin'])
                 self.add(url, host, snapshot['runAttempt'], 1, SURF[actual])
         require(not remaining, f'unknown shard names: {sorted(remaining)}')
 

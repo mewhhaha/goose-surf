@@ -258,6 +258,7 @@ for (const r of rows) {
   if (r.retried || r.attempts > 1) retryCount++;
   actualCounts[r.actual] = (actualCounts[r.actual] ?? 0) + 1;
   results[id] = { actual: r.actual, theirs: theirs(id), reason, pass: (r.subtests ?? []).length - failed.length, failed: failed.map(s => [s.name, s.status, s.message]) };
+  if (r.reftest) results[id].reftest = r.reftest;
   if (id === fontIdl && r.fontScripts) results[id].fontScripts = r.fontScripts;
   const g = (groups[id.split('/').slice(1, id.startsWith('/css/') || id.startsWith('/html/') || id.startsWith('/dom/') ? 3 : 2).join('/')] ??= [0, 0]);
   if (required(id)) {
