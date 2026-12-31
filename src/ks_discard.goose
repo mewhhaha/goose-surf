@@ -2,6 +2,7 @@
 // keeps all pages it ever used, also those past its end.
 import es_regex;
 import es_gc;
+import ks_linux;
 
 // These take the address of one number: a struct that the host can see costs the engine 2 MB of code
 // and scripts a fifth of their speed, even in a function that never runs.
@@ -27,24 +28,48 @@ const ARRAY_ROOM: i64 = 2147418112;
 // The room behind `len` elements of at most `size` bytes.
 fn room_past(len: i64, size: i64) -> i64 { return ARRAY_ROOM - (len + 1) * size; }
 
+// Gives back what the work on text, or all of text, used past the ends of the arrays. This
+// can be at any time, also while text or values are in use, so those arrays must
+// not change here, and what follows their last element stays. See text_grows.
+fn host_discard_text(es: Es&, all: bool) {
+    if all && es.units.len > 0 { let _ = ks_linux::ksl_release_u16(es.units[es.units.len - 1..], room_past(es.units.len, 2)); }
+    if es.strs.len > 0 { let _ = ks_linux::ksl_release_past_i32(es.strs[es.strs.len - 1].chain, room_past(es.strs.len, 64)); }
+    es.ktmp.push(0);
+    let _ = ksl_forget_i64(es.ktmp[es.ktmp.len - 1], room_past(es.ktmp.len, 8));
+    es.ktmp.pop();
+    es.ubuf.push(0);
+    let _ = ksl_forget_u16(es.ubuf[es.ubuf.len - 1], room_past(es.ubuf.len, 2));
+    es.ubuf.pop();
+    es.jout.push(0);
+    let _ = ksl_forget_u16(es.jout[es.jout.len - 1], room_past(es.jout.len, 2));
+    es.jout.pop();
+    if es.objs.len > 0 { let _ = ks_linux::ksl_release_past_i32(es.objs[es.objs.len - 1].proto, room_past(es.objs.len, 128)); }
+    if es.props.len > 0 { let _ = ks_linux::ksl_release_past_i32(es.props[es.props.len - 1].key, room_past(es.props.len, 32)); }
+    if es.els.len > 0 { let _ = ks_linux::ksl_release_u64(es.els[es.els.len - 1..], room_past(es.els.len, 8)); }
+    if es.env_vals.len > 0 { let _ = ks_linux::ksl_release_u64(es.env_vals[es.env_vals.len - 1..], room_past(es.env_vals.len, 8)); }
+    if es.mapents.len > 0 { let _ = ks_linux::ksl_release_past_i32(es.mapents[es.mapents.len - 1].tab, room_past(es.mapents.len, 64)); }
+    if es.stack.len > 0 { let _ = ks_linux::ksl_release_past_i32(es.stack[es.stack.len - 1].k, room_past(es.stack.len, 32)); }
+    if es.bytes.len > 0 { let _ = ks_linux::ksl_release_u8(es.bytes[es.bytes.len - 1..], room_past(es.bytes.len, 1)); }
+    es.gc_index.push(0);
+    let _ = ksl_forget_i64(es.gc_index[es.gc_index.len - 1], room_past(es.gc_index.len, 8));
+    es.gc_index.pop();
+    es.gc_places.push(0);
+    let _ = ksl_forget(es.gc_places[es.gc_places.len - 1], room_past(es.gc_places.len, 4));
+    es.gc_places.pop();
+    es.gc_drop.push(0);
+    let _ = ksl_forget_u64(es.gc_drop[es.gc_drop.len - 1], room_past(es.gc_drop.len, 8));
+    es.gc_drop.pop();
+}
 // Gives back what the arrays used past their ends. Only between tasks: nothing
 // may be on the interpreter's stack.
 fn give_back(es: Es&) {
     if es.sp > 0 || es.fp > 0 || es.hp > 0 { return; }
     if es.stack.len > 65536 { es.stack.resize(4096); }
-    // Text
-    es.units.push(0);
-    let _ = ksl_forget_u16(es.units[es.units.len - 1], room_past(es.units.len, 2));
-    es.units.pop();
+    gc_scratch(es);
+    host_discard_text(es, true);
     es.strs.push(Str { start: 0, len: 0 });
     let _ = ksl_forget(es.strs[es.strs.len - 1].chain, room_past(es.strs.len, 64));
     es.strs.pop();
-    es.ktmp.push(0);
-    let _ = ksl_forget_i64(es.ktmp[es.ktmp.len - 1], room_past(es.ktmp.len, 8));
-    es.ktmp.pop();
-    es.jout.push(0);
-    let _ = ksl_forget_u16(es.jout[es.jout.len - 1], room_past(es.jout.len, 2));
-    es.jout.pop();
     es.out.push(0);
     let _ = ksl_forget_u8(es.out[es.out.len - 1], room_past(es.out.len, 1));
     es.out.pop();
@@ -139,19 +164,12 @@ fn give_back(es: Es&) {
     let _ = ksl_forget_u8(es.zout[es.zout.len - 1], room_past(es.zout.len, 1));
     es.zout.pop();
     // The lists that the collector works with
-    gc_scratch(es);
-    es.gc_index.push(0);
-    let _ = ksl_forget_i64(es.gc_index[es.gc_index.len - 1], room_past(es.gc_index.len, 8));
-    es.gc_index.pop();
     es.gc_work.push(0);
     let _ = ksl_forget_i64(es.gc_work[es.gc_work.len - 1], room_past(es.gc_work.len, 8));
     es.gc_work.pop();
     es.gc_closures.push(0);
     let _ = ksl_forget(es.gc_closures[es.gc_closures.len - 1], room_past(es.gc_closures.len, 4));
     es.gc_closures.pop();
-    es.gc_drop.push(0);
-    let _ = ksl_forget_u64(es.gc_drop[es.gc_drop.len - 1], room_past(es.gc_drop.len, 8));
-    es.gc_drop.pop();
     es.gc_env.push(0);
     let _ = ksl_forget_i64(es.gc_env[es.gc_env.len - 1], room_past(es.gc_env.len, 8));
     es.gc_env.pop();

@@ -73,6 +73,7 @@ const O_RDONLY: i64 = 0;
 const O_WRONLY: i64 = 1;
 const O_RDWR: i64 = 2;
 const O_CREAT: i64 = 0x40;
+const O_EXCL: i64 = 128;
 const O_TRUNC: i64 = 0x200;
 const O_NONBLOCK: i64 = 0x800;
 const O_DIRECTORY: i64 = 0x10000;
@@ -161,6 +162,9 @@ fn open_path(path: const u8[:]) -> i64 { return ksl_openat(path, AT_FDCWD, O_PAT
 fn open_dir(path: const u8[:]) -> i64 { return ksl_openat(path, AT_FDCWD, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0); }
 fn open_create(path: const u8[:], mode: i64 = 420) -> i64 {
     return ksl_openat(path, AT_FDCWD, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+}
+fn open_new(path: const u8[:], mode: i64) -> i64 {
+    return ksl_openat(path, AT_FDCWD, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
 }
 fn open_rw(path: const u8[:]) -> i64 { return ksl_openat(path, AT_FDCWD, O_RDWR | O_CLOEXEC, 0); }
 fn unlink(path: const u8[:]) -> i64 { return ksl_unlinkat(path, AT_FDCWD, 0); }

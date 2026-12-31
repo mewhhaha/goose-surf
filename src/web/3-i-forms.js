@@ -101,10 +101,21 @@ const countAttr = (C, prop, other) => Object.defineProperty(C.prototype, prop, {
   get() { const n = leadingInt($.attr(this, prop.toLowerCase())); return n === null || n < 0 ? -1 : n + 0; },
   set(v) { v = toLong(v); const o = this[other]; if (v < 0) fail('IndexSizeError', `Failed to set the '${prop}' property on '${C.name}': The value provided (${v}) is negative.`); if (o >= 0 && (prop === 'maxLength' ? v < o : v > o)) fail('IndexSizeError', `Failed to set the '${prop}' property on '${C.name}': The ${prop} provided (${v}) is ${prop === 'maxLength' ? 'less than the minimum' : 'greater than the maximum'} bound (${o}).`); this.setAttribute(prop.toLowerCase(), v); },
 });
-const sizeAttr = (C, prop, base, strict) => Object.defineProperty(C.prototype, prop, {
+const sizeAttr = (C, tag, prop, base) => Object.defineProperty(C.prototype, prop, {
   configurable: true, enumerable: true,
-  get() { const n = leadingInt($.attr(this, prop)); return n === null || n <= 0 ? base : n; },
-  set(v) { v = toULong(v); if (v === 0 && strict) fail('IndexSizeError', `Failed to set the '${prop}' property on '${C.name}': The value provided is 0, which is an invalid size.`); this.setAttribute(prop, v === 0 || v > 2147483647 ? base : v); },
+  get() {
+    checkTextReceiver(this, tag);
+    const n = leadingInt($.attr(this, prop));
+    if (n === null || n <= 0) return base;
+    return n;
+  },
+  set(v) {
+    checkTextReceiver(this, tag);
+    v = toULong(v);
+    if (v === 0 && tag === 'input') fail('IndexSizeError', "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size.");
+    if (v === 0 || v > 2147483647) v = base;
+    this.setAttribute(prop, v);
+  },
 });
 
 // ------------------------------------------------------- dates and numbers
@@ -272,7 +283,7 @@ const flawsOf = n => {
     if (k === 'select') s.valueMissing = !selectedOptions(n).some(o => !(o === placeholderOf(n)));
     else if (k === 'textarea') { if (on) s.valueMissing = v === ''; }
     else if (t === 'checkbox') s.valueMissing = !n.checked;
-    else if (t === 'file') s.valueMissing = !(n[FILES] && n[FILES].length);
+    else if (t === 'file') { const f = filesOf(n); s.valueMissing = !(f && f.length); }
     else if (TYPED.includes(t)) { if (on) s.valueMissing = v === ''; }
   }
   // Radios with no non-empty name do not participate in group validation.
@@ -515,6 +526,7 @@ const textEditing = (tag, iface) => ({
     const next = v.slice(0, s) + text + v.slice(e);
     const value = tag === 'input' ? sanitize(this, next, inputType($.attr(this, 'type'))) : next;
     $.setValue(this, value); hide(this, DIRTY, true);
+    if (K.clearControlUndo) K.clearControlUndo(this);
     // Removing a URL prefix or suffix can expose whitespace that was
     // previously internal. Include the trimmed edge in the deletion.
     const prefix = Math.min(s, value.length);
@@ -537,6 +549,7 @@ const setValue = (n, v) => { editValueRanges(n, 0, Infinity, 0); $.setValue(n, v
 K.typeChanged = (n, old, now) => {
   const a = inputType(old), b = inputType(now);
   if (a === b) return;
+  if (K.clearControlUndo) K.clearControlUndo(n);
   if (ranges.length) {
     for (const r of ranges) if (r.control === n) disconnectValueRange(r);
   }
@@ -547,7 +560,7 @@ K.typeChanged = (n, old, now) => {
     $.setValue(n, null);
   }
   else if (is === 'value' && was !== 'value') { $.setValue(n, null); hide(n, DIRTY, false); }
-  else if (is === 'filename') hide(n, FILES, []);
+  if (was === 'filename' || is === 'filename') hide(n, FILES, []);
   if (is === 'value') { const v = $.value(n); if (v !== null) { const w = sanitize(n, v, b); if (w !== v) $.setValue(n, w); } }
   if (!TEXTY.includes(a) && TEXTY.includes(b)) hide(n, SELR, { start: 0, end: 0, dir: 'none' });
   if (b === 'radio' && n.checked) n.checked = true;
@@ -579,7 +592,7 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
   get value() {
     checkInputReceiver(this);
     const t = this.type, m = valueMode(t);
-    if (m === 'filename') { const f = this[FILES]; return f && f.length ? 'C:\\fakepath\\' + f[0].name : ''; }
+    if (m === 'filename') { const f = filesOf(this); return f && f.length ? 'C:\\fakepath\\' + f[0][FILE_META].name : ''; }
     if (m === 'on') { const v = $.attr(this, 'value'); return v === null ? 'on' : v; }
     if (m === 'default') return $.attr(this, 'value') || '';
     const v = $.value(this);
@@ -610,8 +623,21 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
     const d = new Date(x);
     setInputValue(this, t === 'month' ? WRITE.month((d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : WRITE[t](x));
   },
-  get files() { checkInputReceiver(this); if (this.type !== 'file') return null; const f = this[FILES] || hide(this, FILES, []); return fileList(f); },
-  set files(v) { checkInputReceiver(this); if (this.type !== 'file' || v === null) return; if (!(v instanceof FileList)) throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'."); hide(this, FILES, v); syncControl(this); },
+  get files() {
+    checkInputReceiver(this);
+    if (this.type !== 'file') return null;
+    const f = this[FILES] || hide(this, FILES, []);
+    if (isFileList(f)) return f;
+    const w = peerRealm(this), k = w && keeperOf(w);
+    return (k && k.fileList ? k.fileList : fileList)(f);
+  },
+  set files(v) {
+    checkInputReceiver(this);
+    if (v !== null && v !== undefined && !isFileList(v)) throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
+    if (this.type !== 'file' || v === null || v === undefined) return;
+    hide(this, FILES, v);
+    syncControl(this);
+  },
   get list() { checkInputReceiver(this); const t = this.type; if (['hidden', 'password', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'].includes(t)) return null; const id = $.attr(this, 'list'), d = id ? $.byId($.root(this), id) : null; return resolveRefTarget(d, isDatalistEl); },
   get width() { checkInputReceiver(this); return this.type === 'image' ? imgBoxDim(this, true) : 0; }, set width(v) { checkInputReceiver(this); v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
   get height() { checkInputReceiver(this); return this.type === 'image' ? imgBoxDim(this, false) : 0; }, set height(v) { checkInputReceiver(this); v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
@@ -619,12 +645,34 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
   stepUp(n = 1) { checkInputReceiver(this); stepBy(this, toLong(n), 'stepUp'); }, stepDown(n = 1) { checkInputReceiver(this); stepBy(this, -toLong(n), 'stepDown'); }, showPicker() { checkInputReceiver(this); const t = this.type; checkPicker(this, t !== 'file' && t !== 'color', $.attr(this, 'readonly') !== null && WITH_READONLY.has(t)); },
 });
 // A list of files; the same one while the files are.
-const fileLists = new WeakSet();
-const fileList = f => { if (f instanceof FileList) return f; if (f[ELEMENT]) return f[ELEMENT]; const l = $.list(f, FileList.prototype); fileLists.add(l); Reflect.defineProperty(f, ELEMENT, { value: l, configurable: true }); return l; };
+// FileList instances can cross same-origin frames, so brand them with a
+// shared private symbol holding the immutable backing list like Blob and File.
+const FILE_LIST = $.symbol('file list');
+const isFileList = v => v !== null && typeof v === 'object' && !$.isProxy(v) && _hasOwn.call(v, FILE_LIST);
+const filesOf = n => { const f = n[FILES]; return !f ? null : isFileList(f) ? f[FILE_LIST] : f; };
+const fileList = f => {
+  if (isFileList(f)) return f;
+  if (f[ELEMENT]) return f[ELEMENT];
+  const items = [];
+  const l = Object.create(FileList.prototype);
+  for (let i = 0; i < f.length; i++) {
+    items.push(f[i]);
+    _defProp(l, i, { value: f[i], writable: false, enumerable: true, configurable: false });
+  }
+  hide(l, FILE_LIST, items);
+  Reflect.defineProperty(f, ELEMENT, { value: l, configurable: true });
+  return l;
+};
+K.fileList = fileList;
 class FileList {
   constructor() { illegal(); }
-  get length() { if (!fileLists.has(this)) throw new TypeError('Illegal invocation'); return $.count(this); }
-  item(i) { if (!fileLists.has(this)) throw new TypeError('Illegal invocation'); need(1, arguments, "'item' on 'FileList'"); return this[toULong(i)] || null; }
+  get length() { if (!isFileList(this)) throw new TypeError('Illegal invocation'); return this[FILE_LIST].length; }
+  item(i) {
+    if (!isFileList(this)) throw new TypeError('Illegal invocation');
+    need(1, arguments, "'item' on 'FileList'");
+    const items = this[FILE_LIST], idx = toULong(i);
+    return idx < items.length ? items[idx] : null;
+  }
 }
 hide(FileList.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
 tag(FileList, 'FileList');
@@ -648,7 +696,7 @@ const fillText = n => {
 enumAttr(G.HTMLInputElement, 'colorSpace', 'colorspace', ['limited-srgb', 'display-p3'], 'limited-srgb');
 enumAttr(G.HTMLInputElement, 'popoverTargetAction', 'popovertargetaction', ['toggle', 'show', 'hide'], 'toggle');
 for (const [a, b] of [['maxLength', 'minLength'], ['minLength', 'maxLength']]) { countAttr(G.HTMLInputElement, a, b); }
-sizeAttr(G.HTMLInputElement, 'size', 20, true);
+sizeAttr(G.HTMLInputElement, 'input', 'size', 20);
 el('HTMLTextAreaElement', 'textarea', 'placeholder readOnly:b required:b autocomplete wrap dirName', {
   get type() { checkHtmlTag(this, 'textarea'); return 'textarea'; },
   get value() { checkHtmlTag(this, 'textarea'); const v = $.value(this); if (v !== null) return v; const f = $.first(this); return !f ? '' : (!$.next(f) && $.kind(f) === 3 ? $.data(f) : this.defaultValue).replace(/\r\n?/g, '\n'); },
@@ -658,7 +706,8 @@ el('HTMLTextAreaElement', 'textarea', 'placeholder readOnly:b required:b autocom
   get textLength() { checkHtmlTag(this, 'textarea'); return this.value.length; },
 });
 for (const [a, b] of [['maxLength', 'minLength'], ['minLength', 'maxLength']]) countAttr(G.HTMLTextAreaElement, a, b);
-sizeAttr(G.HTMLTextAreaElement, 'rows', 2); sizeAttr(G.HTMLTextAreaElement, 'cols', 20);
+sizeAttr(G.HTMLTextAreaElement, 'textarea', 'rows', 2);
+sizeAttr(G.HTMLTextAreaElement, 'textarea', 'cols', 20);
 el('HTMLButtonElement', 'button', 'value formTarget:s:formtarget formNoValidate:b');
 enumAttr(G.HTMLButtonElement, 'type', 'type', ['submit', 'reset', 'button'], 'submit');
 Object.defineProperty(G.HTMLButtonElement.prototype, 'type', { get() { const t = lc($.attr(this, 'type') || ''); if (t === 'button' || t === 'reset' || t === 'submit') return t; const p = $.parent(this); if (p && $.kind(p) === 1 && $.ns(p) === 0 && $.name(p) === 'select') return 'button'; return $.attr(this, 'command') !== null || $.attr(this, 'commandfor') !== null ? 'button' : 'submit'; } });
@@ -838,11 +887,11 @@ el('HTMLSelectElement', 'select', 'multiple:b required:b autocomplete', {
   set selectedIndex(i) { checkHtmlTag(this, 'select'); pickOption(this, optionsOf(this)[toLong(i)]); },
   get value() { checkHtmlTag(this, 'select'); const s = selectedOptions(this)[0]; return s ? s.value : ''; },
   set value(v) { checkHtmlTag(this, 'select'); v = str(v); pickOption(this, optionsOf(this).find(x => x.value === v)); },
-  get size() { checkHtmlTag(this, 'select'); const n = leadingInt($.attr(this, 'size')); return n === null || n < 0 ? 0 : n; }, set size(v) { checkHtmlTag(this, 'select'); this.setAttribute('size', toULong(v)); },
   showPicker() { checkHtmlTag(this, 'select'); checkPicker(this, true, false); if (!seenBox(this)) fail('NotSupportedError', "Failed to execute 'showPicker' on 'HTMLSelectElement': The element is not rendered."); openSelect(this); },
   add(o, before = null) { checkHtmlTag(this, 'select'); need(1, arguments, "'add' on 'HTMLSelectElement'"); addOption(this, o, before); }, remove(i = undefined) { checkHtmlTag(this, 'select'); if (!arguments.length) removeNode(this); else { const o = optionsOf(this)[toLong(i)]; if (o) removeNode(o); } }, item(i) { checkHtmlTag(this, 'select'); need(1, arguments, "'item' on 'HTMLSelectElement'"); return this.options[toULong(i)] || null; }, namedItem(n) { checkHtmlTag(this, 'select'); need(1, arguments, "'namedItem' on 'HTMLSelectElement'"); return this.options.namedItem(n); },
   [Symbol.iterator]() { checkHtmlTag(this, 'select'); return this.options[Symbol.iterator](); },
 });
+sizeAttr(G.HTMLSelectElement, 'select', 'size', 0);
 
 for (const c of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement']) Object.defineProperty(G[c].prototype, 'autocomplete', { configurable: true, enumerable: true, get() { checkElementReceiver(this); return fillText(this); }, set(v) { this.setAttribute('autocomplete', v); } });
 
@@ -948,6 +997,7 @@ const resetControl = c => {
     hide(c, DIRTY, false);
     hide(c, EDITED, false);
     hide(c, BYUSER, false);
+    if (K.clearControlUndo) K.clearControlUndo(c);
     // Resetting to the same value preserves the range and its direction.
     if (old !== null && c[SELR]) {
       const restored = rawValue(c);

@@ -57,7 +57,7 @@ export class CookieJar {
       else if (key === 'samesite' && /^(strict|lax|none)$/i.test(value)) cookie.sameSite = value[0].toUpperCase() + value.slice(1).toLowerCase();
     }
     if (maxAge !== null) cookie.expires = maxAge <= 0 ? 0 : Date.now() / 1000 + maxAge;
-    if (cookie.httpOnly && fromScript) return;
+    if (fromScript && (cookie.httpOnly || this.#live().some(c => c.httpOnly && c.name === cookie.name && c.domain === cookie.domain && c.path === cookie.path))) return;
     if (cookie.secure && !isSecure(url)) return;
     this.#put(cookie);
   }

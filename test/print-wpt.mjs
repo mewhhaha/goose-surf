@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { buildIds, gitRev } from './manifest.mjs';
+import { attachPrintTestdriver } from './print-testdriver.mjs';
 
 const repo = process.env.WPT_SRC;
 assert(repo, 'Set WPT_SRC to the pinned WPT checkout');
@@ -63,9 +64,28 @@ const server = createServer((req, res) => {
   res.writeHead(200, {'Content-Type':type}).end(cache.get(path));
 });
 
-async function print(browser, url, path, timeout) {
+// Manifest v9 omits this printer setting. Accept only the static meta
+// declaration in the pinned test's header, before any active content.
+// Neither page scripts nor a reference document can configure the printer.
+function pinnedInset(url) {
+  const bytes = cache.get(url.split('?', 1)[0]);
+  if (!bytes?.includes('safe-printable-inset')) return 0;
+  for (const line of bytes.toString().split('\n')) {
+    const tag = line.trim();
+    if (!tag || /^(?:<!doctype html>|<title>[^<]*<\/title>|<link [^<>]*>|<!--.*-->)$/i.test(tag)) continue;
+    const match = /^<meta name="safe-printable-inset" content="(\d+(?:\.\d+)?)">$/.exec(tag);
+    if (!match) return 0;
+    const cm = Number(match[1]);
+    if (Number.isFinite(cm)) return cm;
+    return 0;
+  }
+  return 0;
+}
+
+async function print(browser, url, path, timeout, { testdriver = false, safePrintableInset } = {}) {
   const page = await browser.newPage();
   const failures = [];
+  let td = null;
   // page.evaluate and PDF streaming do not use Playwright's default timeout.
   let expired = false;
   const deadline = setTimeout(() => {
@@ -78,10 +98,12 @@ async function print(browser, url, path, timeout) {
       if (r.status() >= 400) failures.push(r.status() + ' ' + r.url());
     });
     page.on('requestfailed', r => failures.push(r.url() + ' ' + r.failure()?.errorText));
+    if (testdriver) td = await attachPrintTestdriver(page);
     const target = new URL(url, 'http://localhost:' + server.address().port).href;
     const response = await page.goto(target);
     if (url !== 'about:blank') assert.equal(response?.status(), 200);
     assert.equal(page.url(), target);
+    if (td) await td.drain();
     // Match WPT's test-wait.js. Some fixtures cannot finish until they
     // receive TestRendered, others remove reftest-wait during font loading.
     const pending = await page.evaluate(async () => {
@@ -93,20 +115,63 @@ async function print(browser, url, path, timeout) {
       return true;
     });
     if (pending) {
-      await page.waitForFunction(() => !document.documentElement.classList.contains('reftest-wait'));
+      if (td) {
+        while (await page.evaluate(() => document.documentElement.classList.contains('reftest-wait'))) {
+          await td.drain();
+          await new Promise(done => setTimeout(done, 15));
+        }
+        await td.drain();
+      } else {
+        await page.waitForFunction(() => !document.documentElement.classList.contains('reftest-wait'));
+      }
       await page.evaluate(() => new Promise(done =>
         requestAnimationFrame(() => requestAnimationFrame(done))));
     }
-    // Playwright streams Page.printToPDF using the host's normal CDP connection.
-    const pdf = await page.pdf(paper);
+    if (td) {
+      await td.drain();
+      assert(td.executed > 0, 'No scripted testdriver input executed');
+    }
+    const inset = safePrintableInset ?? pinnedInset(url);
+    let pdf;
+    if (inset > 0) {
+      // The pinned ledger specifies paper and margins in inches.
+      const toInches = value => {
+        assert.match(value, /^\d+(?:\.\d+)?in$/);
+        return parseFloat(value);
+      };
+      const session = await page.context().newCDPSession(page);
+      try {
+        const reply = await session.send('Page.printToPDF', {
+          transferMode: 'ReturnAsBase64',
+          paperWidth: toInches(paper.width),
+          paperHeight: toInches(paper.height),
+          marginTop: toInches(paper.margin.top),
+          marginRight: toInches(paper.margin.right),
+          marginBottom: toInches(paper.margin.bottom),
+          marginLeft: toInches(paper.margin.left),
+          printBackground: paper.printBackground,
+          preferCSSPageSize: paper.preferCSSPageSize,
+          safePrintableInset: inset,
+        });
+        assert(reply.data && !reply.stream, 'Expected inline PDF data for ' + url);
+        pdf = Buffer.from(reply.data, 'base64');
+      } finally {
+        await session.detach();
+      }
+    } else {
+      // Playwright streams Page.printToPDF using the host's normal CDP connection.
+      pdf = await page.pdf(paper);
+    }
     assert.equal(failures.length, 0, failures.join(', '));
     writeFileSync(path, pdf, {flag:'wx'});
+    return inset;
   } catch (error) {
     if (expired) throw Object.assign(Error('Print deadline exceeded for ' + url), {name:'TimeoutError'});
     throw error;
   } finally {
     clearTimeout(deadline);
-    await page.close();
+    await td?.dispose().catch(() => {});
+    await page.close().catch(() => {});
   }
 }
 
@@ -127,10 +192,11 @@ try {
     console.log('Printing', i + 1, row.url);
     let timeout = 10000;
     if (row.meta.timeout === 'long') timeout = 60000;
+    const testdriver = row.meta.testdriver === true;
     try {
-      await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout);
+      const safePrintableInset = await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout, { testdriver });
       for (const [j, [ref]] of row.refs.entries()) {
-        await print(browser, ref, directory + '/' + i + '-ref' + j + '.pdf', timeout);
+        await print(browser, ref, directory + '/' + i + '-ref' + j + '.pdf', timeout, { safePrintableInset });
       }
     } catch (e) {
       let status = 'ERROR';

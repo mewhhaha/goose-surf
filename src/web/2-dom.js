@@ -1,10 +1,28 @@
 // ------------------------------------------------------------- namespaces
 const NS = ['http://www.w3.org/1999/xhtml', 'http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML', null, 'http://www.w3.org/1999/xlink', 'http://www.w3.org/XML/1998/namespace', 'http://www.w3.org/2000/xmlns/'];
 const XMLNS = NS[6];
-const nsIndex = u => { let i = NS.indexOf(u); if (i < 0) NS[i = $.nsIndex(u)] = u; return i; };
+const nsOf = i => {
+  let u = NS[i];
+  if (u === undefined && i >= 7) {
+    const shared = treeState.ns;
+    if (shared && shared[i] !== undefined) u = NS[i] = shared[i];
+  }
+  return u;
+};
+const nsIndex = u => {
+  let i = NS.indexOf(u);
+  if (i < 0) {
+    i = $.nsIndex(u);
+    NS[i] = u;
+    (treeState.ns ??= [])[i] = u;
+  } else if (i >= 7) {
+    (treeState.ns ??= [])[i] = u;
+  }
+  return i;
+};
 // An attribute's namespace is numbered apart: none is 0, XHTML 3.
 const attrNs = u => (u === null ? 0 : u === NS[0] ? 3 : nsIndex(u));
-const attrNsURI = i => (i === 0 ? null : i === 3 ? NS[0] : NS[i]);
+const attrNsURI = i => (i === 0 ? null : i === 3 ? NS[0] : nsOf(i));
 const nsArg = u => (u === null || u === undefined ? null : str(u) || null);
 const badChar = what => fail('InvalidCharacterError', what);
 const okAttrName = $.validAttrName;
@@ -29,7 +47,7 @@ const treeState = K.treeState = embedder?.treeState || {
   // How much of the render version comes from animation samples that differ
   // only because time went by.
   clockSteps: 0, anyCustom: 0, anyShadows: false, faceReactions: false,
-  ranges: [], iterators: [], editLog: null, bindings: new WeakMap(), storage: new WeakMap(), liveBrands: new WeakMap(), tokenLists: new WeakMap(), implementations: new WeakMap(),
+  ranges: [], iterators: [], editLog: null, bindings: new WeakMap(), storage: new WeakMap(), liveBrands: new WeakMap(), tokenLists: new WeakMap(), implementations: new WeakMap(), undoStacks: new WeakMap(),
 };
 // A borrowed operation must execute with the receiver's document, history,
 // etc. Save the original implementations before page code can replace them.
@@ -1366,12 +1384,15 @@ const tokens = (C, prop, attr, known) => Object.defineProperty(C.prototype, prop
 const CACHE = $.symbol('cache');
 K.domCacheSym = CACHE;
 const cached = (el, key, make) => { const c = el[CACHE] || hide(el, CACHE, {}); return c[key] ?? (c[key] = make()); };
+// CSS preprocessing changes NUL and lone surrogates. DOM lookups compare
+// the original code units, so use the literal comparison path for those.
+const needsLiteral = s => /[\0\ud800-\udfff]/u.test(s);
 const byTag = (root, qn) => {
   qn = str(qn);
   if (qn === '*') return cached(root, 'tag *', () => collection(() => $.query(root, '*', true)));
   const html = !isXML(docOf(root));
   return cached(root, (html ? 'tagH ' : 'tagX ') + qn, () => {
-    const low = lc(qn), simple = html && low === qn && !qn.includes(':') && qn !== '', sel = simple ? CSS.escape(qn) : '*';
+    const low = lc(qn), simple = html && low === qn && !qn.includes(':') && qn !== '' && !needsLiteral(qn), sel = simple ? CSSV.idText(qn) : '*';
     return collection(() => { const useSimple = simple && !K.xmlDocs && !treeState.prefixes; const l = $.query(root, useSimple ? sel : '*', true); if (useSimple) return l; return l.filter(e => qualified(e) === (html && $.ns(e) === 0 ? low : qn)); });
   });
 };
@@ -1389,9 +1410,21 @@ const byClass = (root, names) => {
   names = str(names);
   return cached(root, 'class ' + names, () => {
     const c = tokensOf(names);
+    if (needsLiteral(names)) return collection(() => {
+      const fold = quirky(root);
+      let wanted = c;
+      if (fold) wanted = c.map(lc);
+      return $.query(root, '*', true).filter(e => {
+        let value = $.attr(e, 'class') || '';
+        if (fold) value = lc(value);
+        const have = tokensOf(value);
+        return wanted.every(x => have.includes(x));
+      });
+    });
+    const selector = c.map(x => '.' + CSSV.idText(x)).join('');
     return collection(() => {
       if (!c.length) return [];
-      return $.query(root, c.map(x => '.' + CSS.escape(x)).join(''), true, quirky(root));
+      return $.query(root, selector, true, quirky(root));
     });
   });
 };
@@ -1486,7 +1519,7 @@ const cachedRect = el => {
 class Element extends Node {
   get customElementRegistry() { return registryFor(this); }
   constructor() { illegal(); }
-  get namespaceURI() { return NS[$.ns(this)]; }
+  get namespaceURI() { return nsOf($.ns(this)); }
   get prefix() { checkElementReceiver(this); return (treeState.prefixes && this[PREFIX]) || null; }
   get localName() { return $.name(this); }
   get tagName() {
@@ -1760,6 +1793,7 @@ const attrChangedSpecial = (el, t, n, old, v, ns) => {
   if (!ns) {
     if (t === 'input' && (n === 'src' || n === 'type') && lc($.attr(el, 'type') || '') === 'image') K.image(el, true);
     if (t === 'input' && n === 'type') K.typeChanged(el, old, v);
+    else if (t === 'input' && n === 'value' && old !== v && inputType($.attr(el, 'type')) === 'password') K.clearControlUndo(el);
     else if (t === 'input' && n === 'multiple') K.multipleChanged(el);
     else if (t === 'input' && n === 'checked') { const s = $.state(el); if (!(s & 2)) $.setState(el, v === null ? s & ~1 : s | 1); }
     else if (t === 'option' && n === 'selected') { const s = $.state(el); if (!(s & 8) && (v === null) === !!(s & 4)) { $.setState(el, s ^ 4); K.optionMarked(el); } }

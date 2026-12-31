@@ -3,7 +3,7 @@
 At [WPT ed5a113](https://github.com/web-platform-tests/wpt/tree/ed5a113c628a2fe255aad1861b2b6e6c230b1817),
 **0 of 301 `aamtest` URLs are runnable on either headless Surf host**.
 All 301 require an operating system accessibility provider. Neither host
-publishes one. The local browser pilot below verifies 62 of 63 fields per
+publishes one. The local browser pilot below verifies 63 of 63 fields per
 host and awards **zero WPT passes**.
 
 ## Which runner can supply evidence?
@@ -101,8 +101,8 @@ missing target or unexpected mismatch fails the run.
 
 | Linux host vs Chromium 1259 (160.0.8195.19) | Role | Name | Description | Verified | Mismatch | Platform URLs executed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Node | 21/21 | 20/21 | 21/21 | 62 | 1 | 0/301 |
-| Pure-Goose ks-serve | 21/21 | 20/21 | 21/21 | 62 | 1 | 0/301 |
+| Node | 21/21 | 21/21 | 21/21 | 63 | 0 | 0/301 |
+| Pure-Goose ks-serve | 21/21 | 21/21 | 21/21 | 63 | 0 | 0/301 |
 
 The first three documents use the exact inline fragments from
 `/core-aam/aamtests/` with the WPT HTML boilerplate. The Linux subtests
@@ -121,7 +121,16 @@ SVG title and description, slots and shadow reference targets.
 
 Five differences on each host (four names and one description) disappeared
 when accessibility reads began following the designated shadow target.
-The reflected property still returns the host. One separate case remains
-in `mismatch`. With `<span>From host</span><label>Label 1</label>`,
-Surf inserts a space (`From host Label 1`) where Chromium joins the text
-(`From hostLabel 1`). Only that exact difference is tolerated.
+The reflected property still returns the host. Both hosts now compute
+`From hostLabel 1` for `<span>From host</span><label>Label 1</label>`.
+The pilot requires all 63 fields to match.
+
+The separate [whitespace regression suite](../test/playwright-features.mjs)
+checks Chromium 1259 before and after layout changes. Adjacent inline text
+joins unless the author supplies whitespace. A block, a line break or a
+control can separate words. A hidden label can contribute its descendants,
+while a visible label skips hidden text. A subtree under `display: none`
+has no inline boxes, so its referenced children are space-separated.
+
+These local checks contribute no platform receipts to the [WPT ledger](wpt-ledger.md).
+All 301 OS platform URLs remain `unavailable-platform-api` on both hosts.

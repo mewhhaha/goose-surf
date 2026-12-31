@@ -22,6 +22,13 @@ function openClient(id, text) {
   const browser = new Browser({program:'', assets:'', send: msg => bridge(3, id, msg)});
   const send = browser.send.bind(browser);
   browser.send = message => {
+    if (browser.isWrapped(message.sessionId)) {
+      // The native fast replies normally stream straight to the socket.
+      // Materialize their payload before JSON encoding an embedded reply.
+      if (message.result instanceof ImageReply) message.result = {data:message.result.data};
+      if (message.result instanceof StringReply) message.result = {result:message.result.result};
+      message = browser.wrapMessage(message);
+    }
     if (message.result instanceof ImageReply || message.result instanceof StringReply) {
       const {result, ...header} = message;
       bridge(14, result.page, id + JSON.stringify(header));

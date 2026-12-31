@@ -639,8 +639,8 @@ fn svg_seen(es: const Es&, c: const SChar&) -> bool { return !c.hid && c.g != 0 
 // A horizontal decoration can cover several <tspan> paint runs. Keep
 // each active owner's trimmed interval for this paint only. A long row
 // of siblings scans its glyphs once, including for percentage insets.
-struct SvgTrim { owner: i64, start: i64, end: i64, left: f64, right: f64 }
-fn svg_trim(es: Es&, trims: SvgTrim[>..]&, owner: i64, st: i64, value: i64, start: i64, run_end: i64) -> SvgTrim {
+struct SvgTrim { owner: i64, start: i64, end: i64, left: f64, right: f64, whole: bool }
+fn svg_trim(es: Es&, trims: SvgTrim[>..]&, t: i64, owner: i64, st: i64, value: i64, start: i64, run_end: i64) -> SvgTrim {
     for trim in trims {
         if trim.owner == owner && trim.start <= start && start < trim.end { return trim; }
     }
@@ -656,8 +656,34 @@ fn svg_trim(es: Es&, trims: SvgTrim[>..]&, owner: i64, st: i64, value: i64, star
     let t1, t2 = deco_inset_tokens(es, value);
     let a, b = deco_inset_lengths(es, st, t1, t2, edge - first.px);
     let rtl = s_kw(es, st, X_DIRECTION) == W_RTL;
+    // Merge contiguous <tspan> slices into one fill when all runs share
+    // the same paint layer, avoiding anti-aliasing seams at boundaries.
+    var whole = end > run_end && es.sel_lo.len == 0 && es.hi_spans.len == 0;
+    if whole {
+        var prev_el: i64 = -1;
+        for k in start..end {
+            let el = es.schars[k].el;
+            if el == prev_el { continue; }
+            prev_el = el;
+            let est = es.nodes[el].style;
+            if est >= 0 && (s_kw(es, est, X_VISIBILITY) != W_VISIBLE || sv(es, est, X_TEXT_SHADOW).k == CV_STR) {
+                whole = false;
+                break;
+            }
+            var anc = el;
+            while anc >= 0 && anc != t {
+                let ast = es.nodes[anc].style;
+                if ast >= 0 && s_num(es, ast, X_OPACITY, 1.0) < 1.0 {
+                    whole = false;
+                    break;
+                }
+                anc = es.nodes[anc].parent;
+            }
+            if !whole { break; }
+        }
+    }
     let trim = SvgTrim { owner: owner, start: start, end: end,
-        left: first.px + (if rtl { b } else { a }), right: edge - (if rtl { a } else { b }) };
+        left: first.px + (if rtl { b } else { a }), right: edge - (if rtl { a } else { b }), whole: whole };
     if end > run_end { trims.push(trim); }
     return trim;
 }
@@ -915,13 +941,20 @@ fn svg_deco(es: Es&, t: i64, a: i64, z: i64, box: Rect, through: bool, shadow: i
                 if c.turn == 0.0 { while i < z && es.schars[i].turn == 0.0 && !es.schars[i].hid && es.schars[i].py == c.py && abs_f(es.schars[i].px - c.px - w) < 0.01 { w += es.schars[i].adv; i += 1; } }
                 var left = 0.0;
                 if c.turn == 0.0 && inset.k == CV_STR {
-                    let trim = svg_trim(es, trims, p, st, inset.s, start, z);
-                    // Positive trims can consume entire runs. Negative
-                    // trims extend only the outside edges of the chunk.
-                    left = if start == trim.start { trim.left - c.px } else { max(0.0, trim.left - c.px) };
-                    let right = if i == trim.end { trim.right - c.px } else { min(w, trim.right - c.px) };
-                    if right <= left { continue; }
-                    w = right - left;
+                    let trim = svg_trim(es, trims, t, p, st, inset.s, start, z);
+                    if shadow < 0 && trim.whole {
+                        let emit = if through { i == trim.end } else { start == trim.start };
+                        if !emit || trim.right <= trim.left { continue; }
+                        left = trim.left - c.px;
+                        w = trim.right - trim.left;
+                    } else {
+                        // Positive trims can consume entire runs. Negative
+                        // trims extend only the outside edges of the chunk.
+                        left = if start == trim.start { trim.left - c.px } else { max(0.0, trim.left - c.px) };
+                        let right = if i == trim.end { trim.right - c.px } else { min(w, trim.right - c.px) };
+                        if right <= left { continue; }
+                        w = right - left;
+                    }
                 }
                 let r = c.turn * D_PI / 180.0;
                 pm_mul(es, m_cos(r), m_sin(r), 0.0 - m_sin(r), m_cos(r), c.px, c.py);

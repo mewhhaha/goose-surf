@@ -1,7 +1,7 @@
 // ------------------------------------------------- reflected attributes
 // What each element's properties say of its attributes, by type:
 //   s a string, S the same with null as nothing, b whether it's there, u a URL,
-//   l:n a whole number, U:n one that isn't negative, P:n one above nothing,
+//   l:n a whole number, U:n one that isn't negative,
 //   C:lo:hi:n one kept in a range, D:n a number above 0, e:list a keyword.
 const WORDS = {
   cors: { attr: 'crossorigin', words: ['anonymous', 'use-credentials'], missing: null, invalid: 'anonymous', nullable: true },
@@ -34,7 +34,6 @@ const realIn = s => { const m = s === null ? null : /^[\t\n\f\r ]*([-+]?(?:\d+\.
 const REFLECTED = {
   l: (attr, [d]) => ({ get() { return countIn($.attr(this, attr)) ?? +(d || 0); }, set(v) { this.setAttribute(attr, toLong(v)); } }),
   U: (attr, [d]) => ({ get() { const n = countIn($.attr(this, attr)); return n === null || n < 0 ? +(d || 0) : n; }, set(v) { v = toULong(v); this.setAttribute(attr, v > 2147483647 ? +(d || 0) : v); } }),
-  P: (attr, [d]) => ({ get() { const n = countIn($.attr(this, attr)); return n === null || n <= 0 ? +d : n; }, set(v) { v = toULong(v); this.setAttribute(attr, v > 2147483647 || v === 0 ? +d : v); } }),
   C: (attr, [lo, hi, d]) => ({ get() { const s = $.attr(this, attr), m = s === null ? null : /^[\t\n\f\r ]*\+?(\d+|-0+(?!\d))/.exec(s); if (!m) return +d; const n = Math.abs(+m[1]); return n < +lo ? +lo : n > +hi ? +hi : n; }, set(v) { v = toULong(v); this.setAttribute(attr, v > 2147483647 ? +d : v); } }),
   D: (attr, [d]) => ({ get() { const n = realIn($.attr(this, attr)); return n === null || n <= 0 ? +d : n; }, set(v) { v = Number(v); if (!Number.isFinite(v)) throw new TypeError('The provided double value is non-finite.'); if (v > 0) this.setAttribute(attr, String(v)); } }),
 };
@@ -83,18 +82,12 @@ for (const [n, s] of Object.entries({
   HTMLMarqueeElement: 'bgColor; behavior e:behavior; direction e:direction; height; hspace U; scrollAmount U:6; scrollDelay U:85; trueSpeed b; vspace U; width',
   HTMLFrameSetElement: 'cols; rows', HTMLFontElement: 'color S; face; size',
   HTMLFormElement: 'acceptCharset s accept-charset; noValidate b; target; name', HTMLLabelElement: 'htmlFor s for', HTMLLegendElement: 'align',
-  HTMLInputElement: 'align; useMap; dirName; switch b', HTMLTextAreaElement: 'cols P:20; rows P:2',
-  HTMLProgressElement: 'max D:1', HTMLSelectElement: 'size U',
+  HTMLInputElement: 'align; useMap; dirName; switch b',
+  HTMLProgressElement: 'max D:1',
   HTMLTemplateElement: 'htmlFor s for; shadowRootMode e:shadow; shadowRootSlotAssignment e:slotassign',
 })) reflects(n, s);
 for (const c of ['Link', 'Script', 'Style']) tokens(G[`HTML${c}Element`], 'blocking', 'blocking', ['render']);
 tokens(G.HTMLMediaElement, 'controlsList', 'controlslist', ['nodownload', 'nofullscreen', 'noplaybackrate', 'noremoteplayback']);
-Object.defineProperty(G.HTMLInputElement.prototype, 'size', { configurable: true, enumerable: true, get() {
-  checkInputReceiver(this);
-  const n = countIn($.attr(this, 'size'));
-  if (n === null || n <= 0) return 20;
-  return n;
-}, set(v) { checkInputReceiver(this); v = toULong(v); if (v === 0) fail('IndexSizeError', "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size."); this.setAttribute('size', v > 2147483647 ? 20 : v); } });
 Object.defineProperties(HTMLElement.prototype, {
   tabIndex: { configurable: true, enumerable: true, get() { return countIn($.attr(this, 'tabindex')) ?? K.defaultTabIndex(this); }, set(v) { this.setAttribute('tabindex', toLong(v)); } },
   translate: { configurable: true, enumerable: true, get() { for (let e = this; e && $.kind(e) === 1; e = $.parent(e)) { const v = $.ns(e) === 0 ? $.attr(e, 'translate') : null; if (v === null) continue; const l = lc(v); if (l === 'yes' || l === '') return true; if (l === 'no') return false; } return true; }, set(v) { this.setAttribute('translate', v ? 'yes' : 'no'); } },

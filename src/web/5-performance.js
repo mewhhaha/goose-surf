@@ -204,7 +204,7 @@ K.recordResource = (initiatorType, name, startTime, r) => { if (/^https?:/i.test
 K.resourceRefused = (kind, name, o) => { if ((o?.initiator || initiators.has(kind)) && /^https?:/i.test(name)) publishResource(name, o?.initiator || initiators.get(kind), K.now()); };
 K.timeResource = (kind, name, done, o) => {
   const initiatorType = o?.initiator || initiators.get(kind);
-  if (!initiatorType || o?.veiled || !/^https?:/i.test(name)) return done;
+  if (K.isJsShell || !initiatorType || o?.veiled || !/^https?:/i.test(name)) return done;
   const startTime = K.now();
   return r => {
     if (r.more === undefined && !r.stopped) publishResource(name, initiatorType, startTime, r.timed);

@@ -248,6 +248,7 @@ K.leave = (destroy = false) => {
   // From here on nobody tells it what observers want: see own_window in ks_web.goose.
   if (K.domWatch) { watches.doms.delete(K.domWatch); K.domWatch[4] = true; }
   K.cancelTraversals?.();
+  K.dropURL(false);
   if (ownedURLs) for (const url of ownedURLs) blobs.delete(url);
   cancelRefresh();
   // The host discards child frames with their parent. Their elements
@@ -364,7 +365,9 @@ const loadFrame = (n, url, html, o, quiet) => {
   } else if (!o && f[INNER]?.initialBlank && !first) o = {replace:true};
   // The initial document invokes beforeunload itself before delegating
   // a navigation to the parent while it has no host context.
-  if (!o?.fromInitial && !byScript && f[INNER] && (!f[INNER].beforeUnload() || frameOf(n) !== f)) return;
+  if (o?.fromInitial || byScript) f[INNER]?.dropURL();
+  else if (f[INNER] && (!f[INNER].beforeUnload() || frameOf(n) !== f)) return;
+  if (f.dropForm) { const drop = f.dropForm; f.dropForm = null; drop(); }
   f.size = size;
   if (url.startsWith('blob:') && blobs.has(url.split('#')[0])) { const b = blobs.get(url.split('#')[0]); html = unutf8(b[BLOB_BYTES]); o = { ...o, mime: b.type }; }
   // Its text comes with the frame, so what the policies say about it has to.
@@ -388,10 +391,10 @@ K.navigateInitialFrame = (place, url, options) => {
   loadFrame(n, url, null, {...options, fromInitial:true});
   return true;
 };
-K.stopInitialFrame = place => {
+K.stopInitialFrame = (place, rewritten = true) => {
   const f = frameOf(K.elementAt(place));
   if (!f?.loading) return false;
-  $.post('frameStop', JSON.stringify({ key: K.frameKey(f.el) }));
+  $.post('frameStop', JSON.stringify({ key: K.frameKey(f.el), rewritten }));
   finishFrame(f, true);
   return true;
 };
@@ -440,6 +443,7 @@ const frameLater = (n, url, html) => {
 // no browsing context. A document uses the ordinary frame machinery.
 const OBJECT_DOCUMENT = 8192, OBJECT_IMAGE = 16384, OBJECT_ACTIVE = OBJECT_DOCUMENT | OBJECT_IMAGE;
 const hiddenObjects = new Set(), pendingObjects = new WeakMap(), objectImages = new WeakMap();
+let pendingObjectTasks = 0;
 const objectState = (n, kind) => {
   const old = $.state(n);
   if ((old & OBJECT_ACTIVE) !== kind) $.setState(n, (old & ~OBJECT_ACTIVE) | kind);
@@ -485,6 +489,7 @@ const objectImage = (n, url) => {
   const job = {};
   objectImages.set(n, job);
   K.pending++;
+  K.cssPending++;
   loadImage(url, r => {
     try {
       if (objectImages.get(n) !== job || !$.connected(n)) return;
@@ -500,7 +505,7 @@ const objectImage = (n, url) => {
       $.natural(n, r.image[1], r.image[2]);
       $.showImage(n, r.image[0], undefined, r.opaque);
       fireSimple(n, 'load');
-    } finally { K.settle(); }
+    } finally { K.cssPending--; K.settle(); }
   }, undefined, n, $.name(n));
 };
 // Coalesce changes to type and data. A document being replaced stays
@@ -514,12 +519,13 @@ const queueObject = (n, callback) => {
   const request = {callback};
   pendingObjects.set(n, request);
   K.pending++;
+  pendingObjectTasks++;
   setTimeout(() => {
     try {
       if (pendingObjects.get(n) !== request) return;
       pendingObjects.delete(n);
       if ($.connected(n) && docOf(n) === document) callback(n);
-    } finally { K.settle(); }
+    } finally { pendingObjectTasks--; K.settle(); }
   }, 0);
 };
 K.isEmbedFrame = n => {
@@ -531,7 +537,7 @@ K.isEmbedFrame = n => {
   if (type) return /^(?:text\/|audio\/|video\/|image\/svg\+xml$|application\/(?:xml|xhtml\+xml|json)$)/.test(type);
   return url !== null && !/\.(?:png|apng|jpe?g|jfif|gif|webp|bmp|ico|avif)$/i.test(new URL(url).pathname);
 };
-const embedResource = n => {
+const embedResource = (n, rendered = false) => {
   if (underObject(n) || $.closest(n, 'audio,video')) return;
   const src = $.attr(n, 'src');
   if (!src || !K.isEmbedFrame(n)) {
@@ -542,12 +548,12 @@ const embedResource = n => {
   }
   let u;
   try { u = new URL(resolved(src, n)); } catch { return; }
-  if (!/^(?:https?|about|blob|data):$/.test(u.protocol) || !allowed(n, 'object', u.href)) return;
+  if (!/^(?:https?|about|blob|data):$/.test(u.protocol) || (u.protocol === 'about:' && u.pathname !== 'blank') || !allowed(n, 'object', u.href)) return;
   // It loads once it is rendered.
-  if (!frameOf(n) && !$.rects(n).length) { hiddenObjects.add(n); return; }
+  if (!rendered && !frameOf(n) && !$.rects(n).length) { hiddenObjects.add(n); return; }
   loadFrame(n, u.href, null, { object: 'embed' });
 };
-const objectResource = n => {
+const objectResource = (n, rendered = false) => {
   K.hasObjects = true;
   pendingObjects.delete(n);
   hiddenObjects.delete(n);
@@ -559,7 +565,7 @@ const objectResource = n => {
   const type = lc(($.attr(n, 'type') || '').split(';')[0].trim());
   const hint = type || (u?.protocol === 'data:' ? lc(u.pathname.split(/[,;]/,1)[0]) : '');
   const image = hint ? /^image\/(png|apng|jpeg|gif|webp|bmp|x-icon|avif)$/.test(hint) : /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i.test(u?.pathname);
-  if (!$.rects(n).length && (image || !frameOf(n))) { hiddenObjects.add(n); return; }
+  if (!rendered && !$.rects(n).length && (image || !frameOf(n))) { hiddenObjects.add(n); return; }
   hideFallback(n);
   if (!u || !/^(?:https?|about|blob|data):$/.test(u.protocol) || (u.protocol === 'about:' && u.pathname !== 'blank') ||
       (!image && hint && !/^(?:text\/|image\/svg\+xml$|application\/(?:xml|xhtml\+xml|json|javascript)$)/.test(hint)) ||
@@ -603,6 +609,8 @@ const discardFrame = (f, told = false) => {
   if (f.svgSize || f.natural) $.natural(f.el, null);
   if (focusOwner.current?.frameParent === K && focusOwner.current.remoteKey === key) focusOwner.current = K;
   if (lazyFrames.delete(f.el)) lazyWatch.unobserve(f.el);
+  f.dropForm?.();
+  f.dropForm = null;
   frames.delete(key);
   syncFrameIndices();
   // No script runs while a frame is removed, except for an update from the parser.
@@ -681,7 +689,17 @@ K.replaceFrame = (place, url, html) => {
   const el = K.elementAt(place);
   if (el) loadFrame(el, url, html, {replace:true, byScript:true});
 };
-K.frameKeeper = name => { const n = K.frameElements().find(x => K.namesFrame(x, name)), k = n && frameOf(n)?.[INNER]; return k && !k.left ? k : null; };
+K.planFrameForm = (name, drop, script) => {
+  const n = K.frameElements().find(x => K.namesFrame(x, name)), f = n && frameOf(n);
+  if (!f) return;
+  // A later Location write or stop() may be the first access to this
+  // window. Register on the same initial document it will see.
+  fillFrame(f);
+  if (f[INNER] && !f[INNER].left) return f[INNER].planForm(drop, script);
+  f.dropForm?.();
+  f.dropForm = drop;
+  return () => { if (f.dropForm === drop) f.dropForm = null; };
+};
 // The frame a link or form targets by name; with a URL, also loads it there.
 K.frameNamed = (name, url, o, source = null, user = false, entries = null) => {
   const n = K.frameElements().find(x => K.namesFrame(x, name));
@@ -837,7 +855,29 @@ const forHost = {
   viewportZoom: K.viewportZoom,
   mediaChanged() { K.mediaTurned?.(); K.scheduleMediaCheck?.(); },
   clearImageCache: K.clearImageCache,
-  images(print) { K.cssImages(true, print); return K.cssPending; },
+  images(print) {
+    const paper = print && typeof print === 'object' ? print : undefined;
+    const hidden = paper && hiddenObjects.size ? [...hiddenObjects] : undefined;
+    K.cssImages(true, paper, hidden);
+    if (hidden) {
+      const queued = new Set(hidden.filter(n => n && $.connected(n)));
+      const load = n => {
+        if (!queued.delete(n) || !hiddenObjects.has(n) || !$.connected(n)) return;
+        for (let p = $.parent(n); p; p = $.parent(p)) if (queued.has(p)) load(p);
+        if (!hiddenObjects.has(n) || !$.connected(n)) return;
+        hiddenObjects.delete(n);
+        if ($.name(n) === 'embed') embedResource(n, true);
+        else objectResource(n, true);
+      };
+      for (const n of hidden) if (n) load(n);
+    }
+    let pending = K.cssPending;
+    if (print) {
+      pending += pendingObjectTasks;
+      for (const f of frames.values()) if (f.loading && ($.name(f.el) === 'object' || $.name(f.el) === 'embed')) pending++;
+    }
+    return pending;
+  },
   frameImage({ key, data }) { const f = frames.get(key); if (!f) return; const i = $.decodeImage(atob(data), f.image === undefined ? -1 : f.image); if (i) { f.image = i[0]; $.showImage(f.el, i[0]); } },
   framesDrawn() { K.framesDrawn?.(); },
   framePoints({key,points,inverse}) {
@@ -1360,3 +1400,149 @@ const bindNavigator = realmMembers(Navigator.prototype, 'Navigator', [
   'registerProtocolHandler', 'unregisterProtocolHandler',
 ]);
 const bindExternal = realmMembers(External.prototype, 'External');
+
+// Standalone JavaScript-shell global: pure ECMAScript + WebAssembly + shell
+// identity/reporter without Window, DOM, or WorkerGlobalScope interfaces.
+K.enterJsShell = o => {
+  K.isJsShell = true;
+  K.originRecord = originRecord(o.origin);
+  Object.setPrototypeOf(G, Object.prototype);
+  for (const k of Object.getOwnPropertyNames(G)) {
+    if (!JSSHELL_KEEP.has(k)) delete G[k];
+  }
+  for (const sym of Object.getOwnPropertySymbols(G)) delete G[sym];
+  Object.defineProperty(G, 'self', { value: G, writable: true, enumerable: true, configurable: true });
+  const globalHelper = {
+    isWindow() { return false; },
+    isWorker() { return false; },
+    isShadowRealm() { return false; },
+    isJsshell() { return true; },
+  };
+  Object.defineProperty(G, 'GLOBAL', { value: globalHelper, writable: true, enumerable: true, configurable: true });
+};
+
+K.jsShellRun = ({ url, harness, scripts = [], test, metaTitle = null }) => {
+  K.url = url;
+  const identity = {
+    environment: 'jsshell',
+    hasWindow: 'window' in G,
+    hasDocument: 'document' in G,
+    hasWindowCtor: 'Window' in G,
+    hasDocumentCtor: 'Document' in G,
+    hasWorkerGlobalScope: 'WorkerGlobalScope' in G,
+    hasDedicatedWorkerGlobalScope: 'DedicatedWorkerGlobalScope' in G,
+    hasSharedWorkerGlobalScope: 'SharedWorkerGlobalScope' in G,
+    hasServiceWorkerGlobalScope: 'ServiceWorkerGlobalScope' in G,
+    hasNavigator: 'navigator' in G,
+    hasLocation: 'location' in G,
+    hasFetch: 'fetch' in G,
+    hasEventTarget: 'EventTarget' in G,
+    hasAddEventListener: 'addEventListener' in G,
+    selfIsGlobalThis: G.self === G,
+    globalProtoIsObjectProto: Object.getPrototypeOf(G) === Object.prototype,
+    globalIsWindow: typeof G.GLOBAL?.isWindow === 'function' ? G.GLOBAL.isWindow() : null,
+    globalIsWorker: typeof G.GLOBAL?.isWorker === 'function' ? G.GLOBAL.isWorker() : null,
+    globalIsShadowRealm: typeof G.GLOBAL?.isShadowRealm === 'function' ? G.GLOBAL.isShadowRealm() : null,
+    globalIsJsshell: typeof G.GLOBAL?.isJsshell === 'function' ? G.GLOBAL.isJsshell() : null,
+  };
+  if (metaTitle) G.META_TITLE = metaTitle;
+  const statusNames = ['pass', 'fail', 'timeout', 'notrun', 'precondition_failed'];
+  const harnessNames = ['OK', 'ERROR', 'TIMEOUT', 'PRECONDITION_FAILED'];
+  const safeStr = v => {
+    try { return String(v); } catch { return '[unprintable]'; }
+  };
+  const formatErr = e => {
+    try {
+      if (e && typeof e === 'object') {
+        const name = e.name ? safeStr(e.name) : 'Error';
+        const msg = e.message !== undefined ? safeStr(e.message) : '';
+        return msg ? `${name}: ${msg}` : name;
+      }
+      return safeStr(e);
+    } catch {
+      return 'Error';
+    }
+  };
+  let finished = false;
+  let pendingCompletion = null;
+  const executedScripts = [];
+  const observed = [];
+  const uncaughtErrors = [];
+  const finish = payload => {
+    if (finished) return;
+    finished = true;
+    K.jsShellError = null;
+    $.dropTimers();
+    $.post('jsshellDone', JSON.stringify({ identity, executedScripts, uncaughtErrors, ...payload }));
+  };
+  K.jsShellError = (kind, err) => {
+    const message = formatErr(err);
+    uncaughtErrors.push({ kind, message });
+    if (!finished) {
+      const prefix = kind === 'unhandledrejection' ? 'Unhandled rejection: ' : 'Uncaught ';
+      finish({
+        harness: { status: 1, statusName: 'ERROR', message: prefix + message },
+        assertions: pendingCompletion ? pendingCompletion.assertions : observed,
+        errorPhase: kind,
+      });
+    }
+  };
+  try {
+    $.run(harness.text, harness.url, 1, rememberScript, scriptHost(harness.url, PLAIN));
+    executedScripts.push(harness.url);
+  } catch (e) {
+    finish({ harness: { status: 1, statusName: 'ERROR', message: formatErr(e) }, assertions: [], errorPhase: 'harness' });
+    return;
+  }
+  if (typeof G.add_completion_callback !== 'function' || typeof G.add_result_callback !== 'function') {
+    finish({ setupError: 'testharness-api-missing', harness: null, assertions: [] });
+    return;
+  }
+  G.add_result_callback(t => {
+    observed.push({
+      name: safeStr(t.name),
+      status: statusNames[t.status] || 'error',
+      message: t.message == null ? null : safeStr(t.message),
+    });
+  });
+  G.add_completion_callback((tests, harnessStatus) => {
+    const hStatus = harnessStatus ? harnessStatus.status : 1;
+    const assertions = [];
+    for (let i = 0; i < tests.length; i++) {
+      const t = tests[i];
+      assertions.push({
+        name: safeStr(t.name),
+        status: statusNames[t.status] || 'error',
+        message: t.message == null ? null : safeStr(t.message),
+      });
+    }
+    pendingCompletion = {
+      harness: {
+        status: hStatus,
+        statusName: harnessNames[hStatus] || 'ERROR',
+        message: harnessStatus?.message == null ? null : safeStr(harnessStatus.message),
+      },
+      assertions,
+    };
+    // Defer one timer turn so end-of-microtask unhandled rejections run first.
+    setTimeout(() => {
+      if (!finished) finish(pendingCompletion);
+    }, 0);
+  });
+  for (let i = 0; i < scripts.length; i++) {
+    const s = scripts[i];
+    try {
+      $.run(s.text, s.url, 1, rememberScript, scriptHost(s.url, PLAIN));
+      executedScripts.push(s.url);
+    } catch (e) {
+      finish({ harness: { status: 1, statusName: 'ERROR', message: formatErr(e) }, assertions: observed, errorPhase: 'helper', errorScript: s.url });
+      return;
+    }
+  }
+  try {
+    $.run(test.text, test.url, 1, rememberScript, scriptHost(test.url, PLAIN));
+    executedScripts.push(test.url);
+  } catch (e) {
+    finish({ harness: { status: 1, statusName: 'ERROR', message: formatErr(e) }, assertions: observed, errorPhase: 'test', errorScript: test.url });
+  }
+};

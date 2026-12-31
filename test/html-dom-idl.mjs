@@ -139,7 +139,7 @@ try {
     const all = flip[1].value;
     check(document.all === all && all === document.all, 'document.all identity');
     check(typeof (() => {}) === 'function' && typeof new Proxy(all, {}) === 'function', 'ordinary callables unaffected');
-    check(typeof __ks === 'undefined' && !('htmlDda' in globalThis) && typeof $ === 'undefined', 'private prelude hooks');
+    check(typeof __ks === 'undefined' && !('markHTMLDDA' in globalThis) && typeof $ === 'undefined', 'private prelude hooks');
     function cold(x) { if (x) return 1; return 2; }
     function field(o) { if (o.key) return 1; return 2; }
     check(cold(all) === 2 && field({key: all}) === 2, 'cold branches must treat document.all as false');
@@ -196,6 +196,16 @@ try {
     } catch { syncThrew = true; }
     check(!syncThrew && rejectedTypeError, 'HTMLImageElement.decode.call(null) must return rejected Promise<TypeError>');
 
+    const image = new Image();
+    image.style.cssText = 'position:absolute;left:-3.75px;top:8.5px';
+    document.body.appendChild(image);
+    check(image.x === -4 && image.y === 9, 'integer image coordinates');
+    image.remove();
+    for (const axis of ['x', 'y']) {
+      const get = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, axis).get;
+      check(isTE(() => get.call(div)), 'image coordinate on a div');
+    }
+
     // Element-specific receiver checks & missing attributes
     for (const [C, prop] of [
       [HTMLTitleElement, 'text'], [HTMLAnchorElement, 'text'],
@@ -240,9 +250,21 @@ try {
     check(HTMLCanvasElement.prototype.getContext.length === 1 && HTMLCanvasElement.prototype.toDataURL.length === 0 && HTMLCanvasElement.prototype.toBlob.length === 1, 'HTMLCanvasElement arities');
 
     check(isTE(() => HTMLCanvasElement.prototype.getContext.call(div, '2d')), 'canvas rejects a div');
-    for (const [C, key] of [[HTMLFrameElement, 'contentWindow'], [HTMLFrameElement, 'contentDocument'], [HTMLInputElement, 'size']]) {
+    for (const [C, key] of [[HTMLFrameElement, 'contentWindow'], [HTMLFrameElement, 'contentDocument']]) {
       check(isTE(() => Object.getOwnPropertyDescriptor(C.prototype, key).get.call(div)), C.name + '.' + key + ' rejects a div');
     }
+
+    for (const [C, key] of [[HTMLInputElement, 'size'], [HTMLSelectElement, 'size'],
+      [HTMLTextAreaElement, 'rows'], [HTMLTextAreaElement, 'cols']]) {
+      const d = Object.getOwnPropertyDescriptor(C.prototype, key);
+      check(isTE(() => d.get.call(div)), C.name + '.' + key + ' rejects a div');
+      check(isTE(() => d.set.call(div, { valueOf() { throw new Error('converted'); } })),
+        C.name + '.' + key + ' checks receiver before conversion');
+    }
+    sel.size = -1;
+    check(sel.size === 0 && sel.getAttribute('size') === '0', 'select size overflow');
+    sel.setAttribute('size', '  +3px');
+    check(sel.size === 3, 'select size integer prefix');
 
     // HTMLMarqueeElement
     const mq = document.createElement('marquee');
@@ -484,6 +506,20 @@ try {
       check(!descriptor(next, key).configurable, 'locked after navigation ' + key);
     }
     ifr.remove();
+
+    // A javascript: result replaces the initial document in the same window.
+    const scripted = document.createElement('iframe');
+    scripted.src = "javascript:'<title>replacement</title>'";
+    const loaded = new Promise(resolve => { scripted.onload = resolve; });
+    document.body.appendChild(scripted);
+    const initial = scripted.contentDocument;
+    await loaded;
+    const replacement = scripted.contentDocument;
+    check(initial !== replacement && replacement.title === 'replacement', 'script URL replaced the document');
+    check(descriptor(Document.prototype, 'defaultView').get.call(replacement) === scripted.contentWindow,
+      'borrowed getter uses the replacement document realm');
+    check(!descriptor(scripted.contentWindow, 'document').configurable, 'locked after script URL');
+    scripted.remove();
     return issues;
   });
   assert.deepEqual(workerAndFrame, [], 'Worker/iframe checks: ' + workerAndFrame.join('; '));
