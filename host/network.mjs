@@ -1,5 +1,5 @@
 // Page-initiated HTTP: redirects, cookies, interception, CDP Network events.
-import { textOf, extractMime, isNoSniff, shaBase64, sniffBom, decodeAs, inHeader } from './encoding.mjs';
+import { textOf, extractMime, isNoSniff, shaBase64, sniffBom, decodeAs, inHeader, inCSS } from './encoding.mjs';
 import { site } from './cookies.mjs';
 import { bytesOf } from './common.mjs';
 import { transportFetch } from './raw-http.mjs';
@@ -399,13 +399,29 @@ const nowStrOf = ms => {
 const perfTsStr = p => (p % 1 === 0 ? tsStrOf(p) : String(p / 1000));
 const roundTenth = dt => (dt >= 0 && dt % 1 === 0 ? dt : Math.round(dt * 10) / 10);
 
+// Whether `textOf` for (kind, bytes, contentType) resolves to pure UTF-8
+// (given no caller charset override and a UTF-8 document fallback). Only pure
+// UTF-8 consumers may read or write `bytes._textHandle`, preventing mixed-kind
+// HTTP cache hits (e.g. a windows-1252/UTF-16 <script> or @charset stylesheet
+// sharing a cached URL with a UTF-8 text/JS module) from poisoning each other.
+const isUtf8Text = (kind, bytes, utf8Ok, contentType) => {
+  if (kind === 'module' || kind === 'worker' || kind === 'eventsource') return true;
+  const bm = bytes._rawHandle > 0 ? null : sniffBom(bytes);
+  if (bm !== null) return bm === 'UTF-8';
+  if (!utf8Ok) return false;
+  if (kind !== 'stylesheet') return true;
+  if (inHeader(contentType) === 'UTF-8') return true;
+  const css = inCSS(bytes);
+  return css === null || css === 'UTF-8';
+};
+
 const entryMeta = (entry) => {
   let m = entry._meta;
   if (m) return m;
   const headers = entry.headers;
   const hdrIdx = entry._hdrIdx ?? (entry._hdrIdx = headerIdx(headers));
   const ctRaw = hdrIdx['content-type'];
-  let extracted, mime, charset, isJs, isBadScriptMime, contentType;
+  let extracted, mime, charset, isJs, isBadScriptMime, utf8Ok, contentType;
   if (typeof ctRaw === 'string') {
     const mf = fastExtractMime(ctRaw);
     extracted = mf.extracted;
@@ -413,6 +429,7 @@ const entryMeta = (entry) => {
     charset = mf.charset;
     isJs = mf.isJs;
     isBadScriptMime = mf.isBadScriptMime;
+    utf8Ok = mf.utf8Ok;
     contentType = ctRaw;
   } else if (ctRaw === undefined) {
     extracted = null;
@@ -420,6 +437,7 @@ const entryMeta = (entry) => {
     charset = '';
     isJs = false;
     isBadScriptMime = false;
+    utf8Ok = true;
     contentType = '';
   } else {
     const ctVals = ctRaw.slice();
@@ -428,6 +446,8 @@ const entryMeta = (entry) => {
     charset = extracted?.params.get('charset') ?? '';
     isJs = javascriptMime(mime);
     isBadScriptMime = /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json');
+    const ih = inHeader(ctVals);
+    utf8Ok = ih === null || ih === 'UTF-8';
     contentType = ctVals.join(', ');
   }
   let hb = 17 + entry.statusText.length;
@@ -447,6 +467,7 @@ const entryMeta = (entry) => {
     charset,
     isJs,
     isBadScriptMime,
+    utf8Ok,
     contentType,
     disposition: idxLookup(hdrIdx, 'content-disposition') ?? '',
     cacheControl: idxLookup(hdrIdx, 'cache-control') ?? '',
@@ -782,6 +803,7 @@ export const tryFastCacheFetch = (net, page, frame, data) => {
       if (h <= 0) return null;
       bodyHandle = h;
     } else {
+      if (!isUtf8Text(kind, bytes, meta.utf8Ok, meta.contentType)) return null;
       let h = bytes._textHandle;
       if (h === undefined && bytes._rawHandle > 0 && (kind === 'module' || kind === 'worker' || kind === 'eventsource')) {
         h = bytes._rawHandle;
@@ -3438,13 +3460,14 @@ export class PageNetwork {
     if (entry.status !== 200) return false;
     if ((kind === 'script' || kind === 'stylesheet') && (data.charset || (frame.charset && frame.charset !== 'UTF-8'))) return false;
     const hasFastMeta = entry._mime !== undefined;
-    let meta = null, mime, nosniff, isJs, isBadScriptMime, contentType, contentEncoding, serverTiming, headerBytes;
+    let meta = null, mime, nosniff, isJs, isBadScriptMime, utf8Ok, contentType, contentEncoding, serverTiming, headerBytes;
     if (hasFastMeta) {
       mime = entry._mime;
       const ef = entry._flags;
       isJs = (ef & 1) !== 0;
       isBadScriptMime = (ef & 2) !== 0;
       nosniff = (ef & 4) !== 0;
+      utf8Ok = (ef & 8) !== 0;
       contentType = entry._ct;
       contentEncoding = entry._ce;
       serverTiming = entry._serverTiming;
@@ -3455,6 +3478,7 @@ export class PageNetwork {
       nosniff = meta.nosniff;
       isJs = meta.isJs;
       isBadScriptMime = meta.isBadScriptMime;
+      utf8Ok = meta.utf8Ok;
       contentType = meta.contentType;
       contentEncoding = meta.contentEncoding;
       serverTiming = meta.serverTiming;
@@ -3478,6 +3502,7 @@ export class PageNetwork {
         if (h <= 0) return false;
         bodyHandle = h;
       } else {
+        if (!isUtf8Text(kind, bytes, utf8Ok, contentType)) return false;
         let h = bytes._textHandle;
         if (h === undefined && bytes._rawHandle > 0 && kind === 'module') {
           h = bytes._rawHandle;
@@ -3906,7 +3931,7 @@ export class PageNetwork {
         hb = 17 + statusText.length;
         for (let i = 0; i < llen; i++) hb += list[i][0].length + list[i][1].length + 4;
       }
-      const eFlags = (mf.isJs ? 1 : 0) | (mf.isBadScriptMime ? 2 : 0) | ((xcto !== '' && isNoSniff(xcto)) ? 4 : 0);
+      const eFlags = (mf.isJs ? 1 : 0) | (mf.isBadScriptMime ? 2 : 0) | ((xcto !== '' && isNoSniff(xcto)) ? 4 : 0) | (mf.utf8Ok ? 8 : 0);
       stored = ctrl.httpCache.storeFast200(
         ctrl.url, statusText, list, ctrl.resolvedRef, ctrl.fastProf, bytes, (cf & FC_COOKIES) !== 0, proto,
         ccRaw, varyRaw, expiresRaw, dateRaw, ageRaw, etag, lastModified, pragmaRaw, nvsRaw, nowMs,
@@ -4030,10 +4055,16 @@ export class PageNetwork {
     if (bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
       if (isBin) {
         let h = bytes._binHandle;
-        if (h === undefined) { h = Process.cacheBody(bytes.bytes, true) || -1; bytes._binHandle = h; }
+        if (h === undefined) {
+          h = (bytes._rawHandle > 0 && Process.cacheBodyFromRaw
+            ? Process.cacheBodyFromRaw(bytes._rawHandle)
+            : Process.cacheBody(bytes.bytes, true)) || -1;
+          bytes._binHandle = h;
+        }
         if (h <= 0) return false;
         bodyHandle = h;
       } else {
+        if (!isUtf8Text(kind, bytes, prevMeta.utf8Ok, prevMeta.contentType)) return false;
         let h = bytes._textHandle;
         if (h === undefined) {
           if (bytes._rawHandle > 0 && kind === 'module') {
@@ -4214,7 +4245,11 @@ export class PageNetwork {
         const ct = headerLookup(blob.headers ?? [], 'content-type') ?? '';
         const mime = extractMime(ct ? [ct] : [])?.essence ?? '';
         if (!(o.kind === 'module' && (o.dest === undefined || o.dest === 'script') && mime === 'application/wasm')) {
-          blob.body = textOf(bytesOf(blob.body), { type: ct, kind: o.kind, label: o.charset, fallback: frame.charset });
+          try {
+            blob.body = textOf(bytesOf(blob.body), { type: ct, kind: o.kind, label: o.charset, fallback: frame.charset });
+          } catch {
+            return { error: 'net::ERR_FAILED' };
+          }
         }
       }
       return blob;
@@ -4332,21 +4367,26 @@ export class PageNetwork {
       if (h <= 0) return this._rawBody(r, out);
       if (r.bytes._initialRaw) r.bytes.dropInitialRaw();
       return this._attachBinBody(out, h, r.bytes);
-    } else if (o.kind === 'module' || o.kind === 'worker' || o.kind === 'eventsource' ||
-               ((o.kind === 'script' || o.kind === 'stylesheet') && !o.charset && (!frame.charset || frame.charset === 'UTF-8'))) {
-      let h = r.bytes._textHandle;
+    } else {
       const alwaysUtf8 = o.kind === 'module' || o.kind === 'worker' || o.kind === 'eventsource';
-      if (h === undefined) {
-        h = this._tryRawBodyHandle(o, r, alwaysUtf8);
-        if (!h) {
-          const text = textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
-          if (r.bytes._initialRaw) r.bytes.dropInitialRaw();
-          h = Process.cacheBody(text, false) || -1;
-          if (h <= 0) { r.bytes._textHandle = h; out.body = text; return out; }
+      const ih = alwaysUtf8 ? null : inHeader(r.type);
+      const canUtf8Handle = alwaysUtf8 ||
+        ((o.kind === 'script' || o.kind === 'stylesheet') && !o.charset && (!frame.charset || frame.charset === 'UTF-8') &&
+         isUtf8Text(o.kind, r.bytes, ih === null || ih === 'UTF-8', r.type));
+      if (canUtf8Handle) {
+        let h = r.bytes._textHandle;
+        if (h === undefined) {
+          h = this._tryRawBodyHandle(o, r, alwaysUtf8);
+          if (!h) {
+            const text = textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
+            if (r.bytes._initialRaw) r.bytes.dropInitialRaw();
+            h = Process.cacheBody(text, false) || -1;
+            if (h <= 0) { r.bytes._textHandle = h; out.body = text; return out; }
+          }
+          r.bytes._textHandle = h;
         }
-        r.bytes._textHandle = h;
+        if (h > 0) return this._attachTextBody(out, h, frame, o, r, alwaysUtf8);
       }
-      if (h > 0) return this._attachTextBody(out, h, frame, o, r, alwaysUtf8);
     }
     return this._inlineBody(frame, o, r, out, isBin);
   }

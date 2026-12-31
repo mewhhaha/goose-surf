@@ -190,8 +190,25 @@ try {
     0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00,
     0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b,
   ]);
+  const makeLargeWasm = invalidUtf8 => {
+    const out = [...wasmBinary];
+    if (!invalidUtf8) {
+      // Three <=104-byte ASCII custom sections keep every byte < 0x80 (>=256B valid UTF-8, no BOM).
+      for (let k = 0; k < 3; k++) out.push(0x00, 104, 3, 0x70, 0x61, 0x64, ...new Array(100).fill(0x41));
+      return Buffer.from(out);
+    }
+    const payload = Array.from({ length: 300 }, (_, i) => (i & 1) ? 0x80 : 0xff);
+    // Custom section length 304 = 0x130 -> LEB128 [0xb0, 0x02].
+    return Buffer.from([...out, 0x00, 0xb0, 0x02, 3, 0x70, 0x61, 0x64, ...payload]);
+  };
+  const wasmLargeAscii = makeLargeWasm(false);
+  const wasmLargeInvalid = makeLargeWasm(true);
+  const win1252Js = Buffer.from(`window._tmS = "café"; // ${'x'.repeat(300)}\n`, 'utf8');
+  const utf16Js = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`window._tmU16 = "ok"; // ${'a'.repeat(160)}\n`, 'utf16le')]);
+  const cssWin1252 = Buffer.from(`@charset "windows-1252";\n/* ${'y'.repeat(300)} */\n.tm-probe::before { content: "café"; }\n`, 'utf8');
   const rawResp = (head, body = Buffer.alloc(0)) => Buffer.concat([Buffer.from(head, 'latin1'), typeof body === 'string' ? Buffer.from(body, 'utf8') : body]);
   let revalCount = 0;
+  let mixedRevalCount = 0;
   const rawSockets = new Set();
   const rawServer = createRawServer(socket => {
     rawSockets.add(socket);
@@ -205,14 +222,23 @@ try {
       const inm = hdrLines.find(l => /^if-none-match:/i.test(l))?.split(':').slice(1).join(':').trim();
       const cors = 'Access-Control-Allow-Origin: *\r\n';
       const byPath = {
-        '/tm-page.html': rawResp('HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n', '<!doctype html><meta charset=utf-8>'),
+        '/tm-page.html': rawResp('HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n', '<!doctype html><meta charset=utf-8><div class=tm-probe></div>'),
         '/tm-worker.js': rawResp('HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nConnection: close\r\n\r\n',
           `onmessage = async e => {
             const out = {};
             for (const item of e.data) {
               try {
-                const m = await import(item.url, { with: { type: 'text' } });
-                out[item.key] = { ok: true, value: m.default };
+                if (item.op === 'wasm') {
+                  const m = await import(item.url);
+                  out[item.key] = { ok: true, value: m.f() };
+                } else if (item.op === 'fetchBytes') {
+                  const ab = await (await fetch(item.url)).arrayBuffer();
+                  const u8 = new Uint8Array(ab);
+                  out[item.key] = { ok: true, len: u8.length, head: Array.from(u8.slice(0, 4)) };
+                } else {
+                  const m = await import(item.url, { with: { type: 'text' } });
+                  out[item.key] = { ok: true, value: m.default };
+                }
               } catch (err) {
                 out[item.key] = { ok: false, name: err?.name || String(err) };
               }
@@ -228,12 +254,35 @@ try {
         '/tm-latin1-ct': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: aplicaci\xf3n/vnd.api+json\r\nConnection: close\r\n\r\n`, 'latin1-ct'),
         '/tm-500': rawResp(`HTTP/1.1 500 Internal Server Error\r\n${cors}Content-Type: application/json\r\nConnection: close\r\n\r\n`, '{"error":500}'),
         '/tm-wasm-small': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nContent-Length: ${utf8BomSample.length}\r\nConnection: close\r\n\r\n`, utf8BomSample),
+        '/tm-wasm-empty': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`),
+        '/tm-wasm-bom-only': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nContent-Length: 3\r\nConnection: close\r\n\r\n`, Buffer.from([0xef, 0xbb, 0xbf])),
+        '/tm-wasm-double-bom': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nContent-Length: 7\r\nConnection: close\r\n\r\n`, Buffer.from([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, 0x61])),
+        '/tm-wasm-bad-utf8': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nContent-Length: 4\r\nConnection: close\r\n\r\n`, Buffer.from([0x80, 0xff, 0xc0, 0xaf])),
         '/tm-wasm-large-bom': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nCache-Control: max-age=60\r\nContent-Length: ${utf8LargeBom.length}\r\nConnection: close\r\n\r\n`, utf8LargeBom),
         '/tm-wasm-large-utf8': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nCache-Control: max-age=60\r\nContent-Length: ${utf8LargePlain.length}\r\nConnection: close\r\n\r\n`, utf8LargePlain),
         '/tm-wasm-reval': inm === '"w1"'
           ? rawResp(`HTTP/1.1 304 Not Modified\r\n${cors}ETag: "w1"\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n`)
           : rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nETag: "w1"\r\nCache-Control: no-cache\r\nContent-Length: ${utf8LargeBom.length}\r\nConnection: close\r\n\r\n`, utf8LargeBom),
         '/tm-wasm-dual.wasm': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nCache-Control: max-age=60\r\nContent-Length: ${wasmBinary.length}\r\nConnection: close\r\n\r\n`, wasmBinary),
+        '/tm-wasm-large-ascii-tw.wasm': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nCache-Control: max-age=60\r\nContent-Length: ${wasmLargeAscii.length}\r\nConnection: close\r\n\r\n`, wasmLargeAscii),
+        '/tm-wasm-large-ascii-wt.wasm': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nCache-Control: max-age=60\r\nContent-Length: ${wasmLargeAscii.length}\r\nConnection: close\r\n\r\n`, wasmLargeAscii),
+        '/tm-wasm-large-inv-tw.wasm': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nCache-Control: max-age=60\r\nContent-Length: ${wasmLargeInvalid.length}\r\nConnection: close\r\n\r\n`, wasmLargeInvalid),
+        '/tm-wasm-large-inv-wt.wasm': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nCache-Control: max-age=60\r\nContent-Length: ${wasmLargeInvalid.length}\r\nConnection: close\r\n\r\n`, wasmLargeInvalid),
+        '/tm-wasm-reval-tw.wasm': inm === '"wt1"'
+          ? rawResp(`HTTP/1.1 304 Not Modified\r\n${cors}ETag: "wt1"\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n`)
+          : rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nETag: "wt1"\r\nCache-Control: no-cache\r\nContent-Length: ${wasmLargeInvalid.length}\r\nConnection: close\r\n\r\n`, wasmLargeInvalid),
+        '/tm-wasm-reval-wt.wasm': inm === '"wt2"'
+          ? rawResp(`HTTP/1.1 304 Not Modified\r\n${cors}ETag: "wt2"\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n`)
+          : rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/wasm\r\nETag: "wt2"\r\nCache-Control: no-cache\r\nContent-Length: ${wasmLargeAscii.length}\r\nConnection: close\r\n\r\n`, wasmLargeAscii),
+        '/tm-win1252-a.js': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: text/javascript; charset=windows-1252\r\nCache-Control: max-age=60\r\nContent-Length: ${win1252Js.length}\r\nConnection: close\r\n\r\n`, win1252Js),
+        '/tm-win1252-b.js': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: text/javascript; charset=windows-1252\r\nCache-Control: max-age=60\r\nContent-Length: ${win1252Js.length}\r\nConnection: close\r\n\r\n`, win1252Js),
+        '/tm-win1252-reval.js': inm === '"r1252"'
+          ? rawResp(`HTTP/1.1 304 Not Modified\r\n${cors}ETag: "r1252"\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n`)
+          : rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: text/javascript; charset=windows-1252\r\nETag: "r1252"\r\nCache-Control: no-cache\r\nContent-Length: ${win1252Js.length}\r\nConnection: close\r\n\r\n`, win1252Js),
+        '/tm-utf16-a.js': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: text/javascript\r\nCache-Control: max-age=60\r\nContent-Length: ${utf16Js.length}\r\nConnection: close\r\n\r\n`, utf16Js),
+        '/tm-utf16-b.js': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: text/javascript\r\nCache-Control: max-age=60\r\nContent-Length: ${utf16Js.length}\r\nConnection: close\r\n\r\n`, utf16Js),
+        '/tm-css-a.css': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: text/css\r\nCache-Control: max-age=60\r\nContent-Length: ${cssWin1252.length}\r\nConnection: close\r\n\r\n`, cssWin1252),
+        '/tm-css-b.css': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: text/css\r\nCache-Control: max-age=60\r\nContent-Length: ${cssWin1252.length}\r\nConnection: close\r\n\r\n`, cssWin1252),
         '/tm-lf-type': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: applic\nation/vnd.api+json\r\nServer: raw\r\nConnection: close\r\n\r\n`, 'bad'),
         '/tm-cr-type': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: applic\ration/vnd.api+json\r\nServer: raw\r\nConnection: close\r\n\r\n`, 'bad'),
         '/tm-lf-sub': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: application/vnd\n.api+json\r\nServer: raw\r\nConnection: close\r\n\r\n`, 'bad'),
@@ -242,6 +291,7 @@ try {
         '/tm-nul-ct': rawResp(`HTTP/1.1 200 OK\r\n${cors}Content-Type: applic\x00ation/vnd.api+json\r\nServer: raw\r\nConnection: close\r\n\r\n`, 'bad'),
       };
       if (path === '/tm-wasm-reval') revalCount++;
+      if (path === '/tm-win1252-reval.js') mixedRevalCount++;
       socket.end(byPath[path] ?? rawResp('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
     });
   }).listen(0, '127.0.0.1');
@@ -249,30 +299,109 @@ try {
   try {
     const rawBase = `http://127.0.0.1:${rawServer.address().port}`;
     await page.goto(rawBase + '/tm-page.html');
-    const tmResult = await page.evaluate(async isChromium => {
+    const tmResult = await page.evaluate(async ({ isChromium, wasmInvArr }) => {
       const tryText = async url => {
         try { return { ok: true, value: (await import(url, { with: { type: 'text' } })).default }; }
         catch (err) { return { ok: false, name: err?.name || String(err) }; }
       };
+      const loadScript = src => new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error('script error'));
+        document.head.append(s);
+      });
+      const loadCss = href => new Promise((resolve, reject) => {
+        const l = document.createElement('link');
+        l.rel = 'stylesheet';
+        l.href = href;
+        l.onload = () => resolve(l.sheet.cssRules[0]?.cssText || '');
+        l.onerror = () => reject(new Error('css error'));
+        document.head.append(l);
+      });
       const good = {};
       for (const p of ['/tm-no-ct', '/tm-empty-ct', '/tm-nosniff-png', '/tm-nosniff-csv', '/tm-sep-ct', '/tm-ctrl-ct', '/tm-latin1-ct', '/tm-500']) {
         good[p] = await tryText(p);
       }
       const wasmSmall = await tryText('/tm-wasm-small');
+      const wasmEdge = {
+        empty: await tryText('/tm-wasm-empty'),
+        bomOnly: await tryText('/tm-wasm-bom-only'),
+        doubleBom: await tryText('/tm-wasm-double-bom'),
+        badUtf8: await tryText('/tm-wasm-bad-utf8'),
+      };
       const wasmLargeBom = await tryText('/tm-wasm-large-bom');
       const wasmLargeUtf8 = await tryText('/tm-wasm-large-utf8');
       const wasmReval1 = await tryText('/tm-wasm-reval');
       const wasmDualText = await tryText('/tm-wasm-dual.wasm');
       let wasmDualExec = null;
+      let wasmLargeDual = null;
       if (!isChromium) {
         const mod = await import('/tm-wasm-dual.wasm');
         wasmDualExec = mod.f();
+        const asciiTwText = (await import('/tm-wasm-large-ascii-tw.wasm', { with: { type: 'text' } })).default;
+        const asciiTwExec = (await import('/tm-wasm-large-ascii-tw.wasm')).f();
+        const asciiWtExec = (await import('/tm-wasm-large-ascii-wt.wasm')).f();
+        const asciiWtText = (await import('/tm-wasm-large-ascii-wt.wasm', { with: { type: 'text' } })).default;
+        const invTwText = (await import('/tm-wasm-large-inv-tw.wasm', { with: { type: 'text' } })).default;
+        const invTwExec = (await import('/tm-wasm-large-inv-tw.wasm')).f();
+        const invWtExec = (await import('/tm-wasm-large-inv-wt.wasm')).f();
+        const invWtText = (await import('/tm-wasm-large-inv-wt.wasm', { with: { type: 'text' } })).default;
+        const revalTwText = (await import('/tm-wasm-reval-tw.wasm', { with: { type: 'text' } })).default;
+        const revalTwExec = (await import('/tm-wasm-reval-tw.wasm')).f();
+        const revalWtExec = (await import('/tm-wasm-reval-wt.wasm')).f();
+        const revalWtText = (await import('/tm-wasm-reval-wt.wasm', { with: { type: 'text' } })).default;
+        wasmLargeDual = [
+          asciiTwText.length, asciiTwExec, asciiWtExec, asciiWtText.length,
+          invTwText.includes('\uFFFD'), invTwExec, invWtExec, invWtText.includes('\uFFFD'),
+          revalTwText.includes('\uFFFD'), revalTwExec, revalWtExec, revalWtText.length,
+        ];
       }
+      // Mixed-kind HTTP cache isolation: non-UTF-8 <script>/<link rel=stylesheet> vs UTF-8 text modules (>=256B).
+      window._tmS = null;
+      await loadScript('/tm-win1252-a.js');
+      const win1252ScriptFirst = [window._tmS, (await tryText('/tm-win1252-a.js')).value.slice(0, 21)];
+      window._tmS = null;
+      const win1252TextFirstText = (await tryText('/tm-win1252-b.js')).value.slice(0, 21);
+      await loadScript('/tm-win1252-b.js');
+      const win1252TextFirst = [win1252TextFirstText, window._tmS];
+      window._tmS = null;
+      const win1252RevalText = (await tryText('/tm-win1252-reval.js')).value.slice(0, 21);
+      await loadScript('/tm-win1252-reval.js');
+      const win1252Reval = [win1252RevalText, window._tmS];
+      window._tmU16 = null;
+      await loadScript('/tm-utf16-a.js');
+      const utf16ScriptFirst = [window._tmU16, (await tryText('/tm-utf16-a.js')).value.slice(0, 6)];
+      window._tmU16 = null;
+      const utf16TextFirstText = (await tryText('/tm-utf16-b.js')).value.slice(0, 6);
+      await loadScript('/tm-utf16-b.js');
+      const utf16TextFirst = [utf16TextFirstText, window._tmU16];
+      const cssRuleA = await loadCss('/tm-css-a.css');
+      const cssTextA = (await tryText('/tm-css-a.css')).value.includes('"café"');
+      const cssTextB = (await tryText('/tm-css-b.css')).value.includes('"café"');
+      const cssRuleB = await loadCss('/tm-css-b.css');
+      const mixedCache = {
+        win1252ScriptFirst, win1252TextFirst, win1252Reval,
+        utf16ScriptFirst, utf16TextFirst,
+        cssA: [cssRuleA.includes('cafÃ©'), cssTextA],
+        cssB: [cssTextB, cssRuleB.includes('cafÃ©')],
+      };
+
       const dataUrl = 'data:application/wasm;base64,' + btoa('\xef\xbb\xbfcaf\xc3\xa9 \xf0\x9f\x9a\x80\n');
       const dataWasm = await tryText(dataUrl);
+      let binStr = '';
+      for (const b of wasmInvArr) binStr += String.fromCharCode(b);
+      const dataWasmBinUrl = 'data:application/wasm;base64,' + btoa(binStr);
+      const dataWasmBin = {
+        textHasFffd: (await tryText(dataWasmBinUrl)).value.includes('\uFFFD'),
+        exec: isChromium ? 42 : (await import(dataWasmBinUrl)).f(),
+        jsonErr: await import(dataWasmBinUrl, { with: { type: 'json' } }).then(() => 'OK', e => e.name),
+        cssErr: await import(dataWasmBinUrl, { with: { type: 'css' } }).then(() => 'OK', e => e.name),
+      };
       const bomBytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x63, 0x61, 0x66, 0xc3, 0xa9, 0x0a]);
       const blobWasmUrl = URL.createObjectURL(new Blob([bomBytes], { type: 'application/wasm' }));
       const blobPlainUrl = URL.createObjectURL(new Blob([bomBytes], { type: 'text/plain' }));
+      const blobWasmBinUrl = URL.createObjectURL(new Blob([new Uint8Array(wasmInvArr)], { type: 'application/wasm' }));
       const blobWasmSame = await tryText(blobWasmUrl);
       const bad = {};
       for (const p of ['/tm-lf-type', '/tm-cr-type', '/tm-lf-sub', '/tm-cr-sub', '/tm-cr-inject', '/tm-nul-ct']) {
@@ -289,6 +418,10 @@ try {
         { key: 'dataWasm', url: dataUrl },
         { key: 'blobWasmCross', url: blobWasmUrl },
         { key: 'blobPlainCross', url: blobPlainUrl },
+        { key: 'blobWasmBomRaw', url: blobWasmUrl, op: 'fetchBytes' },
+        { key: 'blobWasmBinText', url: blobWasmBinUrl },
+        { key: 'blobWasmBinRaw', url: blobWasmBinUrl, op: 'fetchBytes' },
+        ...(isChromium ? [] : [{ key: 'blobWasmBinExec', url: blobWasmBinUrl, op: 'wasm' }]),
         { key: 'lfType', url: '/tm-lf-type' },
         { key: 'crType', url: '/tm-cr-type' },
         { key: 'lfSub', url: '/tm-lf-sub' },
@@ -302,8 +435,8 @@ try {
         worker.postMessage(workerItems);
       });
       worker.terminate();
-      return { good, wasmSmall, wasmLargeBom, wasmLargeUtf8, wasmReval1, wasmDualText, wasmDualExec, dataWasm, blobWasmSame, bad, workerRes };
-    }, !!process.env.COMPARE_CHROMIUM);
+      return { good, wasmSmall, wasmEdge, wasmLargeBom, wasmLargeUtf8, wasmReval1, wasmDualText, wasmDualExec, wasmLargeDual, mixedCache, dataWasm, dataWasmBin, blobWasmSame, bad, workerRes };
+    }, { isChromium: !!process.env.COMPARE_CHROMIUM, wasmInvArr: Array.from(wasmLargeInvalid) });
     const largeBomWant = 'café 🚀\n'.repeat(64);
     const largeUtf8Want = 'śćążź 🚀\n'.repeat(48);
     check('text-module non-standard & nosniff MIME types', tmResult.good, {
@@ -318,18 +451,46 @@ try {
     });
     check('text-module application/wasm UTF-8 + BOM decoding (small/large/reval/data/blob)', [
       tmResult.wasmSmall,
+      tmResult.wasmEdge,
       tmResult.wasmLargeBom.ok && tmResult.wasmLargeBom.value === largeBomWant,
       tmResult.wasmLargeUtf8.ok && tmResult.wasmLargeUtf8.value === largeUtf8Want,
       tmResult.wasmReval1.ok && tmResult.wasmReval1.value === largeBomWant,
       tmResult.wasmDualText.ok && tmResult.wasmDualText.value.startsWith('\0asm\x01\0\0\0'),
       process.env.COMPARE_CHROMIUM ? 42 : tmResult.wasmDualExec,
+      process.env.COMPARE_CHROMIUM ? [wasmLargeAscii.length, 42, 42, wasmLargeAscii.length, true, 42, 42, true, true, 42, 42, wasmLargeAscii.length] : tmResult.wasmLargeDual,
       tmResult.dataWasm,
+      tmResult.dataWasmBin,
       tmResult.blobWasmSame,
     ], [
-      { ok: true, value: 'café 🚀\n' }, true, true, true, true, 42,
-      { ok: true, value: 'café 🚀\n' }, { ok: true, value: 'café\n' },
+      { ok: true, value: 'café 🚀\n' },
+      {
+        empty: { ok: true, value: '' },
+        bomOnly: { ok: true, value: '' },
+        doubleBom: { ok: true, value: '\uFEFFa' },
+        badUtf8: { ok: true, value: '\uFFFD\uFFFD\uFFFD\uFFFD' },
+      },
+      true, true, true, true, 42,
+      [wasmLargeAscii.length, 42, 42, wasmLargeAscii.length, true, 42, 42, true, true, 42, 42, wasmLargeAscii.length],
+      { ok: true, value: 'café 🚀\n' },
+      { textHasFffd: true, exec: 42, jsonErr: 'TypeError', cssErr: 'TypeError' },
+      { ok: true, value: 'café\n' },
     ]);
-    check('worker text-module MIME, cache hit, 304 revalidation, and cross-engine blob UTF-8', [
+    check('mixed-kind HTTP cache isolation (script/stylesheet charsets vs UTF-8 text modules)', [
+      tmResult.mixedCache,
+      mixedRevalCount,
+    ], [
+      {
+        win1252ScriptFirst: ['cafÃ©', 'window._tmS = "café";'],
+        win1252TextFirst: ['window._tmS = "café";', 'cafÃ©'],
+        win1252Reval: ['window._tmS = "café";', 'cafÃ©'],
+        utf16ScriptFirst: ['ok', '\uFFFD\uFFFDw\0i\0'],
+        utf16TextFirst: ['\uFFFD\uFFFDw\0i\0', 'ok'],
+        cssA: [true, true],
+        cssB: [true, true],
+      },
+      2,
+    ]);
+    check('worker text-module MIME, cache hit, 304 revalidation, and cross-engine blob UTF-8/binary', [
       tmResult.workerRes.nosniffPng,
       tmResult.workerRes.latin1Ct,
       tmResult.workerRes.http500,
@@ -340,10 +501,18 @@ try {
       tmResult.workerRes.dataWasm,
       tmResult.workerRes.blobWasmCross,
       tmResult.workerRes.blobPlainCross,
+      tmResult.workerRes.blobWasmBomRaw,
+      tmResult.workerRes.blobWasmBinText.ok && tmResult.workerRes.blobWasmBinText.value.includes('\uFFFD'),
+      tmResult.workerRes.blobWasmBinRaw,
+      process.env.COMPARE_CHROMIUM ? { ok: true, value: 42 } : tmResult.workerRes.blobWasmBinExec,
     ], [
       { ok: true, value: 'png-text' }, { ok: true, value: 'latin1-ct' }, { ok: false, name: 'TypeError' },
       true, true, true, 2,
       { ok: true, value: 'café 🚀\n' }, { ok: true, value: 'café\n' }, { ok: true, value: 'café\n' },
+      { ok: true, len: 9, head: [0xef, 0xbb, 0xbf, 0x63] },
+      true,
+      { ok: true, len: wasmLargeInvalid.length, head: [0x00, 0x61, 0x73, 0x6d] },
+      { ok: true, value: 42 },
     ]);
     // Strict RFC 9112 HTTP/1.1 bare-CR/LF and NUL rejection (preserved under #95).
     // Chromium's permissive AssembleRawHeaders splits bare CR/LF and drops colonless lines.
