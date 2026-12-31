@@ -440,10 +440,10 @@ enumAttr(G.HTMLDialogElement, 'closedBy', 'closedby', ['any', 'closerequest', 'n
 const closedByAttr = Object.getOwnPropertyDescriptor(G.HTMLDialogElement.prototype, 'closedBy');
 Object.defineProperty(G.HTMLDialogElement.prototype, 'closedBy', { ...closedByAttr, get() { return closedBy(this); } });
 mixin(G.HTMLDialogElement, {
-  get returnValue() { return dlgOf(this).value; },
-  set returnValue(v) { dlgOf(this).value = str(v); },
-  show() { openDialog(this, false, null); },
-  showModal() { openDialog(this, true, null); },
-  close(returnValue = undefined) { closeDialog(this, returnValue === undefined ? undefined : str(returnValue), null); },
-  requestClose(returnValue = undefined) { requestClose(this, returnValue === undefined ? undefined : str(returnValue), null); },
+  get returnValue() { checkHtmlTag(this, 'dialog'); return dlgOf(this).value; },
+  set returnValue(v) { checkHtmlTag(this, 'dialog'); dlgOf(this).value = str(v); },
+  show() { checkHtmlTag(this, 'dialog'); openDialog(this, false, null); },
+  showModal() { checkHtmlTag(this, 'dialog'); openDialog(this, true, null); },
+  close(returnValue = undefined) { checkHtmlTag(this, 'dialog'); closeDialog(this, returnValue === undefined ? undefined : str(returnValue), null); },
+  requestClose(returnValue = undefined) { checkHtmlTag(this, 'dialog'); requestClose(this, returnValue === undefined ? undefined : str(returnValue), null); },
 });

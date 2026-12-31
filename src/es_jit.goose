@@ -7515,17 +7515,6 @@ fn jit_unsync_frames(es: Es&, saved_fp: i64, cur_outer_env: i64&, cur_osr_env: i
     es.jit_gc_gen = jit_g_gc_gen;
 }
 
-fn jit_truthy_u(es: const Es&, u: u64) -> bool {
-    if u < PV_TAG { let n = binary::f64_of_bits(u); return !(n == 0.0 || n != n); }
-    let k = ((u >> 32) & 0xFFFF) as! i64;
-    if k == VK_BOOL { return pv_r(u) != 0; }
-    if k == VK_UNDEF || k == VK_NULL { return false; }
-    if k == VK_OBJ { return !es.objs[pv_r(u)].html_dda; }
-    if k == VK_SYM { return true; }
-    if k == VK_STR { return es.strs[pv_r(u)].len > 0; }
-    return !big_zero(es, pv_r(u));
-}
-
 fn jit_seq_u(es: const Es&, a: u64, b: u64) -> bool {
     if a < PV_TAG {
         if b < PV_TAG { return binary::f64_of_bits(a) == binary::f64_of_bits(b); }
@@ -8786,9 +8775,9 @@ recursive fn jit_try_native_fast(
                             if dk == A_VALUE || dk == A_WRITABLE || dk == A_ENUMERABLE || dk == A_CONFIGURABLE || dk == A_GET || dk == A_SET {
                                 if (dpr.flags & PF_ACCESSOR) != 0 { desc_ok = false; break; }
                                 if dk == A_VALUE { has_v = true; val_u = dpr.v; }
-                                else if dk == A_WRITABLE { has_w = true; w_b = jit_truthy_u(es, dpr.v); }
-                                else if dk == A_ENUMERABLE { has_e = true; e_b = jit_truthy_u(es, dpr.v); }
-                                else if dk == A_CONFIGURABLE { has_c = true; c_b = jit_truthy_u(es, dpr.v); }
+                                else if dk == A_WRITABLE { has_w = true; w_b = leaf_truthy_u(es, dpr.v); }
+                                else if dk == A_ENUMERABLE { has_e = true; e_b = leaf_truthy_u(es, dpr.v); }
+                                else if dk == A_CONFIGURABLE { has_c = true; c_b = leaf_truthy_u(es, dpr.v); }
                                 else if dk == A_GET {
                                     has_g = true;
                                     if dpr.v != PV_UNDEF {
@@ -10701,6 +10690,7 @@ recursive fn jit_run_cb_u64(
 }
 
 fn jit_init_cb_ctx(es: Es&, fw: i64, cb_base_jfp: i64, cb_base_jhp: i64) -> JCallCtx, bool {
+    if es.has_html_dda { return JCallCtx {}, false; }
     let cr = world_realm(fw);
     let glob = es.realms[cr].global as i32;
     let wkey: i32 = if world_off(fw) == 0 { glob } else { world_iso(es, fw) as i32 };
@@ -10752,11 +10742,10 @@ recursive fn jit_run_cb_fast(
     let cb_base_jfp = es.jit_fp;
     if es.jit_ret_stack.len < 512 { es.jit_ret_stack.resize(512, 0); }
     let cb_base_jhp = es.jit_ret_stack[382] as! i64;
+    // A previous callback or getter can materialize document.all mid-iteration.
     if es.has_html_dda || ctx.gc_gen != (es.jit_gc_gen as i32) || ctx.base_lver != ((es.proto_ver * 2) as! i32) ||
        ctx.kept_any != es.kept_any || ctx.base_jfp != cb_base_jfp || ctx.base_jhp != cb_base_jhp {
-        var nctx = JCallCtx {};
-        var okc = false;
-        if !es.has_html_dda { nctx, okc = jit_init_cb_ctx(es, fw, cb_base_jfp, cb_base_jhp); }
+        let nctx, okc = jit_init_cb_ctx(es, fw, cb_base_jfp, cb_base_jhp);
         if !okc {
             if coll_co >= 0 {
                 var io = if es.jit_regs[coll_iter_slot] >= PV_TAG && ((es.jit_regs[coll_iter_slot] >> 32) & 0xFFFF) == VK_OBJ { pv_r(es.jit_regs[coll_iter_slot]) as i64 } else { -1 };
@@ -11455,7 +11444,7 @@ recursive fn jit_try_arr_hof(
         if nid == 327 {
             es.els[(es.objs[out_o].el_start as i64) + i] = nret;
         } else if nid == 326 {
-            if jit_truthy_u(es, nret) {
+            if leaf_truthy_u(es, nret) {
                 if kept >= (es.objs[out_o].el_cap as i64) {
                     es.objs[out_o].el_len = kept as u32;
                     el_reserve(es, out_o, min(orig_len, max(kept * 2, 16)));
@@ -11465,13 +11454,13 @@ recursive fn jit_try_arr_hof(
                 es.objs[out_o].el_len = kept as u32;
             }
         } else if nid == 331 {
-            if jit_truthy_u(es, nret) { res_u = PV_TRUE; break; }
+            if leaf_truthy_u(es, nret) { res_u = PV_TRUE; break; }
         } else if nid == 332 {
-            if !jit_truthy_u(es, nret) { res_u = PV_FALSE; break; }
+            if !leaf_truthy_u(es, nret) { res_u = PV_FALSE; break; }
         } else if nid == 322 {
-            if jit_truthy_u(es, nret) { res_u = item_u; break; }
+            if leaf_truthy_u(es, nret) { res_u = item_u; break; }
         } else if nid == 323 {
-            if jit_truthy_u(es, nret) { res_u = val_pack_num(i as f64); break; }
+            if leaf_truthy_u(es, nret) { res_u = val_pack_num(i as f64); break; }
         } else if nid == 329 {
             acc_u = nret;
             es.jit_regs[root_base + 4] = acc_u;
@@ -12219,7 +12208,7 @@ recursive fn jit_exec(
                 }
             },
             27 => { // JOP_NOT
-                es.jit_regs[rbase + a] = if jit_truthy_u(es, es.jit_regs[rbase + b]) { PV_FALSE } else { PV_TRUE };
+                es.jit_regs[rbase + a] = if leaf_truthy_u(es, es.jit_regs[rbase + b]) { PV_FALSE } else { PV_TRUE };
             },
             28 => { // JOP_BNOT
                 let ua = es.jit_regs[rbase + b];
@@ -12362,9 +12351,9 @@ recursive fn jit_exec(
                 if a == 0 && aux < cur_jpc { turns -= 1; }
                 jpc = aux;
             },
-            49 => { if !jit_truthy_u(es, es.jit_regs[rbase + a]) { jpc = aux; } },
+            49 => { if !leaf_truthy_u(es, es.jit_regs[rbase + a]) { jpc = aux; } },
             50 => {
-                if jit_truthy_u(es, es.jit_regs[rbase + a]) {
+                if leaf_truthy_u(es, es.jit_regs[rbase + a]) {
                     if aux < cur_jpc { turns -= 1; }
                     jpc = aux;
                 }
@@ -12569,10 +12558,10 @@ recursive fn jit_exec(
                        (es.objs[o].b <= 0 || (es.objs[o].b == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(ic.key as i64)))) &&
                        ((es.objs[o].absent & key_bit(ic.key as i64)) != 0 || ((es.objs[o].seed_idx < 0 || es.objs[o].seed_idx == (SEED_KEPT as i32)) && (es.objs[o].count == 0 || (es.objs[o].count <= 24 && jit_not_shadowed(es.props[..], es.objs[o].first as i64, ic.key))))) {
                         let hres, hok = jit_call_host_leaf(es, ic.off as i64, ou, PV_UNDEF, PV_UNDEF, -1, 0, cur_world, ic.prop as i64);
-                        if hok { if !jit_truthy_u(es, hres) { jpc = aux; } continue; }
+                        if hok { if !leaf_truthy_u(es, hres) { jpc = aux; } continue; }
                     } else if cls == OC_PROXY && world_off(cur_world) == 0 && !es.kept_any && !key_is_sym(ic.key as i64) {
                         let sv, known = host_style_get(es, o, ic.key as i64);
-                        if known { if !jit_truthy_u(es, val_pack(sv)) { jpc = aux; } continue; }
+                        if known { if !leaf_truthy_u(es, val_pack(sv)) { jpc = aux; } continue; }
                     } else if (cls == OC_MAP || cls == OC_SET) &&
                               (!(es.kept_any && cur_is_pre) || es.objs[o].seed_idx != (SEED_KEPT as i32)) &&
                               ((es.objs[o].absent & key_bit(ic.key as i64)) != 0 || (es.objs[o].count == 0 && es.objs[o].seed_idx < 0)) {
@@ -12586,12 +12575,12 @@ recursive fn jit_exec(
                               jit_getter_cls_ok(es.objs[..], es.props[..], o, ic, -2, lv60) &&
                               es.objs[ic.prop].cls == OC_NATIVE {
                         let rg_u, rg_ok = jit_regexp_getter_u(es, o, es.objs[ic.prop].a);
-                        if rg_ok { if !jit_truthy_u(es, rg_u) { jpc = aux; } continue; }
+                        if rg_ok { if !leaf_truthy_u(es, rg_u) { jpc = aux; } continue; }
                     }
                 }
                 let v, hit = jit_get_prop_fill(es, ou, ic_idx, cur_world, cur_is_pre);
                 if hit {
-                    if !jit_truthy_u(es, v) { jpc = aux; }
+                    if !leaf_truthy_u(es, v) { jpc = aux; }
                 } else {
                     if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
                         let o: i64 = pv_r(ou);
@@ -12601,7 +12590,7 @@ recursive fn jit_exec(
                            jit_getter_cls_ok(es.objs[..], es.props[..], o, ic2, -2, lv60b) &&
                            es.objs[ic2.prop].cls == OC_NATIVE {
                             let rg_u, rg_ok = jit_regexp_getter_u(es, o, es.objs[ic2.prop].a);
-                            if rg_ok { if !jit_truthy_u(es, rg_u) { jpc = aux; } continue; }
+                            if rg_ok { if !leaf_truthy_u(es, rg_u) { jpc = aux; } continue; }
                         }
                     }
                     if world_off(cur_world) == 0 && ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
@@ -12612,7 +12601,7 @@ recursive fn jit_exec(
                            (es.objs[o].b <= 0 || (es.objs[o].b == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(ic2.key as i64)))) &&
                            ((es.objs[o].absent & key_bit(ic2.key as i64)) != 0 || ((es.objs[o].seed_idx < 0 || es.objs[o].seed_idx == (SEED_KEPT as i32)) && (es.objs[o].count == 0 || (es.objs[o].count <= 24 && jit_not_shadowed(es.props[..], es.objs[o].first as i64, ic2.key))))) {
                             let hres, hok = jit_call_host_leaf(es, ic2.off as i64, ou, PV_UNDEF, PV_UNDEF, -1, 0, cur_world, ic2.prop as i64);
-                            if hok { if !jit_truthy_u(es, hres) { jpc = aux; } continue; }
+                            if hok { if !leaf_truthy_u(es, hres) { jpc = aux; } continue; }
                         }
                     }
                     if jit_split_test(es, cur_jpc, ic_idx, ou, jit_lver(es, cur_is_pre)) { jpc = cur_jpc; continue; }
@@ -13002,7 +12991,7 @@ recursive fn jit_exec(
                     got_u = val_pack(r);
                 }
                 if op == 65 { es.jit_regs[rbase + a] = got_u; }
-                else if !jit_truthy_u(es, got_u) { jpc = aux; }
+                else if !leaf_truthy_u(es, got_u) { jpc = aux; }
             },
             67 => { // JOP_SET_ELEM_RR miss
                 let au = es.jit_regs[rbase + a];
@@ -14044,7 +14033,7 @@ recursive fn jit_exec(
                                         let v = binary::f64_of_bits(item);
                                         if !(v == 0.0 || v != v) { found = true; break; }
                                     } else if item == PV_HOLE { hole = true; break; }
-                                    else if jit_truthy_u(es, item) { found = true; break; }
+                                    else if leaf_truthy_u(es, item) { found = true; break; }
                                     i += 1;
                                 }
                                 if i != start_i { es.jit_regs[rbase + a] = val_pack_num(i as f64); }

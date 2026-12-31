@@ -24,6 +24,27 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Issue #508 · HTML/DOM IDL first attempts
+
+The [initial run](wpt-ledger-508.json) on [`23b2a25c`](https://github.com/mewhhaha/goose-surf/commit/23b2a25cc9c8bc1772547e010cd002616ac8a02b)
+and the [review run](wpt-ledger-527.json) on [`76846917`](https://github.com/mewhhaha/goose-surf/commit/76846917879732789025479a200c5b3eed0c932a)
+produced the same counts at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`.
+The review run used a 31-second deadline and zero retries. The HTTPS rows below
+are the exact query strings for `/html/dom/idlharness.https.html`.
+
+| URL or query | Node | Native | Chromium 1259 |
+|---|---:|---:|---:|
+| `?include=(Document\|Window)` | 296/298 | Unrun | 296/298 |
+| `?include=HTML.+` | 3,908/3,979 | Unrun | 3,815/3,979 |
+| `?exclude=(Document\|Window\|HTML.+)` | 1,784/1,878 | Unrun | 1,777/1,878 |
+| `/html/dom/idlharness.any.worker.html` | 808/808 | 808/808 | 800/808 |
+
+All three HTTPS URLs remain **fail**. Of 508 original failures, 167 remain.
+All 167 also failed in Chromium, leaving zero of the original 333 Surf-only
+failures. Native HTTPS remains unrun under [#480](https://github.com/mewhhaha/goose-surf/issues/480).
+Replay each run separately with `--receipts` and a fresh output directory.
+The review receipt records the tested tree, builds and input digests.
+
 ## Competing frame navigation follow-up
 
 For [#512](https://github.com/mewhhaha/goose-surf/issues/512), [build `7bde7777`](https://github.com/mewhhaha/goose-surf/commit/7bde7777392c78bf3ed0fc82f5749376af4acd6c) passed `005.html` through `008.html` in `/html/browsers/browsing-the-web/navigating-across-documents/` on Node, native and Chromium 161. Each URL passed its one assertion on the first attempt. In `007.html`, the target frame delivered `href` without the competing `click` message.

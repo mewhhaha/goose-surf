@@ -2869,38 +2869,75 @@ const hover = (t, p) => {
   if (!p.touched) pointerCrosses(p.who, t, p);
   if (!t || $.connected(t)) mouseCrosses(t, p);
 };
-class DataTransferItem { constructor(kind, type, v) { hide(this, 'kind', kind); hide(this, 'type', type); hide(this, '_v', v); } getAsString(f) { if (this.kind === 'string') setTimeout(() => f(this._v), 0); } getAsFile() { return this.kind === 'file' ? this._v : null; } webkitGetAsEntry() { return null; } }
+const DT_ITEM = $.symbol('dt item'), DT_LIST = $.symbol('dt list'), DT_DATA = $.symbol('dt data');
+const dtItemOf = t => { if (!t || !_hasOwn.call(t, DT_ITEM)) throw new TypeError('Illegal invocation'); return t[DT_ITEM]; };
+const dtListOf = t => { if (!t || !_hasOwn.call(t, DT_LIST)) throw new TypeError('Illegal invocation'); return t; };
+const dtDataOf = t => { if (!t || !_hasOwn.call(t, DT_DATA)) throw new TypeError('Illegal invocation'); return t[DT_DATA]; };
+const makeDTItem = (kind, type, v) => {
+  const o = Object.create(DataTransferItem.prototype);
+  hide(o, DT_ITEM, { kind, type });
+  hide(o, '_v', v);
+  return o;
+};
+const makeDTList = d => {
+  const o = Object.create(DataTransferItemList.prototype);
+  hide(o, DT_LIST, true);
+  hide(o, '_t', d);
+  hide(o, '_l', []);
+  return o;
+};
+class DataTransferItem {
+  constructor() { illegal(); }
+  get kind() { return dtItemOf(this).kind; }
+  get type() { return dtItemOf(this).type; }
+  getAsString(f) { const d = dtItemOf(this); need(1, arguments, "'getAsString' on 'DataTransferItem'"); if (d.kind === 'string' && typeof f === 'function') setTimeout(() => f(this._v), 0); }
+  getAsFile() { return dtItemOf(this).kind === 'file' ? this._v : null; }
+  webkitGetAsEntry() { dtItemOf(this); return null; }
+}
 tag(DataTransferItem, 'DataTransferItem');
 class DataTransferItemList {
-  constructor(d) { hide(this, '_t', d); hide(this, '_l', []); }
-  get length() { return this._l.length; }
-  add(v, type) {
+  constructor() { illegal(); }
+  get length() { return dtListOf(this)._l.length; }
+  add(v, type = undefined) {
+    dtListOf(this);
+    need(1, arguments, "'add' on 'DataTransferItemList'");
     if (this._t._external) return null;
     const file = isWebFile(v);
-    if (!file && this._l.some(i => i.kind === 'string' && i.type === lc(type))) fail('NotSupportedError', `Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '${lc(type)}'.`);
-    const i = file ? new DataTransferItem('file', v.type, v) : new DataTransferItem('string', lc(type), str(v));
+    if (!file) {
+      need(2, arguments, "'add' on 'DataTransferItemList'");
+      if (this._l.some(i => i.kind === 'string' && i.type === lc(type))) fail('NotSupportedError', `Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '${lc(type)}'.`);
+    }
+    const i = file ? makeDTItem('file', v.type, v) : makeDTItem('string', lc(type), str(v));
     this[this._l.push(i) - 1] = i;
     hide(this._t, '_files', null);
     return i;
   }
   remove(n) {
+    dtListOf(this);
+    need(1, arguments, "'remove' on 'DataTransferItemList'");
     if (this._t._external) fail('InvalidStateError', 'The data store is read-only.');
+    n = toULong(n);
     this._reset(this._l.filter((_, i) => i !== n));
   }
-  clear() { if (!this._t._external) this._reset([]); }
+  clear() { dtListOf(this); if (!this._t._external) this._reset([]); }
   _reset(l) { for (let i = 0; i < this._l.length; i++) delete this[i]; hide(this, '_l', l); hide(this._t, '_files', null); l.forEach((x, i) => { this[i] = x; }); }
-  [Symbol.iterator]() { return this._l[Symbol.iterator](); }
+  [Symbol.iterator]() { return dtListOf(this)._l[Symbol.iterator](); }
 }
 tag(DataTransferItemList, 'DataTransferItemList');
 const dataType = t => ((t = lc(str(t))) === 'text' ? 'text/plain' : t === 'url' ? 'text/uri-list' : t);
 class DataTransfer {
-  constructor() { hide(this, 'items', new DataTransferItemList(this)); this.dropEffect = 'none'; this.effectAllowed = 'none'; }
-  get types() { const l = this.items._l; return [...l.filter(i => i.kind === 'string').map(i => i.type), ...(l.some(i => i.kind === 'file') ? ['Files'] : [])]; }
-  get files() { if (!this._files) hide(this, '_files', fileList(this.items._l.filter(i => i.kind === 'file').map(i => i._v))); return this._files; }
-  getData(t) { const i = this.items._l.find(x => x.kind === 'string' && x.type === dataType(t)); return i ? i._v : ''; }
-  setData(t, v) { if (this._external) return; t = dataType(t); this.items._reset(this.items._l.filter(i => i.kind !== 'string' || i.type !== t)); this.items.add(v, t); }
-  clearData(t) { if (this._external) return; this.items._reset(this.items._l.filter(i => i.kind !== 'string' || (t !== undefined && i.type !== dataType(t)))); }
-  setDragImage() {}
+  constructor() { hide(this, DT_DATA, { items: makeDTList(this), dropEffect: 'none', effectAllowed: 'none' }); }
+  get dropEffect() { return dtDataOf(this).dropEffect; }
+  set dropEffect(v) { const d = dtDataOf(this); v = str(v); if (['none', 'copy', 'link', 'move'].includes(v)) d.dropEffect = v; }
+  get effectAllowed() { return dtDataOf(this).effectAllowed; }
+  set effectAllowed(v) { const d = dtDataOf(this); v = str(v); if (['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'].includes(v)) d.effectAllowed = v; }
+  get items() { return dtDataOf(this).items; }
+  get types() { const l = dtDataOf(this).items._l; return [...l.filter(i => i.kind === 'string').map(i => i.type), ...(l.some(i => i.kind === 'file') ? ['Files'] : [])]; }
+  get files() { dtDataOf(this); if (!this._files) hide(this, '_files', fileList(this.items._l.filter(i => i.kind === 'file').map(i => i._v))); return this._files; }
+  getData(t) { const d = dtDataOf(this); need(1, arguments, "'getData' on 'DataTransfer'"); const i = d.items._l.find(x => x.kind === 'string' && x.type === dataType(t)); return i ? i._v : ''; }
+  setData(t, v) { const d = dtDataOf(this); need(2, arguments, "'setData' on 'DataTransfer'"); if (this._external) return; t = dataType(t); d.items._reset(d.items._l.filter(i => i.kind !== 'string' || i.type !== t)); d.items.add(v, t); }
+  clearData(t = undefined) { const d = dtDataOf(this); if (this._external) return; d.items._reset(d.items._l.filter(i => i.kind !== 'string' || (t !== undefined && i.type !== dataType(t)))); }
+  setDragImage(image, x, y) { dtDataOf(this); need(3, arguments, "'setDragImage' on 'DataTransfer'"); if (!$.isNode(image) || $.kind(image) !== 1) throw new TypeError("Failed to execute 'setDragImage' on 'DataTransfer': parameter 1 is not of type 'Element'."); toLong(x); toLong(y); }
 }
 tag(DataTransfer, 'DataTransfer');
 // CDP can bring a drag from outside the page. A different DataTransfer

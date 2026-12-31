@@ -3364,16 +3364,6 @@ const LOOP_TURNS_OFF: i64 = 20000; // and this much more when it can't be had
 recursive fn run(es: Es&, floor: i64) -> i64 {
     return run_loop(es, floor, false);
 }
-fn pv_truthy(es: const Es&, u: u64) -> bool {
-    if u < PV_TAG { let n = f64_from(u); return !(n == 0.0 || n != n); }
-    let k = ((u >> 32) & 0xFFFF) as! i32;
-    if k == VK_BOOL { return (u as! u32) != 0; }
-    if k == VK_OBJ { return !es.objs[(u as! u32) as! i32].html_dda; }
-    if k == VK_SYM { return true; }
-    if k == VK_STR { return es.strs[(u as! u32) as! i32].len > 0; }
-    if k == VK_BIG { return !big_zero(es, (u as! u32) as! i32); }
-    return false;
-}
 fn global_ic_fill(es: Es&, at: i64, world: i64, obj: i64, name: i64, kind: i64, idx: i64) {
     if es.global_ic.len == 0 { es.global_ic.resize(GLOBAL_SITES, GlobalCache {}); }
     if kind == 2 { mark_proto(es, obj); }
@@ -5079,13 +5069,13 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     if op2 == OP_JF {
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE {
-                            if pv_truthy(es, pu) { pc += 2; } else { pc = code_base + tw; }
+                            if leaf_truthy_u(es, pu) { pc += 2; } else { pc = code_base + tw; }
                             continue;
                         }
                     } else if op2 == OP_JT {
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE {
-                            if pv_truthy(es, pu) { pc = code_base + tw; } else { pc += 2; }
+                            if leaf_truthy_u(es, pu) { pc = code_base + tw; } else { pc += 2; }
                             continue;
                         }
                     } else if op2 == OP_SET_LOCAL_POP {
@@ -5098,7 +5088,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     } else if op2 == OP_JF_KEEP {
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE {
-                            if pv_truthy(es, pu) { pc += 2; continue; }
+                            if leaf_truthy_u(es, pu) { pc += 2; continue; }
                             let pv = if pu < PV_TAG { Val { k: VK_NUM, r: 0, n: f64_from(pu) } } else { Val { k: ((pu >> 32) & 0xFFFF) as! i32, r: (pu as! u32) as! i32, n: 0.0 } };
                             let sp = es.sp;
                             if sp < es.stack.len { es.stack[sp] = pv; es.sp = sp + 1; } else { push_grow(es, pv); }
@@ -5201,13 +5191,13 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                                     if op2 == OP_JF {
                                         let tw = es.code[pc + 1] as i64;
                                         if tw < CODE_WIDE {
-                                            if pv_truthy(es, eu) { pc += 2; } else { pc = code_base + tw; }
+                                            if leaf_truthy_u(es, eu) { pc += 2; } else { pc = code_base + tw; }
                                             continue;
                                         }
                                     } else if op2 == OP_JT {
                                         let tw = es.code[pc + 1] as i64;
                                         if tw < CODE_WIDE {
-                                            if pv_truthy(es, eu) { pc = code_base + tw; } else { pc += 2; }
+                                            if leaf_truthy_u(es, eu) { pc = code_base + tw; } else { pc += 2; }
                                             continue;
                                         }
                                     } else if op2 == OP_SET_LOCAL_POP {
