@@ -21,10 +21,9 @@ MANIFEST_SHA256 = 'eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482b
 # What one receipt covers, and how many URLs of each ledger family it has.
 TOTALS = {'classic': {'classic': 253, 'infrastructure': 1}, 'bidi': {'bidi': 438}}
 INFRASTRUCTURE = '/infrastructure/webdriver/tests/test_load_file.py'
-# These give a test the address of a WPT server. Their documents are at
-# https://web-platform.test, and the native host only loads loopback names.
-SERVED = {'url', 'inline', 'iframe', 'server_config'}
-TRACKER = '#487'
+# The native host only loads loopback names, so there WPT's servers have these
+# in place of web-platform.test and not-web-platform.test.
+LOOPBACK = dict(browser_host='localhost', alternate_hosts=dict(alt='127.0.0.1'))
 WDSPEC = {'PASS': 'pass', 'FAIL': 'fail', 'ERROR': 'error', 'SKIP': 'skip', 'TIMEOUT': 'timeout', 'NOTRUN': 'notrun'}
 require = manual_wpt.require
 
@@ -51,14 +50,6 @@ def inventory(manifest, group):
 
     walk(manifest['items'].get('wdspec', {}), '')
     return cases
-
-
-def deferred(fixtures):
-    """Why the native host cannot run a file yet, or None."""
-    needy = sum(bool(SERVED & set(names)) for _, names in fixtures)
-    if not needy:
-        return None
-    return f'{needy} of {len(fixtures)} tests load WPT documents from https://web-platform.test, which is not a loopback name that the native host accepts ({TRACKER})'
 
 
 def ports(first):
@@ -92,21 +83,16 @@ def verdict(result):
     return dict(status='skipped', reason=f'{counts["skip"]} of {counts.total()} tests were skipped')
 
 
-def rows(cases, report, reasons):
+def rows(cases, report):
     """Rows for all of the cases, in order. A missing result stays missing."""
     results = {}
     for result in report['results']:
-        require(result['test'] in cases and result['test'] not in results and result['test'] not in reasons,
+        require(result['test'] in cases and result['test'] not in results,
                 'unexpected or repeated result: ' + result['test'])
         results[result['test']] = result
     listed = []
     for url in cases:
-        if url in reasons:
-            outcome = dict(status='unsupported', reason=reasons[url])
-        elif url in results:
-            outcome = verdict(results[url])
-        else:
-            outcome = dict(status='incomplete', reason='wptrunner reported no result')
+        outcome = verdict(results[url]) if url in results else dict(status='incomplete', reason='wptrunner reported no result')
         listed.append(dict(url=url, family=family(url), **outcome))
     return listed
 
@@ -125,14 +111,14 @@ def verify_checkout(wpt, pin):
     require(not git(wpt, 'status', '--porcelain'), 'the WPT checkout has changes')
 
 
-def fixtures(python, wpt, urls):
-    with tempfile.TemporaryDirectory() as folder:
-        output = Path(folder) / 'fixtures.json'
-        subprocess.run([python, '-B', PRODUCT / 'goose_surf_fixtures.py', wpt, output, *(u[1:] for u in urls)],
-                       check=True, stdout=subprocess.DEVNULL)
-        found = json.loads(output.read_text())
-    require(set(found) == set(urls), 'pytest did not collect every file')
-    return found
+def certificates(host, wpt, folder):
+    """The authority, key and certificate of WPT's servers for one host."""
+    if host == 'node':
+        pinned = wpt / 'tools/certs'
+        return pinned / 'cacert.pem', pinned / 'web-platform.test.key', pinned / 'web-platform.test.pem'
+    # Nobody but this run has the authority that signs for loopback names.
+    subprocess.run(['node', PRODUCT / 'fixture_certificate.mjs', folder], check=True)
+    return tuple(Path(folder) / name for name in ('ca.pem', 'host.key', 'host.pem'))
 
 
 def run(args, wpt, urls, output):
@@ -145,21 +131,22 @@ def run(args, wpt, urls, output):
     metadata = output / 'metadata'
     shutil.rmtree(metadata, ignore_errors=True)
     metadata.mkdir()
-    certificates = wpt / 'tools/certs'
     start = ('import sys; sys.path.insert(0, sys.argv.pop(1)); import tools.localpaths; from wptrunner import wptrunner; '
              'sys.exit(wptrunner.main())')
-    command = [args.python, '-c', start, str(wpt), '--product=goose_surf', f'--webdriver-binary={ROOT / "tools/webdriver.mjs"}',
-               *(f'--webdriver-arg={a}' for a in ('--host', args.host)), f'--tests={wpt}', f'--metadata={metadata}',
-               f'--manifest={args.manifest}', '--no-manifest-update', '--test-types=wdspec', '--processes=1', '--no-pause-after-test',
-               '--no-fail-on-unexpected', '--ssl-type=pregenerated', f'--ca-cert-path={certificates / "cacert.pem"}',
-               f'--host-key-path={certificates / "web-platform.test.key"}', f'--host-cert-path={certificates / "web-platform.test.pem"}', f'--log-wptreport={report}', f'--log-mach={output / "run.log"}', '--log-mach-level=info',
-               *(f'--include={url}' for url in urls)]
-    try:
-        config.write_text(json.dumps(dict(ports=ports(args.port))))
-        with (output / 'console.log').open('w') as console:
-            subprocess.run(command, cwd=output, env=environment, stdout=console, stderr=subprocess.STDOUT)
-    finally:
-        config.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        authority, key, certificate = certificates(args.host, wpt, folder)
+        command = [args.python, '-c', start, str(wpt), '--product=goose_surf', f'--webdriver-binary={ROOT / "tools/webdriver.mjs"}',
+                   *(f'--webdriver-arg={a}' for a in ('--host', args.host)), f'--tests={wpt}', f'--metadata={metadata}',
+                   f'--manifest={args.manifest}', '--no-manifest-update', '--test-types=wdspec', '--processes=1', '--no-pause-after-test',
+                   '--no-fail-on-unexpected', '--ssl-type=pregenerated', f'--ca-cert-path={authority}',
+                   f'--host-key-path={key}', f'--host-cert-path={certificate}', f'--log-wptreport={report}',
+                   f'--log-mach={output / "run.log"}', '--log-mach-level=info', *(f'--include={url}' for url in urls)]
+        try:
+            config.write_text(json.dumps(dict(ports=ports(args.port), **(LOOPBACK if args.host == 'native' else {}))))
+            with (output / 'console.log').open('w') as console:
+                subprocess.run(command, cwd=output, env=environment, stdout=console, stderr=subprocess.STDOUT)
+        finally:
+            config.unlink(missing_ok=True)
     require(report.exists(), f'wptrunner wrote no report: see {output / "console.log"}')
     return json.loads(report.read_text())
 
@@ -191,16 +178,7 @@ def main():
         cases = {url: v for url, v in cases.items() if url.startswith(tuple(args.include))}
         require(cases, 'no such URL')
     output.mkdir(parents=True, exist_ok=True)
-    reasons = {}
-    if args.host == 'native':
-        for url, listed in fixtures(args.python, wpt, cases).items():
-            # The infrastructure test builds an address and never loads it.
-            why = None if url == INFRASTRUCTURE else deferred(listed)
-            if why:
-                reasons[url] = why
-    selected = [url for url in cases if url not in reasons]
-    report = run(args, wpt, selected, output) if selected else dict(results=[])
-    listed = rows(cases, report, reasons)
+    listed = rows(cases, run(args, wpt, list(cases), output))
     verify_checkout(wpt, pin)
     if build:
         require(manual_wpt.producer(ROOT, args.host) == build, 'the build changed during the run')

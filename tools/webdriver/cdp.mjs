@@ -79,8 +79,11 @@ export async function launchHost({ native = false, program, engine, assets, orig
   for (const name of ['NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'KS_FIXTURE_ORIGINS', 'KS_FIXTURE_CA', 'KS_WEBDRIVER_ORIGINS']) delete env[name];
   const args = [];
   if (native) {
-    // The native host enforces the origins itself, and has them in full.
-    env.KS_FIXTURE_ORIGINS = origins.filter(o => LOOPBACK.test(o.host) && /^http/.test(o.scheme)).map(o => `${o.scheme}://${o.host}:${o.port}`).join(',');
+    // The native host enforces the origins itself, and has them in full. A
+    // WebSocket's is that of the server it begins with. HTTPS needs the
+    // authority as well, which only the driver's own option names.
+    env.KS_FIXTURE_ORIGINS = [...new Set(origins.filter(o => LOOPBACK.test(o.host)).map(o => `${o.scheme.replace('ws', 'http')}://${o.host}:${o.port}`))].join(',');
+    if (certificates) env.KS_FIXTURE_CA = resolve(certificates);
     if (!env.KS_FIXTURE_ORIGINS) throw new Error('the native host needs a fixture origin on loopback');
     program ??= `${root}out/ks-serve`;
   } else {
