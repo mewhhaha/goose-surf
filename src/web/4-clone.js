@@ -75,7 +75,7 @@ const plainly = work => {
 // are the objects that move along instead of being copied. With `packs`, plain
 // data becomes `bytes` and `texts`, and only what moves is in the list. With
 // 'away' the bytes are for another process, and hold all if only buffers move.
-const serialize = (value, transfer = [], what = '', forStorage = false, packs = false) => {
+const serialize = (value, transfer = [], what = '', forStorage = false, packs = false, share = null) => {
   cloning = what;
   const away = packs === 'away', texts = [], alone = packs && transfer.length === 0;
   // Most messages are plain data that nothing moves along with.
@@ -103,6 +103,13 @@ const serialize = (value, transfer = [], what = '', forStorage = false, packs = 
   }
   const bytes = packs && !alone && !(away && moving.some(([, kind]) => kind !== 'Y')) ? plainly(prototypes => $.packPlain(value, prototypes, away ? [] : moving.map(([t]) => t), away ? undefined : texts)) : undefined;
   const root = bytes ? undefined : recorder(list, seen, forStorage)(value), ports = [];
+  // Check the worker route before detaching anything in the transfer list.
+  if (share) for (const e of list) {
+    if (e?.[0] !== 'H') continue;
+    const id = share(e[1]);
+    if (!Number.isSafeInteger(id)) notCloned('A SharedArrayBuffer could not be cloned.');
+    e[1] = id;
+  }
   moving.forEach(([t, kind], i) => {
     if (kind === 'Y') {
       if ($.bufferInfo(t, 0)) notCloned('An ArrayBuffer is detached and could not be cloned.');
@@ -188,7 +195,12 @@ const recorder = (list, seen, forStorage) => {
         return;
       }
       case CLS.buffer: {
-        if ($.bufferInfo(v, 1)) { if (!G.crossOriginIsolated || forStorage) notCloned('A SharedArrayBuffer could not be cloned.'); put(['H', v]); return; }
+        if ($.bufferInfo(v, 1)) {
+          if (!K.crossOriginIsolated || !G.crossOriginIsolated || forStorage)
+            notCloned('A SharedArrayBuffer could not be cloned.');
+          put(['H', v, K.mediaCluster]);
+          return;
+        }
         if ($.bufferInfo(v, 0)) notCloned('An ArrayBuffer is detached and could not be cloned.');
         put(['Y', cloneBuffer(v)]);
         return;
@@ -196,7 +208,7 @@ const recorder = (list, seen, forStorage) => {
       case CLS.view: {
         const e = put(['T', Object.prototype.toString.call(v).slice(8, -1), null, v.byteOffset, $.typedInfo(v, 6) ? null : v.length]);
         if ($.typedInfo(v, 5)) notCloned('An ArrayBuffer is detached and could not be cloned.');
-        e[2] = ref(v.buffer);
+        e[2] = ref($.typedInfo(v, 1));
         return;
       }
       case CLS.dataView: {
@@ -261,7 +273,18 @@ const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false) =
         if (!CLONES[e[1]]) notCloned('Interface unavailable in this realm.');
         return made[at] = CLONES[e[1]][1](e[2]);
       case 'Y': return made[at] = copyBuffers ? cloneBuffer(e[1]) : e[1];
-      case 'H': return made[at] = e[1];
+      case 'H': {
+        if (!K.crossOriginIsolated || !G.crossOriginIsolated || K.mediaCluster !== e[2])
+          notCloned('Shared memory belongs to another agent cluster.');
+        if (isBuffer(e[1], true)) return made[at] = $.move(e[1], SharedArrayBuffer.prototype);
+        if (!K.canShare() || !Number.isSafeInteger(e[1])) notCloned('Invalid shared buffer.');
+        const bytes = K.ask('shared', {op:'open', id:e[1]});
+        if (typeof bytes !== 'string') notCloned('Unknown shared buffer.');
+        const b = new SharedArrayBuffer(bytes.length);
+        $.unlatin1(bytes, b);
+        $.bufferMark(b, -1, 2, e[1]);
+        return made[at] = b;
+      }
       case 'T': {
         // The record may be from a process that was taken over: with any other
         // constructor, such as Function, it could run code here.
@@ -311,9 +334,9 @@ const transferOf = (o, metadata) => {
   if (metadata && o.includeUserActivation) metadata.activation = activationSnapshot();
   return transferList(o.transfer);
 };
-const workerRecord = (message, options) => {
+const workerRecord = (message, options, child) => {
   const metadata = {}, transfer = transferOf(options, metadata);
-  const record = serialize(message, transfer, "'postMessage' on 'Worker'", false, !metadata.activation && 'away');
+  const record = serialize(message, transfer, "'postMessage' on 'Worker'", false, !metadata.activation && 'away', b => K.shareBuffer(b, child));
   record.activation = metadata.activation;
   return sentRecord(record);
 };
@@ -368,7 +391,7 @@ const textEntry = e => {
 // Sends what belongs to an entry along, on its own way.
 const shipEntry = e => {
   switch (e[0]) {
-    case 'H': return fail('DataCloneError', 'A SharedArrayBuffer could not be cloned.');
+    case 'H': if (Number.isSafeInteger(e[1])) return e; notCloned('A SharedArrayBuffer could not be cloned.');
     case 'P': case 'MH': return [e[0], ship(e[1])];
     case 'C': return e[3] ? ['C', e[1], e[2], ship(e[3]), ...e.slice(4)] : e;
     case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? ship(x) : x))];

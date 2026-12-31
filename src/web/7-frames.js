@@ -1113,7 +1113,7 @@ class Worker extends EventTarget {
   postMessage(message, options = undefined) {
     const id = workerId(this);
     need(1, arguments, "'postMessage' on 'Worker'");
-    const [head, bytes] = workerRecord(message, options);
+    const [head, bytes] = workerRecord(message, options, id);
     if (workers.has(id)) $.post('workerMessage', JSON.stringify({ id, ...head }), bytes);
   }
   terminate() {

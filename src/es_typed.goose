@@ -317,11 +317,31 @@ fn typed_at(es: const Es&, o: i64, i: i64) -> i64 {
     let x = es.objs[o];
     return es.objs[x.b].a + x.c + i * typed_size(x.a);
 }
+// A shared wrapper keeps its original buffer alive through the GC-traced
+// payload. Only that original holds the host handle, if it has been sent.
+fn shared_root(es: const Es&, buffer: i64) -> i64 {
+    let v = es.objs[buffer].pv;
+    if pv_k(v) == VK_OBJ { return pv_r(v); }
+    return buffer;
+}
+fn shared_access(es: Es&, buffer: i64, at: i64, size: i64, write: bool) {
+    if (buffer_flags(es, buffer) & BF_SHARED) == 0 { return; }
+    let id = val_unpack(es.objs[shared_root(es, buffer)].pv);
+    if id.k != VK_NUM { return; }
+    var done: i64 = 0;
+    while done < size {
+        let n = min(size - done, 4096);
+        host_shared(es, id.n as! i64, at + done, at + done - es.objs[buffer].a, n, write);
+        done += n;
+    }
+}
+
 // Element i of a view, undefined when out of range.
 fn typed_get(es: Es&, o: i64, i: i64) -> Val {
     let base, len, kd, size = typed_span(es, o);
     if i < 0 || i >= len { return v_undef(); }
     let at = base + i * size;
+    shared_access(es, es.objs[o].b, at, size, false);
     if kd == TK_I64 || kd == TK_U64 { return big_of_u64(es, bytes_load(es, at, 8, true), kd == TK_I64); }
     return v_num(typed_read_num(es, at, kd));
 }
@@ -329,6 +349,7 @@ fn typed_put(es: Es&, o: i64, i: i64, x: f64) {
     let base, len, k, size = typed_span(es, o);
     if i < 0 || i >= len { return; }
     typed_write_num(es, base + i * size, k, x);
+    shared_access(es, es.objs[o].b, base + i * size, size, true);
 }
 
 // ToBigInt: the r of the value.
@@ -441,7 +462,11 @@ recursive fn host_set(es: Es&, o: i64, key: i64, v: Val, receiver: Val) -> bool,
     if es.objs[o].a == TK_I64 || es.objs[o].a == TK_U64 {
         let b, ok = to_bigint(es, v);
         if !ok { return true, false; }
-        if i < typed_len(es, o) { let u = big_to_u64(es, b); bytes_store(es, typed_at(es, o, i), u, true); }
+        if i < typed_len(es, o) {
+            let at = typed_at(es, o, i);
+            bytes_store(es, at, big_to_u64(es, b), true);
+            shared_access(es, es.objs[o].b, at, 8, true);
+        }
         return true, true;
     }
     let n, ok = to_number(es, v);
@@ -614,6 +639,7 @@ fn typed_write_els_checked(es: Es&, at: i64, kind: i64, els_start: i64, n: i64) 
 // Returns false if any hole, accessor, custom prototype or value conversion hook is possible.
 fn typed_copy_from(es: Es&, dst: Val, src: Val, offset: i64, count: i64) -> bool {
     if dst.k != VK_OBJ || es.objs[dst.r].cls != OC_HOST || src.k != VK_OBJ || es.objs[src.r].cls != OC_ARRAY { return false; }
+    if (buffer_flags(es, es.objs[dst.r].b) & BF_SHARED) != 0 { return false; }
     if offset < 0 || count < 0 { return false; }
     let a = es.objs[src.r];
     if count > (a.el_len as i64) || a.el_len > a.el_cap { return false; }
@@ -669,6 +695,7 @@ fn typed_numbers(es: Es&, src: Val, kind: i64, proto: i64, buffer_proto: i64) ->
 }
 fn typed_copy_within(es: Es&, view: Val, tv: Val, sv: Val, ev: Val) -> Val {
     if view.k != VK_OBJ || es.objs[view.r].cls != OC_HOST || typed_lost(es, view.r) { return v_bool(false); }
+    if (buffer_flags(es, es.objs[view.r].b) & BF_SHARED) != 0 { return v_bool(false); }
     if tv.k != VK_NUM || sv.k != VK_NUM || (ev.k != VK_UNDEF && ev.k != VK_NUM) { return v_bool(false); }
     let x = es.objs[view.r];
     let len = typed_len(es, view.r);
@@ -751,8 +778,10 @@ recursive fn native_dataview(es: Es&, id: i64, this: Val, ab: i64, argc: i64) ->
     if set {
         if big { bytes_store(es, at, bits, little); }
         else { bytes_write(es, at, kind, x, little); }
+        shared_access(es, view.b, at, typed_size(kind), true);
         return v_undef(), true;
     }
+    shared_access(es, view.b, at, typed_size(kind), false);
     if big { return big_of_u64(es, bytes_load(es, at, 8, little), kind == TK_I64), true; }
     return v_num(bytes_read(es, at, kind, little)), true;
 }
@@ -960,11 +989,13 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         let from = es.objs[a0.r].a + (a1.n as! i64);
         let to = es.objs[a2.r].a + (a3.n as! i64);
         let n = a4.n as! i64;
+        shared_access(es, a0.r, from, n, false);
         // A custom typed-array slice can alias later bytes of the
         // source. Unlike set and copyWithin it observes earlier writes.
         if argc > 5 && truthy(es, arg(es, ab, argc, 5)) && from < to && to < from + n {
             for i in n { es.bytes[to + i] = es.bytes[from + i]; }
         } else { buffer_copy(es, from, to, n); }
+        shared_access(es, a2.r, to, n, true);
         return v_undef(), true;
     }
     if id == 1469 { // dataView(buffer, offset, length or -1, proto)
@@ -1031,24 +1062,38 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         }
         return v_obj(out), true;
     }
-    if id == 1500 { // bufferInfo(buffer, 0 detached | 1 shared | 2 the most it may hold, or -1 | 3 kept)
+    if id == 1500 { // bufferInfo(buffer, 0 detached | 1 shared | 2 maximum | 3 kept | 4 root | 5 broker id)
         let fl = buffer_flags(es, a0.r);
         if a1.n == 0.0 { return v_bool((fl & BF_DETACHED) != 0), true; }
         if a1.n == 1.0 { return v_bool((fl & BF_SHARED) != 0), true; }
         if a1.n == 3.0 { return v_bool((fl & BF_KEEP) != 0), true; }
+        if a1.n == 4.0 { return v_obj(shared_root(es, a0.r)), true; }
+        if a1.n == 5.0 { return val_unpack(es.objs[shared_root(es, a0.r)].pv), true; }
         return v_int(es.objs[a0.r].c), true;
     }
     if id == 1505 { // classOf(object): what kind of object the engine takes it for
         if a0.k != VK_OBJ { return v_int(-1), true; }
         return v_int(es.objs[a0.r].cls), true;
     }
-    if id == 1501 { // bufferMark(buffer, maximum length or -1, flags)
+    if id == 1501 { // bufferMark(buffer, maximum length or -1, flags[, broker id])
+        if argc == 4 { es.objs[shared_root(es, a0.r)].pv = val_pack(a3); }
         es.objs[a0.r].c = a1.n as! i64;
         es.objs[a0.r].d = a2.n as! i64;
         return a0, true;
     }
     if id == 1502 { // bufferResize(buffer, n)
-        buffer_resize(es, a0.r, a1.n as! i64);
+        let root = shared_root(es, a0.r);
+        buffer_resize(es, root, a1.n as! i64);
+        if (buffer_flags(es, root) & BF_SHARED) != 0 {
+            let ref = val_pack(v_obj(root));
+            for i in es.objs.len {
+                if es.objs[i].cls == OC_BUFFER && es.objs[i].pv == ref {
+                    es.objs[i].a = es.objs[root].a;
+                    es.objs[i].b = es.objs[root].b;
+                    es.objs[i].d = es.objs[root].d;
+                }
+            }
+        }
         return v_undef(), true;
     }
     if id == 1503 { // detach(buffer)
@@ -1057,13 +1102,17 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         es.objs[a0.r].b = 0;
         return v_undef(), true;
     }
-    if id == 1504 { // move(buffer, proto): another buffer with its bytes; it loses them
+    if id == 1504 { // move(buffer, proto): detach the source unless shared
         let x = es.objs[a0.r];
         let o = obj_new(es, a1.r, OC_BUFFER);
         es.objs[o].a = x.a;
         es.objs[o].b = x.b;
         es.objs[o].c = x.c;
         es.objs[o].d = x.d;
+        if (buffer_flags(es, a0.r) & BF_SHARED) != 0 {
+            es.objs[o].pv = val_pack(v_obj(shared_root(es, a0.r)));
+            return v_obj(o), true;
+        }
         es.objs[a0.r].d = max(0, x.d) | BF_DETACHED;
         es.objs[a0.r].b = 0;
         return v_obj(o), true;

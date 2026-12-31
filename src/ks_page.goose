@@ -1360,6 +1360,27 @@ recursive fn host_pause(es: Es&, exception: bool, rejection_in: bool, handled_ov
     es.world = saved_world;
 }
 
+// Only accesses to brokered buffers come here. No descriptor,
+// page address or memory mapping crosses the engine boundary.
+fn host_shared(es: Es&, id: i64, at: i64, offset: i64, size: i64, write: bool) {
+    let start = es.out.len;
+    out(es, "{\"what\":\"shared\",\"op\":\"bytes\",\"id\":"); out_int(es, id);
+    out(es, ",\"offset\":"); out_int(es, offset);
+    out(es, ",\"size\":"); out_int(es, size);
+    if write {
+        out(es, ",\"value\":\"");
+        for i in size { out_unit(es, es.bytes[at + i] as i64); }
+        out(es, "\"");
+    }
+    out(es, "}");
+    let msg = take_output_string(es, start);
+    let result, ok = page_dialog(es, atom(es, "sync"), msg, atom(es, ""));
+    if !write && ok && result.k == VK_STR && es.strs[result.r].len == size {
+        let from = es.strs[result.r].start;
+        for i in size { es.bytes[at + i] = es.units[from + i] as! u8; }
+    }
+}
+
 // alert/confirm/prompt block the page until the host answers; other input
 // lines wait in es.inq.
 recursive fn page_dialog(es: Es&, kind: i64, msg: i64, def: i64) -> Val, bool {

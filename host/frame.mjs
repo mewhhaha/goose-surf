@@ -3,6 +3,7 @@
 import { Engine, Seat, sendAnswer } from './engine.mjs';
 import { site } from './cookies.mjs';
 import { displayable, isMedia, refererFor, referrerPolicyOf } from './network.mjs';
+import { SharedMemory } from './shared-memory.mjs';
 import { Worker, SharedWorkers, workerWish } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
@@ -418,6 +419,8 @@ export class Frame {
     this.parent?.setChildSight(this.key, false);
     for (const w of this.workers.values()) w.close();
     this.workers.clear();
+    this.sharedMemory?.release(this);
+    this.sharedMemory = null;
     for (const c of [...this.children.values()]) this.#remove(c, reason);
   }
   // Would this document or one in it hear that it goes away?
@@ -746,6 +749,10 @@ export class Frame {
   }
   async _answer(o) {
     const { engine } = this;
+    if (o.what === 'shared') {
+      if (this.sharedMemory) return this.sharedMemory.answer(this, null, o);
+      return engine?.answerDialog(true, 'null');
+    }
     if (o.what === 'siblingOwner') {
       // Only a live sibling may be queried. No attributes, documents or
       // storage cross processes, even after explicit domain relaxation.
@@ -1553,6 +1560,7 @@ export class Frame {
       if (!clusters.has(this.origin)) clusters.set(this.origin, originAgentCluster);
       originAgentCluster = crossOriginIsolated || clusters.get(this.origin);
     }
+    if (crossOriginIsolated && this.origin !== 'null') this.sharedMemory = new SharedMemory();
     this.#start(lazy);
     this.toolsAllowed = this.#evalToolsAllowed(permPolicy);
     this.#fullscreenHeaders = permPolicy;
