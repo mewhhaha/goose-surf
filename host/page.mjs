@@ -11,6 +11,7 @@ import { TabHistory } from './history.mjs';
 import { PageNetwork } from './network.mjs';
 import { scriptHash } from './encoding.mjs';
 import { newId } from './common.mjs';
+import { Emulation } from './emulation.mjs';
 import { DebugSupport } from './engine.mjs';
 
 // Advertise the headless shell so clients can install their default fonts.
@@ -172,6 +173,7 @@ export class Page {
     Object.assign(this, opening, { browser, context });
     this.layoutMode = browser.layoutMode;
     this.network = new PageNetwork(this);
+    this.emulation = new Emulation(this);
     this.main = this.focused = new Frame(this);
     this.main.windowName = this.windowName;
     if (this.popup) this.placed = {engine:this.popup.engine, place:this.popup.place};
@@ -1123,6 +1125,7 @@ export class Page {
   }
   async #setMetrics(p, override = true) {
     this.metrics = override ? p : {};
+    await this.emulation.setScreen(this.metrics);
     if (this.main.engine?.isLazy && !this.#visual) {
       this.main.engine.updateLazy(c => { c.metrics = this.metrics; });
       return {};
@@ -2378,7 +2381,7 @@ export class Page {
         await this.#applyMedia();
         return {};
       case 'Emulation.setTouchEmulationEnabled': this.touch = p.enabled ? (p.maxTouchPoints || 1) : +(process.env.KS_TOUCH ?? 0); return {};
-      case 'Emulation.setUserAgentOverride': case 'Network.setUserAgentOverride': this.userAgent = p.userAgent || USER_AGENT; return {};
+      case 'Emulation.setUserAgentOverride': case 'Network.setUserAgentOverride': this.userAgent = p.userAgent || USER_AGENT; return this.emulation.setAcceptLanguage(p.acceptLanguage);
       case 'Network.setBypassServiceWorker':
         if (typeof p.bypass !== 'boolean') throw new Error('bypass must be a boolean');
         if (p.bypass) this.network.bypass.add(sessionId);
@@ -2675,6 +2678,8 @@ export class Page {
       }
       case 'Performance.getMetrics': return { metrics: [] };
     }
+    const emulated = await this.emulation.handle(method, p);
+    if (emulated) return emulated;
     if (STUBS.has(method)) return {};
     if (method === 'Input.dispatchTouchEvent') {
       const pts = Array.isArray(p.touchPoints) ? p.touchPoints : [];
@@ -2728,7 +2733,7 @@ export class Page {
 const STUBS = new Set([
   'Page.setWebLifecycleState', 'Page.setAdBlockingEnabled', 'Page.setDownloadBehavior',
   'Network.overrideNetworkState', 'Network.setAttachDebugStack', 'Security.setIgnoreCertificateErrors',
-  'Emulation.setEmitTouchEventsForMouse', 'Emulation.setLocaleOverride', 'Emulation.setTimezoneOverride', 'Emulation.setGeolocationOverride', 'Emulation.clearGeolocationOverride',
+  'Emulation.setEmitTouchEventsForMouse',
   'Emulation.setCPUThrottlingRate', 'Emulation.setIdleOverride', 'Emulation.clearIdleOverride', 'Emulation.setVisibleSize', 'Emulation.setEmulatedVisionDeficiency', 'Emulation.setScrollbarsHidden',
   'Target.setAutoAttach', 'Target.activateTarget', 'Runtime.setMaxCallStackSizeToCapture', 'DOMDebugger.setInstrumentationBreakpoint', 'Overlay.setShowViewportSizeOnResize',
   'Performance.setTimeDomain', 'ServiceWorker.setForceUpdateOnPageLoad', 'Storage.setInterestGroupTracking', 'Autofill.setAddresses', 'WebAuthn.setUserVerified',
