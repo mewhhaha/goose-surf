@@ -8339,7 +8339,8 @@ recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64,
             return es.props[slot].v, true;
         }
     }
-    let wp = if iso >= 0 { own_prop(es, iso, name) } else { -1 };
+    let declared = world_declares(es, world, name);
+    let wp = if iso >= 0 && !declared { own_prop(es, iso, name) } else { -1 };
     if wp >= 0 {
         if (es.props[wp].flags & PF_ACCESSOR) != 0 {
             let v, read = get(es, v_obj(iso), name);
@@ -8355,7 +8356,7 @@ recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64,
         }
         return es.props[wp].v, true;
     }
-    let kept = if no_trap { jit_kept_global(es, global, name, is_pre) } else { kept_global(es, global, name) };
+    let kept = if declared { -1 } else if no_trap { jit_kept_global(es, global, name, is_pre) } else { kept_global(es, global, name) };
     if kept >= 0 {
         let v, read = get_from(es, kept, name, v_obj(global));
         if !read { return PV_UNDEF, false; }
@@ -14232,7 +14233,7 @@ recursive fn jit_exec(
                 let gl = es.global_lex.get(lk);
                 let alone = world_iso(es, cur_world);
                 var ok = true;
-                if world_off(cur_world) != 0 && (mode == 2 || own_prop(es, alone, name) >= 0 || (!es.global_lex.contains(lk) && own_prop(es, global, name) < 0)) {
+                if world_off(cur_world) != 0 && !es.global_lex.contains(lk) && (mode == 2 || own_prop(es, alone, name) >= 0 || own_prop(es, global, name) < 0) {
                     let wp = own_prop(es, alone, name);
                     if wp >= 0 && (es.props[wp].flags & PF_ACCESSOR) != 0 { ok = set_on(es, alone, name, v, v_obj(alone)); }
                     else { put_prop(es, alone, name, v, PF_DEFAULT); }

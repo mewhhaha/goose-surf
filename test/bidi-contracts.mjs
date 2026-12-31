@@ -31,6 +31,7 @@ const pages = {
   '/nested': '<!doctype html><iframe id=outer src="/middle"></iframe>', '/middle': '<!doctype html><iframe src="/one"></iframe>',
   '/hop': '<!doctype html><iframe src="/hopping"></iframe>', '/hopping': '<!doctype html><script>location.href = "/slow"</script>',
   '/slow': '<!doctype html><title>Slow</title>',
+  '/stay': '<!doctype html><title>Stay</title><script>addEventListener("beforeunload", e => e.preventDefault())</script>',
   '/wide': '<!doctype html><style>body { margin: 0 } div { width: 1400px; height: 10px; background: red }</style><div></div><iframe src="/sheets"></iframe>',
   '/sheets': '<!doctype html><style>p { break-after: page }</style><p>1</p><p>2</p><p>3</p>',
   '/file': '<!doctype html><input type=file multiple style="position:absolute;left:0;top:0;width:200px;height:50px"><script>const seen = []; for (const type of ["change", "cancel"]) document.querySelector("input").addEventListener(type, e => seen.push(type))</script>',
@@ -177,6 +178,24 @@ try {
   await aside('const kept = 1; class Kept {}');
   assert.equal(await aside('[kept, typeof Kept].join()'), '1,function');
   assert.equal(await page.evaluate('[typeof kept, typeof Kept].join()'), 'undefined,undefined');
+  // One with the name of a built-in hides it and leaves it as it was, also
+  // where code runs often enough to be compiled.
+  await aside('const Map = 1; let Set = 2; globalThis.often = n => { let sum = 0; for (let i = 0; i < n; i++) { try { Map = 9; } catch { sum += Map; } Set = 3; } return sum + typeof Map + Set; }; 0');
+  for (const n of [1, 20000]) assert.equal(await aside(`often(${n})`), `${n}number3`);
+  assert.equal(await aside('[new globalThis.Map([[1, 2]]).size, typeof globalThis.Set].join()'), '1,function');
+
+  // ------------------- a page that the user keeps goes on with what it asked for
+  const stays = await open();
+  await stays.go('/stay');
+  for (const type of ['mousePressed', 'mouseReleased']) await stays.send('Input.dispatchMouseEvent', { type, x: 20, y: 20, button: 'left', clickCount: 1 });
+  await stays.evaluate('globalThis.answer = fetch("/slow").then(r => r.text()); 0');
+  const kept = stays.send('Page.navigate', { url: `${origin}/two` });
+  assert.equal((await heard('Page.javascriptDialogOpening')).params.type, 'beforeunload');
+  await stays.send('Page.handleJavaScriptDialog', { accept: false });
+  assert.equal((await kept).errorText, 'net::ERR_ABORTED');
+  assert.equal(await stays.evaluate('Promise.race([answer, new Promise(done => setTimeout(done, 3000, "nothing"))])'), pages['/slow']);
+  assert.equal(await stays.evaluate('location.pathname'), '/stay');
+  await stays.close();
 
   // ----------------------------- workers that pages share are targets by request
   events.length = 0;

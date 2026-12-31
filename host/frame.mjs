@@ -73,6 +73,7 @@ export class Frame {
   #pendingNavigation = null;
   #coming = 0; // the navigation that has neither a document yet nor failed
   #stops = 0;
+  #asked = 0; // how often a client's navigation asked the document whether it may leave
   rewritten = false; // document.open() took the place of the empty document it starts with
   _idleTimer = null;
   _idleDue = 0;
@@ -1182,8 +1183,23 @@ export class Frame {
   async navigate(url, { timed = false, browserInitiated = false, asks = false, initiator = null, form = false, object = false, method = 'GET', body = null, contentType, replace = false, source = null, policy: askedPolicy = '', referer, history = null, cache = 'default', gesture = false, committed = () => {} } = {}) {
     if (!URL.canParse(url)) throw Object.assign(new Error('Cannot navigate to invalid URL'), { code: -32000 });
     const { page } = this;
+    const loaderId = newId(), announce = () => {
+      page.emit('Page', 'Page.frameStartedNavigating', { frameId: this.id, url, loaderId, navigationType: history ? 'historyDifferentDocument' : 'differentDocument' });
+      page.emit('Page', 'Page.frameStartedLoading', { frameId: this.id });
+    };
+    // Nothing has begun until the document lets go. If it stays, its requests go on.
+    const asking = asks && this.mayStay();
+    if (asking) {
+      const turn = ++this.#asked, before = this._navigation;
+      announce();
+      const goes = await this.letsGo();
+      if (turn !== this.#asked || before !== this._navigation || this._closed || this._detached) return {loaderId,errorText:'net::ERR_ABORTED'};
+      if (!goes) {
+        page.emit('Page', 'Page.frameStoppedLoading', { frameId: this.id });
+        return {loaderId,errorText:'net::ERR_ABORTED'};
+      }
+    }
     const n = ++this._navigation;
-    const loaderId = newId();
     if (this.#reserveOuter && !this.#outerPlace) {
       this.#outerPlace = await this.#reserveOuter;
       if (n !== this._navigation || this._closed || this._detached) return {loaderId,errorText:'net::ERR_ABORTED'};
@@ -1198,8 +1214,7 @@ export class Frame {
     this.#swapped?.('');
     this.#coming = n;
     page.network.cancel(this);
-    page.emit('Page', 'Page.frameStartedNavigating', { frameId: this.id, url, loaderId, navigationType: history ? 'historyDifferentDocument' : 'differentDocument' });
-    page.emit('Page', 'Page.frameStartedLoading', { frameId: this.id });
+    if (!asking) announce();
     const stop = (errorText, message = '') => {
       // An embed shows the error page, an object what is inside it.
       if (object && object !== 'embed') {
@@ -1209,11 +1224,6 @@ export class Frame {
       else { this._stopped(); if (this.parent) this.parent.engine?.fetched(-1, { frameLoaded: this.key }); }
       return { loaderId, errorText };
     };
-    if (asks && this.mayStay()) {
-      const goes = await this.letsGo();
-      if (n !== this._navigation || this._closed || this._detached) return {loaderId,errorText:'net::ERR_ABORTED'};
-      if (!goes) return stop('net::ERR_ABORTED');
-    }
     let crossed = false, imageResponse, html = '', status = 200, endpoints = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, embedderPolicy = '', originAgentCluster;
     const u = new URL(url);
     if (this.repeatsAncestor(u.href)) return this.#skipEmbedding(loaderId);
