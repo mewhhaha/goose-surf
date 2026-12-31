@@ -89,7 +89,7 @@ const until = async (test, what) => { for (const end = Date.now() + 10000; ;) { 
 try {
   // ------------------------------------------------------- who may drive it
   assert.equal((await ok('GET', '/status')).ready, true);
-  for (const headers of [{ origin }, { origin: 'null' }, { host: `rebound.example:${port}` }, { host: '127.0.0.1:1' }]) {
+  for (const headers of [{ origin }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site' }, { host: `rebound.example:${port}` }, { host: '127.0.0.1:1' }]) {
     await no('unknown error', 500, 'GET', '/status', undefined, headers);
     await no('unknown error', 500, 'POST', '/session', { capabilities: {} }, headers);
   }

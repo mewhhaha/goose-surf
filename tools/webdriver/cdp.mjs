@@ -57,8 +57,6 @@ export class CdpError extends Error {
   get gone() { return this.code === 'closed' || /Cannot find context|context was destroyed|No session with given id|Session closed|Target closed|No frame|Could not find (object|node)|page has gone|closed/i.test(this.message); }
 }
 
-// The hosts that may be named, `*.` standing for every name below one.
-const named = (host, list) => list.some(name => name.startsWith('*.') ? host.endsWith(name.slice(1)) : host === name);
 const LOOPBACK = /^(127(?:\.\d{1,3}){3}|\[::1\]|localhost)$/;
 
 // Every origin a fixture server may have. A name other than loopback's must
@@ -114,5 +112,3 @@ export async function launchHost({ native = false, program, engine, assets, orig
     }),
   };
 }
-
-export { named, LOOPBACK };

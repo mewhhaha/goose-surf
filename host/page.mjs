@@ -151,6 +151,7 @@ export class Page {
   #interceptDrags = new Set();
   #hoverFrame = null;
   #mouseQueue = null;
+  #waitingPress = null;
   #pendingMouse = 0;
   #mouseDone = () => { if (--this.#pendingMouse === 0) this.#mouseQueue = null; };
   #mouseReleased = () => {
@@ -1170,7 +1171,12 @@ export class Page {
   // round trips than the next event, which must not overtake it.
   #mouse(p) {
     let next;
-    if (this.#mouseQueue) next = this.#queueMouse(p);
+    const press = this.#waitingPress;
+    this.#waitingPress = null;
+    if (press && p.type === 'mouseReleased' && p.button === press.p.button && p.x === press.p.x && p.y === press.p.y) {
+      press.release = p;
+      next = press.next;
+    } else if (this.#mouseQueue) next = this.#queueMouse(p);
     else next = this.#routeMouse(p);
     this.#pendingMouse++;
     let completed = this.#mouseDone;
@@ -1178,7 +1184,23 @@ export class Page {
     this.#mouseQueue = next.then(completed, this.#mouseDone);
     return next;
   }
-  #queueMouse(p) { return this.#mouseQueue.then(() => this.#routeMouse(p)); }
+  #queueMouse(p) {
+    const turn = { p, release: null, next: null };
+    if (p.type === 'mousePressed') this.#waitingPress = turn;
+    return turn.next = this.#mouseQueue.then(() => {
+      if (this.#waitingPress === turn) this.#waitingPress = null;
+      return turn.release ? this.#routeClick(p, turn.release) : this.#routeMouse(p);
+    });
+  }
+  // Input that already waits goes before timers. A press goes to the page
+  // together with its release, so no timer has a turn between the two.
+  async #routeClick(press, release) {
+    const { released } = await this.#routeMouse({ ...press, release });
+    // The press took its own frame away. The release is for what is there now.
+    if (!released) await this.#routeMouse(release);
+    else this.#grab = null;
+    return {};
+  }
   async #routeDrag(p) {
     const old = this.#dragFrame;
     if (p.type === 'dragCancel') {
@@ -1253,7 +1275,7 @@ export class Page {
     if (p.type === 'mousePressed') { this.#grab = frame; this.focusFrame(frame); }
     if (p.type === 'mouseReleased') this.#grab = null;
     try {
-      const local = frame.main ? p : { ...p, x, y };
+      const local = frame.main ? p : { ...p, x, y, ...p.release && { release: { ...p.release, x, y } } };
       if (grabbed && p.type === 'mouseMoved') {
         const data = await frame.hook('heldMove',local);
         if (data) this.#dragSource = {frame, engine:frame.engine, data};

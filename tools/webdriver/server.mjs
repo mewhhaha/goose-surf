@@ -104,11 +104,12 @@ export class Driver {
     response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', 'content-length': text.length });
     response.end(text);
   }
-  // Only a local program may drive the browser. A web page sends an Origin,
-  // and one that had a name rebound to this machine sends another Host.
+  // Only a local program may drive the browser. A web page sends an Origin
+  // or, with a GET for an image, says that it is one in Sec-Fetch-Site. One
+  // that had a name rebound to this machine sends another Host.
   #admit(request) {
     const { port } = this.server.address();
-    if (request.headers.origin !== undefined || ![`127.0.0.1:${port}`, `localhost:${port}`].includes(request.headers.host))
+    if (request.headers.origin !== undefined || request.headers['sec-fetch-site'] !== undefined || ![`127.0.0.1:${port}`, `localhost:${port}`].includes(request.headers.host))
       throw new WebDriverError('unknown error', 'only a local client may use this server');
   }
   async close() {

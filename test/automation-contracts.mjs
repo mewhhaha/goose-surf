@@ -29,6 +29,11 @@ const { fixtureOrigins, launchHost } = await import('../tools/webdriver/cdp.mjs'
 const pages = {
   '/one': '<!doctype html><title>One</title>', '/two': '<!doctype html><title>Two</title>',
   '/pages': `<!doctype html><style>@page { @bottom-center { content: counter(page) " of " counter(pages) } } div { break-after: page }</style>${'<div>x</div>'.repeat(5)}`,
+  '/click': `<!doctype html><style>body { margin: 0 } iframe { display: block; border: 0; width: 200px; height: 100px }</style><div style="height: 100px">x</div><script>
+    const log = [], tell = what => (parent === window ? log.push(what) : parent.postMessage(what, '*'));
+    onmessage = e => log.push(e.data);
+    addEventListener('mousedown', () => { tell('down'); setTimeout(() => tell('timer')); Promise.resolve().then(() => tell('microtask')); });
+    for (const type of ['mouseup', 'click']) addEventListener(type, () => tell(type));</script>`,
   '/fingers': `<!doctype html><style>body { margin: 0; touch-action: none } div { width: 100px; height: 100px; float: left }</style><div id=a></div><div id=b></div>
     <script>const seen = [];
     for (const type of ['touchstart', 'touchend']) addEventListener(type, e => seen.push([type, e.target.id, e.changedTouches.length, e.touches.length]));
@@ -39,7 +44,7 @@ const server = createServer((req, res) => { res.writeHead(200, { 'content-type':
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const origin = `http://127.0.0.1:${server.address().port}`, native = process.env.KS_HOST;
-const host = await launchHost({ native: !!native, program: native || undefined, origins: fixtureOrigins([origin]) });
+const host = await launchHost({ native: !!native, program: native || undefined, origins: fixtureOrigins([origin, `http://localhost:${server.address().port}`]) });
 const cdp = await host.open(), events = [];
 cdp.listen(event => events.push(event));
 const heard = async (method, test = () => true) => {
@@ -143,6 +148,32 @@ try {
   for (const ranges of ['x', '3-2', '0', '-', '1-2-3', '1 2', '1.5']) await assert.rejects(print(ranges), /Page range syntax error/, ranges);
   await assert.rejects(print('9-'), /exceeds page count/);
   assert.equal(await print(''), 5, 'printing must recover');
+
+  // ----------------------- a click whose press and release arrive together
+  const other = `http://localhost:${server.address().port}`;
+  const button = (type, y) => page.send('Input.dispatchMouseEvent', { type, x: 20, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 });
+  const click = y => Promise.all(['mouseMoved', 'mousePressed', 'mouseReleased'].map(type => button(type, y)));
+  const logged = async count => { for (const end = Date.now() + 5000; await page.evaluate('log.length') < count; ) assert(Date.now() < end, 'the click did not end'); return page.evaluate('log.splice(0)'); };
+  const whole = ['down', 'microtask', 'mouseup', 'click', 'timer'];
+  await page.go('/click');
+  for (let i = 0; i < 20; i++) { await click(20); assert.deepEqual(await logged(5), whole, 'a timer ran within a click'); }
+  // A press on its own lets the page go on.
+  await button('mouseMoved', 20);
+  await button('mousePressed', 20);
+  assert.deepEqual(await logged(3), ['down', 'microtask', 'timer']);
+  await button('mouseReleased', 20);
+  assert.deepEqual(await logged(2), ['mouseup', 'click']);
+  for (const base of [origin, other]) {
+    await page.evaluate(`new Promise(done => { document.querySelector('iframe')?.remove(); const f = document.createElement('iframe'); f.onload = done; f.src = '${base}/click'; document.body.append(f); }).then(() => {})`);
+    for (let i = 0; i < 5; i++) { await click(130); assert.deepEqual(await logged(5), whole, `in a frame of ${base}`); }
+  }
+  // The release of a press that took its own frame away is for what is there now.
+  await page.evaluate(`new Promise(done => { document.querySelector('iframe').remove(); const f = document.createElement('iframe'); f.onload = done; f.src = '/click'; document.body.append(f); }).then(() => { const f = document.querySelector('iframe'); f.contentWindow.addEventListener('mousedown', () => { f.replaceWith(Object.assign(document.createElement('p'), { style: 'height: 100px; margin: 0' })); }); log.length = 0; })`);
+  await click(130);
+  const left = await page.evaluate('new Promise(done => setTimeout(() => done(log.splice(0)), 50))');
+  assert(left.includes('mouseup') && !left.includes('click'), JSON.stringify(left));
+  await click(20);
+  assert.deepEqual(await logged(5), whole, 'clicks must recover');
 
   // ----------------------------------------------------------- pens and fingers
   await page.go('/fingers');
