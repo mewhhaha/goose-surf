@@ -3037,7 +3037,7 @@ jobs:
           KS_HOST= timeout 60s node test/webm-files.mjs
           KS_HOST=out/ks-serve timeout 60s node test/webm-files.mjs
       - &media
-        name: Verify timed text, built-in VP8 decoding, codec refusal and Chromium playback
+        name: Verify timed text, built-in video decoding and Chromium playback
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
@@ -3046,17 +3046,16 @@ jobs:
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           python3 tools/browser-issues.py tracks out/pr-wpt/tracks --run
-          # Exercise the same frames and cues on Surf's built-in VP8 decoder.
-          # Keep the original AVC and VP9 fixtures for the Chromium control.
+          # The fixtures are AVC and VP9. Make VP8 clips of two of them.
           command -v ffmpeg >/dev/null || sudo apt-get install -y --no-install-recommends ffmpeg
           mkdir -p out/media
           cp -R out/ks-serve out/ks-engine out/assets out/media/
           export KS_HOST="$PWD/out/media/ks-serve"
           ffmpeg -v error -i "$WPT_SRC/media/green-at-15.mp4" -an -c:v libvpx -g 30 -b:v 500k out/media/green-vp8.webm
           ffmpeg -v error -i test/fixtures/film.mp4 -an -c:v libvpx -b:v 500k out/media/film-vp8.webm
-          CHROMIUM= timeout 80s node test/video-playback.mjs --vp8 --webm --node
-          timeout 100s node test/video-playback.mjs --vp8 --webm
-          timeout 100s node test/video-codecs.mjs --vp8
+          CHROMIUM= timeout 80s node test/video-playback.mjs --vp8 --node
+          timeout 100s node test/video-playback.mjs --vp8
+          timeout 100s node test/video-codecs.mjs
           timeout 30s node test/audio-codecs.mjs --no-audio
       - &page_replies
         name: Check pictures and strings from a page that is not to be trusted

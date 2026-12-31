@@ -1,6 +1,7 @@
 // Linux x86-64 page sandbox and preloaded engine factory.
 import ks_linux;
 import ks_codecs_bridge;
+import ks_h264;
 import ks_vp8;
 import ks_vp9;
 import os;
@@ -26,8 +27,10 @@ fn ks_audio(args: i64[:], data: const u8[:], description: const u8[:], out: u8[:
     return 0;
 }
 fn ks_codec(args: i64[:], data: const u8[:], out: u8[:]) -> i64 {
-    // Without arguments, one bit for each codec there is: 1 is VP8, 2 is VP9.
-    if args.len == 0 { return 6; }
+    // Without arguments, one bit for each codec there is: 1 is VP8, 2 is VP9,
+    // 3 is H.264.
+    if args.len == 0 { return 14; }
+    if args[0] == -3 { return ks_h264::codec(args, data, out); }
     return if args[0] == -2 { ks_vp9::codec(args, data, out) } else { ks_vp8::codec(args, data, out) };
 }
 fn ks_video(id: i64, data: const u8[:], out: u8[:], w: i64, h: i64) -> i64 {
