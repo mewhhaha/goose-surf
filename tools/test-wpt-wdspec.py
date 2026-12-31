@@ -73,7 +73,7 @@ class Inventory(unittest.TestCase):
         self.assertIsNone(wdspec.deferred([['a', ['session', 'http']], ['b', ['add_browser_capabilities']]]))
         why = wdspec.deferred([['a', ['session', 'inline']], ['b', ['session']]])
         self.assertIn('1 of 2 tests', why)
-        self.assertIn('#480', why)
+        self.assertIn('https://web-platform.test', why)
 
     def test_ports_stay_in_the_range_that_was_given(self):
         ports = wdspec.ports(9100)
@@ -98,7 +98,7 @@ class Outcomes(unittest.TestCase):
     def test_rows_cover_every_case_once(self):
         cases = {CLASSIC: None, LONG: 'long', wdspec.INFRASTRUCTURE: None}
         report = dict(results=[result(CLASSIC, 'OK', 'PASS')])
-        rows = wdspec.rows(cases, report, {LONG: 'needs HTTPS (#480)'})
+        rows = wdspec.rows(cases, report, {LONG: 'needs web-platform.test (#487)'})
         self.assertEqual([(r['url'], r['family'], r['status']) for r in rows],
                          [(CLASSIC, 'classic', 'pass'), (LONG, 'classic', 'unsupported'), (wdspec.INFRASTRUCTURE, 'infrastructure', 'incomplete')])
         self.assertEqual(wdspec.family('/webdriver/tests/bidi/log/x.py'), 'bidi')
@@ -107,7 +107,7 @@ class Outcomes(unittest.TestCase):
                 wdspec.rows(cases, bad, {LONG: 'deferred'})
 
     def test_the_ledger_takes_a_receipt(self):
-        rows = wdspec.rows({CLASSIC: None, LONG: 'long'}, dict(results=[result(CLASSIC, 'OK', 'PASS', 'FAIL')]), {LONG: 'needs HTTPS (#480)'})
+        rows = wdspec.rows({CLASSIC: None, LONG: 'long'}, dict(results=[result(CLASSIC, 'OK', 'PASS', 'FAIL')]), {LONG: 'needs web-platform.test (#487)'})
         pin, sha, tree, commit = 'a' * 40, 'b' * 64, 'c' * 40, 'd' * 40
         build = dict(gitCommit=commit, gitTree=tree, hostMode='native', hostSha256='e' * 64, ksEngineSha256='f' * 64)
         receipt = wdspec.receipt(build, 'native', pin, rows)

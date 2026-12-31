@@ -16,9 +16,14 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 HOSTS = {
-    'node': {'KS_HOST': '', 'WPT_LOOPBACK_SITES': '0', 'origin': 'web-platform.test'},
-    'native': {'KS_HOST': 'out/ks-serve', 'WPT_LOOPBACK_SITES': '1', 'origin': 'localhost'},
+    'node': {'KS_HOST': '', 'WPT_LOOPBACK_SITES': '0', 'WPT_NATIVE_HTTPS': '0', 'origin': 'web-platform.test'},
+    'native': {'KS_HOST': 'out/ks-serve', 'WPT_LOOPBACK_SITES': '1', 'WPT_NATIVE_HTTPS': '1', 'origin': 'localhost'},
 }
+# The exact origins the native host may load while it runs HTTPS fixtures.
+# test/wpt-suite.mjs passes them on and records them in its summary.
+FIXTURE_ORIGINS = [f'{scheme}://{name}:{port}' for name in ('localhost', '127.0.0.1')
+                   for scheme, ports in (('http', (8000, 8001, 8002)), ('https', (8443, 8444, 8445)))
+                   for port in ports]
 
 
 def encode(value):
@@ -184,7 +189,7 @@ def is_print_crashtest(url):
     return '-' in stem and stem.rsplit('-', 1)[1].split('.', 1)[0].lower() == 'print'
 
 
-def defer(case, host, *, defer_nested=False, defer_routing=False):
+def defer(case, host, *, defer_nested=False, defer_routing=False, defer_https=False):
     kind, url = case['type'], case['url']
     if kind == 'print-reftest':
         return 'print comparison unavailable'
@@ -209,27 +214,29 @@ def defer(case, host, *, defer_nested=False, defer_routing=False):
         route = 'https'
     if case['protocol'] != route:
         return 'other protocol or routing'
-    if route == 'https' and host == 'native':
+    if defer_https and route == 'https' and host == 'native':
+        # Plans before version 4 had no certificate the native host could verify.
         return 'native HTTPS unavailable'
     return None
 
 
-def generate(inventory, selection, size, *, historical_setup=None, defer_nested=False, defer_routing=False):
+def generate(inventory, selection, size, *, historical_setup=None, defer_nested=False, defer_routing=False,
+             defer_https=False):
     config = setup()
     if historical_setup is not None:
         config = {**config, **historical_setup}
     cases, baseline, dependencies = load_cases(inventory, selection, config['wpt'])
     files = {}
-    version = 2 if (historical_setup is not None or defer_nested or defer_routing) else 3
+    version = 2 if (historical_setup is not None or defer_nested or defer_routing or defer_https) else 4
     plan = {'version': version, 'setup': config, 'size': size, 'baseline': baseline,
             'coverageSha256': digest(encode(cases)), 'cases': cases, 'hosts': {}}
-    if dependencies and version == 3:
+    if dependencies and version == 4:
         plan['referenceDependencies'] = dependencies
     for host in HOSTS:
         groups = defaultdict(list)
         deferred = {}
         for case in cases:
-            reason = defer(case, host, defer_nested=defer_nested, defer_routing=defer_routing)
+            reason = defer(case, host, defer_nested=defer_nested, defer_routing=defer_routing, defer_https=defer_https)
             if reason:
                 deferred[case['url']] = reason
             else:
@@ -421,6 +428,7 @@ def execute(directory, dest, host, shard, config):
         env = dict(os.environ, **config['env'], TMPDIR=tmp, SAMPLE='1',
                    KS_HOST=HOSTS[host]['KS_HOST'], WPT_HOST=HOSTS[host]['origin'],
                    WPT_LOOPBACK_SITES=HOSTS[host]['WPT_LOOPBACK_SITES'],
+                   WPT_NATIVE_HTTPS=HOSTS[host]['WPT_NATIVE_HTTPS'],
                    WPT_TEST_TYPE=shard['type'],
                    TESTS=str(directory / shard['tests']), RESULTS=str(dest / 'results.json'),
                    SUMMARY=str(dest / 'summary.json'))
@@ -591,7 +599,9 @@ def reconcile(dest, host, shard, urls, config, build, refs):
         limits = summary['nativeLimitations']
         check(limits['loadingPolicyPreserved'] is True and type(limits['skippedHttpsCount']) is int
               and limits['skippedHttpsCount'] == 0
-              and summary['alternateHost'] == '127.0.0.1', 'wrong native routing')
+              and summary['alternateHost'] == '127.0.0.1'
+              and summary.get('fixtureOrigins') == (FIXTURE_ORIGINS if shard['protocol'] == 'https' else None),
+              'wrong native routing')
     check(encode(summary['coverage']) == encode(dict(ok=True, missing=[], duplicates=[], unexpected=[]))
           and rows.keys() == set(urls) and type(summary['total']) is int and summary['total'] == len(urls)
           and raw['truncated'] is False and type(raw['requested']) is int and raw['requested'] == len(urls)

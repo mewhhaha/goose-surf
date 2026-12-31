@@ -364,14 +364,17 @@ class PerformanceTiming {
 }
 // The host tells of the document's request in milliseconds after it began,
 // `start` after the navigation did. How it ended comes when it has.
+// With a clock in whole milliseconds a connection can begin together with the
+// navigation. For a secure one 0 would say that it wasn't.
+const connectedAt = r => Math.max(r.start + r.from, r.secure ? 0.1 : 0);
 const REQUEST_TIMES = {
   unloadEventStart:r => r.unload?.[0], unloadEventEnd:r => r.unload?.[1],
   redirectStart:r => r.hops && Math.max(r.start, 0.1), redirectEnd:r => r.hops && r.start + r.from,
-  secureConnectionStart:r => r.secure && r.start + r.from, requestStart:r => r.start + r.asked,
+  secureConnectionStart:r => r.secure && connectedAt(r), requestStart:r => Math.max(r.start + r.asked, connectedAt(r)),
   responseStart:r => r.start + r.headers, responseEnd:r => r.end !== undefined && r.start + r.end,
   finalResponseHeadersStart:r => r.start + r.headers,
 };
-for (const k of ['fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd']) REQUEST_TIMES[k] = r => r.start + r.from;
+for (const k of ['fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd']) REQUEST_TIMES[k] = connectedAt;
 // When the milestone of the document `times` is about was, or 0.
 const milestone = (times, k) => k in REQUEST_TIMES ? times.request ? Math.min(REQUEST_TIMES[k](times.request) || 0, times.request.now) : 0 : times[k] || 0;
 K.navigationTimes = (r, stream) => {

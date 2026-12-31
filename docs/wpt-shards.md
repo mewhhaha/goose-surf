@@ -89,25 +89,29 @@ URL fingerprint against [the reviewed baseline](../tools/wpt-shards-baseline.jso
 python3 tools/wpt-shards.py plan out/MANIFEST.json all out/shards --size 5
 python3 tools/wpt-shards.py verify out/MANIFEST.json all out/shards --size 5
 python3 tools/wpt-shards.py run out/MANIFEST.json all out/shards --size 5 --receipts out/results --shards \
-  node-10616.json native-9912.json node-3337.json native-2974.json \
-  node-13680.json native-12454.json node-3336.json native-2973.json \
-  node-11469.json native-10754.json node-9320.json native-8732.json node-10615.json
+  node-10616.json native-10616.json node-3337.json native-3337.json \
+  node-13680.json native-13680.json node-3336.json native-3336.json \
+  node-11469.json native-11469.json node-9320.json native-9320.json \
+  node-10615.json native-10615.json
 python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --receipts out/results
 ```
 
-The current version-3 size-five plan has SHA-256
-`d6755f822b241b5d7ce2053c81bd3af2e366affb47e470c130cbc328aa6dcb29`.
-The original #478 plan (`f9753a2e…`) has identical shard membership and
-deferrals. The digest includes the runner and scorecard hashes, which
-changed with the crash and harness checks. Only historical #203 replay
-uses the frozen routing deferrals and version-2 plan (`767d3a0d…`).
-Two generations matched byte for
-byte. Each host had zero gaps and zero duplicate variants across its shards
-and deferrals. Node has 15,110 shards covering 71,565 candidates and native
-has 13,412 covering 64,307 (unblocking 42 Node / 39 native crash-routing
-and print-media-routing URLs while keeping the 6 service-worker HTTPS
-variants deferred under protocol routing for `#485` and the 3 `.https.`
-variants deferred on native under `#95`).
+The current version-4 size-five plan has SHA-256
+`543d6b3dbc35d4efcaa4ed1d13d1aab7331306d787a5fd50952a1c3696f3ef9c`.
+The digest includes the runner and scorecard hashes. Each host has 15,110
+shards covering the same 71,565 candidates, with zero gaps and zero duplicate
+variants across its shards and deferrals.
+
+Version 4 schedules `.https.` files on native ([#480](https://github.com/mewhhaha/goose-surf/issues/480)).
+Version 3 (`d6755f82…`) had 13,412 native shards covering 64,307 candidates and
+deferred 7,258 URLs as `native HTTPS unavailable`. These are the 7,255 URLs
+counted in #480 (6,925 testharness, 287 reftest and 43 crashtest) and three
+testharness files that the version-2 plan had deferred for their crash-like
+names. Shards of other files keep their membership. Native shards after the
+first HTTPS shard have new numbers and now match the Node numbers. Only
+historical #203 replay uses the frozen deferrals and version-2 plan
+(`767d3a0d…`). The 6 service-worker HTTPS variants stay deferred under protocol
+routing for `#485`.
 
 Use `runner` instead of `all` for the four-type denominator, or give a JSON
 array file of exact root-relative URLs for a smaller experiment. Keep the
@@ -134,8 +138,9 @@ each shard's authoritative v9 manifest type alongside
 the runner's server lock, patches and [loading policy](loading-policy.md).
 The Node host uses `host/ks-serve.mjs` and `web-platform.test`. Native uses
 `KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1` with `localhost` and
-`127.0.0.1`. Native HTTPS remains deferred. So do routes the runner cannot
-select, proxy and subdomain setups, JS shell tests and `print-reftest` PDF
+`127.0.0.1`. For `.https.` files it adds `WPT_NATIVE_HTTPS=1`, described
+[below](#https-on-the-native-host). Routes the runner cannot select remain
+deferred, as do proxy and subdomain setups, JS shell tests and `print-reftest` PDF
 comparisons (handled separately by `test/print-wpt.mjs`). Nested reference
 chains are traversed directly and rejected as `ERROR` when cyclic or
 incomplete, retaining per-link comparison evidence. A harness with no
@@ -159,11 +164,44 @@ current branch is a cycle.
 A suite exit of 1 can be a recorded test failure. A setup or evidence
 failure produces a nonzero tool exit and leaves affected URLs unrun.
 
+## HTTPS on the native host
+
+The native host verifies certificates and has no bypass. With
+`WPT_NATIVE_HTTPS=1`, `test/wpt-suite.mjs` creates a certificate authority
+for the run, keeps its key in memory and gives the WPT server a certificate for
+`localhost` and `127.0.0.1`. It starts the native host for the `.https.` batch
+with that authority and this exact [origin list](loading-policy.md#https-fixtures).
+
+| Scheme | Ports on `localhost` and `127.0.0.1` |
+| --- | --- |
+| HTTP | 8000, 8001 |
+| WS | 8002 |
+| HTTPS | 8443, 8444 |
+| WSS | 8445 |
+
+The summary records the list as `fixtureOrigins`, and `report` rejects a native
+HTTPS receipt whose list differs. Without the setting native runs omit `.https.`
+files as before, so the required checks and scorecards are unchanged. It needs
+`WPT_LOOPBACK_SITES=1` and its own WPT server. The run stops if that server
+does not present the new certificate.
+
+Some fixtures cannot get the environment they expect, and their first results
+stay as recorded.
+
+- Names such as `www1.localhost` are not listed, so requests to a subdomain
+  are refused. Many generated mixed content, CSP and upgrade
+  tests use one.
+- `localhost` and `127.0.0.1` count as trustworthy over plain HTTP. A test that
+  expects `http:` content to be blocked as mixed content can see it load.
+- HTTP/2, HTTP/3 and WebTransport servers do not run.
+
+Node keeps using `web-platform.test` and its existing certificate settings.
+
 ## Resumable bounded batches and scheduled CI
 
 [Issue #476](https://github.com/mewhhaha/goose-surf/issues/476) schedules
 resumable, bounded execution of all supported size-five primary shards
-(15,110 Node / 13,412 native shards) in the non-blocking
+(15,110 on each host) in the non-blocking
 [Scheduled WPT shards](../.github/workflows/wpt-shards-scheduled.yml)
 workflow without triggering on `pull_request` or enlarging the PR gate.
 
@@ -278,8 +316,8 @@ The workflow runs on `schedule` (every 6 hours) and `workflow_dispatch`
 with configurable `host`, `start_shard`, `shard_count`, `batch_index`,
 `feature_filter`, `time_budget`, and `resume_from_cache` inputs. It builds
 Goose Surf once so Node and native share one exact `ksEngineSha256`,
-verifies `MANIFEST.json` (`eafdc124...`) and the version-3 size-five plan
-(`d6755f82...`), advances same-build checkpoints via `actions/cache` only
+verifies `MANIFEST.json` (`eafdc124...`) and the version-4 size-five plan
+(`543d6b3d...`), advances same-build checkpoints via `actions/cache` only
 on `runAttempt=1`, retains raw per-shard reports, logs, exit codes and
 build hashes in per-host `wpt-shards-raw-*` artifacts even on partial or
 errored runs, and publishes the merged unified current-tree ledger,

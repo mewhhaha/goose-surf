@@ -57,7 +57,9 @@ const origin = `http://127.0.0.1:${await listen(fixture)}`;
 let handshakes = 0;
 const untrusted = createPlain(socket => { handshakes++; socket.on('error', () => {}); socket.end(Buffer.from([0x15, 3, 1, 0, 2, 2, 40])); }), secure = await listen(untrusted);
 
-const child = spawn(process.execPath, [tool, ...hostArgs, '--fixture-origin', origin, ...native ? [] : ['--fixture-origin', `https://127.0.0.1:${secure}`]], { stdio: ['ignore', 'pipe', 'inherit'] });
+const child = spawn(process.execPath, [tool, ...hostArgs, '--fixture-origin', origin, ...native ? [] : ['--fixture-origin', `https://127.0.0.1:${secure}`]],
+  // Loading settings around the tool do not reach the host: it would not start with this authority.
+  { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, KS_FIXTURE_CA: '/nonexistent/ca.pem' } });
 const ended = once(child, 'exit');
 const port = await new Promise((resolve, reject) => {
   let said = '';

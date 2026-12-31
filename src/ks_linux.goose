@@ -123,6 +123,7 @@ const ECHILD: i64 = -10;
 const ESRCH: i64 = -3;
 const EINPROGRESS: i64 = -115;
 const EPIPE: i64 = -32;
+const ECONNRESET: i64 = -104;
 const ENOBUFS: i64 = -105;
 
 const SIGKILL: i64 = 9;

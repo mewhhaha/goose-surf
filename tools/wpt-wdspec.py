@@ -21,9 +21,10 @@ MANIFEST_SHA256 = 'eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482b
 # What one receipt covers, and how many URLs of each ledger family it has.
 TOTALS = {'classic': {'classic': 253, 'infrastructure': 1}, 'bidi': {'bidi': 438}}
 INFRASTRUCTURE = '/infrastructure/webdriver/tests/test_load_file.py'
-# These give a test the address of a WPT server. Their documents are HTTPS.
+# These give a test the address of a WPT server. Their documents are at
+# https://web-platform.test, and the native host only loads loopback names.
 SERVED = {'url', 'inline', 'iframe', 'server_config'}
-NATIVE_HTTPS = '#480'
+TRACKER = '#487'
 WDSPEC = {'PASS': 'pass', 'FAIL': 'fail', 'ERROR': 'error', 'SKIP': 'skip', 'TIMEOUT': 'timeout', 'NOTRUN': 'notrun'}
 require = manual_wpt.require
 
@@ -57,7 +58,7 @@ def deferred(fixtures):
     needy = sum(bool(SERVED & set(names)) for _, names in fixtures)
     if not needy:
         return None
-    return f'{needy} of {len(fixtures)} tests load WPT documents over HTTPS, which the native host does not have yet ({NATIVE_HTTPS})'
+    return f'{needy} of {len(fixtures)} tests load WPT documents from https://web-platform.test, which is not a loopback name that the native host accepts ({TRACKER})'
 
 
 def ports(first):

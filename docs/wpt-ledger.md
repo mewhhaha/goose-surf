@@ -24,6 +24,72 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Issue #480 · Native HTTPS first attempts
+
+[Build `b0945386`](https://github.com/mewhhaha/goose-surf/commit/b094538618e1c1ac26943cf6c447d4c08c6ac5d2)
+ran every `.https.` URL that native had deferred, on both hosts, at WPT
+`ed5a113c628a2fe255aad1861b2b6e6c230b1817`. The [14,516 receipts](wpt-ledger-480.json)
+hold one first attempt per URL and host, with a 31-second deadline and no
+retries. They cover the 7,255 URLs counted in
+[#480](https://github.com/mewhhaha/goose-surf/issues/480) and three more
+testharness files that [plan version 4](wpt-shards.md#plan-and-reproduce-the-sample)
+adds.
+
+| Host | URLs | Pass | Fail | Timeout | Harness error | Unrun |
+|---|---:|---:|---:|---:|---:|---:|
+| Node | 7,258 | 1,775 | 3,969 | 402 | 1,112 | 0 |
+| Native | 7,258 | 1,412 | 4,164 | 567 | 1,115 | 0 |
+
+| Type | URLs | Node pass | Native pass |
+|---|---:|---:|---:|
+| testharness | 6,928 | 1,720 | 1,357 |
+| reftest | 287 | 18 | 18 |
+| crashtest | 43 | 37 | 37 |
+
+The native host [verified the fixture certificate](wpt-shards.md#https-on-the-native-host)
+for each connection. No result on either host reports a network error. Most failures are
+on both hosts and come from features neither has, such as CSS Layout and Paint
+worklets, WebNN and WebUSB. Six URLs pass only on native and 369 only on Node.
+
+| Passes only on Node | URLs |
+|---|---:|
+| Web Crypto algorithms that native lacks or computes more slowly | 171 |
+| Plain HTTP on `localhost`, which counts as trustworthy, is not blocked as mixed content | 100 |
+| Fixtures that contact a subdomain, which native refuses | about 97 |
+| `secure-connection-start-non-zero.https.html`, fixed below | 1 |
+
+These results stay as failures. The subdomain count includes files classified
+by their source, and some of those also depend on trustworthy `localhost`.
+
+Six shards per host went through `wpt-shards.py run` and `report`. The other
+7,228 URLs ran as batches of up to 200 with `test/wpt-suite.mjs`, four workers
+per host and both hosts at once. The machine was busy with other work, with a
+load average between 12 and 60 on 16 threads, which can turn slow tests into
+timeouts. Each host ran in its own network namespace with only a loopback
+interface, so names outside the fixtures did not resolve. Thirty-one of these
+URLs had been tried earlier on an uncommitted build to test the runner.
+
+```sh
+python3 -B tools/wpt-ledger.py out/MANIFEST.json out/ledger-480 \
+  --receipts docs/wpt-ledger-480.json
+python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json --current-tree \
+  --ledger out/ledger-480 >out/conformance-480.json
+```
+
+Replay reproduced the coverage, receipts and summary byte for byte. The receipt
+SHA-256 is `d0876c906875bacff5e886353b7b39f120000cf7e1d9fc7c9cbcf3d25ba6b34a`.
+The other 126,376 URLs per host are unrun in this snapshot.
+
+The run found one defect in the native host. Its clock counts whole
+milliseconds, so `secureConnectionStart` was 0 for a connection that began
+with the navigation, as if it were not secure.
+[Build `40841ca8`](https://github.com/mewhhaha/goose-surf/commit/40841ca88ecb51f83072f6351b11e575f64e4014)
+fixes it. The 45 HTTPS files that concern navigation or resource timing ran
+once more per host on that build, and [their receipts](wpt-ledger-480-timing.json)
+are separate. Only the native result of that file changed, from fail to pass.
+Both hosts pass 15 of 45. The engine and host hashes are the same for both
+builds because the page scripts are in `out/assets`. Tell them apart by commit.
+
 ## Issue #495 · Frame globals and opaque XML
 
 [First attempts](wpt-ledger-495.json) on [`b1cf4d59`](https://github.com/mewhhaha/goose-surf/commit/b1cf4d59c75102e666b53f92251a39a3dfc25304) retain one TIMEOUT (#206 ID 34) and three FAIL (40, 174–175) on each Surf host. Chromium 1259 passed 34 and 174–175. All three denied the opaque XML document read in 40. The [four-URL analysis](wpt-495.md) separates the #95/#486 gates from the two fixed same-origin channel defects. The 31-second runs had no retries. The other 133,630 URLs per host are unrun in this snapshot.
@@ -506,9 +572,10 @@ build with that fix, had the same outcomes as this one.
 | Node | 254 | 228 | 20 | 6 | 0 | 0 |
 | Native | 254 | 36 | 13 | 6 | 199 | 0 |
 
-The 199 native URLs have at least one test that loads a document over HTTPS
-and wait for [#480](https://github.com/mewhhaha/goose-surf/issues/480). They
-were not attempted. The [WebDriver page](webdriver-classic.md#results) gives the reason
+The 199 native URLs have at least one test that loads a document from
+`https://web-platform.test`. This build had no native HTTPS, and with
+[#480](https://github.com/mewhhaha/goose-surf/issues/480) the native host still
+only takes loopback names. They were not attempted. The [WebDriver page](webdriver-classic.md#results) gives the reason
 for each failure. Both hosts used engine
 `14cf269daf231f73ce915a344eddf355f7608c0c7ae77307c31c6f8230fd7d48`. The host
 digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
