@@ -29,7 +29,7 @@ const treeState = K.treeState = embedder?.treeState || {
   // How much of the render version comes from animation samples that differ
   // only because time went by.
   clockSteps: 0, anyCustom: 0, anyShadows: false, faceReactions: false,
-  ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), tokenLists: new WeakMap(), implementations: new WeakMap(),
+  ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), tokenLists: new WeakMap(), implementations: new WeakMap(), undoStacks: new WeakMap(),
 };
 const PREFIX = $.symbol('prefix');
 
@@ -1739,6 +1739,7 @@ const attrChangedSpecial = (el, t, n, old, v, ns) => {
   if (!ns) {
     if (t === 'input' && (n === 'src' || n === 'type') && lc($.attr(el, 'type') || '') === 'image') K.image(el, true);
     if (t === 'input' && n === 'type') K.typeChanged(el, old, v);
+    else if (t === 'input' && n === 'value' && old !== v && inputType($.attr(el, 'type')) === 'password') K.clearControlUndo(el);
     else if (t === 'input' && n === 'multiple') K.multipleChanged(el);
     else if (t === 'input' && n === 'checked') { const s = $.state(el); if (!(s & 2)) $.setState(el, v === null ? s & ~1 : s | 1); }
     else if (t === 'option' && n === 'selected') { const s = $.state(el); if (!(s & 8) && (v === null) === !!(s & 4)) { $.setState(el, s ^ 4); K.optionMarked(el); } }

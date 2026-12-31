@@ -1266,7 +1266,9 @@ fn css_text_box(es: Es&, m: i64, n: i64, imp: bool) {
                 let y = es.vt[lo + 1];
                 if y.t != VT_IDENT || (!str_eq_ascii(es, y.s, "text") && !str_eq_ascii(es, y.s, "alphabetic") &&
                    !str_eq_ascii(es, y.s, "ideographic") && !str_eq_ascii(es, y.s, "ideographic-ink")) { return; }
-                edge = concat_units(es, concat_units(es, edge, atom(es, " ")), y.s);
+                edge = concat_units(es, edge, atom(es, " "));
+                if edge >= 0 { edge = concat_units(es, edge, y.s); }
+                if edge < 0 { return; }
             }
         }
     }

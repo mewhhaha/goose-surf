@@ -5913,6 +5913,13 @@ fn caret_in(es: Es&, st: i64, lo: i64, n: i64, x: f64) -> i64 {
     }
     return n;
 }
+// A hit in a shadow wrapper can be next to a slotted light-DOM child.
+// Follow the displayed ancestry, but return offsets in the original DOM.
+fn caret_within(es: Es&, n: i64, root: i64) -> bool {
+    var p = n;
+    while p >= 0 && p != root { p = shown_in(es, p); }
+    return p == root;
+}
 fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
     layout_update(es);
     if es.nodes[root].ns == 1 && es.nodes[root].kind == NK_ELEMENT && svg_is_text(es, root) {
@@ -5932,7 +5939,33 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
     var best: i64 = -1;
     var into = 0.0;
     var best_box: i64 = -1;
+    var best_img = false;
+    var after = false;
     for r in boxes_in_order(es) {
+        let q = es.boxes[r];
+        // An HTML image is atomic even when its broken-image sign and alt
+        // text form an inline or block fallback instead of a replaced box.
+        if !q.anon && !q.cut && is_el(es, q.node, A_IMG) && es.nodes[q.node].box == r &&
+           q.w > 0.0 && q.h > 0.0 && es.nodes[q.node].parent >= 0 && caret_within(es, q.node, root) {
+            let x, y, ok = tf_in(es, lb_tf(es, q), vx + es.doc_sx, vy + es.doc_sy);
+            if ok {
+                let dx = max(0.0, max(q.ax - x, x - (q.ax + q.w)));
+                let dy = max(0.0, max(q.ay - y, y - (q.ay + q.h)));
+                let st = if q.parent >= 0 && es.boxes[q.parent].st >= 0 { es.boxes[q.parent].st } else { q.st };
+                let wm = s_kw(es, st, X_WRITING_MODE);
+                let vert = q.vertical_stack || writing_axis(wm) != 0;
+                let line = if vert { dx } else { dy };
+                let along = if vert { dy } else { dx };
+                if line < best_y || line == best_y && (along < best_x || along == best_x && box_before(es, r, best_box)) {
+                    best_y = line; best_x = along; best = r; best_box = r; best_img = true;
+                    // At the midpoint choose the leading half, as for text.
+                    var pos = if vert { y - q.ay } else { x - q.ax };
+                    if wm == W_SIDEWAYS_LR { pos = q.h - pos; }
+                    let half = (if vert { q.h } else { q.w }) * 0.5;
+                    after = (pos > half) != (s_kw(es, st, X_DIRECTION) == W_RTL);
+                }
+            }
+        }
         let first = es.boxes[r].f0;
         // The pieces of a text box follow each other: look at it once.
         var b: i64 = -1;
@@ -5944,12 +5977,7 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
             if f.box != b {
                 b = f.box;
                 let q = es.boxes[b];
-                usable = q.kind == BX_TEXT && q.node >= 0 && ifc_root(es, b) == r;
-                if usable {
-                    var p: i64 = q.node;
-                    while p >= 0 && p != root { let up = es.nodes[p].parent; if up < 0 { p = nd_host(es, p); } else { p = up; } }
-                    usable = p >= 0;
-                }
+                usable = q.kind == BX_TEXT && q.node >= 0 && ifc_root(es, b) == r && caret_within(es, q.node, root);
                 if usable {
                     let tx, ty, ok = tf_in(es, lb_tf(es, q), vx + es.doc_sx, vy + es.doc_sy);
                     x = tx; y = ty; usable = ok;
@@ -5964,12 +5992,21 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
             let line = if q.vertical_stack { dx } else { dy };
             let along = if q.vertical_stack { dy } else { dx };
             if line < best_y || line == best_y && (along < best_x || along == best_x && box_before(es, b, best_box)) {
-                best_y = line; best_x = along; best = i; best_box = b;
+                best_y = line; best_x = along; best = i; best_box = b; best_img = false;
                 into = if q.vertical_stack { y - y0 } else { x - x0 };
             }
         }
     }
     if best < 0 { return -1, 0; }
+    if best_img {
+        let q = es.boxes[best];
+        let n = q.node;
+        let par = es.nodes[n].parent;
+        var idx: i64 = 0;
+        var prev = es.nodes[n].prev;
+        while prev >= 0 { idx += 1; prev = es.nodes[prev].prev; }
+        return par, idx + (if after { 1 } else { 0 });
+    }
     let f = es.frags[best];
     let q = es.boxes[f.box];
     var at: i64 = 0;
@@ -6577,7 +6614,35 @@ fn inner_table_parent(es: const Es&, n: i64) -> bool {
     let pd = s_kw(es, es.nodes[p].style, X_DISPLAY);
     return pd == W_TABLE || pd == W_INLINE_TABLE || pd == W_TABLE_ROW_GROUP || pd == W_TABLE_HEADER_GROUP || pd == W_TABLE_FOOTER_GROUP || pd == W_TABLE_ROW;
 }
+// Read assigned nodes in slot order, falling back to the slot's own
+// children only when nothing is assigned (even hidden nodes count).
+recursive fn inner_slot(es: Es&, n: i64, st: i64, t: InnerT&) -> bool {
+    let root = node_root(es, n);
+    let host = nd_host(es, root);
+    if host < 0 { return false; }
+    var any = false;
+    if nd_slot_manual(es, root) {
+        let start = nd_slot_start(es, n);
+        for i in nd_slot_len(es, n) {
+            let c = es.slot_pool[start + i];
+            if c < 0 || c >= es.nodes.len || es.nodes[c].parent != host || nd_slot_node(es, c) != n { continue; }
+            any = true;
+            inner_walk(es, c, st, t);
+        }
+    } else {
+        var c = es.nodes[host].first;
+        while c >= 0 {
+            if (is_text(es.nodes[c].kind) || es.nodes[c].kind == NK_ELEMENT) && slot_of(es, c) == n {
+                any = true;
+                inner_walk(es, c, st, t);
+            }
+            c = es.nodes[c].next;
+        }
+    }
+    return any;
+}
 recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
+    if es.text_full { return; }
     let d = es.nodes[n];
     if is_text(d.kind) {
         if st < 0 || s_kw(es, st, X_VISIBILITY) != W_VISIBLE { return; }
@@ -6612,7 +6677,9 @@ recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
             from = max(0, es.sel_lo[at]);
             till = min(till, es.sel_hi[at]);
         }
+        var look: i64 = 0;
         for i in from..till {
+            if !text_goes_on(es, look) { es.text_full = true; return; }
             let c = es.units[s.start + i] as i64;
             if !keep && is_css_space(c) {
                 if lines && c == 10 { t.space = false; inner_flush(es, t); es.units.push(10); t.any = true; }
@@ -6647,7 +6714,7 @@ recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
         kst = d.style;
         disp = s_kw(es, kst, X_DISPLAY);
         if disp == W_NONE || hides_inside(es, n, true) { return; }
-        if d.ns == 1 && !es.inner_sel {
+        if d.ns == 1 {
             if str_eq_ascii(es, d.name, "defs") || str_eq_ascii(es, d.name, "style") || str_eq_ascii(es, d.name, "script") || str_eq_ascii(es, d.name, "title") || str_eq_ascii(es, d.name, "desc") || str_eq_ascii(es, d.name, "metadata") { return; }
         }
         if d.ns == 0 {
@@ -6724,6 +6791,7 @@ recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
         if es.inner_sel {
             let dsh = nd_shadow(es, n);
             if dsh >= 0 { c = es.nodes[dsh].first; }
+            else if is_el(es, n, A_SLOT) && inner_slot(es, n, kst, t) { c = -1; }
         }
         while c >= 0 {
             inner_walk(es, c, kst, t);
@@ -6743,6 +6811,7 @@ fn has_prev_cell(es: const Es&, n: i64) -> bool {
 }
 fn inner_text(es: Es&, n: i64) -> i64 {
     layout_update(es);
+    es.text_full = false;
     let st = es.nodes[n].style;
     // What is in an audio element is for browsers without one.
     if is_el(es, n, A_AUDIO) { return str_from_tail(es, es.units.len as i64); }
@@ -6761,7 +6830,7 @@ fn inner_text(es: Es&, n: i64) -> i64 {
         inner_walk(es, c, st, t);
         c = es.nodes[c].next;
     }
-    return str_from_tail(es, u0);
+    return node_text_end(es, u0);
 }
 
 // ---------------------------------------------------------- computed style
@@ -8821,7 +8890,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         es.inner_sel = false;
         return v_str(str_from_tail(es, u0)), true;
     }
-    if id == 1458 { return v_str(inner_text(es, n)), true; }
+    if id == 1458 { return node_text(es, inner_text(es, n)); }
     if id == 1461 {
         peek_inside(es, n);
         if a1.n < 0.0 { return v_obj(area_wraps(es, n)), true; }
