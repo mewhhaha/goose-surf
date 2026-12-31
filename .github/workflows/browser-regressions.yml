@@ -43,6 +43,7 @@ on:
       - 'tools/probe-browser-aot.sh'
       - 'test/retained.mjs'
       - 'test-engine-gc.py'
+      - 'test-engine-wasm.py'
       - 'tools/browser-issues.py'
       - 'docs/worker-script-checks.tsv'
       - 'docs/issue-wpt-6b154a0.tsv'
@@ -3194,6 +3195,11 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/tab-groups.mjs
           KS_HOST=out/ks-serve timeout 90s node test/tab-groups.mjs
+      - &wasm_reach
+        name: Check what page code can reach of buffers and Wasm calls
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          timeout 120s python3 test-engine-wasm.py
       - &tab_and_selection_edge_cases
         name: Check popover shadow-opener Tab fallback, tabindex radix and outside-body selection on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3669,6 +3675,7 @@ jobs:
       - *borders
       - *tab_stops
       - *tab_groups
+      - *wasm_reach
       - *tab_and_selection_edge_cases
       - *kept_features
       - *report_attempt
