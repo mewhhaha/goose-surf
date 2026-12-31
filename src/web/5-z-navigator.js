@@ -839,10 +839,15 @@ exposeEnum('resizeTo', function resizeTo(x, y) { checkGlobal(this); need(2, argu
 exposeEnum('captureEvents', function captureEvents() { checkGlobal(this); }); exposeEnum('releaseEvents', function releaseEvents() { checkGlobal(this); });
 
 // -- the screen
+const orientationNow = () => {
+  if (K.emulated.orientation) return K.emulated.orientation;
+  const [w, h] = vp();
+  return { type: w >= h ? 'landscape-primary' : 'portrait-primary', angle: 0 };
+};
 class ScreenOrientation extends EventTarget {
   constructor() { illegal(); }
-  get type() { navOwn(this, ScreenOrientation); const [w, h] = vp(); return w >= h ? 'landscape-primary' : 'portrait-primary'; }
-  get angle() { navOwn(this, ScreenOrientation); return 0; }
+  get type() { navOwn(this, ScreenOrientation); return orientationNow().type; }
+  get angle() { navOwn(this, ScreenOrientation); return orientationNow().angle; }
   lock() { navOwn(this, ScreenOrientation); return Promise.reject(new DOMException('screen.orientation.lock() is not available on this device.', 'NotSupportedError')); }
   unlock() { navOwn(this, ScreenOrientation); }
 }
@@ -865,6 +870,15 @@ class Screen {
 }
 tag(Screen, 'Screen');
 const screen_ = navMade(Screen, { orientation: navMade(ScreenOrientation, {}, Object.setPrototypeOf(new EventTarget(), ScreenOrientation.prototype)) }, Object.create(Screen.prototype));
+// A page that nobody sees hears that the screen turned once it is seen.
+let turnedTo;
+K.screenTurned = () => {
+  const to = JSON.stringify(K.emulated.orientation ?? null), starts = turnedTo === undefined;
+  if (to === turnedTo || !starts && K.hidden) return;
+  turnedTo = to;
+  if (!starts) fireSimple(navOwn(screen_, Screen).orientation, 'change');
+};
+K.emulationWatchers.push(K.screenTurned);
 delete G.screen;
 getter('screen', () => screen_);
 class VisualViewport extends EventTarget {

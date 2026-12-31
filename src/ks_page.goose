@@ -3286,6 +3286,7 @@ recursive fn set_media(es: Es&, p: Val) {
     var forced_colors = false;
     var reduced_transparency = false;
     var inverted_colors = false;
+    var said: i64[>..] = [];
     let f = param(es, p, "features");
     if f.k == VK_OBJ {
         for i in es.objs[f.r].el_len {
@@ -3304,6 +3305,7 @@ recursive fn set_media(es: Es&, p: Val) {
             else if str_eq_ascii(es, n, "forced-colors") { forced_colors = str_eq_ascii(es, v, "active"); }
             else if str_eq_ascii(es, n, "prefers-reduced-transparency") { reduced_transparency = str_eq_ascii(es, v, "reduce"); }
             else if str_eq_ascii(es, n, "inverted-colors") { inverted_colors = str_eq_ascii(es, v, "inverted"); }
+            else if es.strs[v].len > 0 { said.push(intern(es, n)); said.push(intern(es, v)); }
         }
     }
     es.media_type = media_type;
@@ -3316,7 +3318,14 @@ recursive fn set_media(es: Es&, p: Val) {
     es.inverted_colors = inverted_colors;
     // A document that comes in says it all again. The others only change
     // when something is different for them.
-    var others = false;
+    let screen_w = param_num(es, p, "screenWidth", 0.0);
+    let screen_h = param_num(es, p, "screenHeight", 0.0);
+    var others = said.len != es.media_said.len || screen_w != es.screen_w || screen_h != es.screen_h;
+    for id, i in said { if !others && !str_eq(es, id, es.media_said[i]) { others = true; } }
+    es.media_said.clear();
+    for id in said { es.media_said.push(id); }
+    es.screen_w = screen_w;
+    es.screen_h = screen_h;
     for i in es.realms.len {
         let was = es.realms[i];
         if i != es.shown && !was.gone && (was.media_type != media_type || was.print != print || was.dark != dark || was.reduced != reduced ||

@@ -3570,7 +3570,7 @@ K.start = (url, html, o) => {
     delete G.ImageTrackList;
     delete G.Worklet;
   }
-  K.offline = !!o.offline; K.tellsLocal = !!o.tellsLocal; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.emulated = o.emulated ?? embedder?.emulated ?? {}; for (const changed of K.emulationWatchers) changed(K.emulated, {}); K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; }
+  K.offline = !!o.offline; K.tellsLocal = !!o.tellsLocal; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.emulated = o.emulated ?? embedder?.emulated ?? {}; for (const changed of K.emulationWatchers) changed(K.emulated, {}); K.touchPoints = o.touch || 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; }
   if (o.frame) K.enterFrame(o.frame);
   if (o.worker) { K.enterWorker(o); return; }
   if (o.jsshell) { K.enterJsShell(o); return; }

@@ -54,6 +54,14 @@ export class ServiceWorkers {
       return describe(r);
     }
   }
+  // Those that a page is a client of. It is the one that speaks for them from
+  // now on.
+  *workersOf(page) {
+    for (const v of this.#versions.values()) if (v.worker && [...this.#clients(v.reg)].some(f => f.page === page)) {
+      v.source.page = page;
+      yield v.worker;
+    }
+  }
   leave(frame) {
     const r = frame.controller?.reg;
     if (!r) return;

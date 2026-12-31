@@ -723,6 +723,14 @@ export class SharedWorkers {
     for (const {source} of this.#entries.values()) if (source.controller === controller) return true;
     return false;
   }
+  // Those that a page has a part in. It is the one that speaks for them from
+  // now on.
+  *workersOf(page) {
+    for (const {source,documents,worker} of this.#entries.values()) if ([...documents.keys()].some(f => f.page === page)) {
+      source.page = page;
+      yield worker;
+    }
+  }
   broadcast(originKey,from,broadcast,matches) {
     for (const {worker} of this.#entries.values()) if (worker.originKey === originKey && worker.engine !== from && matches(worker.page))
       worker.engine.message('broadcast',broadcast);

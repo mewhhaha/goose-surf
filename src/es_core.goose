@@ -2023,6 +2023,9 @@ root struct Es {
     forced_colors: bool = false,
     reduced_transparency: bool = false,
     inverted_colors: bool = false,
+    media_said: i64[>..] = [], // what a client says of other media features: name, value
+    screen_w: f64 = 0.0,       // the screen, where it isn't as large as the viewport
+    screen_h: f64 = 0.0,
     doc_sx: f64 = 0.0,
     // placing boxes: the scrollers along each axis, and sticky positioning
     stx: i64 = -1,

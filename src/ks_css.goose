@@ -4762,6 +4762,28 @@ fn media_view(es: const Es&) -> f64, f64 {
     if es.paginating { return paper_view(es.page_settings); }
     return es.vw, es.vh;
 }
+// What a client says of a feature, as a string, or -1.
+fn media_said(es: const Es&, name: const u16[:]) -> i64 {
+    var i: i64 = 0;
+    while i < es.media_said.len {
+        let s = es.strs[es.media_said[i]];
+        if es.units[s.start..s.start + s.len] == name { return es.media_said[i + 1]; }
+        i += 2;
+    }
+    return -1;
+}
+// A feature that is a whole number: what a client says it is, or what it is.
+fn media_count(es: const Es&, name: const u16[:], own: f64) -> f64 {
+    let said = media_said(es, name);
+    if said < 0 { return own; }
+    var x = 0.0;
+    let s = es.strs[said];
+    for u in es.units[s.start..s.start + s.len] {
+        if u < '0' || u > '9' { return own; }
+        x = x * 10.0 + (u - '0') as f64;
+    }
+    return x;
+}
 // What the window has of a feature that is a range, and its value kind (0 if not a range).
 fn css_media_has(es: const Es&, name: const u16[:]) -> f64, i64 {
     if es.mq_node >= 0 {
@@ -4770,8 +4792,8 @@ fn css_media_has(es: const Es&, name: const u16[:]) -> f64, i64 {
         if css_is(name, "aspect-ratio") { return x, FK_RATIO; }
         return x, FK_LEN;
     }
-    let sw = if es.shown > 0 { es.realms[0].vw } else { es.vw };
-    let sh = if es.shown > 0 { es.realms[0].vh } else { es.vh };
+    let sw = if es.screen_w > 0.0 { es.screen_w } else if es.shown > 0 { es.realms[0].vw } else { es.vw };
+    let sh = if es.screen_h > 0.0 { es.screen_h } else if es.shown > 0 { es.realms[0].vh } else { es.vh };
     let w, h = media_view(es);
     if css_is(name, "width") { return w, FK_LEN; }
     if css_is(name, "height") { return h, FK_LEN; }
@@ -4781,8 +4803,9 @@ fn css_media_has(es: const Es&, name: const u16[:]) -> f64, i64 {
     if css_is(name, "device-aspect-ratio") { return if sh == 0.0 { 0.0 } else { sw / sh }, FK_RATIO; }
     if css_is(name, "resolution") { return es.dpr, FK_RES; }
     if css_is(name, "device-pixel-ratio") { return es.dpr, FK_DPR; }
-    if css_is(name, "color") { return 8.0, FK_INT; }
-    if css_is(name, "color-index") || css_is(name, "monochrome") { return 0.0, FK_INT; }
+    if css_is(name, "color") { return media_count(es, name, 8.0), FK_INT; }
+    if css_is(name, "color-index") || css_is(name, "monochrome") { return media_count(es, name, 0.0), FK_INT; }
+    if css_is(name, "horizontal-viewport-segments") || css_is(name, "vertical-viewport-segments") { return media_count(es, name, 1.0), FK_INT; }
     return 0.0, 0;
 }
 fn css_is(a: const u16[:], b: const u8[:]) -> bool {
@@ -4832,123 +4855,19 @@ fn css_media_tokens(es: Es&, m: i64, n: i64) -> i64 {
         if n == 3 {
             if str_eq_ascii(es, t.s, "grid") {
                 let g, ok = css_media_num(es, m + 2, 1, FK_INT);
-                if !ok { return 2; }
-                if g == 0.0 { return 1; }
-                if g == 1.0 { return 0; }
-                return 2;
+                if !ok || g != 0.0 && g != 1.0 { return 2; }
+                let f = es.strs[t.s];
+                return css_yes(g == media_count(es, es.units[f.start..f.start + f.len], 0.0));
             }
             if es.vt[m + 2].t != VT_IDENT { return 2; }
             v = es.vt[m + 2].s;
         }
-        if str_eq_ascii(es, t.s, "prefers-color-scheme") {
-            if v < 0 { return 1; }
-            let dark = media_dark(es);
-            if str_eq_ascii(es, v, "dark") { return css_yes(dark); }
-            if str_eq_ascii(es, v, "light") { return css_yes(!dark); }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "prefers-reduced-motion") {
-            if v < 0 { return css_yes(es.reduced); }
-            if str_eq_ascii(es, v, "reduce") { return css_yes(es.reduced); }
-            if str_eq_ascii(es, v, "no-preference") { return css_yes(!es.reduced); }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "prefers-contrast") {
-            if v < 0 { return css_yes(es.contrast != 0); }
-            if str_eq_ascii(es, v, "no-preference") { return css_yes(es.contrast == 0); }
-            if str_eq_ascii(es, v, "more") { return css_yes(es.contrast == 1); }
-            if str_eq_ascii(es, v, "less") { return css_yes(es.contrast == 2); }
-            if str_eq_ascii(es, v, "custom") { return css_yes(es.contrast == 3); }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "forced-colors") {
-            if v < 0 { return css_yes(es.forced_colors); }
-            if str_eq_ascii(es, v, "active") { return css_yes(es.forced_colors); }
-            if str_eq_ascii(es, v, "none") { return css_yes(!es.forced_colors); }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "prefers-reduced-transparency") {
-            if v < 0 { return css_yes(es.reduced_transparency); }
-            if str_eq_ascii(es, v, "reduce") { return css_yes(es.reduced_transparency); }
-            if str_eq_ascii(es, v, "no-preference") { return css_yes(!es.reduced_transparency); }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "inverted-colors") {
-            if v < 0 { return css_yes(es.inverted_colors); }
-            if str_eq_ascii(es, v, "inverted") { return css_yes(es.inverted_colors); }
-            if str_eq_ascii(es, v, "none") { return css_yes(!es.inverted_colors); }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "prefers-reduced-data") {
-            if v < 0 { return 0; }
-            if str_eq_ascii(es, v, "no-preference") { return 1; }
-            if str_eq_ascii(es, v, "reduce") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "orientation") {
-            if v < 0 { return 1; }
-            let w, h = media_view(es);
-            if str_eq_ascii(es, v, "landscape") { return css_yes(w > h); }
-            if str_eq_ascii(es, v, "portrait") { return css_yes(w <= h); }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "hover") || str_eq_ascii(es, t.s, "any-hover") {
-            if v < 0 { return css_yes(!es.mobile); }
-            if str_eq_ascii(es, v, "hover") { return css_yes(!es.mobile); }
-            if str_eq_ascii(es, v, "none") { return css_yes(es.mobile); }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "pointer") || str_eq_ascii(es, t.s, "any-pointer") {
-            if v < 0 { return 1; }
-            if str_eq_ascii(es, v, "fine") { return css_yes(!es.mobile); }
-            if str_eq_ascii(es, v, "coarse") { return css_yes(es.mobile); }
-            if str_eq_ascii(es, v, "none") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "scripting") {
-            if v < 0 { return css_yes(es.hp_scripting); }
-            if str_eq_ascii(es, v, "enabled") { return css_yes(es.hp_scripting); }
-            if str_eq_ascii(es, v, "none") { return css_yes(!es.hp_scripting); }
-            if str_eq_ascii(es, v, "initial-only") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "update") {
-            if v < 0 || str_eq_ascii(es, v, "fast") { return 1; }
-            if str_eq_ascii(es, v, "slow") || str_eq_ascii(es, v, "none") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "overflow-block") {
-            if v < 0 || str_eq_ascii(es, v, "scroll") { return 1; }
-            if str_eq_ascii(es, v, "none") || str_eq_ascii(es, v, "paged") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "overflow-inline") {
-            if v < 0 || str_eq_ascii(es, v, "scroll") { return 1; }
-            if str_eq_ascii(es, v, "none") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "display-mode") {
-            if v < 0 || str_eq_ascii(es, v, "browser") { return 1; }
-            if str_eq_ascii(es, v, "fullscreen") || str_eq_ascii(es, v, "standalone") || str_eq_ascii(es, v, "minimal-ui") ||
-                str_eq_ascii(es, v, "picture-in-picture") || str_eq_ascii(es, v, "window-controls-overlay") || str_eq_ascii(es, v, "unframed") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "color-gamut") {
-            if v < 0 || str_eq_ascii(es, v, "srgb") { return 1; }
-            if str_eq_ascii(es, v, "p3") || str_eq_ascii(es, v, "rec2020") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "dynamic-range") || str_eq_ascii(es, t.s, "video-dynamic-range") {
-            if v < 0 || str_eq_ascii(es, v, "standard") { return 1; }
-            if str_eq_ascii(es, v, "high") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "scan") {
-            if v < 0 || str_eq_ascii(es, v, "progressive") || str_eq_ascii(es, v, "interlace") { return 0; }
-            return 2;
-        }
-        if str_eq_ascii(es, t.s, "grid") { return 0; }
-        return 2;
+        let known = css_media_word(es, t.s, v);
+        let f = es.strs[t.s];
+        let said = media_said(es, es.units[f.start..f.start + f.len]);
+        if said < 0 || known == 2 { return known; }
+        if v >= 0 { return css_yes(str_eq(es, v, said)); }
+        return css_yes(!str_eq_ascii(es, said, "none") && !str_eq_ascii(es, said, "no-preference") && !str_eq_ascii(es, said, "0"));
     }
     // [x <=] width [<= y]
     var at: i64 = -1;
@@ -5006,6 +4925,129 @@ fn css_media_tokens(es: Es&, m: i64, n: i64) -> i64 {
     if sides == 0 { return 2; }
     if sides == 2 && (raw_op0 != raw_op1 || (raw_op0 != '<' && raw_op0 != '>')) { return 2; }
     return res;
+}
+// Whether a feature that is a word is v, or is there at all if v is -1. It is
+// 2 if there is no such feature or if it never is v.
+fn css_media_word(es: Es&, name: i64, v: i64) -> i64 {
+    if str_eq_ascii(es, name, "prefers-color-scheme") {
+        if v < 0 { return 1; }
+        let dark = media_dark(es);
+        if str_eq_ascii(es, v, "dark") { return css_yes(dark); }
+        if str_eq_ascii(es, v, "light") { return css_yes(!dark); }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "prefers-reduced-motion") {
+        if v < 0 { return css_yes(es.reduced); }
+        if str_eq_ascii(es, v, "reduce") { return css_yes(es.reduced); }
+        if str_eq_ascii(es, v, "no-preference") { return css_yes(!es.reduced); }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "prefers-contrast") {
+        if v < 0 { return css_yes(es.contrast != 0); }
+        if str_eq_ascii(es, v, "no-preference") { return css_yes(es.contrast == 0); }
+        if str_eq_ascii(es, v, "more") { return css_yes(es.contrast == 1); }
+        if str_eq_ascii(es, v, "less") { return css_yes(es.contrast == 2); }
+        if str_eq_ascii(es, v, "custom") { return css_yes(es.contrast == 3); }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "forced-colors") {
+        if v < 0 { return css_yes(es.forced_colors); }
+        if str_eq_ascii(es, v, "active") { return css_yes(es.forced_colors); }
+        if str_eq_ascii(es, v, "none") { return css_yes(!es.forced_colors); }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "prefers-reduced-transparency") {
+        if v < 0 { return css_yes(es.reduced_transparency); }
+        if str_eq_ascii(es, v, "reduce") { return css_yes(es.reduced_transparency); }
+        if str_eq_ascii(es, v, "no-preference") { return css_yes(!es.reduced_transparency); }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "inverted-colors") {
+        if v < 0 { return css_yes(es.inverted_colors); }
+        if str_eq_ascii(es, v, "inverted") { return css_yes(es.inverted_colors); }
+        if str_eq_ascii(es, v, "none") { return css_yes(!es.inverted_colors); }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "prefers-reduced-data") {
+        if v < 0 { return 0; }
+        if str_eq_ascii(es, v, "no-preference") { return 1; }
+        if str_eq_ascii(es, v, "reduce") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "orientation") {
+        if v < 0 { return 1; }
+        let w, h = media_view(es);
+        if str_eq_ascii(es, v, "landscape") { return css_yes(w > h); }
+        if str_eq_ascii(es, v, "portrait") { return css_yes(w <= h); }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "hover") || str_eq_ascii(es, name, "any-hover") {
+        if v < 0 { return css_yes(!es.mobile); }
+        if str_eq_ascii(es, v, "hover") { return css_yes(!es.mobile); }
+        if str_eq_ascii(es, v, "none") { return css_yes(es.mobile); }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "pointer") || str_eq_ascii(es, name, "any-pointer") {
+        if v < 0 { return 1; }
+        if str_eq_ascii(es, v, "fine") { return css_yes(!es.mobile); }
+        if str_eq_ascii(es, v, "coarse") { return css_yes(es.mobile); }
+        if str_eq_ascii(es, v, "none") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "scripting") {
+        if v < 0 { return css_yes(es.hp_scripting); }
+        if str_eq_ascii(es, v, "enabled") { return css_yes(es.hp_scripting); }
+        if str_eq_ascii(es, v, "none") { return css_yes(!es.hp_scripting); }
+        if str_eq_ascii(es, v, "initial-only") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "update") {
+        if v < 0 || str_eq_ascii(es, v, "fast") { return 1; }
+        if str_eq_ascii(es, v, "slow") || str_eq_ascii(es, v, "none") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "overflow-block") {
+        if v < 0 || str_eq_ascii(es, v, "scroll") { return 1; }
+        if str_eq_ascii(es, v, "none") || str_eq_ascii(es, v, "paged") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "overflow-inline") {
+        if v < 0 || str_eq_ascii(es, v, "scroll") { return 1; }
+        if str_eq_ascii(es, v, "none") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "display-mode") {
+        if v < 0 || str_eq_ascii(es, v, "browser") { return 1; }
+        if str_eq_ascii(es, v, "fullscreen") || str_eq_ascii(es, v, "standalone") || str_eq_ascii(es, v, "minimal-ui") ||
+            str_eq_ascii(es, v, "picture-in-picture") || str_eq_ascii(es, v, "window-controls-overlay") || str_eq_ascii(es, v, "unframed") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "color-gamut") || str_eq_ascii(es, name, "video-color-gamut") {
+        if v < 0 || str_eq_ascii(es, v, "srgb") { return 1; }
+        if str_eq_ascii(es, v, "p3") || str_eq_ascii(es, v, "rec2020") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "dynamic-range") || str_eq_ascii(es, name, "video-dynamic-range") {
+        if v < 0 || str_eq_ascii(es, v, "standard") { return 1; }
+        if str_eq_ascii(es, v, "high") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "scan") {
+        if v < 0 || str_eq_ascii(es, v, "progressive") || str_eq_ascii(es, v, "interlace") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "environment-blending") {
+        if v < 0 || str_eq_ascii(es, v, "opaque") { return 1; }
+        if str_eq_ascii(es, v, "additive") || str_eq_ascii(es, v, "subtractive") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "nav-controls") {
+        if v >= 0 && str_eq_ascii(es, v, "none") { return 1; }
+        if v < 0 || str_eq_ascii(es, v, "back") { return 0; }
+        return 2;
+    }
+    if str_eq_ascii(es, name, "grid") { return 0; }
+    return 2;
 }
 
 // ------------------------------------------------------------ lengths

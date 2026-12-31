@@ -135,7 +135,9 @@ export class Page {
   get #media() {
     let last = {};
     for (const v of this.#mediaOverrides.values()) last = v;
-    return last;
+    // Media queries ask for the screen too.
+    const { width: screenWidth = 0, height: screenHeight = 0 } = this.emulation.screen ?? {};
+    return { ...last, screenWidth, screenHeight };
   }
   async #applyMedia() {
     if (this.#closed) return;
@@ -1159,8 +1161,10 @@ export class Page {
     this.#setMetrics(this.windowMetrics).catch(() => {});
   }
   async #setMetrics(p, override = true) {
+    const { screen } = this.emulation;
+    await this.emulation.setScreen(override ? p : {});
     this.metrics = override ? p : {};
-    await this.emulation.setScreen(this.metrics);
+    if (JSON.stringify(screen) !== JSON.stringify(this.emulation.screen)) await this.#applyMedia();
     if (this.main.engine?.isLazy && !this.#visual) {
       this.main.engine.updateLazy(c => { c.metrics = this.metrics; });
       return {};
@@ -2457,8 +2461,8 @@ export class Page {
         this.#mediaOverrides.set(sessionId, p);
         await this.#applyMedia();
         return {};
-      case 'Emulation.setTouchEmulationEnabled': this.touch = p.enabled ? (p.maxTouchPoints || 1) : +(process.env.KS_TOUCH ?? 0); return {};
-      case 'Emulation.setUserAgentOverride': case 'Network.setUserAgentOverride': this.userAgent = p.userAgent || USER_AGENT; return this.emulation.setAcceptLanguage(p.acceptLanguage);
+      case 'Emulation.setTouchEmulationEnabled': this.touch = p.enabled ? (p.maxTouchPoints || 1) : +(process.env.KS_TOUCH ?? 0); return this.emulation.setTouch(this.touch);
+      case 'Emulation.setUserAgentOverride': case 'Network.setUserAgentOverride': this.userAgent = p.userAgent || USER_AGENT; return this.emulation.setUserAgent(this.userAgent, p.acceptLanguage);
       case 'Network.setBypassServiceWorker':
         if (typeof p.bypass !== 'boolean') throw new Error('bypass must be a boolean');
         if (p.bypass) this.network.bypass.add(sessionId);

@@ -179,6 +179,7 @@ K.visibility = state => {
     K.hidden = hidden;
     K.visibilityEntry(K.now());
     fireSimple(document, 'visibilitychange', true);
+    if (!hidden) K.screenTurned();
   }
   if (K.tabBlurred !== blurred) tabFocus(blurred);
   // Synchronous about:blank children may have no host frame yet.
@@ -855,7 +856,14 @@ const forHost = {
   endDrag: K.endDrag,
   viewportZoom: K.viewportZoom,
   // A controller changed what the page is to believe: K.emulated, see host/emulation.mjs.
-  emulate(settings) { const before = K.emulated; K.emulated = settings; for (const changed of K.emulationWatchers) changed(settings, before); },
+  emulate(settings) {
+    const before = K.emulated;
+    K.emulated = settings;
+    // A document that starts gets these two by themselves.
+    if (settings.userAgent !== before.userAgent && settings.userAgent) K.userAgent = settings.userAgent;
+    if (settings.touch !== before.touch && settings.touch !== undefined) K.touchPoints = settings.touch;
+    for (const changed of K.emulationWatchers) changed(settings, before);
+  },
   mediaChanged() { K.mediaTurned?.(); K.scheduleMediaCheck?.(); },
   clearImageCache: K.clearImageCache,
   images(print) {

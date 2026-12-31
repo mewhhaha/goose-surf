@@ -76,10 +76,11 @@ export class Session {
   }
   async resize(tab, { x, y, width, height } = {}) {
     const rect = { x: x ?? tab.rect.x, y: y ?? tab.rect.y, width: width ?? tab.rect.width, height: height ?? tab.rect.height };
-    const { width: wide, height: high } = tab.viewport ?? rect;
+    const { width: wide, height: high } = tab.viewport ?? rect, screen = tab.screen ?? SCREEN;
     await tab.send('Emulation.setDeviceMetricsOverride', {
       width: wide, height: high, deviceScaleFactor: tab.scale ?? 1, mobile: false,
-      screenWidth: SCREEN.width, screenHeight: SCREEN.height, positionX: rect.x, positionY: rect.y,
+      screenWidth: screen.width, screenHeight: screen.height, positionX: rect.x, positionY: rect.y,
+      ...tab.orientation && { screenOrientation: tab.orientation },
     });
     tab.rect = rect;
   }
