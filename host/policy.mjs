@@ -23,6 +23,14 @@ const directive = (text, name) => {
   }
   return null;
 };
+// Does this X-Frame-Options, perhaps of several headers, keep the document out?
+export const frameOptionsRefuse = (text, url, frame) => {
+  const said = new Set(text.split(',').map(v => v.trim().toLowerCase())), { origin } = new URL(url);
+  const known = ['deny', 'sameorigin', 'allowall'].filter(v => said.has(v));
+  if (said.size > 1) return known.length > 0;
+  if (known[0] === 'sameorigin') for (let f = frame.parent; f; f = f.parent) if (f.origin !== origin) return true;
+  return known[0] === 'deny';
+};
 // The policies among these that an ancestor of the frame breaks.
 export const ancestorsRefuse = (policies, url, frame) => {
   const self = new URL(url), broken = [];

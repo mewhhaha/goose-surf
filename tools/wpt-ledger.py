@@ -6,9 +6,10 @@ from io import BytesIO
 import json
 import math
 from pathlib import Path
+import posixpath
 import re
 import runpy
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from zipfile import BadZipFile, ZipFile
 
 import manual_wpt
@@ -43,6 +44,32 @@ TEST262_STATUS = {
 }
 AAM_APIS = ('atspi', 'axapi', 'uia', 'ia2')
 SUBTEST_STATUSES = {'pass', 'fail', 'error', 'timeout', 'notrun', 'skip'}
+JSSHELL_SUBTEST_STATUSES = {'pass', 'fail', 'timeout', 'notrun', 'precondition_failed', 'error'}
+JSSHELL_HARNESS_CODES = {'OK': 0, 'ERROR': 1, 'TIMEOUT': 2, 'PRECONDITION_FAILED': 3}
+JSSHELL_HARNESS_STATUSES = set(JSSHELL_HARNESS_CODES)
+JSSHELL_STATUSES = {'pass', 'fail', 'timeout', 'harness_error', 'setup_error'}
+JSSHELL_IDENTITY = {
+    'environment': 'jsshell',
+    'hasWindow': False,
+    'hasDocument': False,
+    'hasWindowCtor': False,
+    'hasDocumentCtor': False,
+    'hasWorkerGlobalScope': False,
+    'hasDedicatedWorkerGlobalScope': False,
+    'hasSharedWorkerGlobalScope': False,
+    'hasServiceWorkerGlobalScope': False,
+    'hasNavigator': False,
+    'hasLocation': False,
+    'hasFetch': False,
+    'hasEventTarget': False,
+    'hasAddEventListener': False,
+    'selfIsGlobalThis': True,
+    'globalProtoIsObjectProto': True,
+    'globalIsWindow': False,
+    'globalIsWorker': False,
+    'globalIsShadowRealm': False,
+    'globalIsJsshell': True,
+}
 TEST262_BOOTSTRAP = (
     '/resources/testharness.js',
     '/resources/testharnessreport.js',
@@ -50,6 +77,10 @@ TEST262_BOOTSTRAP = (
     '/resources/test262/test262-provider.js',
     '/third_party/test262/harness/assert.js',
     '/third_party/test262/harness/sta.js',
+)
+TEST262_RAW_BOOTSTRAP = (
+    '/resources/testharness.js',
+    '/resources/testharnessreport.js',
 )
 
 
@@ -108,6 +139,52 @@ def leaves_with_blob(tree, path=''):
             yield from leaves_with_blob(child, path + '/' + name)
 
 
+def resolve_jsshell_script(test_url, raw_script):
+    require(isinstance(raw_script, str), f'invalid jsshell META script: {test_url}')
+    trimmed = raw_script.strip()
+    require(bool(trimmed), f'empty jsshell META script: {test_url}')
+    require(not any(ord(c) < 0x20 or ord(c) == 0x7f for c in trimmed),
+            f'control character in jsshell META script: {trimmed}')
+    require('\\' not in trimmed and '#' not in trimmed, f'invalid jsshell META script path: {trimmed}')
+    require(not re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', trimmed) and not trimmed.startswith('//'),
+            f'non-relative jsshell META script unsupported: {trimmed}')
+    path_part, sep, query_part = trimmed.partition('?')
+    require(bool(path_part), f'empty jsshell META script pathname: {trimmed}')
+    require(not re.search(r'%2f|%5c|%00', path_part, re.IGNORECASE),
+            f'encoded separator in jsshell META script: {trimmed}')
+    test_path = urlparse(test_url).path
+    if path_part.startswith('/'):
+        stack = []
+        raw_segments = path_part[1:].split('/')
+    else:
+        stack = [p for p in posixpath.dirname(test_path).split('/') if p]
+        raw_segments = path_part.split('/')
+    for seg in raw_segments:
+        decoded = unquote(seg)
+        if decoded in ('', '.'):
+            continue
+        if decoded == '..':
+            require(bool(stack), f'jsshell META script escapes WPT root: {trimmed}')
+            stack.pop()
+            continue
+        require('/' not in decoded and '\\' not in decoded and '\x00' not in decoded,
+                f'invalid jsshell META script segment: {trimmed}')
+        stack.append(seg)
+    require(bool(stack), f'jsshell META script resolves to root: {trimmed}')
+    return '/' + '/'.join(stack) + (sep + query_part if sep else '')
+
+
+def expected_jsshell_scripts(url, script_metadata):
+    scripts = ['/resources/testharness.js']
+    if script_metadata is not None:
+        require(isinstance(script_metadata, list), f'invalid jsshell script_metadata: {url}')
+        for pair in script_metadata:
+            if isinstance(pair, list) and len(pair) == 2 and pair[0] == 'script':
+                scripts.append(resolve_jsshell_script(url, pair[1]))
+    scripts.append(url)
+    return scripts
+
+
 def inventory_full(path):
     baseline = parse((ROOT / 'tools/wpt-shards-baseline.json').read_bytes())
     pin = parse((ROOT / 'test/scorecard-manifest.json').read_bytes())['revisions']['wpt']
@@ -138,11 +215,16 @@ def inventory_full(path):
                 entries += 1
                 if kind in shards['RUNNER']:
                     runner.add(url)
+                global_name = shards['global_for'](source, url)
                 cases[url] = {'url': url, 'type': kind, 'feature': feature, 'source': source,
-                              'protocol': protocol(url), 'global': shards['global_for'](source, url)}
+                              'protocol': protocol(url), 'global': global_name}
                 if kind in ('test262', 'visual', 'manual'):
                     details[url] = blob
-                elif kind == 'print-reftest':
+                elif kind == 'testharness' and global_name == 'jsshell':
+                    extras = variant[-1] if variant and isinstance(variant[-1], dict) else {}
+                    require(extras.get('jsshell') is True, f'expected jsshell=true metadata: {url}')
+                    details[url] = (blob, expected_jsshell_scripts(url, extras.get('script_metadata')))
+                elif kind in ('reftest', 'print-reftest'):
                     details[url] = variant[1:]
         counts[kind] = (sources, entries, entries)
     shards['check_totals'](baseline, counts, features, runner)
@@ -208,7 +290,7 @@ def webdriver_family(url):
     raise ValueError('unknown WebDriver family: ' + url)
 
 
-def verify_print_doc(doc):
+def verify_print_doc(doc, documents):
     require(isinstance(doc, dict) and hex_digest(doc.get('pdf')), 'invalid print PDF digest')
     pages = doc.get('pages')
     require(isinstance(pages, list) and bool(pages), 'missing print page metadata')
@@ -218,13 +300,12 @@ def verify_print_doc(doc):
         require(isinstance(page, dict) and type(page.get('number')) is int and page['number'] == number
                 and positive(page.get('width')) and positive(page.get('height'))
                 and type(page.get('blank')) is bool and hex_digest(page.get('rgb')), 'invalid print page entry')
+    require(documents.setdefault(doc['pdf'], doc) == doc, 'inconsistent pages for identical PDF')
 
 
-def verify_print_pairs(row, test, link, comp):
+def verify_print_pairs(row, test, link, comp, documents):
     ref = comp['ref']
-    verify_print_doc(ref)
-    if test['pdf'] == ref['pdf']:
-        require(test == ref, 'inconsistent pages for identical PDF')
+    verify_print_doc(ref, documents)
     pairs = comp['pairs']
     require(isinstance(pairs, list), 'missing print page pairs')
     reported = iter(pairs)
@@ -255,12 +336,20 @@ def verify_print_pairs(row, test, link, comp):
             and comp.get('reason') == expected.get('reason'), 'print comparison verdict mismatch')
 
 
-def verify_print_result(url, refs, meta, result, version):
+def verify_print_result(url, refs, meta, result, version, documents):
     require(isinstance(result, dict), 'invalid print result')
     row = dict(url=url, refs=refs, meta=meta)
     status = result.get('status')
     require(status in PRINT_STATUS, f'unknown print status: {status}')
     support, expected_reason = printing['capability'](row, version)
+    if version == 4:
+        fields = {'status', 'reason'}
+        if status in ('PASS', 'FAIL'):
+            fields = {'status', 'test', 'comparisons'}
+        if 'url' in result:
+            fields.update(('url', 'feature', 'refs', 'meta'))
+            require(result.get('feature') == url.rsplit('/', 1)[0], 'print feature mismatch')
+        require(result.keys() == fields, 'unexpected print result fields')
     if support != 'supported':
         require(status == support.upper() and result.get('reason') == expected_reason,
                 f'unsupported or malformed print URL credited: {url}')
@@ -269,9 +358,9 @@ def verify_print_result(url, refs, meta, result, version):
     if status in ('ERROR', 'TIMEOUT'):
         require(nonempty_text(result.get('reason')), f'missing print error reason: {url}')
         return PRINT_STATUS[status]
-    verify_print_doc(result.get('test'))
+    verify_print_doc(result.get('test'), documents)
     if version == 2:
-        verify_print_pairs(row, result['test'], refs[0], result)
+        verify_print_pairs(row, result['test'], refs[0], result, documents)
     else:
         comparisons = result.get('comparisons')
         require(isinstance(comparisons, list) and len(comparisons) == len(refs),
@@ -279,14 +368,15 @@ def verify_print_result(url, refs, meta, result, version):
         for link, comp in zip(refs, comparisons, strict=True):
             require(isinstance(comp, dict) and comp.get('status') in ('PASS', 'FAIL'),
                     f'invalid print comparison: {url}')
-            verify_print_pairs(row, result['test'], link, comp)
+            verify_print_pairs(row, result['test'], link, comp, documents)
         require(printing['verdict'](refs, comparisons) == status, f'print verdict mismatch: {url}')
     return PRINT_STATUS[status]
 
 
-def verify_test262_row(row, extra_harness):
+def verify_test262_row(row, extra_harness, execution='window'):
     status = row.get('status')
     require(status in TEST262_STATUS, f'unknown test262 status: {status}')
+    require(execution in ('window', 'raw', 'worker'), f'invalid test262 execution mode: {execution}')
     mode, path, negative = row.get('mode'), row.get('path'), row.get('negative')
     require(mode in ('script', 'strict', 'module') and isinstance(path, str) and path.endswith('.js'),
             'invalid test262 mode or path')
@@ -320,10 +410,25 @@ def verify_test262_row(row, extra_harness):
             or any(not isinstance(e, dict) or e.get('setup') is not False for e in child_errors)):
         require(status == 'harness_setup' and row.get('reason') == 'load-or-setup', 'test262 setup mismatch')
         return TEST262_STATUS[status]
-    required = [*TEST262_BOOTSTRAP, *('/' + path for path in extra_harness)]
-    if not all(s in scripts for s in required):
-        require(status == 'harness_setup' and row.get('reason') == 'missing-harness', 'test262 harness mismatch')
-        return TEST262_STATUS[status]
+    if execution == 'raw':
+        require(not extra_harness, 'raw test262 row cannot require harness scripts')
+        if not all(s in scripts for s in TEST262_RAW_BOOTSTRAP):
+            require(status == 'harness_setup' and row.get('reason') == 'missing-harness', 'test262 harness mismatch')
+            return TEST262_STATUS[status]
+        if any(s.startswith(('/resources/test262/', '/third_party/test262/harness/'))
+               for s in scripts + failed):
+            require(status == 'harness_setup' and row.get('reason') == 'unexpected-raw-harness', 'test262 raw harness mismatch')
+            return TEST262_STATUS[status]
+    else:
+        required = [*TEST262_BOOTSTRAP, *('/' + p for p in extra_harness)]
+        if not all(s in scripts for s in required):
+            require(status == 'harness_setup' and row.get('reason') == 'missing-harness', 'test262 harness mismatch')
+            return TEST262_STATUS[status]
+        if execution == 'worker':
+            worker_url = '/' + path[:-3] + '.test262-worker.js'
+            if worker_url not in scripts:
+                require(status == 'harness_setup' and row.get('reason') == 'missing-worker-bootstrap', 'test262 worker bootstrap mismatch')
+                return TEST262_STATUS[status]
     tests = completion.get('tests') if isinstance(completion, dict) else None
     if (not isinstance(completion, dict) or type(completion.get('status')) is not int or completion['status'] != 0
             or not isinstance(tests, list) or len(tests) != 1 or not isinstance(tests[0], list)
@@ -396,6 +501,100 @@ def verify_subtests(subtests, status):
         require('fail' in nonzero, 'subtest outcomes disagree with verdict')
 
 
+def valid_jsshell_identity(identity):
+    if not isinstance(identity, dict) or set(identity) != set(JSSHELL_IDENTITY):
+        return False
+    return all(identity[k] is v if isinstance(v, bool) else identity[k] == v
+               for k, v in JSSHELL_IDENTITY.items())
+
+
+def verify_jsshell_row(row, case, expected_detail):
+    url = row['url']
+    expected_blob, manifest_scripts = expected_detail
+    require(row.get('source') == case['source'] and revision(row.get('blob'))
+            and row['blob'] == expected_blob, f'jsshell source or blob mismatch: {url}')
+    scripts = row.get('scripts')
+    expected_scripts = row.get('expectedScripts')
+    require(isinstance(scripts, list) and all(isinstance(s, str) and s.startswith('/') for s in scripts)
+            and isinstance(expected_scripts, list)
+            and all(isinstance(s, str) and s.startswith('/') for s in expected_scripts),
+            f'invalid jsshell script list: {url}')
+    require(expected_scripts == manifest_scripts, f'jsshell expectedScripts mismatch: {url}')
+    assertions = row.get('assertions')
+    require(isinstance(assertions, list), f'invalid jsshell assertions: {url}')
+    computed = Counter()
+    for item in assertions:
+        require(isinstance(item, dict) and set(item) == {'name', 'status', 'message'}
+                and nonempty_text(item.get('name'))
+                and item.get('status') in JSSHELL_SUBTEST_STATUSES
+                and (item.get('message') is None or isinstance(item.get('message'), str)),
+                f'invalid jsshell assertion entry: {url}')
+        computed[item['status']] += 1
+    subtests = row.get('subtests')
+    require(isinstance(subtests, dict) and all(type(v) is int and v > 0 for v in subtests.values())
+            and subtests == dict(computed), f'jsshell subtest counts mismatch: {url}')
+    uncaught = row.get('uncaughtErrors')
+    require(isinstance(uncaught, list) and all(
+        isinstance(e, dict) and set(e) == {'kind', 'message'}
+        and e.get('kind') in ('error', 'unhandledrejection')
+        and isinstance(e.get('message'), str) for e in uncaught),
+        f'invalid jsshell uncaughtErrors: {url}')
+    harness = row.get('harness')
+    if harness is not None:
+        require(isinstance(harness, dict) and set(harness) == {'status', 'statusName', 'message'}
+                and type(harness.get('status')) is int
+                and harness.get('statusName') in JSSHELL_HARNESS_STATUSES
+                and harness['status'] == JSSHELL_HARNESS_CODES[harness['statusName']]
+                and (harness.get('message') is None or isinstance(harness.get('message'), str)),
+                f'invalid jsshell harness status: {url}')
+    identity = row.get('identity')
+    status = row.get('status')
+    reason = row.get('reason')
+    require(status in JSSHELL_STATUSES, f'invalid jsshell status: {status}')
+    require(reason is None or isinstance(reason, str), f'invalid jsshell reason: {url}')
+
+    if status == 'setup_error':
+        require(nonempty_text(reason), f'missing jsshell setup_error reason: {url}')
+        valid_id = valid_jsshell_identity(identity)
+        require(not valid_id or harness is None or scripts != expected_scripts,
+                f'complete jsshell run cannot report setup_error: {url}')
+        return status
+
+    if (status == 'timeout' and harness is None and identity is None
+            and not assertions and not scripts and not uncaught and reason == 'timeout'):
+        return status
+    if (status == 'fail' and harness is None and identity is None
+            and not assertions and not scripts and not uncaught and reason == 'engine-crashed'):
+        return status
+
+    require(valid_jsshell_identity(identity), f'invalid JS-shell execution identity: {url}')
+    require(harness is not None, f'missing jsshell harness status: {url}')
+    if uncaught:
+        require(status == 'harness_error' and nonempty_text(reason),
+                f'uncaught error must report harness_error: {url}')
+        return status
+    if harness['statusName'] == 'TIMEOUT':
+        require(status == 'timeout' and nonempty_text(reason), f'jsshell timeout mismatch: {url}')
+        return status
+    if harness['statusName'] != 'OK':
+        require(status == 'harness_error' and nonempty_text(reason),
+                f'jsshell harness_error mismatch: {url}')
+        return status
+    require(scripts == expected_scripts, f'incomplete jsshell script execution: {url}')
+    if not assertions:
+        require(status == 'harness_error' and reason == 'no-assertions',
+                f'empty jsshell assertions must report harness_error: {url}')
+        return status
+    nonzero = set(subtests)
+    if nonzero == {'pass'}:
+        require(status == 'pass' and reason is None, f'jsshell pass verdict mismatch: {url}')
+    elif nonzero <= {'pass', 'timeout'}:
+        require(status == 'timeout' and nonempty_text(reason), f'jsshell subtest timeout mismatch: {url}')
+    else:
+        require(status == 'fail' and reason is None, f'jsshell fail verdict mismatch: {url}')
+    return status
+
+
 class Evidence:
     """One tree and workflow run per export. Keep workflow and URL attempts distinct."""
 
@@ -404,6 +603,8 @@ class Evidence:
         self.manifest_sha = manifest_sha
         self.cases = cases
         self.details = details or {}
+        self.references = {u: meta for u, meta in self.details.items()
+                           if cases and cases[u]['type'] == 'reftest'}
         self.snapshot = None
         self.commit = None
         self.run_attempt = None
@@ -514,7 +715,7 @@ class Evidence:
                         f'incompatible {key} digest')
                 continue
             require(key in ('pair', 'archive', 'shards', 'print', 'manual', 'manualEvidence',
-                            'test262', 'wdspec', 'aamtest') and isinstance(value, list) and value,
+                            'test262', 'wdspec', 'aamtest', 'jsshell') and isinstance(value, list) and value,
                     'bad receipt source')
             merged = {}
             for item in self.sources.get(key, []) + value:
@@ -566,6 +767,14 @@ class Evidence:
             require(status in SURF, f'unknown Surf status: {status}')
             require(url not in self.cases or self.cases[url]['type'] in PRIMARY_TYPES[:3],
                     f'non-primary Surf URL: {url}')
+            if url in self.references:
+                links, metadata = self.references[url]
+                # Legacy one-level pairs predate structured comparisons. Nested and
+                # reference-specific passes have always required link evidence.
+                if ('reftest' in result or any(target in self.references for target, _ in links)
+                        or any(key for key, _ in metadata.get('fuzzy', []))):
+                    origin = summary.get('wptHost', shards['HOSTS'][host]['origin'])
+                    shards['check_reftest'](url, result, self.references, origin)
             self.add(url, host, snapshot['runAttempt'], attempt, SURF[status])
         for url in missing:
             self.add(url, host, snapshot['runAttempt'], 1, 'incomplete')
@@ -656,6 +865,7 @@ class Evidence:
                 actual = res['actual']
                 require(actual in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP'),
                         f'unknown shard status: {actual}')
+                shards['check_shard_result'](url, res, self.cases[url]['type'], self.references, host)
                 self.add(url, host, snapshot['runAttempt'], 1, SURF[actual])
         require(not remaining, f'unknown shard names: {sorted(remaining)}')
 
@@ -665,12 +875,14 @@ class Evidence:
         require(self.cases is not None, 'print receipts require pinned inventory')
         require(isinstance(data, dict), 'invalid print receipt')
         version = data.get('version')
-        require(type(version) is int and version in (2, 3), 'unsupported print receipt version')
+        require(type(version) is int and version in (2, 3, 4), 'unsupported print receipt version')
         require(data.get('pin') == self.pin and data.get('manifestSha256') == self.manifest_sha
                 and type(data.get('dpi')) is int and data['dpi'] == 96
                 and encode(data.get('paper')) == encode(printing['PAPER']),
                 'print receipt identity or paper mismatch')
         check_attempt(data, snapshot)
+        printing['verify_content'](data)
+        documents = {}
         print_urls = {u for u, c in self.cases.items() if c['type'] == 'print-reftest'}
 
         if 'mode' in data or 'results' in data:
@@ -697,7 +909,7 @@ class Evidence:
                 refs, meta = meta_pair
                 require(res.get('refs') == refs and encode(res.get('meta')) == encode(meta),
                         f'print receipt metadata mismatch: {url}')
-                status = verify_print_result(url, refs, meta, res, version)
+                status = verify_print_result(url, refs, meta, res, version, documents)
                 self.add(url, host, snapshot['runAttempt'], 1, status)
             return
 
@@ -736,6 +948,9 @@ class Evidence:
             require(row.get('refs') == refs and encode(row.get('meta')) == encode(meta), f'print row metadata mismatch: {url}')
             support, reason = printing['capability'](row, version)
             capabilities[support] += 1
+            if version == 4:
+                require('support' in row and 'reason' in row and 'print_capability' not in row,
+                        'missing or ambiguous print capability')
             require(row.get('support', support) == support and row.get('reason', reason) == reason,
                     'print capability mismatch')
             receipts = row.get('receipts')
@@ -746,10 +961,12 @@ class Evidence:
             require(set(receipts) == set(hosts_meta), f'incomplete print host receipts: {url}')
             for host, res in receipts.items():
                 self.check_metadata(res, host)
-                status = verify_print_result(url, refs, meta, res, version)
+                status = verify_print_result(url, refs, meta, res, version, documents)
                 totals[host][res['status']] += 1
                 self.add(url, host, snapshot['runAttempt'], 1, status)
         require(seen == print_urls, 'incomplete print ledger inventory')
+        if version == 4:
+            require('totals' in data, 'missing print capability totals')
         require(encode(data.get('totals', capabilities)) == encode(capabilities), 'print capability totals mismatch')
         for host, meta in hosts_meta.items():
             require(isinstance(meta.get('totals'), dict)
@@ -761,13 +978,17 @@ class Evidence:
         require(pins['manifestSha256'] == self.manifest_sha, 'receipt pins differ from manifest')
         return pins
 
-    def test262_receipt(self, data, snapshot, plan=None):
+    def test262_receipt(self, data, snapshot, plan=None, plan_version=None):
         check_snapshot(snapshot)
         self.identify(snapshot)
         require(self.cases is not None, 'test262 receipts require pinned inventory')
-        require(isinstance(data, dict) and positive(data.get('version')) and data['version'] == 1, 'invalid test262 receipt')
+        version = data.get('version') if isinstance(data, dict) else None
+        require(isinstance(data, dict) and type(version) is int and version in (1, 2), 'invalid test262 receipt')
         pins = self.receipt_pins()
-        require(all(data.get(k) == pins[k] for k in ('planSha256', 'manifestSha256', 'vendor')),
+        plan_key = 'planV2Sha256' if version == 2 else 'planSha256'
+        require(plan_key in pins and data.get('planSha256') == pins[plan_key]
+                and data.get('manifestSha256') == pins['manifestSha256']
+                and data.get('vendor') == pins['vendor'],
                 'test262 identity mismatch')
         host = data.get('host')
         require(host in HOSTS, 'invalid test262 host')
@@ -784,18 +1005,26 @@ class Evidence:
                 and len(set(indexes)) == len(indexes), 'invalid test262 shard indexes')
         rows = data.get('rows')
         require(isinstance(rows, list) and rows, 'invalid test262 rows')
-        groups = pins['shards']
         if plan is not None:
+            require(plan_version == version, 'test262 plan version mismatch')
             groups = plan
+        else:
+            groups_key = 'shardsV2' if version == 2 else 'shards'
+            require(groups_key in pins, 'missing pinned test262 shards')
+            groups = pins[groups_key]
         require(max(indexes) < len(groups), 'unknown test262 shard, supply --test262-plan')
         selected = [item for index in indexes for item in groups[index]]
         cohort_urls = {u for u, c in self.cases.items() if c['type'] == 'test262'}
         seen = set()
         counts = Counter()
+        row_keys = {
+            'wpt', 'type', 'url', 'host', 'path', 'blob', 'mode', 'negative', 'trace', 'observedPhase',
+            'observedType', 'status', 'reason', 'runAttempt', 'attempt',
+        }
+        if version == 2:
+            row_keys.add('execution')
         for row in rows:
-            require(isinstance(row, dict) and row.keys() <= {
-                'wpt', 'type', 'url', 'host', 'path', 'blob', 'mode', 'negative', 'trace', 'observedPhase',
-                'observedType', 'status', 'reason', 'runAttempt', 'attempt'}, 'invalid test262 row')
+            require(isinstance(row, dict) and row.keys() <= row_keys, 'invalid test262 row')
             url = row.get('url')
             require(url in cohort_urls and url not in seen, f'duplicate or unknown test262 URL: {url}')
             seen.add(url)
@@ -804,11 +1033,18 @@ class Evidence:
             require(row['blob'] == self.details[url], f'test262 source blob mismatch: {url}')
             self.check_metadata(row, host)
         require(len(selected) == len(rows), 'incomplete test262 shards')
-        for row, (url, negative, unsupported, harness) in zip(rows, selected, strict=True):
+        for row, spec in zip(rows, selected, strict=True):
+            if len(spec) == 4:
+                url, negative, unsupported, harness = spec
+                execution = 'window'
+            else:
+                url, negative, unsupported, harness, execution = spec
             require(row['url'] == url and row['negative'] == negative, 'test262 selection or negative mismatch')
+            if version == 2:
+                require(row.get('execution') == execution, 'test262 execution mode mismatch')
             require((row['status'] == 'unsupported') == bool(unsupported)
                     and (not unsupported or row['reason'] == unsupported), 'test262 exclusion mismatch')
-            mapped = verify_test262_row(row, harness)
+            mapped = verify_test262_row(row, harness, execution)
             counts[row['status']] += 1
             self.add(url, host, snapshot['runAttempt'], 1, mapped)
         attempted = len(rows) - counts['unsupported']
@@ -1068,6 +1304,50 @@ class Evidence:
                         f'inconsistent unavailable-platform-api status: {url}')
             self.add(url, host, snapshot['runAttempt'], 1, status)
 
+    def jsshell_receipt(self, data, snapshot):
+        check_snapshot(snapshot)
+        self.identify(snapshot)
+        require(self.cases is not None, 'jsshell receipts require pinned inventory')
+        require(isinstance(data, dict) and positive(data.get('version'))
+                and data['version'] == 1 and data.get('type') == 'jsshell',
+                'invalid jsshell receipt')
+        require(data.get('wpt') == self.pin and data.get('manifestSha256') == self.manifest_sha
+                and data.get('tree') == snapshot['tree'] and data.get('commit') == snapshot['commit'],
+                'jsshell receipt identity mismatch')
+        host = data.get('host')
+        require(host in HOSTS, 'invalid jsshell host')
+        self.check_build(data.get('build'), host)
+        self.check_metadata(data, host)
+        require('attempt' in data and positive(data.get('timeoutMs')),
+                'missing attempt or timeoutMs in jsshell receipt')
+        require(data.keys() <= {'version', 'type', 'wpt', 'manifestSha256', 'tree', 'commit',
+                               'host', 'build', 'timeoutMs', 'attempt', 'runAttempt', 'totals', 'rows'},
+                'unexpected jsshell fields')
+        rows = data.get('rows')
+        require(isinstance(rows, list) and rows, 'invalid jsshell rows')
+        cohort_urls = {u for u, c in self.cases.items()
+                       if c['type'] == 'testharness' and c['global'] == 'jsshell'}
+        seen = set()
+        counts = Counter()
+        for row in rows:
+            require(isinstance(row, dict) and row.keys() <= {
+                'url', 'source', 'blob', 'scripts', 'expectedScripts', 'identity', 'harness',
+                'subtests', 'assertions', 'uncaughtErrors', 'status', 'reason', 'attempt', 'runAttempt'},
+                'invalid jsshell row')
+            url = row.get('url')
+            require(url in cohort_urls and url not in seen, f'duplicate or non-jsshell URL: {url}')
+            seen.add(url)
+            self.check_metadata(row, host)
+            status = verify_jsshell_row(row, self.cases[url], self.details[url])
+            counts[status] += 1
+            self.add(url, host, snapshot['runAttempt'], 1, status)
+        expected_totals = dict(cohort=len(cohort_urls), selected=len(rows))
+        for key in ('pass', 'fail', 'timeout', 'harness_error', 'setup_error'):
+            expected_totals[key] = counts[key]
+        require(isinstance(data.get('totals'), dict)
+                and all(type(v) is int for v in data['totals'].values())
+                and data['totals'] == expected_totals, 'jsshell totals disagree')
+
 
 def ordered(reports):
     return sorted(reports.items(), key=lambda p: (p[0][0], p[0][1] or 0))
@@ -1202,7 +1482,7 @@ def add_receipt_arguments(parser):
     parser.add_argument('--shards-plan', type=Path,
                         help='optional wpt-shards.py plan directory to cross-check --shards reports')
     parser.add_argument('--print', dest='print_receipts', type=Path, action='append', default=[],
-                        help='validated print-ledger.py v2/v3 host receipt or audited report JSON')
+                        help='validated print-ledger.py v2/v3/v4 host receipt or audited report JSON')
     parser.add_argument('--test262-plan', type=Path, help='pinned full plan for additional Test262 shards')
     parser.add_argument('--test262', type=Path, action='append', default=[],
                         help='validated wpt-test262.mjs host adapter receipt JSON')
@@ -1215,11 +1495,13 @@ def add_receipt_arguments(parser):
                         help='validated stock WebDriver (wdspec) receipt JSON')
     parser.add_argument('--aamtest', type=Path, action='append', default=[],
                         help='validated platform accessibility (aamtest) receipt JSON')
+    parser.add_argument('--jsshell', type=Path, action='append', default=[],
+                        help='validated wpt-jsshell.mjs host receipt JSON')
 
 
 def has_raw_inputs(args):
     return bool(args.pair or args.archive or args.shards or args.print_receipts or args.test262
-                or args.manual or args.manual_evidence or args.wdspec or args.aamtest)
+                or args.manual or args.manual_evidence or args.wdspec or args.aamtest or args.jsshell)
 
 
 def ingest(evidence, args):
@@ -1268,19 +1550,30 @@ def ingest(evidence, args):
             record_digest('print', raw)
             evidence.print_receipt(parse(raw), snapshot)
         groups = None
+        plan_version = None
         if args.test262_plan:
             raw = args.test262_plan.read_bytes()
-            require(sha256(raw).hexdigest() == evidence.receipt_pins()['planSha256'],
-                    'test262 plan digest mismatch')
+            pins = evidence.receipt_pins()
             plan = parse(raw)
-            entries = {r['url']: (r['url'], r['negative'], r['unsupported'], r['harness'][2:])
-                       for r in plan['rows']}
+            plan_version = plan.get('version', 1)
+            require(type(plan_version) is int and plan_version in (1, 2), 'unsupported test262 plan version')
+            plan_key = 'planV2Sha256' if plan_version == 2 else 'planSha256'
+            require(plan_key in pins and sha256(raw).hexdigest() == pins[plan_key],
+                    'test262 plan digest mismatch')
+            entries = {
+                r['url']: (
+                    r['url'], r['negative'], r['unsupported'],
+                    [] if r.get('execution') == 'raw' else r['harness'][2:],
+                    r.get('execution', 'window'),
+                )
+                for r in plan['rows']
+            }
             groups = [[entries[u] for u in g['urls']] for g in plan['shards']]
             del plan, entries
         for path in args.test262:
             raw = path.read_bytes()
             record_digest('test262', raw)
-            evidence.test262_receipt(parse(raw), snapshot, groups)
+            evidence.test262_receipt(parse(raw), snapshot, groups, plan_version)
         for path in args.manual:
             raw = checked_path(path).read_bytes()
             record_digest('manual', raw)
@@ -1297,6 +1590,10 @@ def ingest(evidence, args):
             raw = path.read_bytes()
             record_digest('aamtest', raw)
             evidence.aamtest_receipt(parse(raw), snapshot)
+        for path in args.jsshell:
+            raw = path.read_bytes()
+            record_digest('jsshell', raw)
+            evidence.jsshell_receipt(parse(raw), snapshot)
         evidence.merge_sources(digests)
 
 

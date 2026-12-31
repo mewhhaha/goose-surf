@@ -465,6 +465,12 @@ fn buffer_new(es: Es&, n: i64, proto: i64) -> i64 {
     bytes_grow_zero(es, n);
     return o;
 }
+// All buffers share es.bytes. Scripts can give their views properties of their
+// own that say any `buffer`, `byteOffset` and `byteLength`.
+fn buffer_has(es: const Es&, buffer: Val, at: f64, n: f64) -> bool {
+    if buffer.k != VK_OBJ || es.objs[buffer.r].cls != OC_BUFFER { return false; }
+    return n == 0.0 || at >= 0.0 && n > 0.0 && at + n <= (es.objs[buffer.r].b as f64);
+}
 fn buffer_copy(es: Es&, from: i64, to: i64, n: i64) {
     if n <= 0 || from == to { return; }
     if to + n <= from || from + n <= to {
@@ -881,22 +887,24 @@ fn bytes_from_units(text: const u16[:], dst: u8[:], how: i64, strict: bool, part
     let r, w, ok = base64_read(text, dst, how == BYTES_BASE64URL, strict, partial);
     return r, w, ok;
 }
-fn bytes_to_text(es: Es&, view: i64, how: i64, bare: bool) -> Val {
+fn bytes_to_text(es: Es&, view: i64, how: i64, bare: bool) -> Val, bool {
     let from, n, _, _ = typed_span(es, view);
     let src = es.bytes[from..from + n];
     let u0 = es.units.len;
     if how == BYTES_HEX {
         let hex = "0123456789abcdef";
+        if !text_fits(es, n * 2) { return v_undef(), throw_length(es); }
         es.units.resize(u0 + n * 2, 0);
         let out = es.units[u0..u0 + n * 2];
         for i in n { out[i * 2] = hex[src[i] >> 4]; out[i * 2 + 1] = hex[src[i] & 15]; }
-        return fresh_text_result(es, js_tail(es, u0));
+        return fresh_text_result(es, js_tail(es, u0)), true;
     }
     let digits = if how == BYTES_BASE64URL { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" }
         else { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" };
     let whole = n / 3;
     let rest = n % 3;
     let tail = if rest == 0 { 0 } else if bare { rest + 1 } else { 4 };
+    if !text_fits(es, whole * 4 + tail) { return v_undef(), throw_length(es); }
     es.units.resize(u0 + whole * 4 + tail, '=');
     let out = es.units[u0..u0 + whole * 4 + tail];
     for i in whole {
@@ -913,7 +921,7 @@ fn bytes_to_text(es: Es&, view: i64, how: i64, bare: bool) -> Val {
         out[whole * 4 + 1] = digits[(v >> 12) & 63];
         if rest == 2 { out[whole * 4 + 2] = digits[(v >> 6) & 63]; }
     }
-    return fresh_text_result(es, js_tail(es, u0));
+    return fresh_text_result(es, js_tail(es, u0)), true;
 }
 // Primitives for web/1-typed.js, which checks every argument.
 recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
@@ -948,6 +956,7 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         return v_int(typed_len(es, a0.r)), true;
     }
     if id == 1468 { // bytesCopy(from, at, to, at, n)
+        if !buffer_has(es, a0, a1.n, a4.n) || !buffer_has(es, a2, a3.n, a4.n) { return v_undef(), throw_range(es, "Invalid byte range"); }
         let from = es.objs[a0.r].a + (a1.n as! i64);
         let to = es.objs[a2.r].a + (a3.n as! i64);
         let n = a4.n as! i64;
@@ -984,6 +993,7 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         if a0.k != VK_OBJ || es.objs[a0.r].cls != OC_BUFFER || offset < 0 || size < 0 || size > es.objs[a0.r].b - offset {
             return v_undef(), throw_range(es, "Invalid source byte range");
         }
+        if !text_fits(es, size) { return v_undef(), throw_length(es); }
         let st = es.objs[a0.r].a + offset;
         let u0 = es.units.len;
         es.units.resize(u0 + size, 0);
@@ -991,7 +1001,8 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         return v_str(js_tail(es, u0)), true;
     }
     if id == 1820 { // bytesToText(Uint8Array, 0 base64 | 1 base64url | 2 hex, leave the padding out)
-        return bytes_to_text(es, a0.r, a1.n as! i64, truthy(es, a2)), true;
+        let text, ok = bytes_to_text(es, a0.r, a1.n as! i64, truthy(es, a2));
+        return text, ok;
     }
     if id == 1821 { // bytesFromText(text, as above, 0 loose | 1 strict | 2 stop before a partial chunk, Uint8Array to fill or the prototype for a new buffer): [units read, bytes written, right, buffer]
         let text = es.strs[a0.r];

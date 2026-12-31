@@ -162,7 +162,7 @@ PAPER = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=
              margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
 
 
-def capability(row, version=3):
+def capability(row, version=4):
     refs, meta = row['refs'], row['meta']
     if not isinstance(refs, list) or not refs or any(
             not isinstance(ref, list) or len(ref) != 2 or not isinstance(ref[0], str)
@@ -195,8 +195,11 @@ def capability(row, version=3):
                 or not 0 <= pair[0] <= pair[1] for pair in limits) or limits[0][1] > 255:
             return 'malformed', 'invalid fuzzy limits'
     if 'testdriver' in meta:
-        return 'unsupported', 'testdriver'
-    if meta.keys() - {'page_ranges', 'timeout', 'fuzzy'}:
+        if meta['testdriver'] is not True:
+            return 'malformed', 'invalid testdriver'
+        if version < 4:
+            return 'unsupported', 'testdriver'
+    if meta.keys() - {'page_ranges', 'timeout', 'fuzzy', 'testdriver'}:
         return 'unsupported', 'unknown metadata'
     return 'supported', None
 
@@ -280,7 +283,7 @@ def raster(pdf, fuzzy):
     return dict(pdf=sha256(data).hexdigest(), count=count, pages=pages)
 
 
-def measure(directory, i, row, version=3):
+def measure(directory, i, row, version=4):
     fuzzy = 'fuzzy' in row['meta']
     test = raster(directory / f'{i}-test.pdf', fuzzy)
     # Original single-reference receipts use an unnumbered PDF and flat result.
@@ -296,6 +299,33 @@ def measure(directory, i, row, version=3):
     for page in test['pages']:
         page.pop('data', None)
     return dict(status=verdict(row['refs'], comparisons), test=test, comparisons=comparisons)
+
+
+def canonical(value):
+    # Python equality treats True as 1, including inside page and pair lists.
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(',', ':')).encode()
+
+
+def seal(data):
+    if data['version'] == 4:
+        data.pop('contentSha256', None)
+        data['contentSha256'] = sha256(canonical(data)).hexdigest()
+    return data
+
+
+def verify_content(data):
+    if data['version'] == 4:
+        payload = {k: v for k, v in data.items() if k != 'contentSha256'}
+        require(data.get('contentSha256') == sha256(canonical(payload)).hexdigest(),
+                'changed print receipt content')
+        # A local replay must not drop retry flags or contradictory claims
+        # while converting host results into the joined report.
+        fields = {'version', 'pin', 'manifestSha256', 'dpi', 'paper'}
+        if 'results' in payload:
+            fields.update(('commit', 'tree', 'mode', 'run', 'build', 'selection', 'results'))
+        else:
+            fields.update(('rows', 'snapshot', 'totals'))
+        require(payload.keys() == fields, 'unexpected print receipt fields')
 
 
 def record(directory, output, capture):
@@ -315,7 +345,7 @@ def record(directory, output, capture):
         results.append(dict(url=url, feature=row['feature'], refs=row['refs'], meta=row['meta'], **result))
         print(result['status'], url, result.get('reason', ''), flush=True)
     del capture['errors']
-    receipt = dict(**capture, results=results)
+    receipt = seal(dict(**capture, results=results))
     data = (json.dumps(receipt, sort_keys=True, indent=2) + '\n').encode()
     path = directory / 'results.json'
     with path.open('xb') as f:
@@ -329,7 +359,15 @@ def record(directory, output, capture):
 def read_run(path, digest):
     data = path.read_bytes()
     require(sha256(data).hexdigest() == digest, 'changed local receipt')
-    return json.loads(data)
+
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), 'duplicate receipt key')
+        return obj
+
+    run = json.loads(data, object_pairs_hook=unique)
+    verify_content(run)
+    return run
 
 
 def audit(output, path, digest, run):
@@ -337,7 +375,7 @@ def audit(output, path, digest, run):
     snapshot = output['snapshot']
     require(host in ('node', 'native') and host not in snapshot['hosts'], 'duplicate or invalid host')
     for key in ('pin', 'manifestSha256', 'version', 'dpi', 'paper'):
-        require(run[key] == output[key], 'receipt identity mismatch')
+        require(canonical(run[key]) == canonical(output[key]), 'receipt identity mismatch')
     for key in ('commit', 'tree', 'selection'):
         require(snapshot.setdefault(key, run[key]) == run[key], 'mixed local runs')
     build = run['build']
@@ -352,19 +390,19 @@ def audit(output, path, digest, run):
             [r['url'] for r in run['results']] == urls, 'incomplete or duplicate selection')
     for i, result in enumerate(run['results']):
         row = rows[result['url']]
-        require(all(row[k] == result[k] for k in ('refs', 'meta')), 'changed comparison')
+        require(all(canonical(row[k]) == canonical(result[k]) for k in ('refs', 'meta')), 'changed comparison')
         status = result['status']
         if row['support'] != 'supported':
             expected = dict(status=row['support'].upper(), reason=row['reason'])
         elif status in ('ERROR', 'TIMEOUT'):
-            require(result.get('reason'), 'missing error')
+            require(isinstance(result.get('reason'), str) and result['reason'].strip(), 'missing error')
             expected = dict(status=status, reason=result['reason'])
         else:
             expected = measure(path.parent, i, row, output['version'])
         fields = dict(url=row['url'], refs=row['refs'], meta=row['meta'])
         if output['version'] >= 3:
             fields['feature'] = row['feature']
-        require(result == dict(**fields, **expected),
+        require(canonical(result) == canonical(dict(**fields, **expected)),
                 'changed PDF, raster or verdict: ' + row['url'])
         row['receipts'][host] = expected
     snapshot['hosts'][host] = dict(sha256=digest, build=build, run=run['run'],
@@ -373,11 +411,11 @@ def audit(output, path, digest, run):
 
 def current(manifest, local=()):
     pin, rows = inventory(manifest)
-    version = 3
+    version = 4
     runs = [(Path(p), h, read_run(Path(p), h)) for p, h in local]
     if runs:
         version = runs[0][2]['version']
-        require(type(version) is int and version in (2, 3), 'unknown receipt version')
+        require(type(version) is int and version in (2, 3, 4), 'unknown receipt version')
     for url, row in rows.items():
         row['support'], row['reason'] = capability(row, version)
         row['feature'] = url.rsplit('/', 1)[0]
@@ -392,6 +430,8 @@ def current(manifest, local=()):
                   rows=[rows[url] for url in sorted(rows)])
     for path, digest, run in runs:
         audit(output, path, digest, run)
+    if runs:
+        seal(output)
     return output
 
 

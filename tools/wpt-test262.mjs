@@ -1,6 +1,6 @@
 // Pinned Test262 inventory and offline pilot. Execution is opt-in via --run.
 import assert from 'node:assert/strict';
-import {classify, execute} from './wpt-test262-adapter.mjs';
+import {classify, execute, MAX_WORKERS} from './wpt-test262-adapter.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -188,22 +188,38 @@ function* sources(tree, prefix = '') {
 
 // Capability describes the adapter, not which ECMAScript features pass.
 // Keep every excluded input in its shard with the first applicable reason.
-function unsupported({path, flags, features, includes, negative, apis, mode}) {
+function unsupported({path, flags, features, includes, negative, apis, mode}, version = 1) {
   if (path.startsWith(harness)) return 'harness-source';
-  if (flags.includes('raw')) return 'raw-with-wrapper-harness';
-  if (flags.some(f => f === 'CanBlockIsTrue' || f === 'CanBlockIsFalse')) return 'blocking-mode';
-  if (flags.some(f => !['noStrict','onlyStrict','module','generated','async'].includes(f))) return 'unknown-flag';
+  if (version === 1) {
+    if (flags.includes('raw')) return 'raw-with-wrapper-harness';
+    if (flags.some(f => f === 'CanBlockIsTrue' || f === 'CanBlockIsFalse')) return 'blocking-mode';
+    if (flags.some(f => !['noStrict','onlyStrict','module','generated','async'].includes(f))) return 'unknown-flag';
+    if (flags.includes('noStrict') && mode !== 'script') return 'conflicting-mode';
+    if (negative && (!['parse','early','resolution','runtime'].includes(negative.phase) ||
+        !negative.type || (negative.phase === 'resolution' && mode !== 'module'))) return 'negative-metadata';
+    if (features.includes('host-gc-required') || apis.includes('gc')) return 'host-gc';
+    if (features.includes('IsHTMLDDA') || apis.includes('IsHTMLDDA')) return 'IsHTMLDDA';
+    if (apis.includes('AbstractModuleSource')) return 'AbstractModuleSource';
+    if (apis.includes('agent') || includes.includes('atomicsHelper.js')) return 'agents';
+    return null;
+  }
+  assert.equal(version, 2, 'Unsupported Test262 plan version');
+  if (flags.some(f => !['noStrict','onlyStrict','module','generated','async','raw','CanBlockIsTrue','CanBlockIsFalse'].includes(f)))
+    return 'unknown-flag';
   if (flags.includes('noStrict') && mode !== 'script') return 'conflicting-mode';
+  if (flags.includes('CanBlockIsTrue') && flags.includes('CanBlockIsFalse')) return 'conflicting-mode';
+  if (flags.includes('CanBlockIsTrue') && (mode !== 'script' || flags.includes('raw') || flags.includes('async')))
+    return 'conflicting-mode';
+  if (flags.includes('raw') && (mode === 'strict' || flags.includes('async') || includes.length > 0))
+    return 'conflicting-mode';
   if (negative && (!['parse','early','resolution','runtime'].includes(negative.phase) ||
       !negative.type || (negative.phase === 'resolution' && mode !== 'module'))) return 'negative-metadata';
-  if (features.includes('host-gc-required') || apis.includes('gc')) return 'host-gc';
-  if (features.includes('IsHTMLDDA') || apis.includes('IsHTMLDDA')) return 'IsHTMLDDA';
-  if (apis.includes('AbstractModuleSource')) return 'AbstractModuleSource';
   if (apis.includes('agent') || includes.includes('atomicsHelper.js')) return 'agents';
   return null;
 }
 
-export function variant(path, blob, [url, extras], [flags, features, includes, negative, apis]) {
+export function variant(path, blob, [url, extras], [flags, features, includes, negative, apis], version = 1) {
+  assert(version === 1 || version === 2, 'Unsupported Test262 plan version');
   for (const list of [flags, features, includes, apis])
     assert(Array.isArray(list) && list.every(v => typeof v === 'string'), path);
   assert.match(blob, /^[a-f0-9]{40}$/);
@@ -211,11 +227,15 @@ export function variant(path, blob, [url, extras], [flags, features, includes, n
   if (flags.includes('module')) { mode = 'module'; suffix = '.test262-module.html'; }
   else if (flags.includes('onlyStrict')) { mode = 'strict'; suffix = '.test262.strict.html'; }
   assert.equal(url, path.slice(0, -3) + suffix, 'Unexpected WPT wrapper for ' + path);
-  const files = ['assert.js', 'sta.js', ...includes];
-  if (flags.includes('async')) files.push('doneprintHandle.js');
+  const isRaw = version === 2 && flags.includes('raw');
+  const files = isRaw ? [] : ['assert.js', 'sta.js', ...includes];
+  if (!isRaw && flags.includes('async')) files.push('doneprintHandle.js');
   const row = {type:'test262', url:'/' + url, path, blob, mode, flags, features, includes, negative,
     apis, extras, harness:files.map(name => harness + name)};
-  return {...row, unsupported:unsupported(row)};
+  if (version === 2) {
+    row.execution = isRaw ? 'raw' : flags.includes('CanBlockIsTrue') ? 'worker' : 'window';
+  }
+  return {...row, unsupported:unsupported(row, version)};
 }
 
 export function planShards(rows, groups = [], size = 128) {
@@ -246,7 +266,8 @@ export function verifyShards(rows, shards) {
   assert.deepEqual(urls.sort(), rows.map(r => r.url).sort());
 }
 
-function full(file) {
+function full(file, version = 1) {
+  assert(version === 1 || version === 2, 'Unsupported Test262 plan version');
   const {checkout, wpt, revisions, manifestCheck, manifestSha256, manifest} = inputs(file);
   const entries = [...sources(manifest.items.test262)];
   const metadata = JSON.parse(execFileSync('python3', ['-I', join(ROOT, 'tools/wpt-test262-meta.py')], {
@@ -263,7 +284,7 @@ function full(file) {
   }
   for (const path of bootstrap) assert(files[path], path);
   const rows = entries.flatMap(([path, [blob, ...variants]], i) =>
-    variants.map(item => variant(path, blob, item, metadata[i])));
+    variants.map(item => variant(path, blob, item, metadata[i], version)));
   const modes = {}, exclusions = {};
   for (const row of rows) {
     assert.equal(tree.get(row.path), row.blob, 'Source differs from pinned tree: ' + row.path);
@@ -277,7 +298,7 @@ function full(file) {
   const shards = planShards(rows, groups.map(paths => paths.map(p => byPath.get(p))));
   verifyShards(rows, shards);
   const supported = rows.filter(r => !r.unsupported).length;
-  return {version:1, wpt, manifestSha256, vendor, upstream:revisions.upstream, manifestCheck, files,
+  return {version, wpt, manifestSha256, vendor, upstream:revisions.upstream, manifestCheck, files,
     cohort:rows.length, modes, supported, unsupported:rows.length - supported, exclusions, shards, rows};
 }
 
@@ -293,6 +314,92 @@ function identity(host) {
   return {...build, tree:git(ROOT, 'rev-parse', 'HEAD^{tree}'),
     webSha256:digest(readFileSync(join(ROOT, 'out/assets/web.js'))),
     frameSha256:digest(readFileSync(join(ROOT, 'host/frame.mjs')))};
+}
+
+function parseNonNegativeInt(token, label) {
+  assert(typeof token === 'string' && /^\d+$/.test(token), `Invalid ${label}: ${token}`);
+  const value = Number(token);
+  assert(Number.isSafeInteger(value), `Invalid ${label}: ${token}`);
+  return value;
+}
+
+export function parseShardSelection(tokens, totalShards) {
+  assert(Number.isSafeInteger(totalShards) && totalShards > 0, 'Invalid shard count');
+  assert(Array.isArray(tokens) && tokens.length > 0, 'Expected at least one shard selector');
+  const indexes = [], seen = new Set();
+  const push = index => {
+    assert(index >= 0 && index < totalShards, `Unknown shard: ${index}`);
+    assert(!seen.has(index), `Duplicate shard index: ${index}`);
+    seen.add(index);
+    indexes.push(index);
+  };
+  for (const token of tokens) {
+    assert(typeof token === 'string' && token.length > 0, 'Invalid shard selector');
+    const range = token.match(/^(\d+)\.\.(\d+)$/);
+    if (range) {
+      const start = parseNonNegativeInt(range[1], 'shard range start');
+      const end = parseNonNegativeInt(range[2], 'shard range end');
+      assert(start <= end, `Invalid shard range: ${token}`);
+      assert(end < totalShards, `Shard range out of bounds: ${token}`);
+      for (let i = start; i <= end; i++) push(i);
+    } else {
+      push(parseNonNegativeInt(token, 'shard index'));
+    }
+  }
+  return indexes;
+}
+
+export function parseRunOptions(args, totalShards) {
+  assert(Number.isSafeInteger(totalShards) && totalShards > 0, 'Invalid shard count');
+  let workers = 1, hasWorkers = false, start = null, count = null, all = false;
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--all') {
+      assert(!all, 'Duplicate --all option');
+      all = true;
+      continue;
+    }
+    const opt = arg.match(/^--(workers|start|count)(?:=(.*))?$/);
+    if (opt) {
+      const name = opt[1];
+      let raw = opt[2];
+      if (raw === undefined) {
+        assert(i + 1 < args.length, `Missing value for --${name}`);
+        raw = args[++i];
+      }
+      const value = parseNonNegativeInt(raw, `--${name}`);
+      if (name === 'workers') {
+        assert(!hasWorkers, 'Duplicate --workers option');
+        assert(value >= 1 && value <= MAX_WORKERS, `workers must be between 1 and ${MAX_WORKERS}`);
+        workers = value;
+        hasWorkers = true;
+      } else if (name === 'start') {
+        assert(start === null, 'Duplicate --start option');
+        start = value;
+      } else {
+        assert(count === null, 'Duplicate --count option');
+        count = value;
+      }
+      continue;
+    }
+    assert(!arg.startsWith('--'), `Unknown option: ${arg}`);
+    positionals.push(arg);
+  }
+  const hasRange = start !== null || count !== null;
+  if (hasRange) {
+    assert(start !== null && count !== null, '--start and --count must be specified together');
+    assert(!all && positionals.length === 0, '--start/--count cannot be combined with --all or positional shards');
+    assert(start >= 0 && start < totalShards, `Shard start out of bounds: ${start}`);
+    assert(count >= 1, '--count must be positive');
+    assert(count <= totalShards - start, 'Shard count out of bounds');
+    return {indexes:Array.from({length:count}, (_, i) => start + i), workers};
+  }
+  if (all) {
+    assert(positionals.length === 0, '--all cannot be combined with positional shards');
+    return {indexes:Array.from({length:totalShards}, (_, i) => i), workers};
+  }
+  return {indexes:parseShardSelection(positionals, totalShards), workers};
 }
 
 function select(plan, indexes) {
@@ -314,45 +421,116 @@ function totals(cohort, rows) {
 
 // A receipt is a deterministic projection of first-attempt browser events.
 // Rebuild it on audit, including row order, provenance and all denominators.
-export function makeReceipt(plan, planSha256, build, indexes, events) {
+export function makeReceipt(plan, planSha256, build, indexes, events, runAttempt) {
+  if (runAttempt !== undefined) assert(Number.isSafeInteger(runAttempt) && runAttempt >= 1, 'Invalid workflow attempt');
+  const version = plan.version ?? 1;
+  assert(version === 1 || version === 2, 'Unsupported Test262 plan version');
   const selected = select(plan, indexes);
   assert.equal(events.length, selected.length);
   const host = build.hostMode;
-  const rows = selected.map(({type, url, path, blob, mode, negative}, i) => {
+  const rows = selected.map((row, i) => {
+    const {type, url, path, blob, mode, negative} = row;
     const trace = events[i];
-    return {wpt:plan.wpt, type, url, host, path, blob, mode, negative, trace, ...classify(selected[i], trace)};
+    const base = {wpt:plan.wpt, type, url, host, path, blob, mode, negative};
+    if (version === 2) base.execution = row.execution ?? 'window';
+    return {...base, trace, ...classify(row, trace)};
   });
-  return {version:1, planSha256, manifestSha256:plan.manifestSha256, vendor:plan.vendor,
+  const receipt = {version, planSha256, manifestSha256:plan.manifestSha256, vendor:plan.vendor,
     host, build, indexes, attempt:1, totals:totals(plan.cohort, rows), rows};
+  if (runAttempt !== undefined) receipt.runAttempt = runAttempt;
+  return receipt;
+}
+
+function verifyReceiptInput(plan, planSha256, {bytes, sha256, build}) {
+  assert.match(sha256, /^[a-f0-9]{64}$/, 'Invalid receipt SHA-256');
+  assert.equal(digest(bytes), sha256, 'Changed receipt');
+  let text = bytes;
+  if (typeof bytes !== 'string')
+    text = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes);
+  const data = JSON.parse(text);
+  const expected = makeReceipt(plan, planSha256, build, data.indexes, data.rows.map(r => r.trace), data.runAttempt);
+  assert.deepEqual(data, expected);
+  const canonical = JSON.stringify(expected);
+  assert(text === canonical || text === canonical + '\n', 'Non-canonical or duplicate-key receipt JSON');
+  return data;
+}
+
+// Deterministically merge disjoint single-host receipts for one pinned plan and build.
+export function mergeReceipts(plan, planSha256, inputs) {
+  assert(Array.isArray(inputs) && inputs.length > 0, 'Expected at least one receipt to merge');
+  let targetHost = null, targetBuild = null, runAttempt;
+  const byShard = new Map(), seenUrls = new Set();
+  for (const item of inputs) {
+    const data = verifyReceiptInput(plan, planSha256, item);
+    assert(['node','native'].includes(data.host), 'Invalid receipt host');
+    if (targetHost === null) {
+      runAttempt = data.runAttempt;
+      targetHost = data.host;
+      targetBuild = item.build;
+    } else {
+      assert.equal(data.runAttempt, runAttempt, 'Mixed workflow attempts');
+      assert.equal(data.host, targetHost, 'Cannot merge receipts from different hosts');
+      assert.deepEqual(item.build, targetBuild, 'Cannot merge receipts from different builds');
+    }
+    let offset = 0;
+    for (const index of data.indexes) {
+      assert(!byShard.has(index), 'Overlapping shard: ' + index);
+      const shardUrls = plan.shards[index].urls;
+      const shardRows = data.rows.slice(offset, offset + shardUrls.length);
+      assert.equal(shardRows.length, shardUrls.length, 'Missing URLs in shard: ' + index);
+      const shardEvents = shardRows.map((row, j) => {
+        assert.equal(row.url, shardUrls[j], 'Row URL mismatch in shard: ' + index);
+        assert(!seenUrls.has(row.url), 'Overlapping URL: ' + row.url);
+        seenUrls.add(row.url);
+        return row.trace;
+      });
+      byShard.set(index, shardEvents);
+      offset += shardUrls.length;
+    }
+    assert.equal(offset, data.rows.length, 'Unexpected trailing rows');
+  }
+  const mergedIndexes = [...byShard.keys()].sort((a, b) => a - b);
+  const mergedEvents = mergedIndexes.flatMap(index => byShard.get(index));
+  return makeReceipt(plan, planSha256, targetBuild, mergedIndexes, mergedEvents, runAttempt);
 }
 
 export function ledger(plan, planSha256, inputs) {
   const byURL = new Map(plan.rows.map(({type, url, blob, unsupported}) =>
     [url, {wpt:plan.wpt, type, url, blob, unsupported, receipts:{}}]));
   const hosts = {}, snapshots = [];
-  for (const {bytes, sha256, build} of inputs) {
-    assert.equal(digest(bytes), sha256, 'Changed receipt');
-    const data = JSON.parse(bytes);
-    const expected = makeReceipt(plan, planSha256, build, data.indexes, data.rows.map(r => r.trace));
-    assert.deepEqual(data, expected);
+  for (const item of inputs) {
+    const data = verifyReceiptInput(plan, planSha256, item);
+    if (snapshots.length) assert.equal(data.runAttempt, snapshots[0].runAttempt, 'Mixed workflow attempts');
     const {host, rows} = data;
     assert(['node','native'].includes(host));
     for (const {url, status, reason, observedPhase, observedType} of rows) {
       const row = byURL.get(url);
       assert(!row.receipts[host], 'Duplicate host/URL receipt');
-      row.receipts[host] = {sha256, status, reason, observedPhase, observedType};
+      row.receipts[host] = {sha256:item.sha256, status, reason, observedPhase, observedType};
     }
-    snapshots.push({sha256, build, indexes:data.indexes});
+    snapshots.push({sha256:item.sha256, build:item.build, indexes:data.indexes, runAttempt:data.runAttempt});
   }
   const rows = [...byURL.values()];
   for (const host of ['node','native']) {
     hosts[host] = totals(plan.cohort, rows.map(row => row.receipts[host]).filter(Boolean));
   }
-  return {version:1, planSha256, hosts, snapshots, rows};
+  return {version:plan.version ?? 1, planSha256, hosts, snapshots, rows};
 }
 
-async function main([action, manifest, file, ...args]) {
+function readReceiptPairs(args) {
+  assert(args.length && args.length % 2 === 0, 'Expected RECEIPT SHA256 pairs');
+  const inputs = [];
+  for (let i = 0; i < args.length; i += 2) {
+    const bytes = readFileSync(args[i]);
+    inputs.push({bytes, sha256:args[i+1], build:identity(JSON.parse(bytes).host)});
+  }
+  return inputs;
+}
+
+async function main(argv) {
+  const [action, ...rest] = argv;
   if (['--map','--tests','--receipt'].includes(action)) {
+    const [manifest, file, ...args] = rest;
     const map = selection(manifest);
     let output = map;
     if (action === '--receipt') {
@@ -365,33 +543,56 @@ async function main([action, manifest, file, ...args]) {
     console.log(JSON.stringify(output, null, 2));
     return;
   }
-  assert(['--full','--verify','--run','--audit'].includes(action), 'Unknown action');
-  const plan = full(manifest);
-  const canonical = encode(plan);
+  assert(['--full','--verify','--run','--merge','--audit'].includes(action), 'Unknown action');
   if (action === '--full') {
-    assert(!file);
-    process.stdout.write(canonical);
+    let version = 1, hasVersion = false;
+    const pos = [];
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i];
+      if (arg === '--v2') {
+        assert(!hasVersion, 'Duplicate plan version option');
+        version = 2; hasVersion = true;
+      } else if (arg === '--plan-version' || arg.startsWith('--plan-version=')) {
+        assert(!hasVersion, 'Duplicate plan version option');
+        const raw = arg === '--plan-version' ? rest[++i] : arg.slice('--plan-version='.length);
+        assert(raw === '1' || raw === '2', `Invalid --plan-version: ${raw}`);
+        version = Number(raw); hasVersion = true;
+      } else {
+        assert(!arg.startsWith('--'), `Unknown option: ${arg}`);
+        pos.push(arg);
+      }
+    }
+    assert.equal(pos.length, 1, 'Expected single manifest path for --full');
+    process.stdout.write(encode(full(pos[0], version)));
     return;
   }
+  const [manifest, file, ...args] = rest;
+  const planBytes = readFileSync(file);
+  const planVersion = JSON.parse(planBytes).version;
+  assert(planVersion === 1 || planVersion === 2, `Unsupported Test262 plan version: ${planVersion}`);
+  const plan = full(manifest, planVersion);
+  const canonical = encode(plan);
   const sha256 = digest(canonical);
-  assert.equal(digest(readFileSync(file)), sha256, 'Plan differs from pinned reconstruction');
+  assert.equal(digest(planBytes), sha256, 'Plan differs from pinned reconstruction');
   if (action === '--verify') {
     assert.equal(args.length, 0);
-    const {cohort, modes, supported, unsupported, exclusions} = plan;
-    console.log(JSON.stringify({sha256, cohort, modes, supported, unsupported, exclusions, shards:plan.shards.length}));
+    const {version, cohort, modes, supported, unsupported, exclusions} = plan;
+    console.log(JSON.stringify({version, sha256, cohort, modes, supported, unsupported, exclusions, shards:plan.shards.length}));
     return;
   }
   if (action === '--audit') {
-    assert(args.length && args.length % 2 === 0, 'Expected RECEIPT SHA256 pairs');
-    const inputs = [];
-    for (let i = 0; i < args.length; i += 2) {
-      const bytes = readFileSync(args[i]);
-      inputs.push({bytes, sha256:args[i+1], build:identity(JSON.parse(bytes).host)});
-    }
-    process.stdout.write(encode(ledger(plan, sha256, inputs)));
+    process.stdout.write(encode(ledger(plan, sha256, readReceiptPairs(args))));
     return;
   }
-  const indexes = args.map(Number);
+  if (action === '--merge') {
+    const merged = mergeReceipts(plan, sha256, readReceiptPairs(args));
+    const bytes = encode(merged);
+    process.stdout.write(bytes);
+    console.error(JSON.stringify({host:merged.host, sha256:digest(bytes),
+      shards:merged.indexes.length, ...merged.totals}));
+    return;
+  }
+  const {indexes, workers} = parseRunOptions(args, plan.shards.length);
   const rows = select(plan, indexes);
   let host = 'node';
   if (process.env.KS_HOST) {
@@ -399,13 +600,18 @@ async function main([action, manifest, file, ...args]) {
     host = 'native';
   }
   const build = identity(host);
-  const events = await execute(rows, process.env.KS_HOST);
+  let runAttempt;
+  if (process.env.GITHUB_RUN_ATTEMPT !== undefined) {
+    runAttempt = parseNonNegativeInt(process.env.GITHUB_RUN_ATTEMPT, 'workflow attempt');
+    assert(runAttempt > 0, 'Invalid workflow attempt');
+  }
+  const events = await execute(rows, process.env.KS_HOST, {workers});
   assert.deepEqual(identity(host), build);
   git(process.env.WPT_SRC, 'diff', '--quiet', 'HEAD', '--');
-  const result = makeReceipt(plan, sha256, build, indexes, events);
+  const result = makeReceipt(plan, sha256, build, indexes, events, runAttempt);
   const bytes = encode(result);
   process.stdout.write(bytes);
-  console.error(JSON.stringify({host, sha256:digest(bytes), ...result.totals}));
+  console.error(JSON.stringify({host, sha256:digest(bytes), shards:indexes.length, workers, ...result.totals}));
   if (result.totals.pass !== rows.length) process.exitCode = 1;
 }
 
