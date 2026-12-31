@@ -355,6 +355,44 @@ fn page_repeat(es: Es&, b: i64, top: f64, height: f64) -> f64 {
         // An overflowing atomic child leaves no internal break at which
         // to clone the outer border. Keep its continuous paint coordinates.
         if clone && end >= box.h - band.after { return 0.0; }
+        if clone && box.kind == BX_BLOCK {
+            // Keep the first fragment continuous through the tall monolithic
+            // child, close its bottom decoration, then clone remaining content
+            // into new fragments starting immediately after it.
+            let frag1_h = end + band.after;
+            let rem = (box.h - band.after) - end;
+            let cap = height - reserved;
+            var resume_y = frag1_h;
+            var first_room = page_rest(top + resume_y, height);
+            if first_room <= reserved {
+                resume_y += first_room;
+                first_room = height;
+            }
+            let first_cap = first_room - reserved;
+            var new_h = 0.0;
+            if rem <= first_cap {
+                new_h = resume_y + rem + reserved;
+            } else {
+                let tail = rem - first_cap;
+                let extra_pages = floor((tail - 0.0001) / cap);
+                if extra_pages > 500.0 { return 0.0; }
+                new_h = resume_y + first_room + extra_pages * height + (tail - extra_pages * cap) + reserved;
+            }
+            let delta = new_h - box.h;
+            band.resume_src = end;
+            band.resume_y = resume_y;
+            let id = es.page_bands.len;
+            es.page_bands.push(band);
+            while es.page_boxes.len <= b { es.page_boxes.push(PageBox {}); }
+            es.page_boxes[b].band = id;
+            var c = box.first;
+            while c >= 0 {
+                if es.boxes[c].out < 3 { mark_page_band(es, c, id, c); }
+                c = es.boxes[c].next;
+            }
+            es.boxes[b].h = new_h;
+            return delta;
+        }
         if !clone && box.kind == BX_TABLE && box.h - end <= height - band.before {
             let growth = page_resume(es, band, child, top + end, height, box.h - end);
             let id = es.page_bands.len;

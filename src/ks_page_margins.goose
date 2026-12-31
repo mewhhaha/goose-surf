@@ -385,7 +385,14 @@ fn pdf_margin_op(style: const PdfStyle&, prop: i64, parent: CVal) -> CVal {
     return if v.k == CV_KW && v.s == W_INHERIT { parent } else { v };
 }
 
-fn pdf_margin_apply_decl(style: PdfStyle&, d: CssDecl, rank: i64, mode: i64, rtl: bool, decl_index: i64, winner: i64&) {
+fn pdf_margin_apply_decl(es: Es&, style: PdfStyle&, d: CssDecl, rank: i64, mode: i64, rtl: bool, decl_index: i64, winner: i64&, page_safety: i64 = 0) {
+    if d.prop == -4 && str_eq_ascii(es, d.name, "page-margin-safety") {
+        if rank >= style.safety_rank {
+            let s = pdf_parse_margin_safety(es, d.v.s, page_safety);
+            if s >= 0 { style.safety = s; style.safety_rank = rank; }
+        }
+        return;
+    }
     if d.prop < 0 || d.prop >= NX { return; }
     let p = if d.flow { flow_prop_for(d.prop, mode, rtl) } else { d.prop };
     if p < 0 || p >= NX || pdf_margin_inapplicable(p) { return; }
@@ -429,9 +436,11 @@ fn pdf_margin_resolve_flow(es: Es&, margins: const PdfMargins&, position: i64, n
 }
 
 fn pdf_margin_resolve_ex(es: Es&, margins: const PdfMargins&, position: i64, name: i64, index: i64,
-    page_mode: i64, page_rtl: bool, style: PdfStyle&) -> i64, i64 {
+    page_mode: i64, page_rtl: bool, style: PdfStyle&, page_safety: i64 = 0) -> i64, i64 {
     style.values = [CVal {}; NX];
     style.priority = [0; NX];
+    style.safety = PMS_NONE;
+    style.safety_rank = 0;
     let mode, rtl = pdf_margin_resolve_flow(es, margins, position, name, index, page_mode, page_rtl);
     var winner: i64 = -1;
     for entry in margins.blocks {
@@ -443,7 +452,7 @@ fn pdf_margin_resolve_ex(es: Es&, margins: const PdfMargins&, position: i64, nam
         for i in entry.first..entry.first + entry.count {
             let d = margins.decls[i].d;
             let rank = pdf_decl_rank(d, layer, specificity);
-            pdf_margin_apply_decl(style, d, rank, mode, rtl, i, winner);
+            pdf_margin_apply_decl(es, style, d, rank, mode, rtl, i, winner, page_safety);
         }
     }
     if winner < 0 { return -1, -1; }
@@ -697,7 +706,7 @@ fn pdf_margin_want_fonts(es: Es&, margins: const PdfMargins&, w: f64, h: f64) {
         var winner: i64 = -1;
         for i in entry.first..entry.first + entry.count {
             let d = margins.decls[i].d;
-            pdf_margin_apply_decl(decls, d, 1, page_mode, page_rtl, i, winner);
+            pdf_margin_apply_decl(es, decls, d, 1, page_mode, page_rtl, i, winner);
         }
         let st = pdf_margin_build_style(es, page_st, entry.position, decls);
         if winner < 0 { pdf_margin_probe_font(es, st, -1); continue; }
@@ -864,8 +873,13 @@ fn pdf_margin_axis_spec(es: Es&, st: i64, vertical: bool, cb: f64, edges: f64,
 // Returns (border_box_size, physical_start_pos).
 fn pdf_margin_solve_axis(es: Es&, st: i64, vertical: bool, cb_start: f64, cb: f64,
     edges: f64, c_min: f64, c_max: f64, outer_first: bool,
-    m_outer: f64, auto_outer: bool, m_inner: f64, auto_inner: bool) -> f64, f64 {
-    var u_outer = if auto_outer { 0.0 } else { m_outer };
+    m_outer: f64, auto_outer: bool, m_inner: f64, auto_inner: bool,
+    safety: i64 = 0, safe_inset: f64 = 0.0) -> f64, f64 {
+    let safe = if safety != PMS_NONE && safe_inset > 0.0 { safe_inset } else { 0.0 };
+    var u_outer = if auto_outer { safe }
+        else if safety == PMS_ADD { m_outer + safe }
+        else if safety == PMS_CLAMP { max(m_outer, safe) }
+        else { m_outer };
     var u_inner = if auto_inner { 0.0 } else { m_inner };
     let is_auto, fixed_sz, lo, hi = pdf_margin_axis_spec(es, st, vertical, cb, edges, c_min, c_max, u_outer, u_inner);
     var box_sz = fixed_sz;
@@ -876,11 +890,21 @@ fn pdf_margin_solve_axis(es: Es&, st: i64, vertical: bool, cb_start: f64, cb: f6
         // A min/max constraint made the size definite. Solve again with
         // the original auto margins, just as for a specified size.
     }
-    if auto_inner {
-        let room = max(0.0, cb - box_sz - u_outer);
-        u_inner = if auto_outer { room * 0.5 } else { room };
+    if auto_outer && auto_inner {
+        let room = max(0.0, cb - box_sz);
+        u_inner = room * 0.5;
+        u_outer = cb - box_sz - u_inner;
+        if safe > 0.0 && u_outer < safe {
+            let shift = min(safe - u_outer, max(0.0, u_inner));
+            u_outer += shift;
+            u_inner -= shift;
+        }
+    } else if auto_inner {
+        u_inner = max(0.0, cb - box_sz - u_outer);
+        u_outer = cb - box_sz - u_inner;
+    } else {
+        u_outer = cb - box_sz - u_inner;
     }
-    u_outer = cb - box_sz - u_inner;
     let pos = if outer_first { cb_start + u_outer } else { cb_start + u_inner };
     return box_sz, pos;
 }
@@ -911,7 +935,7 @@ fn pdf_margin_distribute(avail: f64, min_a: f64, max_a: f64, min_b: f64, max_b: 
 
 struct MarginWork {
     gen: bool = false, is_vert: bool = false,
-    box: i64 = -1, style: i64 = -1, text: i64 = -1,
+    box: i64 = -1, style: i64 = -1, text: i64 = -1, safety: i64 = 0,
     cb_x: f64 = 0.0, cb_y: f64 = 0.0, cb_w: f64 = 0.0, cb_h: f64 = 0.0,
     border: f64[4] = [0.0; 4], padding: f64[4] = [0.0; 4],
     m: f64[4] = [0.0; 4], m_auto: bool[4] = [false; 4],
@@ -956,7 +980,8 @@ fn pdf_margin_edge_solve(es: Es&, work: MarginWork[16]&, first: i64, step: i64, 
             let i_side = if vertical { if cross_outer_first { 1 } else { 3 } } else { if cross_outer_first { 2 } else { 0 } };
             let c_sz, c_pos = pdf_margin_solve_axis(es, st, !vertical, cross_start, cross_room,
                 cross_edges, w.inl_min, w.inl_max, cross_outer_first,
-                w.m[o_side], w.m_auto[o_side], w.m[i_side], w.m_auto[i_side]);
+                w.m[o_side], w.m_auto[o_side], w.m[i_side], w.m_auto[i_side],
+                w.safety, es.page_settings.safe_inset);
             if vertical { work[j].w = c_sz; work[j].x = c_pos; }
             else { work[j].h = c_sz; work[j].y = c_pos; }
             let blk = pdf_margin_measure_block(es, w.box, w.is_vert, c_sz - cross_edges);
@@ -1053,7 +1078,8 @@ fn pdf_margin_edge_solve(es: Es&, work: MarginWork[16]&, first: i64, step: i64, 
             let i_side = if vertical { if cross_outer_first { 1 } else { 3 } } else { if cross_outer_first { 2 } else { 0 } };
             let c_sz, c_pos = pdf_margin_solve_axis(es, w.style, !vertical, cross_start, cross_room,
                 cross_edges, blk, blk, cross_outer_first,
-                w.m[o_side], w.m_auto[o_side], w.m[i_side], w.m_auto[i_side]);
+                w.m[o_side], w.m_auto[o_side], w.m[i_side], w.m_auto[i_side],
+                w.safety, es.page_settings.safe_inset);
             if vertical { work[j].w = c_sz; work[j].x = c_pos; }
             else { work[j].h = c_sz; work[j].y = c_pos; }
         }
@@ -1170,7 +1196,7 @@ fn pdf_margin_layout(es: Es&, margins: const PdfMargins&, page: const PrintSheet
     var decls = PdfStyle { width: 0.0, height: 0.0, values: [CVal {}; NX], priority: [0; NX] };
     for i in 16 {
         if !margins.used[i] { continue; }
-        let resolved, winner = pdf_margin_resolve_ex(es, margins, i, page.name, index, page_mode, page_rtl, decls);
+        let resolved, winner = pdf_margin_resolve_ex(es, margins, i, page.name, index, page_mode, page_rtl, decls, page_css.safety);
         if resolved < 0 || winner < 0 { continue; }
         let st = pdf_margin_build_style(es, page_st, i, decls);
         let b, text = pdf_margin_populate(es, margins, margins.decls[winner], decls, st);
@@ -1182,7 +1208,7 @@ fn pdf_margin_layout(es: Es&, margins: const PdfMargins&, page: const PrintSheet
         let cb_h = max(0.0, y[row + 1] - y[row]);
         let is_vert = writing_axis(s_kw(es, st, X_WRITING_MODE)) != 0;
         var w = MarginWork {
-            gen: true, is_vert: is_vert, box: b, style: st, text: text,
+            gen: true, is_vert: is_vert, box: b, style: st, text: text, safety: decls.safety,
             cb_x: x[col], cb_y: y[row], cb_w: cb_w, cb_h: cb_h,
         };
         // CSS Page 3 §5.3.1: vertical percentage margins/padding resolve
@@ -1222,23 +1248,28 @@ fn pdf_margin_layout(es: Es&, margins: const PdfMargins&, page: const PrintSheet
         let h_inner = if col == 0 { 1 } else { 3 };
         let v_outer = if row == 0 { 0 } else { 2 };
         let v_inner = if row == 0 { 2 } else { 0 };
+        let safe_in = es.page_settings.safe_inset;
         if !w.is_vert {
             let bw, bx = pdf_margin_solve_axis(es, w.style, false, w.cb_x, w.cb_w,
                 dx, w.inl_min, w.inl_max, col == 0,
-                w.m[h_outer], w.m_auto[h_outer], w.m[h_inner], w.m_auto[h_inner]);
+                w.m[h_outer], w.m_auto[h_outer], w.m[h_inner], w.m_auto[h_inner],
+                w.safety, safe_in);
             let blk = pdf_margin_measure_block(es, w.box, false, bw - dx);
             let bh, by = pdf_margin_solve_axis(es, w.style, true, w.cb_y, w.cb_h,
                 dy, blk, blk, row == 0,
-                w.m[v_outer], w.m_auto[v_outer], w.m[v_inner], w.m_auto[v_inner]);
+                w.m[v_outer], w.m_auto[v_outer], w.m[v_inner], w.m_auto[v_inner],
+                w.safety, safe_in);
             work[i].x = bx; work[i].y = by; work[i].w = bw; work[i].h = bh;
         } else {
             let bh, by = pdf_margin_solve_axis(es, w.style, true, w.cb_y, w.cb_h,
                 dy, w.inl_min, w.inl_max, row == 0,
-                w.m[v_outer], w.m_auto[v_outer], w.m[v_inner], w.m_auto[v_inner]);
+                w.m[v_outer], w.m_auto[v_outer], w.m[v_inner], w.m_auto[v_inner],
+                w.safety, safe_in);
             let blk = pdf_margin_measure_block(es, w.box, true, bh - dy);
             let bw, bx = pdf_margin_solve_axis(es, w.style, false, w.cb_x, w.cb_w,
                 dx, blk, blk, col == 0,
-                w.m[h_outer], w.m_auto[h_outer], w.m[h_inner], w.m_auto[h_inner]);
+                w.m[h_outer], w.m_auto[h_outer], w.m[h_inner], w.m_auto[h_inner],
+                w.safety, safe_in);
             work[i].x = bx; work[i].y = by; work[i].w = bw; work[i].h = bh;
         }
     }

@@ -64,7 +64,7 @@ const server = createServer((req, res) => {
   res.writeHead(200, {'Content-Type':type}).end(cache.get(path));
 });
 
-async function print(browser, url, path, timeout, { testdriver = false } = {}) {
+async function print(browser, url, path, timeout, { testdriver = false, safePrintableInset = null, readSafeInset = false } = {}) {
   const page = await browser.newPage();
   const failures = [];
   let td = null;
@@ -113,10 +113,47 @@ async function print(browser, url, path, timeout, { testdriver = false } = {}) {
       await td.drain();
       assert(td.executed > 0, 'No scripted testdriver input executed');
     }
-    // Playwright streams Page.printToPDF using the host's normal CDP connection.
-    const pdf = await page.pdf(paper);
+    let inset = safePrintableInset;
+    if (readSafeInset && inset === null) {
+      inset = await page.evaluate(() => {
+        const meta = document.querySelector('meta[name="safe-printable-inset"]');
+        if (!meta) return null;
+        const raw = (meta.getAttribute('content') || '').trim();
+        if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)) return null;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      });
+    }
+    let pdf;
+    if (inset !== null && inset > 0) {
+      // Forward WPT's simulated printer unprintable margin via CDP Page.printToPDF.
+      const toInches = v => typeof v === 'number' ? v : parseFloat(v) / (String(v).endsWith('px') ? 96 : 1);
+      const session = await page.context().newCDPSession(page);
+      try {
+        const reply = await session.send('Page.printToPDF', {
+          transferMode: 'ReturnAsBase64',
+          paperWidth: toInches(paper.width),
+          paperHeight: toInches(paper.height),
+          marginTop: toInches(paper.margin.top),
+          marginRight: toInches(paper.margin.right),
+          marginBottom: toInches(paper.margin.bottom),
+          marginLeft: toInches(paper.margin.left),
+          printBackground: paper.printBackground,
+          preferCSSPageSize: paper.preferCSSPageSize,
+          safePrintableInset: inset,
+        });
+        assert(reply.data && !reply.stream, 'Expected inline PDF data for ' + url);
+        pdf = Buffer.from(reply.data, 'base64');
+      } finally {
+        await session.detach();
+      }
+    } else {
+      // Playwright streams Page.printToPDF using the host's normal CDP connection.
+      pdf = await page.pdf(paper);
+    }
     assert.equal(failures.length, 0, failures.join(', '));
     writeFileSync(path, pdf, {flag:'wx'});
+    return inset;
   } catch (error) {
     if (expired) throw Object.assign(Error('Print deadline exceeded for ' + url), {name:'TimeoutError'});
     throw error;
@@ -146,9 +183,9 @@ try {
     if (row.meta.timeout === 'long') timeout = 60000;
     const testdriver = row.meta.testdriver === true;
     try {
-      await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout, { testdriver });
+      const safePrintableInset = await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout, { testdriver, readSafeInset: true });
       for (const [j, [ref]] of row.refs.entries()) {
-        await print(browser, ref, directory + '/' + i + '-ref' + j + '.pdf', timeout);
+        await print(browser, ref, directory + '/' + i + '-ref' + j + '.pdf', timeout, { safePrintableInset });
       }
     } catch (e) {
       let status = 'ERROR';
