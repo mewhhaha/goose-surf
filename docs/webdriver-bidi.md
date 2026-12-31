@@ -90,3 +90,44 @@ python3 tools/wpt-wdspec.py out/MANIFEST.json out/bidi-node --wpt out/wpt \
 python3 tools/wpt-wdspec.py out/MANIFEST.json out/bidi-native --wpt out/wpt \
     --python out/venv/bin/python --family bidi --host native --port 9000
 ```
+
+### Results
+
+[Build `b68c707b`](https://github.com/mewhhaha/goose-surf/commit/b68c707bdc3443b1c7a5214de1a9bef3e7c711d7)
+ran all 438 URLs once per host, and none was left out or timed out. The
+[ledger](wpt-ledger.md#webdriver-bidi-first-attempts-488) has the receipts.
+
+| Host | Pass | Fail | Setup error | Tests passed |
+| --- | ---: | ---: | ---: | ---: |
+| Node | 367 | 59 | 12 | 6,176 of 6,632 |
+| Native | 366 | 60 | 12 | 6,170 of 6,632 |
+
+A URL passes only if all its tests do. The
+[72 URLs that did not pass](wpt-488.tsv) have a reason each:
+
+| Reason | URLs |
+| --- | ---: |
+| The [command is unsupported](#commands-and-events): Bluetooth (21), screencasts (5), extensions, client hints, classic scrollbars, mobile text layout and viewport `<meta>` (4 each) | 46 |
+| The [loading policy](webdriver-classic.md#what-pages-can-reach) refuses it: `file:` URLs (2), `acceptInsecureCerts`, a proxy | 4 |
+| Pages lack the feature: speculation, WebTransport, `window.gc`, `showOpenFilePicker` | 4 |
+| Surf differs from the standard | 14 |
+| The test counts on something its page does not do, or on a password dialog | 4 |
+
+The 14 differences are open work:
+
+| Files | What happens |
+| --- | --- |
+| `script/*/sandbox.py` (3) | A sandbox sees what the page's scripts put on the window. |
+| `script/*/csp_tentative.py` (2) | The page's policy refuses `eval` in a client's code once that code has waited. |
+| `script/*/user_activation.py` (2) | `execCommand("copy")` works without a user activation. |
+| `script/add_preload_script/execution_order_tentative.py` | The opener of a window or frame sees its empty document before the preload script ran there. |
+| `browsing_context/download_*/` (2) | The download of a `target=_blank` link is reported in the window that opens for it. The test expects it in the page with the link. |
+| `browsing_context/print/shrink_to_fit.py` | The end of the last block takes a second page. |
+| `external/permissions/set_permission/set_permission.py` | A cross-origin frame has `storage-access` without asking. |
+| `integration/cookies_with_network_events.py` | Cookies are not kept apart by top-level site. |
+| `network/set_extra_headers/headers_name_standard_tentative.py` | Native only. The host sends its own `Host` and `Connection` headers. |
+
+In the last group, the three `network/*/*_cached.py` files count one event for a
+stylesheet that their page names three times, and two of them also count a
+request for a module in a `<script>` that is never closed.
+`network/continue_with_auth/action.py` expects a password dialog to stay open.

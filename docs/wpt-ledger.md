@@ -591,3 +591,66 @@ python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-487 \
 Replay reproduced the original coverage, receipts and summary byte for byte.
 The normalized receipt SHA-256 is
 `22487c3388bf30b5b0ebdbccd8527b3da4be992b60f679fbfa94b74d627e3338`.
+
+## WebDriver BiDi first attempts (#488)
+
+[Build `b68c707b`](https://github.com/mewhhaha/goose-surf/commit/b68c707bdc3443b1c7a5214de1a9bef3e7c711d7)
+(tree `4a37b3aa2bf0b874236eeafa2f5b67f988957373`) ran the 438 BiDi URLs through
+[stock wptrunner](webdriver-bidi.md#stock-wpt) at the pinned WPT revision, with
+WPT's own deadlines. The [876 normalized receipts](wpt-ledger-488.json) are the
+only attempts at this build. Earlier builds of the branch ran the same files
+while the defects they showed were being fixed. The last of them, `f0ef1b88`,
+had the same outcomes but for `input/perform_actions/pointer_mouse.py`, which
+failed on Node because the driver sometimes reported an error when a click
+closed its own window.
+
+| Host | URLs | Pass | Fail | Setup error | Unsupported | Timeout | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | 438 | 367 | 59 | 12 | 0 | 0 | 0 |
+| Native | 438 | 366 | 60 | 12 | 0 | 0 | 0 |
+
+Every URL was attempted, so a command that Surf refuses counts as a failure or a
+setup error, not as unsupported. The [URL table](wpt-488.tsv) gives the reason
+for each of the 72 URLs that did not pass. The [BiDi page](webdriver-bidi.md#results)
+sums them up.
+
+Both hosts used engine
+`184bc5a2a2ce65210adfcda10d1440b99717f1e39418ce21418835d415c4eeac`. The host
+digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
+(Node) and `1701588c2f5771630d5ba4268ce17ab31d95ed19419090e23c5615313e73abf7`
+(native). As for #487, the tree identifies the page scripts and host modules.
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-488 \
+  --receipts docs/wpt-ledger-488.json
+```
+
+Replay reproduced the original coverage, receipts and summary byte for byte.
+The normalized receipt SHA-256 is
+`0d38c4db98ea144d815b1d456323d266526800ccd9d22ec9b2517b139743a1a1`.
+
+### WebDriver Classic on both hosts (#488)
+
+The same build ran the 254 URLs of [#487](#webdriver-classic-first-attempts-487)
+again, now with [native HTTPS](#issue-480--native-https-first-attempts). The
+[508 normalized receipts](wpt-ledger-488-classic.json) are a ledger of their own
+and are not in the BiDi counts.
+
+| Host | URLs | Pass | Fail | Setup error | Unsupported | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | 254 | 229 | 19 | 6 | 0 | 0 |
+| Native | 254 | 225 | 23 | 6 | 0 | 0 |
+
+Of the 199 URLs that native had left out, 188 pass and 11 fail. Seven of those
+fail on Node too. The [WebDriver page](webdriver-classic.md#results) gives the
+reasons. At `f0ef1b88`, `element_clear/clear.py` also failed on native. A page
+did not load within the test's three seconds while other work slowed the
+machine. It did not recur in 1,500 HTTPS page loads per host.
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-488-classic \
+  --receipts docs/wpt-ledger-488-classic.json
+```
+
+This replay is byte for byte the same too. The SHA-256 is
+`ec33b3c3df2ecd42288c676c8e0813ac1c32bf613178b420736fa190ac409387`.

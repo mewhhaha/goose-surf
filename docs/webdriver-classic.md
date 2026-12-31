@@ -95,32 +95,38 @@ pass that way.
 
 ### Results
 
-[Build `da0137e7`](https://github.com/mewhhaha/goose-surf/commit/da0137e79c830b0f3367312282e5a2f7a6597079)
-ran all 254 URLs once per host. Node's went to three stock wptrunner processes
-at once, each with a third of the URLs and a WPT checkout of its own. The
-[ledger](wpt-ledger.md#webdriver-classic-first-attempts-487) has the receipts.
+[Build `b68c707b`](https://github.com/mewhhaha/goose-surf/commit/b68c707bdc3443b1c7a5214de1a9bef3e7c711d7)
+ran all 254 URLs once per host. The
+[ledger](wpt-ledger.md#webdriver-classic-on-both-hosts-488) has the receipts.
+The first run, for [#487](wpt-ledger.md#webdriver-classic-first-attempts-487),
+had no native HTTPS and left 199 URLs out on that host. Now 188 of them pass.
 
 | Host | Pass | Fail | Setup error | Unsupported |
 | --- | ---: | ---: | ---: | ---: |
-| Node | 228 | 20 | 6 | 0 |
-| Native | 36 | 13 | 6 | 199 |
+| Node | 229 | 19 | 6 | 0 |
+| Native | 225 | 23 | 6 | 0 |
 
-Every file that ran on native had the same outcome as on Node. The 26 files
-that did not pass on Node:
+The 25 files that did not pass on Node failed in the same way on native:
 
-| Files | Native | Reason |
-| --- | --- | --- |
-| `external/webauthn/` (10 fail, 6 setup error) | Same | No virtual authenticators, so the commands are unknown. |
-| `external/global_privacy_control/` (2) | Same | No Global Privacy Control, so the commands are unknown. |
-| `new_session/websocket_url.py` | Same | `test_bidi_upgrade` needs BiDi (#488). |
-| `navigate_to/file.py`, `get_current_url/file.py` | Unsupported | They load `file:` URLs, which the loading policy refuses. |
-| `element_send_keys/interactability.py` | Unsupported | The keys arrive, but the test expects `<html>` to be the active element. [HTML](https://html.spec.whatwg.org/multipage/interaction.html#get-the-focusable-area) focuses the viewport for it, which leaves `<body>` active. |
-| `element_click/interactability.py` | Unsupported | The test expects an input clipped by `overflow: hidden` to be out of reach. Scrolling it into view scrolls that box. |
-| `get_active_element/get.py` | Unsupported | The test expects no active element once the body is gone. [HTML](https://html.spec.whatwg.org/multipage/interaction.html#dom-documentorshadowroot-activeelement) returns the root element. |
-| `perform_actions/pointer_mouse_drag.py` | Unsupported | The test expects `dragover` right after `dragstart`. Surf fires `dragenter` first, as [HTML](https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model) does. The drop point is also on the outer edge of the target, so there is no `drop`. |
-| `perform_actions/pointer_pen.py` | Unsupported | The test expects a second `pointerover` and `pointerenter` with no `pointerout` between. Surf sends one pair. |
+| Files | Reason |
+| --- | --- |
+| `external/webauthn/` (10 fail, 6 setup error) | No virtual authenticators, so the commands are unknown. |
+| `external/global_privacy_control/` (2) | No Global Privacy Control, so the commands are unknown. |
+| `navigate_to/file.py`, `get_current_url/file.py` | They load `file:` URLs, which the loading policy refuses. |
+| `element_send_keys/interactability.py` | The keys arrive, but the test expects `<html>` to be the active element. [HTML](https://html.spec.whatwg.org/multipage/interaction.html#get-the-focusable-area) focuses the viewport for it, which leaves `<body>` active. |
+| `element_click/interactability.py` | The test expects an input clipped by `overflow: hidden` to be out of reach. Scrolling it into view scrolls that box. |
+| `get_active_element/get.py` | The test expects no active element once the body is gone. [HTML](https://html.spec.whatwg.org/multipage/interaction.html#dom-documentorshadowroot-activeelement) returns the root element. |
+| `perform_actions/pointer_mouse_drag.py` | The test expects `dragover` right after `dragstart`. Surf fires `dragenter` first, as [HTML](https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model) does. The drop point is also on the outer edge of the target, so there is no `drop`. |
+| `perform_actions/pointer_pen.py` | The test expects a second `pointerover` and `pointerenter` with no `pointerout` between. Surf sends one pair. |
 
-The last five rows are differences between a test and Surf. Chromium 161 agrees
+Four more fail on native only, because of the names its test server has:
+
+| Files | Reason |
+| --- | --- |
+| `get_all_cookies/get.py`, `get_all_cookies/user_prompts.py` | They expect a cookie of `web-platform.test`. |
+| `switch_to_frame/cross_origin.py`, `switch_to_parent_frame/iframe.py` | They load a frame from `www.127.0.0.1`, which is no loopback name. |
+
+The last five rows of the first table are differences between a test and Surf. Chromium 161 agrees
 with Surf over plain DevTools input on four of them: focusing `<html>`, the
 clipped input, the drag to that point and the pen events. It returns null
 without a body, where Surf follows HTML. These files stay recorded as failures.
