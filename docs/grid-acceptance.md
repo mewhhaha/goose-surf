@@ -190,9 +190,10 @@ They check every rectangle and every RGB channel.
 
 ### First-attempt WPT #206 IDs 1–9 audit
 
-The review reran the selection at `fcd548db` and `4ddb735c` with the
-pinned Kitesurf runner `7c050cb21480ae52cc9a811806bcdf9bc76f69be`.
-The two Surf builds returned identical results for every URL.
+After merging main `c08a5ff5`, Surf `f14a86ee` reproduced the results from
+`fcd548db` and `4ddb735c` on all 14 URLs. The [first-attempt receipts](wpt-ledger-491.json)
+use Kitesurf `7c050cb21480ae52cc9a811806bcdf9bc76f69be` and the pinned
+WPT manifest. Both hosts completed all URLs without retries or lost contexts.
 All nine pinned URLs retain strict `FAIL` on Goose Node, Goose native
 and Chromium 1259 with zero expectation-only edits, while all five
 adjacent Grid controls (`grid-gutters-and-flex-content-001.html` 8/8,
@@ -222,6 +223,11 @@ the four vertical references. For ID 7, Firefox 1586 matched all 146
 test rectangles. For ID 8, both Surf hosts, Chromium and Firefox returned
 the same 42 track strings. These diagnostics do not change WPT results.
 
+The separate 89-URL [Grid regression selection](grid-alignment.tsv) passed
+`tools/check-grid.py` on the merged build. Each Surf host passed 45/53
+alignment cases and 35/36 track controls. Its nine failures were exactly
+IDs 1–9 above. Chromium 159 passed 49/89 in that selection.
+
 ## Reproduction
 
 Use the [pinned WPT setup](../ROADMAP.md#animation-checks) and a browser
@@ -234,14 +240,17 @@ checks="gridDeclarations gridInterpolation gridCapabilities gridTrackFontUnits g
 lanes="gridLaneReversal gridLaneOpenings gridLaneDistances"
 KS_HOST= node test/playwright-features.mjs $checks $lanes
 KS_HOST=out/ks-serve node test/playwright-features.mjs $checks $lanes
-KS_HOST= node test/grid-content-baseline.mjs
-KS_HOST=out/ks-serve node test/grid-content-baseline.mjs
+# The track-size fixtures use DejaVu Sans Mono for the monospace family.
+for suite in grid-content-baseline grid-placement grid-named-lines grid-track-sizes; do
+  KS_HOST= node "test/$suite.mjs"
+  KS_HOST=out/ks-serve node "test/$suite.mjs"
+done
 node test/playwright-features.mjs --chromium $checks
 node test/playwright-features.mjs --chromium-experimental gridCapabilities $lanes
 node test/grid-references.mjs --check-grid --node
 KS_HOST=out/ks-serve node test/grid-references.mjs --check-grid
-for suite in grid-baselines grid grid-area grid-fractions grid-ratios; do
-  node "test-engine-$suite.mjs" examples/node_modules/playwright-core "$CHROMIUM"
+for suite in grid-baselines grid grid-area grid-fractions grid-ratios subgrid; do
+  node "test-engine-$suite.mjs" "$KITESURF_TEST_DEPS/node_modules/playwright-core" "$CHROMIUM"
 done
 ```
 

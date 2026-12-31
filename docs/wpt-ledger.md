@@ -73,6 +73,16 @@ Both deliberate infrastructure negative controls (`reftest_match_fail-print.html
 [per-URL PDF digests](print-evidence-481.tsv). The engine SHA-256 was
 `2538372ff8f08e52ba192ccd0350fd0b336d0d249b8da86cbb0591ddd35dfd02`.
 
+## Issue #491 · Grid first attempts
+
+On Surf `f14a86ee2091708e9825189fc43e870f71919d52`, the [Grid audit](grid-acceptance.md#intrinsic-track-sizing-content-baselines-and-orthogonal-subgrids)
+recorded the same results on Node and native. All five adjacent controls passed.
+All nine #206 URLs failed, including eight reference mismatches and one
+track-sizing test with 37/42 passing assertions. The [28 receipts](wpt-ledger-491.json)
+cover only this selection. Replay with `--receipts docs/wpt-ledger-491.json`
+in a fresh output directory to keep the 133,620 unrun URLs per host separate
+from the historical sample.
+
 ## Reproduce the inventory and historical join
 
 Use a clean, full checkout of the WPT revision in `test/scorecard-manifest.json`. A sparse checkout omits inventory. Start in the Surf root with fresh output paths. Only the WPT generation step needs the upstream WPT environment.
