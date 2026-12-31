@@ -56,7 +56,7 @@ worklets, WebNN and WebUSB. Six URLs pass only on native and 369 only on Node.
 | Web Crypto algorithms that native lacks or computes more slowly | 171 |
 | Plain HTTP on `localhost`, which counts as trustworthy, is not blocked as mixed content | 100 |
 | Fixtures that contact a subdomain, which native refuses | about 97 |
-| `secure-connection-start-non-zero.https.html`: native's clock counts whole milliseconds, so the start of the connection is 0 | 1 |
+| `secure-connection-start-non-zero.https.html`, fixed below | 1 |
 
 These results stay as failures. The subdomain count includes files classified
 by their source, and some of those also depend on trustworthy `localhost`.
@@ -79,6 +79,16 @@ python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json --current-tree 
 Replay reproduced the coverage, receipts and summary byte for byte. The receipt
 SHA-256 is `d0876c906875bacff5e886353b7b39f120000cf7e1d9fc7c9cbcf3d25ba6b34a`.
 The other 126,376 URLs per host are unrun in this snapshot.
+
+The run found one defect in the native host. Its clock counts whole
+milliseconds, so `secureConnectionStart` was 0 for a connection that began
+with the navigation, as if it were not secure.
+[Build `40841ca8`](https://github.com/mewhhaha/goose-surf/commit/40841ca88ecb51f83072f6351b11e575f64e4014)
+fixes it. The 45 HTTPS files that concern navigation or resource timing ran
+once more per host on that build, and [their receipts](wpt-ledger-480-timing.json)
+are separate. Only the native result of that file changed, from fail to pass.
+Both hosts pass 15 of 45. The engine and host hashes are the same for both
+builds because the page scripts are in `out/assets`. Tell them apart by commit.
 
 ## Issue #495 · Frame globals and opaque XML
 
