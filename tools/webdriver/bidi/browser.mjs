@@ -41,7 +41,7 @@ export class BrowserModule {
   // Which handler a prompt gets: its user context's, then the session's.
   handler(tab, type) {
     const name = type === 'beforeunload' ? 'beforeUnload' : type, own = this.#contexts.get(tab.userContext)?.handlers ?? {}, { handlers: all } = this.bidi;
-    const said = own[name] ?? (name === 'file' ? undefined : own.default) ?? (typeof all === 'string' ? all : all[name] ?? (name === 'file' ? undefined : all.default));
+    const said = own[name] ?? own.default ?? (typeof all === 'string' ? all : all[name] ?? all.default);
     const how = said ?? { beforeUnload: 'accept', file: 'ignore' }[name] ?? 'dismiss';
     return how === 'ignore' ? 'ignore' : how.startsWith('accept') ? 'accept' : 'dismiss';
   }

@@ -271,7 +271,7 @@ recursive fn console_call(es: Es&, id: i64, ab: i64, argc: i64) {
         }
         out_remote_preview(es, value, group);
     }
-    out(es, "],\"executionContextId\":"); out_int(es, realm_ctx(es));
+    out(es, "],\"executionContextId\":"); out_int(es, realm_ctx(es) + world_off(es.world));
     out(es, ",\"timestamp\":"); out_num(es, host_now_ms(es));
     out(es, ",\"stackTrace\":{\"callFrames\":[");
     es.ubuf.clear();

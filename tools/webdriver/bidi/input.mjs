@@ -1,8 +1,7 @@
 // The input module: actions, files for an input, and the file dialogs that a
 // page opens.
 // https://w3c.github.io/webdriver-bidi/#module-input
-import { access, constants } from 'node:fs/promises';
-import { InputState, Player, bidi as reference } from '../actions.mjs';
+import { InputState, Player, bidi as dialect } from '../actions.mjs';
 import { any, fail, list, object, string } from './protocol.mjs';
 import { sharedId } from './values.mjs';
 
@@ -17,21 +16,30 @@ export class InputModule {
       get tab() { return bidi.frame(context).tab; },
       get frame() { return bidi.frame(context); },
       ask: (name, { id }) => this.#centre(bidi.frame(context), id),
-    }, tab.input);
+    }, tab.input, dialect);
   }
   async #centre(frame, id) {
     const objectId = await this.bidi.script.object(this.bidi.script.main(frame) ?? fail('no such node', `no node ${id}`), { sharedId: id });
     const { value } = await frame.tab.run(frame, 'function (element) { return this.centre(element); }', [{ objectId }]);
     return value === false ? fail('no such element', `the node ${id} is not an element`) : value;
   }
-  async perform({ context, actions }) {
-    const { tab } = this.bidi.frame(context), ticks = tab.input.read(actions, reference);
-    await this.#player(context).play(ticks);
+  // A page gets the actions of one command after those of another.
+  #turn(context, run) {
+    const { tab } = this.bidi.frame(context), turn = (tab.acting ?? Promise.resolve()).then(() => run(tab));
+    tab.acting = turn.catch(() => {});
+    return turn;
   }
-  async release({ context }) {
-    const { tab } = this.bidi.frame(context);
-    await this.#player(context).release();
-    tab.input = new InputState();
+  perform({ context, actions }) {
+    return this.#turn(context, tab => {
+      const ticks = tab.input.read(actions, dialect);
+      return this.#player(context).play(ticks);
+    });
+  }
+  release({ context }) {
+    return this.#turn(context, async tab => {
+      await this.#player(context).release();
+      tab.input = new InputState();
+    });
   }
 
   // ------------------------------------------------------------------ files
@@ -41,7 +49,6 @@ export class InputModule {
     const { value: { is, disabled, multiple } } = await tab.run(frame, 'function (element) { return this.takesFiles(element); }', [{ objectId }]);
     if (!is) fail('no such element', 'the node is not an element');
     if (is !== 'file' || disabled || files.length > 1 && !multiple) fail('unable to set file input', `the element does not take ${files.length} files`);
-    for (const path of files) if (!await access(path, constants.R_OK).then(() => true, () => false)) fail('unsupported operation', `the file ${path} cannot be read`);
     await tab.race(tab.send('DOM.setFileInputFiles', { files, objectId }));
   }
   // No dialog is ever shown. What a prompt handler does with one is to close it.

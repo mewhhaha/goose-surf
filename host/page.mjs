@@ -17,11 +17,14 @@ import { DebugSupport } from './engine.mjs';
 // Advertise the headless shell so clients can install their default fonts.
 export const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36';
 const MIME = { '.txt': 'text/plain', '.html': 'text/html', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.pdf': 'application/pdf', '.csv': 'text/csv', '.svg': 'image/svg+xml' };
+// A client may choose a file that isn't there. The page gets its name, and
+// nothing to read.
+const gone = error => { if (error.code !== 'ENOENT') throw error; return ''; };
 async function inputFiles(paths, directory) {
   const files = [];
   const add = async (path, relative) => {
     files.push({name:basename(path), type:MIME[extname(path).toLowerCase()] ?? '', from:path,
-      path:relative, bytes:await readFile(path, 'latin1')});
+      path:relative, bytes:await readFile(path, 'latin1').catch(gone)});
   };
   if (directory && paths.length) {
     if (paths.length !== 1) throw Error('Expected one input directory');

@@ -14,10 +14,12 @@ const number = (value, name, min = -Infinity, max = Infinity) => {
   return value;
 };
 const optional = (it, name, read, ...range) => it[name] === undefined ? undefined : read(it[name], name, ...range);
-// How each dialect refers to an element that a place is counted from.
-const classic = value => value[ELEMENT];
-export const bidi = value => value.type === 'element' ? value.element?.sharedId : undefined;
-const origin = (it, others, reference) => {
+// What the dialects do differently: how they refer to an element that a place
+// is counted from, how exact the size of a contact is, and whether a pen is
+// noticed before it touches anything.
+const classic = { reference: value => value[ELEMENT], size: number, hovers: true };
+export const bidi = { reference: value => value.type === 'element' ? value.element?.sharedId : undefined, size: integer, hovers: false };
+const origin = (it, others, { reference }) => {
   const value = it.origin === undefined ? 'viewport' : it.origin;
   if (others.includes(value)) return value;
   const element = isObject(value) ? reference(value) : undefined;
@@ -34,9 +36,9 @@ const tilts = (altitude, azimuth) => {
   const slope = Math.tan(altitude);
   return { tiltX: degrees(Math.atan(Math.cos(azimuth) / slope)), tiltY: degrees(Math.atan(Math.sin(azimuth) / slope)) };
 };
-const contact = it => {
+const contact = (it, { size }) => {
   const result = {};
-  for (const [name, read, ...range] of [['width', number, 0], ['height', number, 0], ['pressure', number, 0, 1], ['tangentialPressure', number, -1, 1],
+  for (const [name, read, ...range] of [['width', size, 0], ['height', size, 0], ['pressure', number, 0, 1], ['tangentialPressure', number, -1, 1],
     ['tiltX', integer, -90, 90], ['tiltY', integer, -90, 90], ['twist', integer, 0, 359], ['altitudeAngle', number, 0, Math.PI / 2], ['azimuthAngle', number, 0, Math.PI * 2]]) {
     const value = optional(it, name, read, ...range);
     if (value !== undefined) result[name] = value;
@@ -55,17 +57,17 @@ const READERS = {
     keyDown: keyAction, keyUp: keyAction,
   },
   pointer: {
-    pointerDown: it => ({ button: integer(it.button, 'button', 0), ...contact(it) }),
-    pointerUp: it => ({ button: integer(it.button, 'button', 0), ...contact(it) }),
-    pointerMove: (it, reference) => ({
-      duration: optional(it, 'duration', integer, 0), origin: origin(it, ['viewport', 'pointer'], reference),
-      x: number(it.x, 'x'), y: number(it.y, 'y'), ...contact(it),
+    pointerDown: (it, dialect) => ({ button: integer(it.button, 'button', 0), ...contact(it, dialect) }),
+    pointerUp: (it, dialect) => ({ button: integer(it.button, 'button', 0), ...contact(it, dialect) }),
+    pointerMove: (it, dialect) => ({
+      duration: optional(it, 'duration', integer, 0), origin: origin(it, ['viewport', 'pointer'], dialect),
+      x: number(it.x, 'x'), y: number(it.y, 'y'), ...contact(it, dialect),
     }),
     pointerCancel: () => ({}),
   },
   wheel: {
-    scroll: (it, reference) => ({
-      duration: optional(it, 'duration', integer, 0), origin: origin(it, ['viewport'], reference),
+    scroll: (it, dialect) => ({
+      duration: optional(it, 'duration', integer, 0), origin: origin(it, ['viewport'], dialect),
       x: integer(it.x, 'x'), y: integer(it.y, 'y'), deltaX: integer(it.deltaX, 'deltaX'), deltaY: integer(it.deltaY, 'deltaY'),
     }),
   },
@@ -80,7 +82,7 @@ export class InputState {
   sources = new Map();
   cancel = [];
   // Reads all of the sequences before anything happens.
-  read(sequences, reference = classic) {
+  read(sequences, dialect = classic) {
     if (!Array.isArray(sequences)) throw invalid('actions is not a list');
     const ticks = [], added = new Map();
     for (const sequence of sequences) {
@@ -102,7 +104,7 @@ export class InputState {
         if (!isObject(it)) throw invalid('an action is not an object');
         let action;
         if (it.type === 'pause') action = { duration: optional(it, 'duration', integer, 0) };
-        else if (typeof it.type === 'string' && Object.hasOwn(READERS[type], it.type)) action = READERS[type][it.type](it, reference);
+        else if (typeof it.type === 'string' && Object.hasOwn(READERS[type], it.type)) action = READERS[type][it.type](it, dialect);
         else throw invalid(`a ${type} source has no such action`);
         (ticks[i] ??= []).push({ source, type: it.type, ...action });
       });
@@ -123,7 +125,7 @@ const BUTTONS = ['left', 'middle', 'right', 'back', 'forward'], BITS = [1, 4, 2,
 
 // Plays ticks to the page that a session is at.
 export class Player {
-  constructor(session, state) { this.session = session; this.state = state; }
+  constructor(session, state, { hovers } = classic) { this.session = session; this.state = state; this.hovers = hovers; }
   async play(ticks) {
     // The clicks of two commands do not add up to a double click.
     for (const source of this.state.sources.values()) source.click = null;
@@ -243,6 +245,7 @@ export class Player {
       const x = part === 1 ? to.x : from.x + (to.x - from.x) * part, y = part === 1 ? to.y : from.y + (to.y - from.y) * part;
       if (x !== source.x || y !== source.y) {
         source.x = x; source.y = y; source.moved = true;
+        if (source.pointerType === 'pen' && !this.hovers && !source.pressed.size) return;
         if (source.pointerType !== 'touch') await this.#mouse('mouseMoved', source, it, { button: 'none' });
         else if (source.pressed.size) await this.#touch('touchMove', it);
       }
