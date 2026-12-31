@@ -16732,6 +16732,8 @@ T.xmlGeneratedPrefixes = async ({page}) => {
     return [local, inherited, [item?.localName, item?.namespaceURI, item?.lookupNamespaceURI('ns1')], shadowed];
   }), [['root', 'urn:old', 'local'], ['root', 'urn:old', 'inherited'], ['item', 'urn:new', 'urn:old'],
     ['child', 'urn:new', 'sibling', 'urn:old']]);
+  await T.xsltProcessorBindings({page});
+  await T.xsltProcessorTransformsAndIsolation({page});
 };
 
 T.scrollEndReentrant = async ({page}) => {

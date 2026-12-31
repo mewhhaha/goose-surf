@@ -24,7 +24,7 @@ const XP_AXES = new Set(['ancestor', 'ancestor-or-self', 'attribute', 'child', '
 const XP_KINDS = ['text', 'node', 'comment', 'processing-instruction'];
 const XP_LEVELS = [['or'], ['and'], ['=', '!='], ['<', '>', '<=', '>='], ['+', '-'], ['*', 'div', 'mod']];
 // `lookup` finds the namespace a prefix stands for.
-const xpParse = (s, lookup) => {
+const xpParse = (s, lookup, extraFns = null) => {
   const k = xpTokens(s);
   let i = 0;
   const bad = () => xpBad(s);
@@ -65,14 +65,14 @@ const xpParse = (s, lookup) => {
     let e = null;
     if (c.lit) { i++; e = { lit: c.t }; }
     else if (c.num) { i++; e = { lit: +c.t }; }
-    else if (eat('$')) { const v = k[i++]; if (!v || !v.name) bad(); if (v.prefix) uri(v.prefix); e = { lit: '' }; }
+    else if (eat('$')) { const v = k[i++]; if (!v || !v.name) bad(); const ns = v.prefix ? uri(v.prefix) : ''; e = { varKey: ns + '\0' + v.local }; }
     else if (eat('(')) { e = bin(0); need(')'); }
     else if (c.name && k[i + 1] && k[i + 1].op && k[i + 1].t === '(' && !XP_KINDS.includes(c.t)) {
       i += 2;
       const args = [];
       if (!eat(')')) { do args.push(bin(0)); while (eat(',')); need(')'); }
       if (c.prefix) uri(c.prefix);
-      const f = Object.hasOwn(XF, c.t) && XF[c.t];
+      const f = (extraFns && Object.hasOwn(extraFns, c.t) && extraFns[c.t]) || (Object.hasOwn(XF, c.t) && XF[c.t]);
       if (!f || args.length < f[0] || args.length > f[1]) bad();
       e = { fn: f[2], args };
     }
@@ -175,10 +175,11 @@ const xpSort = l => {
     return all.indexOf(a.name) - all.indexOf(b.name);
   });
 };
-const xpNarrow = (l, ps) => { for (const p of ps) { const size = l.length; l = l.filter((n, i) => { const v = xpEval(p, { n, pos: i + 1, size }); return typeof v === 'number' ? v === i + 1 : xpBool(v); }); } return l; };
+const xpNarrow = (l, ps, c) => { for (const p of ps) { const size = l.length; l = l.filter((n, i) => { const v = xpEval(p, c ? { ...c, n, pos: i + 1, size } : { n, pos: i + 1, size }); return typeof v === 'number' ? v === i + 1 : xpBool(v); }); } return l; };
 const xpRoot = n => { if (!xpTree(n)) { n = n.ownerElement; if (!n) return []; } return [$.root(n)]; };
 const xpEval = (e, c) => {
   if ('lit' in e) return e.lit;
+  if ('varKey' in e) return c.vars && c.vars.has(e.varKey) ? c.vars.get(e.varKey) : c.getVar ? c.getVar(e.varKey) : '';
   if (e.bin) {
     if (e.bin === 'or') return xpBool(xpEval(e.a, c)) || xpBool(xpEval(e.b, c));
     if (e.bin === 'and') return xpBool(xpEval(e.a, c)) && xpBool(xpEval(e.b, c));
@@ -189,11 +190,11 @@ const xpEval = (e, c) => {
   if (e.neg) return -xpNum(xpEval(e.neg, c));
   if (e.union) return xpSort(xpSet(xpEval(e.union[0], c)).concat(xpSet(xpEval(e.union[1], c))));
   if (e.fn) return e.fn(c, ...e.args.map(a => xpEval(a, c)));
-  if (e.filter) return xpNarrow(xpSort(xpSet(xpEval(e.filter, c))), e.preds);
+  if (e.filter) return xpNarrow(xpSort(xpSet(xpEval(e.filter, c))), e.preds, c);
   let cur = e.from ? xpSet(xpEval(e.from, c)) : e.abs ? xpRoot(c.n) : [c.n];
   for (const s of e.path) {
     const out = [];
-    for (const n of cur) for (const x of xpNarrow(xpAxis(n, s.axis).filter(y => xpFits(y, s)), s.preds)) out.push(x);
+    for (const n of cur) for (const x of xpNarrow(xpAxis(n, s.axis).filter(y => xpFits(y, s)), s.preds, c)) out.push(x);
     cur = cur.length > 1 || s.axis.startsWith('preceding') || s.axis.startsWith('ancestor') ? xpSort(out) : out;
   }
   return cur;
