@@ -246,6 +246,7 @@ export async function editingBlockJoins({page,reference}) {
   if (!reference) await beforeinputTargetRanges({page});
   await beforeinputDeletionSafety({page});
   await editingTreeF12({page, reference});
+  if (!reference) await replacementStyles(page);
 }
 
 // Regression checks for beforeinput getTargetRanges() across Backspace,
@@ -1213,5 +1214,59 @@ export async function editingListCommandState({page,reference}) {
   assert.deepEqual(rows.mergeSplit.splitAfter,[
     reference ? '<ol><li>foo</li></ol>bar<br><ol><li>baz</li></ol>' : '<ol><li>foo</li></ol><div>bar</div><ol><li>baz</li></ol>',
     'bar', none,
+  ]);
+}
+
+async function replacementStyles(page) {
+  await editor(page);
+  const rows = await page.evaluate(() => {
+    const host = document.getElementById('editor'), sel = getSelection();
+    host.focus();
+    document.execCommand('styleWithCSS', false, 'false');
+    const rows = [];
+    function edit(command, value = '') {
+      if (!document.execCommand(command, false, value)) throw Error(command);
+      rows.push([host.innerHTML, document.queryCommandState('bold'), document.queryCommandState('italic'),
+        document.queryCommandValue('foreColor'), sel.anchorNode.parentNode.nodeName, sel.anchorOffset]);
+    }
+    host.innerHTML = '<div>abc<b><i>def</i></b></div>';
+    sel.setBaseAndExtent(host.firstChild.firstChild, 2, host.querySelector('i').firstChild, 2);
+    edit('insertParagraph');
+    edit('insertText', 'c');
+    edit('insertText', 'de');
+    for (const command of ['delete', 'forwardDelete']) {
+      host.innerHTML = '<table><tr><th><b>x</b><th><b>y</b></table>';
+      const tags = host.querySelectorAll('b');
+      sel.setBaseAndExtent(tags[0].firstChild, 0, tags[1].firstChild, 1);
+      edit(command);
+      edit('insertText', 'z');
+    }
+    host.innerHTML = '<blockquote><font color="blue">abc</font></blockquote>';
+    const text = host.querySelector('font').firstChild;
+    sel.setBaseAndExtent(text, 0, text, text.length);
+    edit('delete');
+    edit('insertText', 'z');
+    // A new explicit choice must supersede the deleted wrapper.
+    sel.setBaseAndExtent(sel.anchorNode, 0, sel.anchorNode, 1);
+    edit('delete');
+    edit('foreColor', 'red');
+    edit('insertText', 'r');
+    return rows;
+  });
+  const black = 'rgb(0, 0, 0)', blue = 'rgb(0, 0, 255)';
+  const line = text => '<div>ab</div><div><b><i>'+text+'f</i></b></div>';
+  const table = text => '<table><tbody><tr><th>'+text+'</th><th><br></th></tr></tbody></table>';
+  const emptied = [table('<br>'),true,false,black,'TR',0];
+  const filled = [table('<b>z</b>'),true,false,black,'B',1];
+  assert.deepEqual(rows, [
+    [line(''),true,true,black,'I',0],
+    [line('c'),true,true,black,'I',1],
+    [line('cde'),true,true,black,'I',3],
+    emptied, filled, emptied, filled,
+    ['<blockquote><br></blockquote>',false,false,blue,'DIV',0],
+    ['<blockquote><font color="blue">z</font></blockquote>',false,false,blue,'FONT',1],
+    ['<blockquote><br></blockquote>',false,false,blue,'DIV',0],
+    ['<blockquote><br></blockquote>',false,false,'red','DIV',0],
+    ['<blockquote><font color="#ff0000">r</font></blockquote>',false,false,'rgb(255, 0, 0)','FONT',1],
   ]);
 }

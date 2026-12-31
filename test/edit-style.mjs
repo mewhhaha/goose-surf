@@ -220,5 +220,56 @@ export async function formattingSteps({page,reference}) {
     assert.equal(f12.justifyCenter, '<div style="text-align: center"> ' + lockedSpans + '</div>');
     assert.equal(f12.justifyFull, '<div style="text-align: justify"> ' + lockedSpans + '</div>');
     assert.equal(f12.justifyRight, '<div style="text-align: right"> ' + lockedSpans + '</div>');
+    await typingStyles(page);
   }
+}
+
+// A collapsed selection stores the formatting until text is inserted.
+// Check the pending queries as well as the wrappers they produce.
+async function typingStyles(page) {
+  await page.setContent('<!doctype html><div contenteditable></div>');
+  const rows = await page.evaluate(() => {
+    const host = document.querySelector('div'), sel = getSelection();
+    function run(html, commands) {
+      host.innerHTML = html;
+      host.focus();
+      const text = document.createTreeWalker(host, NodeFilter.SHOW_TEXT).nextNode();
+      sel.collapse(text, 1);
+      const steps = [];
+      for (const [command, value = ''] of commands) {
+        if (!document.execCommand(command, false, value)) throw Error(command);
+        steps.push([document.queryCommandState('bold'), document.queryCommandState('italic'),
+          document.queryCommandState('subscript'), document.queryCommandValue('fontSize')]);
+      }
+      return [steps, host.innerHTML];
+    }
+    document.execCommand('styleWithCSS', false, 'true');
+    const size = ['fontSize', '2'], sub = ['subscript'], type = ['insertText', 'x'];
+    const rows = [run('ab', [size, sub, type]), run('ab', [sub, size, type]),
+      run('ab', [sub, ['fontSize', '3'], type]),
+      run('ab', [['fontSize', '4'], ['insertHTML', 'c<b>d</b>e'], type])];
+    document.execCommand('styleWithCSS', false, 'false');
+    for (const [first, second] of [['bold', 'italic'], ['italic', 'bold']]) {
+      rows.push(run('ab', [[first], [second], ['insertLineBreak'], type]));
+    }
+    for (const tail of ['<br></i>', '</i><br>', '<br></i><br>']) {
+      rows.push(run('<div><b><i>a' + tail + '</b></div>', [['bold'], type]));
+    }
+    return rows;
+  });
+  const small = [false,false,false,'2'], sub = [false,false,true,'3'], smallSub = [false,false,true,'2'];
+  const bold = [true,false,false,'3'], italic = [false,true,false,'3'], both = [true,true,false,'3'];
+  const large = [false,false,false,'4'];
+  const cleared = '<div><b><i>a</i></b><i>x</i></div>';
+  assert.deepEqual(rows, [
+    [[small,smallSub,smallSub], 'a<sub>x</sub>b'],
+    [[sub,smallSub,smallSub], 'a<sub>x</sub>b'],
+    [[sub,sub,sub], 'a<sub><span style="font-size: medium;">x</span></sub>b'],
+    [[large,large,large], 'ac<b>d</b>e<span style="font-size: large;">x</span>b'],
+    [[bold,both,both,both], 'a<br><b><i>x</i></b>b'],
+    [[italic,both,both,both], 'a<br><i><b>x</b></i>b'],
+    [[italic,italic], cleared],
+    [[italic,italic], cleared],
+    [[italic,italic], '<div><b><i>a</i></b><i>x<br></i><b><br></b></div>'],
+  ]);
 }
