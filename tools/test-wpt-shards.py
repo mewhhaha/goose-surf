@@ -108,7 +108,7 @@ class Shards(unittest.TestCase):
             self.assertCountEqual(planned + list(result['deferred']), self.urls)
             self.assertEqual(result['denominator'], len(self.urls))
             self.assertEqual(result['outcomes'], {'unrun': len(self.urls)})
-            self.assertCountEqual(planned, self.urls[:7] + (self.urls[7:8] if host == 'node' else []))
+            self.assertCountEqual(planned, self.urls[:8])
 
     def test_nested_target_outside_selection(self):
         target = '/svg/shapes/second.svg'
@@ -117,7 +117,7 @@ class Shards(unittest.TestCase):
         self.inputs()
         self.cli()
         plan = json.loads((self.root / 'out/plan.json').read_bytes())
-        self.assertEqual(plan['version'], 3)
+        self.assertEqual(plan['version'], 4)
         row = next(c for c in plan['cases'] if c['url'] == self.urls[3])
         self.assertTrue(row['nested'])
         self.assertEqual(row['metadata'], [[[target, '==']], {'timeout': 'long'}])
@@ -348,10 +348,12 @@ class Shards(unittest.TestCase):
             self.assertIn(url, planned_by_host['native'], url)
             self.assertNotIn(url, plan['hosts']['node']['deferred'], url)
             self.assertNotIn(url, plan['hosts']['native']['deferred'], url)
-        # .https. testharness mismatch is planned on Node, explicitly deferred on Native (#95).
+        # The native host verifies .https. fixtures with the authority of the run (#480).
         https_url = '/WebCryptoAPI/import_export/crashtests/importKey-unsettled-promise.https.any.html'
         self.assertIn(https_url, planned_by_host['node'])
-        self.assertEqual(plan['hosts']['native']['deferred'][https_url], 'native HTTPS unavailable')
+        self.assertIn(https_url, planned_by_host['native'])
+        self.assertEqual(plan['setup']['hosts']['native']['WPT_NATIVE_HTTPS'], '1')
+        self.assertEqual(plan['setup']['hosts']['node']['WPT_NATIVE_HTTPS'], '0')
         # .any.serviceworker.html moves from crashtest mismatch to protocol routing deferral (#485).
         sw_url = '/IndexedDB/crashtests/create-index.any.serviceworker.html'
         for host in ('node', 'native'):
@@ -362,6 +364,10 @@ class Shards(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         mod.ROOT = self.root
+        hist_plan, _ = mod.generate(self.root / 'inventory', 'all', 2, defer_https=True)
+        self.assertEqual(hist_plan['version'], 2)
+        self.assertEqual(hist_plan['hosts']['native']['deferred'][https_url], 'native HTTPS unavailable')
+        self.assertNotIn(https_url, hist_plan['hosts']['node']['deferred'])
         hist_plan, _ = mod.generate(self.root / 'inventory', 'all', 2, defer_routing=True)
         self.assertEqual(hist_plan['version'], 2)
         self.assertEqual(hist_plan['hosts']['node']['deferred']['/IndexedDB/crashtests/create-index.any.html'],
@@ -534,7 +540,7 @@ class Shards(unittest.TestCase):
         self.assertEqual(node['results'], json.loads((dest / 'results.json').read_bytes()))
         self.assertEqual(node['firstAttempt'], {'FAIL': 1, 'ERROR': 1})
         self.assertEqual((node['tested'], node['unrun'], node['unsupported']), (1, 9, 2))
-        self.assertEqual((native['tested'], native['unrun'], native['unsupported']), (0, 10, 3))
+        self.assertEqual((native['tested'], native['unrun'], native['unsupported']), (0, 10, 2))
         self.assertEqual(sum(m['denominator'] for m in node['modes']), 10)
         self.assertEqual(sum(m['tested'] for m in node['modes']), 1)
         self.cli('run', extra=['--receipts', 'receipts', '--all-shards'], error='File exists')
@@ -836,6 +842,12 @@ class ScheduledResumableShards(unittest.TestCase):
         if host == 'native':
             summary['alternateHost'] = '127.0.0.1'
             summary['nativeLimitations'] = dict(loadingPolicyPreserved=True, skippedHttpsCount=0)
+            if shard['protocol'] == 'https':
+                summary['fixtureOrigins'] = [
+                    'http://localhost:8000', 'http://localhost:8001', 'http://localhost:8002',
+                    'https://localhost:8443', 'https://localhost:8444', 'https://localhost:8445',
+                    'http://127.0.0.1:8000', 'http://127.0.0.1:8001', 'http://127.0.0.1:8002',
+                    'https://127.0.0.1:8443', 'https://127.0.0.1:8444', 'https://127.0.0.1:8445']
         raw = dict(
             summary=dict(total=len(urls), byOutcome=dict(actual_counts),
                          expected=actual_counts['PASS'],
@@ -926,11 +938,10 @@ class ScheduledResumableShards(unittest.TestCase):
         self.assertTrue(set(b0['selected']).isdisjoint(b1['selected']))
         self.assertEqual(b0['hosts']['node']['nextStart'], 2)
 
-        # Native defers .https.html, so Node has 1 more shard than Native.
         all_node = json.loads(self.cli('slice', extra=['--host', 'node']).stdout)
         all_native = json.loads(self.cli('slice', extra=['--host', 'native']).stdout)
         self.assertEqual(len(all_node['selected']), 6)
-        self.assertEqual(len(all_native['selected']), 5)
+        self.assertEqual(len(all_native['selected']), 6)
 
         # Invalid slicing options rejected.
         self.cli('slice', extra=['--host', 'node', '--start', '99', '--count', '2'], error='out of range')
@@ -1133,6 +1144,28 @@ class ScheduledResumableShards(unittest.TestCase):
         (root / 'checkpoint.json').write_text('{}')
         self.cli('slice', extra=['--resume', 'batch'], error='exactly one batch or checkpoint')
         self.cli('slice', extra=['--resume', 'batch/../batch'], error='invalid evidence path')
+
+    def test_native_https_receipts_name_the_exact_fixture_origins(self):
+        shards = self.plan['hosts']['native']['shards']
+        secure = next(s['tests'] for s in shards if s['protocol'] == 'https')
+        plain = next(s['tests'] for s in shards if s['protocol'] == 'http')
+        root = self._make_batch('batch', [secure, plain])
+        self.cli('slice', extra=['--resume', 'batch'])
+        path = root / Path(secure).stem / 'summary.json'
+        origins = json.loads(path.read_bytes())['fixtureOrigins']
+        for shard, value in ((secure, None), (secure, []), (secure, origins[:-1]),
+                             (secure, origins + ['https://127.0.0.1:9443']),
+                             (secure, ['https://example.com:8443'] + origins[1:]), (plain, origins)):
+            with self.subTest(shard=shard, value=value):
+                path = root / Path(shard).stem / 'summary.json'
+                original = path.read_bytes()
+                data = json.loads(original)
+                data.pop('fixtureOrigins', None)
+                if value is not None:
+                    data['fixtureOrigins'] = value
+                path.write_text(json.dumps(data))
+                self.cli('slice', extra=['--resume', 'batch'], error='wrong native routing')
+                path.write_bytes(original)
 
     def test_resume_prefers_host_deferred_by_short_budget(self):
         first = self.plan['hosts']['node']['shards'][0]['tests']
@@ -1429,7 +1462,7 @@ class ScheduledResumableShards(unittest.TestCase):
         # Verify pinned WPT commit, manifest digest, size-five plan digest, and Kitesurf pin.
         self.assertIn('ed5a113c628a2fe255aad1861b2b6e6c230b1817', text)
         self.assertIn('eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4', text)
-        self.assertIn('d6755f822b241b5d7ce2053c81bd3af2e366affb47e470c130cbc328aa6dcb29', text)
+        self.assertIn('543d6b3dbc35d4efcaa4ed1d13d1aab7331306d787a5fd50952a1c3696f3ef9c', text)
         self.assertIn('7c050cb21480ae52cc9a811806bcdf9bc76f69be', text)
 
         # Verify workflow wires tools/wpt-shards.py, wpt-ledger.py, wpt-conformance.py --current-tree --verify,

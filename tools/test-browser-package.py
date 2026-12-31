@@ -69,6 +69,7 @@ def check(root, backend):
     if failed:
         raise SystemExit(f'Packaged regressions: {failed}')
     run('node', 'test/native-limits.mjs', cwd=root, env=env, timeout=120)
+    run('node', 'test/native-https.mjs', cwd=root, env=env, timeout=120)
     run('node', 'test/worker-lifetime.mjs', cwd=root, env=env, timeout=120)
 
 

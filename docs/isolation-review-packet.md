@@ -52,7 +52,7 @@ cat out/isolation-review.json
 The [generator](../tools/isolation-review-packet.py) builds with
 `bash build.sh --browser`, packs the runtime, checks the archive sidecar
 and internal manifest, matches the executables to the build and runs the
-three native suites from the extracted directory. Compare the revision and
+native suites from the extracted directory. Compare the revision and
 SHA-256 values before using a result. Timings and page counts can vary.
 
 A repeat with the default client locked by `examples/package-lock.json`
@@ -71,3 +71,11 @@ and [page sandbox](../src/ks_sandbox.goose). Include redirects, frames,
 workers, subresources, sockets, local files, storage and service lifetimes.
 The probes check filter installation and refusal paths. They cannot establish
 the completeness of the syscall rules, filesystem restrictions or origin isolation.
+
+The recorded revision predates the opt-in [TLS client](../src/ks_tls.goose)
+for [#480](https://github.com/mewhhaha/goose-surf/issues/480). Its owner chose
+to add it for local fixtures while this review is pending, so no independent
+reviewer has seen it. Include the certificate checks, record handling,
+[denial tests](../test/native-https.mjs) and the
+[policy text](loading-policy.md#https-fixtures) in the review. New packets run
+those tests too.

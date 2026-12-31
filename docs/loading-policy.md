@@ -16,11 +16,58 @@ KS_FIXTURE_ORIGINS=http://127.0.0.1:8080 tools/limited-browser --port 0
 
 With this setting the [native host](../src/ks_host_io.goose) restricts the
 [Goose transport](../src/ks_http1.goose) to listed loopback HTTP origins and
-corresponding WS endpoints. The current transport does not implement TLS.
-HTTPS entries do not authorize plain HTTP or WS. Redirect targets and
+corresponding WS endpoints. HTTPS entries do not authorize plain HTTP or WS,
+and they authorize nothing until you also name a
+[fixture authority](#https-fixtures). Redirect targets and
 worker loads must also qualify. Omitting the list permits
 other loopback ports. Do not rely on the Node adapter for enforcement.
 Keep other local services separate from the fixtures.
+
+## HTTPS fixtures
+
+HTTPS is off by default. To load a local HTTPS fixture, list its exact origin
+and name a PEM file with the one certificate authority that signed it.
+
+```sh
+KS_FIXTURE_ORIGINS=https://localhost:8443 KS_FIXTURE_CA=./ca.pem \
+  tools/limited-browser --port 0
+```
+
+| Setting | Effect |
+| --- | --- |
+| Neither | Plain loopback HTTP only. HTTPS and WSS are refused. |
+| `KS_FIXTURE_ORIGINS` alone | The listed HTTP origins. HTTPS entries stay refused. |
+| Both | The listed origins. WSS follows the matching HTTPS entry. |
+| `KS_FIXTURE_CA` alone, or a file without exactly one authority | The host does not start. |
+
+The same limits apply as for HTTP. Only `localhost`, `127.0.0.1` and `[::1]`
+qualify, and redirects, frames, workers, subresources and sockets are each
+checked against the list. An HTTPS origin and an HTTP origin on the same port
+are different entries.
+
+The host checks every certificate against that authority alone. It ignores
+the system's authorities. The certificate must be signed directly by the
+authority with SHA-256, be valid now, allow server authentication and carry
+the exact name or address in its subject alternative names. Wildcards and
+common names do not count. A failed check ends the connection before any
+request is sent. `ignoreHTTPSErrors` and `Security.setIgnoreCertificateErrors`
+do not change this, and there is no setting that does.
+
+The [TLS client](../src/ks_tls.goose) speaks TLS 1.3 with X25519 and
+AES-128-GCM and accepts RSA (2048 to 4096 bits) and P-256 certificates. A
+server that offers anything else is refused. It does not check revocation. Make a
+new authority for each run and keep its key out of the browser's reach, as
+[the test helper](../test/fixture-ca.mjs) does. The Node adapter
+uses Node's TLS and does not read `KS_FIXTURE_CA`.
+
+[The regression test](../test/native-https.mjs) covers the loads and each denial.
+
+```sh
+KS_HOST=out/ks-serve node test/native-https.mjs
+```
+
+This is a facility for local fixtures. Independent review of the isolation
+boundary is [still pending](isolation-review-packet.md) and has not covered it.
 
 ## Local HTML files
 

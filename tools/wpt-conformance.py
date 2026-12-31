@@ -370,6 +370,10 @@ def coverage(groups, tested, errors):
 HISTORICAL_SHARD_SETUP = {
     'scorecardSha256': '97c0831fc0bcae3ff2a05c57c7d2dd8dd61593fc6b25bcba083af61d7c164f92',
     'runnerSha256': '4d758a4ccfdc9989c99e6797887f19a1436e197686fa90d656fa74f1bce4902c',
+    'hosts': {
+        'node': {'KS_HOST': '', 'WPT_LOOPBACK_SITES': '0', 'origin': 'web-platform.test'},
+        'native': {'KS_HOST': 'out/ks-serve', 'WPT_LOOPBACK_SITES': '1', 'origin': 'localhost'},
+    },
 }
 
 
@@ -379,7 +383,8 @@ def build(manifest):
     groups, _ = other['partition'](inventory)
     del inventory
     plan, files = planner['generate'](manifest, 'all', 5,
-                                      historical_setup=HISTORICAL_SHARD_SETUP, defer_nested=True, defer_routing=True)
+                                      historical_setup=HISTORICAL_SHARD_SETUP, defer_nested=True, defer_routing=True,
+                                      defer_https=True)
     cases = {c['url']: c for c in plan['cases']}
     require(len(cases) == len(plan['cases']) == 133634 and all(
         u in groups[c['type']] for u, c in cases.items()), 'planner and ledger differ')

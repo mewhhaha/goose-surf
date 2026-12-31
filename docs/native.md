@@ -303,10 +303,13 @@ invocations. The Node adapter only supports the four child settings.
 engine slots and the factory. The [Goose transport](../src/ks_http1.goose)
 connects only to loopback fixtures. To restrict it to specific origins, set
 `KS_FIXTURE_ORIGINS=http://127.0.0.1:8080,http://localhost:9000`.
-Use a comma-separated list of exact loopback HTTP origins.
+Use a comma-separated list of exact loopback origins.
 The transport checks redirects and worker requests and matches WebSockets
 against the corresponding HTTP origin. An HTTPS entry cannot authorize
-plain HTTP or WS. The Node adapter does not enforce this setting.
+plain HTTP or WS. It takes effect only together with
+`KS_FIXTURE_CA=./ca.pem`, which names the one authority that must have signed
+the fixture's certificate. See [HTTPS fixtures](loading-policy.md#https-fixtures).
+The Node adapter does not enforce these settings.
 
 ### File inputs over CDP
 
@@ -454,7 +457,7 @@ node test/playwright-features.mjs webCryptoGlobals webCryptoProviders \
 Use `KS_HOST=out/ks-serve` for the native host or add `--chromium`
 for the pinned reference. Browser regressions also selects the 17
 [#83 files](issue-wpt-6b154a0.tsv), reporting the 11 modern algorithm
-files separately. Native WPT omits HTTPS. Its localhost worker is a
+files separately. That selection omits HTTPS on native. Its localhost worker is a
 secure context, so the insecure-global assumptions in
 `historical.any.worker.html` do not hold there.
 
@@ -996,6 +999,7 @@ node test/native-limits.mjs
 KS_HOST=out/ks-serve node test/huge-replies.mjs
 npm ci --prefix test/launchers && node test/launchers/run.mjs
 node test/native-origins.mjs
+KS_HOST=out/ks-serve node test/native-https.mjs
 node test/retained.mjs
 python3 test/process-budgets.py
 node test/playwright-suite.mjs       # Playwright's own page tests
