@@ -854,6 +854,8 @@ const forHost = {
   heldMove(p) { return K.mouse(p,true); },
   endDrag: K.endDrag,
   viewportZoom: K.viewportZoom,
+  // A controller changed what the page is to believe: K.emulated, see host/emulation.mjs.
+  emulate(settings) { const before = K.emulated; K.emulated = settings; for (const changed of K.emulationWatchers) changed(settings, before); },
   mediaChanged() { K.mediaTurned?.(); K.scheduleMediaCheck?.(); },
   clearImageCache: K.clearImageCache,
   images(print) {

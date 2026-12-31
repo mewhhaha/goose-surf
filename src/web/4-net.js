@@ -1151,7 +1151,7 @@ const exposedHeaders = (list, credentials) => {
 const lowerHeaders = l => l.filter(([k]) => !/^set-cookie2?$/i.test(k)).map(([k, v]) => [lc(k), v]);
 if (K._prejit) K._prejit.push(wayOf, linkFor, queueLoadResult, refuseLoad, takeAhead, postBytes, tracedFetchCb, hostFetch, cancelLoad, dataURL, blobResponse, rangeHeaderOf, loadURL, lowerHeaders, splitHeader, mimeOf);
 Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefined) {
-  if (this !== undefined && this !== G) return rejectedWith(new TypeError("Illegal invocation"));
+  if (this !== undefined && !isGlobal(this)) return rejectedWith(new TypeError("Illegal invocation"));
   if (arguments.length === 0) return rejectedWith(new TypeError("Failed to execute 'fetch' on 'Window': 1 argument required, but only 0 present."));
   const initiator = fetchInitiator;
   return new Promise((res, rej) => {
@@ -1230,7 +1230,7 @@ class FetchLaterResult {
 }
 tag(FetchLaterResult, 'FetchLaterResult');
 Object.defineProperty(G, 'fetchLater', { value: function fetchLater(input, init = undefined) {
-  if (this !== undefined && this !== G) throw new TypeError('Illegal invocation');
+  if (this !== undefined && !isGlobal(this)) throw new TypeError('Illegal invocation');
   need(1, arguments, "'fetchLater' on 'Window'");
   if (init !== undefined && init !== null && typeof init !== 'object') throw new TypeError("Failed to execute 'fetchLater' on 'Window': The provided value is not of type 'DeferredRequestInit'.");
   const opts = init || {};

@@ -423,7 +423,8 @@ K.buttonWorks = (n, target) => {
 
 const popSource = (what, o) => { if (o === undefined || o === null) return null; if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError(`Failed to execute '${what}' on 'HTMLElement': The provided value is not of type 'ShowPopoverOptions'.`); const v = o.source; if (v === undefined) return null; if (!(v instanceof HTMLElement)) throw new TypeError(`Failed to execute '${what}' on 'HTMLElement': Failed to read the 'source' property: Failed to convert value to 'HTMLElement'.`); return v; };
 mixin(HTMLElement, {
-  get popover() { return popMode(this); },
+  // Few elements have one, and scripts that copy a page ask them all.
+  get popover() { return $.attr(this, 'popover') === null && !isPicker(this) ? null : popMode(this); },
   set popover(v) { if (v === null || v === undefined) this.removeAttribute('popover'); else this.setAttribute('popover', v); },
   showPopover(options = {}) { showPop(this, true, popSource('showPopover', options)); },
   hidePopover() { hidePop(this, true, true, true, null); },

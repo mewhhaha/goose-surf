@@ -61,6 +61,31 @@ const loop = () => {
   }
   return [count, best];
 };
+// The members of the window take the world's own global object for the page's window, and nothing else.
+const receivers = async () => {
+  const out = {};
+  const attempt = async f => { try { return await f(); } catch (e) { return e.name; } };
+  const plain = {}, heir = Object.create(self), forged = Object.create(Object.getPrototypeOf(self));
+  Object.defineProperty(forged, 'globalThis', {value: forged});
+  for (const k of ['indexedDB', 'localStorage', 'caches', 'crypto', 'navigator', 'cookieStore', 'performance']) {
+    let from = self;
+    while (!Object.hasOwn(from, k)) from = Object.getPrototypeOf(from);
+    const {get} = Object.getOwnPropertyDescriptor(from, k), bare = (0, eval)(k);
+    const read = [];
+    for (const w of [self, window, globalThis]) read.push(await attempt(() => typeof w[k] === 'object' && w[k] === bare));
+    // Any Window prototype heir still passes for performance.
+    for (const w of k === 'performance' ? [plain] : [plain, heir, forged]) read.push(await attempt(() => typeof get.call(w)));
+    out[k] = read.join();
+  }
+  const calls = {fetch: ['data:,x'], scrollTo: [0, 0], scroll: [0, 0], scrollBy: [0, 0], matchMedia: ['all'], btoa: ['x'], addEventListener: ['x', () => {}]};
+  for (const [k, args] of Object.entries(calls)) {
+    const called = [];
+    for (const w of [self, window, globalThis]) called.push(await attempt(async () => (await w[k](...args), 'ok')));
+    for (const w of [plain, heir, forged]) called.push(await attempt(async () => (await self[k].apply(w, args), 'ok')));
+    out[k] = called.join();
+  }
+  return out;
+};
 
 try {
   let output = '';
@@ -72,7 +97,7 @@ try {
   const frame = (await cdp.send('Page.getFrameTree')).frameTree.frame.id;
   const world = async worldName => (await cdp.send('Page.createIsolatedWorld', {frameId: frame, worldName})).executionContextId;
   const run = async (contextId, f, ...args) => {
-    const {result, exceptionDetails} = await cdp.send('Runtime.evaluate', {expression: `(${f})(...${JSON.stringify(args)})`, contextId, returnByValue: true});
+    const {result, exceptionDetails} = await cdp.send('Runtime.evaluate', {expression: `(${f})(...${JSON.stringify(args)})`, contextId, returnByValue: true, awaitPromise: true});
     assert.equal(exceptionDetails, undefined, JSON.stringify(exceptionDetails));
     return result.value;
   };
@@ -98,6 +123,14 @@ try {
     [...nodes, ...nodes, ...fields, 'isolated', 'isolated', 'own', null, 'p', 'world', 1, null, 't', null]);
   assert.deepEqual(await run(one, look, true), [...nodes, ...nodes, ...fields, 'isolated', 'isolated', 'p']);
   assert.deepEqual(await run(two, look, true), [...nodes, ...nodes, ...fields, null, null, 'p']);
+
+  const refused = ',TypeError,TypeError,TypeError';
+  const expected = Object.fromEntries([
+    ...['indexedDB', 'localStorage', 'caches', 'crypto', 'navigator', 'cookieStore'].map(k => [k, 'true,true,true' + refused]),
+    ['performance', 'true,true,true,TypeError'],
+    ...['fetch', 'scrollTo', 'scroll', 'scrollBy', 'matchMedia', 'btoa', 'addEventListener'].map(k => [k, 'ok,ok,ok' + refused]),
+  ]);
+  for (const id of [undefined, one, two]) assert.deepEqual(await run(id, receivers), expected);
   await browser.close();
 } finally {
   if (host.exitCode === null) { host.kill(); await exited; }

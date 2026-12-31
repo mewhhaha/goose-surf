@@ -4,10 +4,9 @@ const isPermissionTag = t => t === 'geolocation' || t === 'usermedia' || t === '
 const permissionControls = new Set();
 (() => {
   const STATE = $.symbol('permission control');
-  const geoStatus = () => K.granted?.includes('geolocation') ? 'granted' : 'prompt';
   const state = (element, name) => {
     if (!$.isNode(element) || $.ns(element) !== 0 || $.name(element) !== name) throw new TypeError('Illegal invocation');
-    if (!element[STATE]) hide(element, STATE, { initial:geoStatus(), valid:false, reason:'', error:null, position:null, stream:null });
+    if (!element[STATE]) hide(element, STATE, { valid:false, reason:'', error:null, position:null, stream:null });
     return element[STATE];
   };
   const validation = name => ({
@@ -17,8 +16,9 @@ const permissionControls = new Set();
   const Geo = el('HTMLGeolocationElement', 'geolocation', 'autolocate:b watch:b accuracymode', {
     get position() { return state(this, 'geolocation').position; },
     get error() { return state(this, 'geolocation').error; },
-    get initialPermissionStatus() { return state(this, 'geolocation').initial; },
-    get permissionStatus() { state(this, 'geolocation'); return geoStatus(); }
+    // 'prompt' whatever was granted before, as in Chromium.
+    get initialPermissionStatus() { state(this, 'geolocation'); return 'prompt'; },
+    get permissionStatus() { state(this, 'geolocation'); return K.permissionState('geolocation'); }
   });
   subEvent('InstallResultEvent', Event, {result:'aborted'});
   const Install = el('HTMLInstallElement', 'install', 'manifest:u manifestId:u');
@@ -87,6 +87,13 @@ const permissionControls = new Set();
     const name = $.name(element), data = state(element,name);
     if (!data.valid || !$.connected(element)) return;
     if (name === 'geolocation') {
+      const allowed = K.permissionState(name);
+      if (allowed !== 'granted') {
+        // Nobody is there to answer the prompt: it is refused, and stays so.
+        if (allowed === 'prompt') K.refusePermission(name);
+        fireSimple(element, allowed === 'prompt' ? 'promptaction' : 'promptdismiss');
+        return;
+      }
       const update = (position,error) => {
         data.position = position;
         data.error = error;

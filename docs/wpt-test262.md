@@ -293,6 +293,43 @@ two 65,536-iteration RegExp BMP loop tests (`RegExp-leading-escape-BMP.js` and
 historical pilot receipts (`docs/wpt-test262/{node,native}.json`) and
 `docs/wpt-conformance/summary.json` remain unchanged.
 
+### Full 423-shard dual-host sweep (#482)
+
+Executed all 423 shards (`0..422`, 12 parallel batches of 36 shards per host,
+`--workers 4`, `runAttempt=1`, zero retries) on GitHub Actions workflow
+`.github/workflows/wpt-test262-scheduled.yml`
+([run `52971413726`](https://github.com/mewhhaha/goose-surf/actions/runs/52971413726))
+at Surf commit `2fec51cce33edfbe4f9fd314b23d8febd00e988d`
+(tree `a6eec601612fce2e42e393097f931faf16e57dc2`, pure-Goose engine SHA-256
+`f44a47194cd34b8f138cdb92370e8376a3d515d7108199cab9366953c55d0ca9`,
+Node host SHA-256 `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`,
+native host SHA-256 `6772db90aeb91bec8bc5a6c5d5468dfdb24655ae1644d631e7e24e7a968c369e`,
+`web.js` SHA-256 `137498f8c635250be7e2c0fbccd5ca8aa8024aa41419976172f95091d283c89b`,
+`frame.js` SHA-256 `66d495886b00ec662446b1de2f34605921f66dbb5a13a01f828e25131b4c5e46`)
+against the pinned WPT revision `ed5a113c628a2fe255aad1861b2b6e6c230b1817`,
+manifest SHA-256 `eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4`,
+and full v1 plan SHA-256 `37bed5adea85d457f319bb4b913da8b6b07346fb29949aa220ab06dabf4d1bf6`.
+All 53,593 eligible URLs per host were exercised (`0` unrun in `test262`,
+`0` retries, `0` unattributed), merged, audited, and verified by
+`tools/wpt-conformance.py --current-tree --verify --ledger`:
+
+| Host | Shards | Selected | Attempted | Pass | Fail | Setup error | Timeout | Unsupported | Semantic pass | Merged receipt SHA-256 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Node | 423/423 | 53,858 | 53,593 | 47,773 | 5,743 | 74 | 3 | 265 | 89.27% (47,773 / 53,516) | `32009ea47939e55bbc38119c5ef92281aa0e183b900f025c0f091181679faf1b` |
+| Native | 423/423 | 53,858 | 53,593 | 47,736 | 5,775 | 80 | 2 | 265 | 89.21% (47,736 / 53,511) | `16abbf2e4fba0e995d2fc26779f76c4eac5691cfbbb9e4cada9b0666cfdcc572` |
+
+The verified current-tree conformance summary is committed in
+[wpt-test262-482-conformance.json](wpt-test262-482-conformance.json)
+(SHA-256 `4bf89badb35fa18fba5c7bf9f088e97c0cd1f4b1788e4f021181a1be90676bde`).
+The complete per-URL merged receipts and unified ledger are archived in
+Actions artifact `test262-merged-ledger-52971413726-1` (ID `18332809814`):
+`test262-ledger.json` (`7fbf61eee4d1d4a925c0fe3ff396b99b5edb66da90cb48aa03603182e0f28257`),
+`wpt-ledger/coverage.jsonl` (`9575c68dc40cfcf071bf76c31b748a954d4b8e2ca23e6d045a95bf88f73aaec7`),
+`wpt-ledger/receipts.json` (`20051bb23f1a0207c5171aa7bee2d1a48e83e94d6a76d569f298f1ded1025c8c`),
+and `wpt-ledger/summary.json` (`de62baf91c8d43a51b9a72c927d9b4325194acf6cbb6466e89fe121938acd3d5`).
+The 265 v1 exclusions are tracked under [#483](https://github.com/mewhhaha/goose-surf/issues/483)
+(110 of which already execute under `--v2` below).
+
 ## Test262 v2 plan, exclusion resolution and formal dispositions (#483)
 
 Issue #483 adds a versioned Test262 v2 plan (`--full --v2` / `--plan-version 2`,

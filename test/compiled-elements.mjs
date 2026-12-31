@@ -48,6 +48,35 @@ out.push(read(text), read(text + 'b'), read(''));
 const lengths = s => { let n = 0; for (let t = 0; t < 400; t++) for (let i = 0; i < s.length; i++) n++; return n; };
 for (let k = 0; k < 12; k++) for (let low = 0; low < 40; low++) out.push(lengths(1 + k * 2 ** -20 + low * 2 ** -52));
 out.push(lengths('abc'));
+// The length of a typed array, while it and what it inherits change in the middle of a loop.
+const sum = (a, at, change) => { let n = 0, s = 0; for (let i = 0; i < a.length; i++) { if (i === at) change(a); s += a.length; if (++n > 5000) break; } return n + ':' + s; };
+const plus = (a, at, change) => { let n = 0; for (let i = 0; i < a.length; i++) { n += i & 3; if (i === at) change(a); if (n > 9000) break; } return n; };
+const none = () => {};
+for (const run of [sum, plus]) {
+  for (const Kind of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array]) {
+    out.push(run(new Kind(1000), 0, none), run(new Kind(new ArrayBuffer(8000), 8, 900), 0, none), run(new Kind(0), 0, none));
+    for (const fixed of [undefined, 600]) for (const size of [0, 7, 3001, 9600]) {
+      const buffer = new ArrayBuffer(8000, {maxByteLength: 9600});
+      out.push(run(new Kind(buffer, 8, fixed), 400, () => buffer.resize(size)));
+    }
+    const lost = new ArrayBuffer(8000);
+    out.push(run(new Kind(lost), 400, () => lost.transfer()));
+  }
+  out.push(run(new (class extends Uint8Array {})(1000), 0, none), run(new (class extends Uint8Array { get length() { return 700; } })(1000), 0, none));
+  out.push(run(new Uint8Array(1000), 400, a => Object.defineProperty(a, 'length', {value: 500})));
+  out.push(run(new Uint8Array(1000), 400, a => { a.other = 1; }));
+  out.push(run(new Uint8Array(1000), 400, a => Object.setPrototypeOf(a, {length: 450})), run(new Uint8Array(1000), 400, a => Object.setPrototypeOf(a, null)));
+  out.push(run(new Uint8Array(1000), 400, () => Object.defineProperty(Uint8Array.prototype, 'length', {get() { return 650; }, configurable: true})), run(new Int8Array(1000), 0, none));
+  delete Uint8Array.prototype.length;
+  out.push(run(new Uint8Array(1000), 0, none));
+}
+const typed = Object.getPrototypeOf(Uint8Array.prototype), kept = Object.getOwnPropertyDescriptor(typed, 'length');
+for (const run of [sum, plus]) {
+  out.push(run(new Uint8Array(1000), 400, () => Object.defineProperty(typed, 'length', {get() { return 550; }, configurable: true})));
+  Object.defineProperty(typed, 'length', kept);
+  out.push(run(new Uint8Array(1000), 400, () => { delete typed.length; }));
+  Object.defineProperty(typed, 'length', kept);
+}
 JSON.stringify(out);
 `;
 

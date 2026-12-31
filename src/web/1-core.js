@@ -27,6 +27,10 @@ K.watchViolations = config => {
   $.violationLimits(config);
 };
 $.hooks(K);
+// What a controller set, see host/emulation.mjs. The watchers are called with the new settings and
+// those before, when a document starts and at each change.
+K.emulationWatchers = [];
+K.emulated = {};
 K.sandbox = null; // what the sandbox the document is in allows
 K.disableScripts = value => { K.scriptsDisabled = value; };
 K.may = what => !(what === 'scripts' && K.scriptsDisabled) && (!K.sandbox || K.sandbox.includes('allow-' + what));
@@ -39,10 +43,8 @@ const _hasOwn = Object.prototype.hasOwnProperty, _getProto = Object.getPrototype
 const expose = (name, value) => _defProp(G, name, { value, writable: true, configurable: true, enumerable: false });
 const GLOBAL_BRAND = $.symbol('global');
 _defProp(G, GLOBAL_BRAND, { value: G, configurable: true });
-const isGlobal = t => t === G || (typeof t === 'object' && t !== null && $.classOf(t) !== 21 && (
-  (_hasOwn.call(t, GLOBAL_BRAND) && t[GLOBAL_BRAND] === G) ||
-  (_getProto(t) === G && _hasOwn.call(t, 'globalThis') && t.globalThis === t)
-));
+// The global object of an isolated world carries the brand of its page's window.
+const isGlobal = t => t === G || (typeof t === 'object' && t !== null && $.classOf(t) !== 21 && _hasOwn.call(t, GLOBAL_BRAND) && t[GLOBAL_BRAND] === G);
 const checkGlobal = t => { if (t === G || t === undefined || t === null || isGlobal(t)) return G; throw new TypeError('Illegal invocation'); };
 // The same for what may be called on the window of another frame too.
 const checkWindow = t => { if (t !== undefined && t !== null && !isGlobal(t) && weakGet(treeState.bindings, t)?.type !== 'Window') throw new TypeError('Illegal invocation'); };
@@ -51,7 +53,7 @@ const checkET = t => {
   if (t === undefined || t === null || isGlobal(t)) return G;
   if (typeof t !== 'object') throw new TypeError('Illegal invocation');
   if ($.isNode(t)) return t;
-  if ($.classOf(t) !== 21 && _hasOwn.call(t, GLOBAL_BRAND)) return t;
+  if ($.classOf(t) !== 21 && _hasOwn.call(t, GLOBAL_BRAND)) return t[GLOBAL_BRAND];
   if (!(t instanceof EventTarget)) throw new TypeError('Illegal invocation');
   if ((G.Window && t instanceof G.Window) || (K.WorkerGlobalScope && t instanceof K.WorkerGlobalScope)) throw new TypeError('Illegal invocation');
   if (G.Node && t instanceof G.Node) throw new TypeError('Illegal invocation');
