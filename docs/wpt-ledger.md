@@ -141,6 +141,44 @@ Neither host ran any of the 301 `aamtest` URLs. All 301 remain
 `unavailable-platform-api` per host, with zero passes and no change to
 the historical totals.
 
+## Issue #503 · Form control defaults first attempts
+
+[Local receipts for Issue #503](wpt-ledger-503.json) cover Surf `2526af1c1d6621c913ef605ca6ebf60d72f645c4`
+(tree `37653cf66060ddbac943c2229b95f705f687bb81`) at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`.
+Keep this run separate from the historical sample. Both Surf hosts ran all three `#206` IDs 106–108 URLs
+plus eleven sibling textarea, listbox and select rendering URLs on attempt 1 (`ONCE=1`, `VERIFY_MANIFEST=1`,
+31-second deadline, zero retries, zero lost contexts).
+
+| Host | Selected | Pass | Fail | Timeout or error |
+|---|---:|---:|---:|---:|
+| Node | 14 | 11 | 3 | 0 |
+| Native | 14 | 11 | 3 | 0 |
+| Chromium 1259 (`160.0.8195.19`) | 14 | 8 | 6 | 0 |
+
+Both Surf hosts agreed by name on all 14 URLs: all eleven sibling textarea/listbox/select cases passed,
+while `#206` IDs 106–108 preserved their truthful outcomes matching stock Chromium 1259:
+`resets.html` (`410/411`, shared `<textarea> - overflow` `auto` vs `visible`),
+`select-as-listbox-default-styles.tentative.html` (`151/184` vs Chromium `150/184`, all 33 Surf misses matching Chromium's UA listbox widget defaults),
+and `customizable-combobox-option-attributes.html` (`0/1` on Surf and stock Chromium 1259; `1/1` only under Chromium's experimental `AppearanceBase`/`CustomizableCombobox` flags).
+The engine SHA-256 was `30deba6344dfb95383501d288c966833c65fa3a6deb98e5cd22ffd9cc44b9a24`,
+Node host SHA-256 `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`, and
+native host SHA-256 `6f421c1fe2641713cb2043258a2703f57318e9b8983d5bdd7cdcad1d04ce9c65`.
+
+### Review of PR #531
+
+[Review receipts](wpt-ledger-503-review.json) record the same 14 URLs at Surf
+`1eb3b381036e956670f2309be68a18555876946d` (tree `a9a8f12ce91b0f006dcc5ed4339026dd61d1f60b`).
+The runner used the same pin and deadline on a private loopback network with
+`VERIFY_MANIFEST=1` and `ONCE=1`. Both hosts passed 11/14 on the first attempt,
+with zero retries and zero lost contexts. All 35 failing assertions matched
+stock Chromium 1259 by name and message. The select size, option padding and
+accessibility fixes are covered separately in `test/form-control-defaults.mjs`.
+
+The ledger imported both result and summary pairs. Replaying the review
+receipts reproduced all three exports byte for byte. The original and review
+runs have identical `coverage.jsonl` (SHA-256
+`6fc22cfe8005b4529acf3f053e7043dae045e498a364a424613098e4938106c6`).
+
 ## Schema and accounting
 
 - `coverage.jsonl` contains one UTF-8 object per exact URL in sorted order. Each has `url`, `source`, `type`, `feature`, `global`, `protocol` and `hosts`. Features use the top-level directory, or the first two components for CSS. Global labels follow the shard planner's wrapper names. The manifest type distinguishes non-browser tests. Protocol labels follow WPT filename and query flags, including service workers, HTTP/2 and WebSocket HTTP/3.

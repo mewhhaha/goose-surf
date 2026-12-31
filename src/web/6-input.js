@@ -3023,7 +3023,12 @@ const wordAt = (n, o) => {
 };
 // A list of options or a slider being worked with the mouse.
 let working = null;
-const isList = n => $.name(n) === 'select' && $.ns(n) === 0 && (n.size > 1 || (n.multiple && n.size !== 1));
+const isList = n => {
+  if ($.name(n) !== 'select' || $.ns(n) !== 0) return false;
+  // Match select_size even above the reflected .size limit.
+  const size = leadingInt($.attr(n, 'size'), 4294967295);
+  return size > 1 || (n.multiple && size !== 1);
+};
 const chosen = n => optionsOf(n).map(o => (selectedOptions(n).includes(o) ? 1 : 0)).join('');
 const grabList = (n, t, p) => {
   const o = $.closest($.kind(t) === 1 ? t : $.parent(t), 'option');

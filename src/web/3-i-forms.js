@@ -94,7 +94,14 @@ const valueMode = t => (TYPED.includes(t) || t === 'range' || t === 'color' ? 'v
 const inputType = v => { const t = lc(v || ''); return INPUT_TYPES.includes(t) ? t : 'text'; };
 // What an enumerated attribute is.
 const enumAttr = (C, prop, attr, words, missing, invalid = missing) => Object.defineProperty(C.prototype, prop, { configurable: true, enumerable: true, get() { const v = $.attr(this, attr); if (v === null) return missing; const l = lc(v); return words.includes(l) ? l : invalid; }, set(v) { this.setAttribute(attr, v); } });
-const leadingInt = s => { const m = s === null ? null : /^[\t\n\f\r ]*([-+]?\d+)/.exec(s); if (!m) return null; const n = +m[1]; return Math.abs(n) > 2147483647 ? null : n; };
+const leadingInt = (s, limit = 2147483647) => {
+  if (s === null) return null;
+  const m = /^[\t\n\f\r ]*([-+]?\d+)/.exec(s);
+  if (!m) return null;
+  const n = +m[1];
+  if (Math.abs(n) > limit) return null;
+  return n;
+};
 // An attribute that is a count, or -1.
 const countAttr = (C, prop, other) => Object.defineProperty(C.prototype, prop, {
   configurable: true, enumerable: true,
@@ -299,7 +306,7 @@ const flawsOf = n => {
   return s;
 };
 // The option that only says what to choose from.
-const placeholderOf = s => { if (s.multiple || (leadingInt($.attr(s, 'size')) || 1) > 1) return null; const o = optionsOf(s)[0]; return o && !grouped(o) && o.value === '' ? o : null; };
+const placeholderOf = s => { if (s.multiple || isList(s)) return null; const o = optionsOf(s)[0]; return o && !grouped(o) && o.value === '' ? o : null; };
 // A field that needs no value and takes any. Keep any_value_fits in
 // ks_web.goose in sync.
 const ANY_VALUE = ['text', 'search', 'tel', 'password', 'hidden', 'checkbox', 'submit', 'reset', 'button'];
@@ -732,7 +739,7 @@ const selectedOptions = s => {
 const lastNow = { select: null, version: -1, none: false, option: null };
 const choiceNow = s => {
   if (s.multiple) return null;
-  const version = $.version(), none = (leadingInt($.attr(s, 'size')) || 1) > 1 || !!($.state(s) & CLEARED);
+  const version = $.version(), none = isList(s) || !!($.state(s) & CLEARED);
   if (lastNow.select !== s || lastNow.version !== version || lastNow.none !== none) {
     lastNow.option = $.choice(s, false, none);
     lastNow.select = s;
