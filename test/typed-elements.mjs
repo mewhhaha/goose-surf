@@ -48,7 +48,8 @@ function elements() {
 try {
   const [line] = await once(host.stdout, 'data');
   const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   await page.setContent('<!doctype html><body>');
   const got = await page.evaluate(elements), want = elements();
   assert.equal(got.length, want.length);
@@ -62,12 +63,34 @@ try {
     try { new dda(); } catch (e) { ctorThrows = e instanceof TypeError; }
     let fromThrows = false;
     try { Uint8Array.from({ [Symbol.iterator]: dda }); } catch (e) { fromThrows = e instanceof TypeError; }
-    const syntaxErrors = ['#\\041', '#\\x21', '\\u0023\\u0021'].map(src => {
-      try { eval(src); return null; } catch (e) { return e.name; }
+    const malformed = ['#', '#\\', '#\\x', '#\\u', '#\\u{', '#\\041', '#\\x21', '\\u0023\\u0021',
+      ' #!', '\n#!', '1;#!', '#!\n#!', '\\u{1F600}', 'var a\\u00A0', 'a ?? b || c', 'a && b ?? c'];
+    const syntaxErrors = malformed.every(src => {
+      try { eval(src); return false; } catch (e) { return e instanceof SyntaxError; }
     });
+    document.body.id = 'found';
+    const proxy = new Proxy(dda, {});
+    function check(v) {
+      return typeof v === 'undefined' && !Boolean(v) && !v && v == null && undefined == v &&
+        !(null != v) && v != {} && v !== undefined && v !== null && !(v === undefined) &&
+        (v && 3) === v && (v || 4) === 4 && (v ?? 5) === v && (v ? 6 : 7) === 7;
+    }
+    let passed = 0;
+    for (let i = 0; i < 10000; i++) if (check(dda)) passed++;
     const AMS = Object.getPrototypeOf(WebAssembly.Module);
     const tagDesc = Object.getOwnPropertyDescriptor(AMS.prototype, Symbol.toStringTag);
+    const mod = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
+    let illegal = false;
+    try { new AMS(); } catch (e) { illegal = e instanceof TypeError; }
     return {
+      stable: dda === document.all && dda('found') === document.body,
+      tag: Object.prototype.toString.call(dda),
+      proxy: typeof proxy === 'function' && !!proxy && proxy != null && proxy('found') === document.body,
+      passed,
+      ams: illegal && AMS.name === 'AbstractModuleSource' && tagDesc.set === undefined &&
+        tagDesc.get.call(mod) === 'WebAssembly.Module' &&
+        [null, {}, Object.create(mod), new Proxy(mod, {})].every(v => tagDesc.get.call(v) === undefined),
+      hashbang: eval('#!ignored\n42') === 42 && eval('let \\u03B1 = 1; α') === 1,
       typeofDDA: typeof dda,
       boolDDA: Boolean(dda),
       ifDDA: dda ? 1 : 0,
@@ -84,6 +107,12 @@ try {
     };
   });
   assert.deepEqual(hostChecks, {
+    stable: true,
+    tag: '[object HTMLAllCollection]',
+    proxy: true,
+    passed: 10000,
+    ams: true,
+    hashbang: true,
     typeofDDA: 'undefined',
     boolDDA: false,
     ifDDA: 0,
@@ -94,7 +123,7 @@ try {
     callDDA: null,
     ctorThrows: true,
     fromThrows: true,
-    syntaxErrors: ['SyntaxError', 'SyntaxError', 'SyntaxError'],
+    syntaxErrors: true,
     amsTagGetter: true,
     gcPresentBeforeCdp: false,
   });
@@ -107,14 +136,28 @@ try {
   const gcRan = await page.evaluate(() => {
     const fn = window.__test483Gc;
     if (typeof fn !== 'function') return false;
-    fn();
-    return true;
+    const keep = Array.from({length: 16}, (_, i) => ({read: () => i}));
+    for (let i = 0; i < 3; i++) fn();
+    return keep.every((item, i) => item.read() === i);
   });
   assert.equal(gcRan, true);
   const afterGc = (await cdp.send('Kitesurf.getMemoryStats')).byTarget;
   const afterCount = Object.values(afterGc)[0]?.collections ?? 0;
   assert.ok(afterCount > beforeCount, `Expected GC collections to increase (${beforeCount} -> ${afterCount})`);
 
+  await page.setContent('<iframe></iframe>');
+  assert.equal(await page.evaluate(() => '__test483Gc' in frames[0]), false);
+  const other = await page.context().newPage();
+  assert.equal(await other.evaluate(() => '__test483Gc' in window), false);
+  await other.close();
+  await cdp.send('Runtime.removeBinding', {name:'__test483Gc'});
+  assert.equal(await page.evaluate(() => '__test483Gc' in window), false);
+  await cdp.send('Kitesurf.setGcBinding', {name:'__test483Gc'});
+  await page.goto('data:text/html,<body>next');
+  assert.equal(await page.evaluate(() => '__test483Gc' in window), false);
+  await cdp.send('Kitesurf.setGcBinding', {name:'__test483Gc'});
+  await cdp.detach();
+  assert.equal(await page.evaluate(() => '__test483Gc' in window), false);
   console.log('ok typed elements');
 } finally {
   host.kill();

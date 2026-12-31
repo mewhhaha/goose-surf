@@ -135,7 +135,7 @@ async function checkTargetFiltersAndWorkerDebug(send, events, until) {
   const helper = 'self.bonusOf = () => 7;\n//# sourceURL=worker-bonus.js';
   const server = createServer((req,res) => {
     const script = req.url === '/calc.js' ? wCode : req.url === '/bonus.js' ? helper : null;
-    res.writeHead(200, {'content-type':script ? 'text/javascript' : 'text/html'});
+    res.writeHead(req.url === '/missing.js' ? 404 : 200, {'content-type':script ? 'text/javascript' : 'text/html'});
     res.end(script ?? '<!doctype html><title>worker-ready</title>');
   });
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
@@ -260,7 +260,27 @@ async function checkWorker(send, events, until, pageId, wCode, helper) {
     return inner.method === 'Debugger.scriptParsed' && inner.params?.url === 'worker-bonus.js';
   }));
   assert.ok(wrapParsed);
+  const detached = sid => until(() => events.some(e => e.method === 'Target.detachedFromTarget' &&
+    e.sessionId === pageSession && e.params.sessionId === sid));
+  const packet = {sessionId:wrapSid, message:JSON.stringify({id:903, method:'Runtime.enable'})};
+  await assert.rejects(send('Target.sendMessageToTarget', packet, observer));
   await evalPage('wWrap.terminate(); 0');
+  await detached(wrapSid);
+  await assert.rejects(call('Target.sendMessageToTarget', packet));
+  for (const path of ['/missing.js', '/bonus.js']) {
+    const start = events.length;
+    await evalPage('window.wWrap = new Worker(' + JSON.stringify(path) + '); 0');
+    const sid = await until(() => events.slice(start).find(e => e.method === 'Target.attachedToTarget' &&
+      e.sessionId === pageSession && e.params.targetInfo.url.endsWith(path))?.params.sessionId);
+    if (path === '/bonus.js') await call('Page.navigate', {url:'about:blank'});
+    else if (reference) {
+      // Chrome waits for debugger resume before reporting the HTTP failure.
+      await call('Target.sendMessageToTarget', {sessionId:sid,
+        message:JSON.stringify({id:904, method:'Runtime.runIfWaitingForDebugger'})});
+    }
+    await detached(sid);
+    await assert.rejects(call('Target.sendMessageToTarget', {...packet, sessionId:sid}));
+  }
   await call('Target.setAutoAttach', {autoAttach: false, waitForDebuggerOnStart: false});
 
   await send('Target.setDiscoverTargets', {discover: false}, observer);

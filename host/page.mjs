@@ -106,6 +106,8 @@ export class Page {
   violationLimits;
   #diagnostics = [];
   #diagnosticUnits = 0;
+  #gcBindings = new Set();
+  #nextGcToken = 1;
   #bindings = new Map(); // session -> name -> registration
   #fontOverrides = new Map();
   get fontFamilies() { return this.#fontFamilies; }
@@ -359,7 +361,7 @@ export class Page {
     let found = '';
     for (const [id, domains] of this.sessions) {
       if (domains.has('Network')) {
-        if (found) { this._netState = null; return; }
+        if (found || this.browser.isWrapped(id)) { this._netState = null; return; }
         found = id;
       }
     }
@@ -415,9 +417,15 @@ export class Page {
   nextEntry() { return ++this.#nextEntry; }
   nextContext(step) { const id = this.#nextContext; this.#nextContext += step; return id; }
   // What every new document of the page starts with.
-  documentSetup() {
+  documentSetup(frame, url) {
     const scripts = [...this.#scripts.values()];
     const bindings = [];
+    for (const grant of this.#gcBindings) {
+      if (!grant.frame && grant.url === url) {
+        grant.frame = frame;
+        bindings.push(grant.binding);
+      }
+    }
     for (const entries of this.#bindings.values()) for (const list of entries.values()) for (const binding of list) {
       if (binding.contextId === undefined) bindings.push(binding);
     }
@@ -1648,7 +1656,17 @@ export class Page {
     net.cacheDisabled = [...this.#cacheOverrides].some(id => this.sessions.get(id)?.has('Network'));
     if (net.cacheDisabled !== before) await this.clearImageCache();
   }
-  detached(sessionId) { this.syncNetState(); this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableBodies(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
+  revokeGc(frame, sessionId, name) {
+    for (const grant of this.#gcBindings) {
+      if (frame && grant.frame !== frame) continue;
+      if (!frame && grant.sessionId !== sessionId) continue;
+      if (name !== undefined && grant.binding.name !== name) continue;
+      this.#gcBindings.delete(grant);
+      const f = grant.frame;
+      if (f?.engine) f.call('Host.revokeGc', grant.binding).catch(() => {});
+    }
+  }
+  detached(sessionId) { this.revokeGc(null, sessionId); this.syncNetState(); this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableBodies(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
   resetScene() { this.#scenes?.navigation(); }
   detachScene(owner) { this.#scenes?.stop(owner); }
   sceneCommand(method,p,owner) {
@@ -1973,20 +1991,23 @@ export class Page {
         }
         return {};
       }
-      case 'Runtime.removeBinding': this.#bindings.get(sessionId)?.delete(p.name); return {};
+      case 'Runtime.removeBinding':
+        this.revokeGc(null, sessionId, p.name);
+        this.#bindings.get(sessionId)?.delete(p.name);
+        return {};
       case 'Kitesurf.setGcBinding': {
         if (typeof p?.name !== 'string' || !p.name) throw new Error('Expected binding name');
-        let entries = this.#bindings.get(sessionId);
-        if (!entries) this.#bindings.set(sessionId, entries = new Map());
-        let list = entries.get(p.name);
-        if (!list) entries.set(p.name, list = []);
+        if (p.url !== undefined && (typeof p.url !== 'string' || !p.url)) throw new Error('Expected document URL');
+        // A grant belongs to the current document or the next exact URL
+        // requested by the debugger. Never inherit it in arbitrary new frames.
+        this.revokeGc(null, sessionId, p.name);
         const world = p.executionContextName ? this.#world(this.main, p.executionContextName) - this.main.base : 0;
-        const binding = {name:p.name, world, gc:true};
-        const idx = list.findIndex(b => b.contextId === undefined && b.world === world);
-        if (idx >= 0) list[idx] = binding; else list.push(binding);
-        for (const f of this.main.tree()) if (f.base) {
-          if (f.engine?.isLazy) f.engine.updateLazy(c => { (c.bindings ??= []).push(binding); });
-          else await f.call('Runtime.addBinding', binding);
+        const binding = {name:p.name, world, gc:true, token:this.#nextGcToken++};
+        const grant = {sessionId, binding, url:p.url};
+        this.#gcBindings.add(grant);
+        if (!p.url) {
+          grant.frame = this.main;
+          await this.main.call('Runtime.addBinding', binding);
         }
         return {};
       }

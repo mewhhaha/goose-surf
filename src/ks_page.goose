@@ -510,7 +510,7 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         },
         2168 => {
             // A controlled GC binding installed only via CDP Kitesurf.setGcBinding.
-            gc_force_sync(es);
+            if es.objs[f].d > 0 { gc_force_sync(es); }
             return v_undef(), true;
         },
         _ => { return v_undef(), true; },
@@ -2723,6 +2723,7 @@ recursive fn cdp_call(es: Es&, id: i64, m: i64, p: Val) {
         reply_empty(es, id);
         return;
     }
+    if str_eq_ascii(es, m, "Host.revokeGc") { revoke_gc(es, p); reply_empty(es, id); return; }
     if str_eq_ascii(es, m, "Runtime.addBinding") { add_binding(es, p); reply_empty(es, id); return; }
     if str_eq_ascii(es, m, "Runtime.awaitPromise") {
         let source = handle_index(es, param_str(es, p, "promiseObjectId"));
@@ -2883,6 +2884,22 @@ fn str_ends_ascii(es: const Es&, s: i64, p: const u8[:]) -> bool {
     for c, i in p { if es.units[st.start + st.len - p.len + i] as i64 != c as i64 { return false; } }
     return true;
 }
+// Revoke saved references too, even if a script deleted or replaced the global.
+recursive fn revoke_gc(es: Es&, p: Val) {
+    let token = param_num(es, p, "token", 0.0) as! i64;
+    let offset = param_num(es, p, "world", 0.0) as! i64;
+    let r = es.realms[es.realm];
+    for i in es.objs.len {
+        let o = es.objs[i];
+        if o.cls != OC_NATIVE || o.a != 2168 || o.d != token || o.c != r.ctx + offset { continue; }
+        es.objs[i].d = 0;
+        let target = if offset > 0 { world_iso(es, world_make(es.realm, offset)) } else { r.global };
+        let idx = own_prop(es, target, o.b);
+        if idx >= 0 && es.props[idx].v == val_pack(v_obj(i)) {
+            let _deleted = delete_prop(es, target, o.b);
+        }
+    }
+}
 recursive fn add_binding(es: Es&, binding: Val) {
     // Older pipe clients send only a name. CDP can request a particular
     // isolated context, which must own the binding and receive its events.
@@ -2900,6 +2917,7 @@ recursive fn add_binding(es: Es&, binding: Val) {
     if offset > 0 { ensure_world(es, es.realm, offset); }
     let r = es.realms[es.realm];
     es.objs[f].c = r.ctx + offset;
+    if is_gc { es.objs[f].d = param_num(es, binding, "token", 0.0) as! i64; }
     let target = if offset > 0 { world_iso(es, world_make(es.realm, offset)) } else { r.global };
     put_prop(es, target, k, v_obj(f), PF_DEFAULT);
 }

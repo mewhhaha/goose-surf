@@ -161,6 +161,7 @@ export class Browser {
     this.#contexts.set(this.#default.id, this.#default);
   }
 
+  isWrapped(id) { return this.#wrapped.has(id); }
   wrapMessage(message) {
     if (!this.#wrapped.size || !message?.sessionId || !this.#wrapped.has(message.sessionId)) return message;
     const sid = message.sessionId;
@@ -168,11 +169,11 @@ export class Browser {
     const inner = { ...message };
     delete inner.sessionId;
     const target = this.#sessions.get(sid);
-    return {
+    return this.wrapMessage({
       method: 'Target.receivedMessageFromTarget',
       params: { sessionId: sid, message: JSON.stringify(inner), ...(target ? { targetId: target.id } : {}) },
       ...(parent ? { sessionId: parent } : {}),
-    };
+    });
   }
   send(message) { this.write(JSON.stringify(this.wrapMessage(message))); }
   // Changing the discovery filter applies to new announcements. Previously
@@ -346,11 +347,12 @@ export class Browser {
     const target = this.#sessions.get(sessionId);
     if (!this.#sessions.delete(sessionId)) return;
     this.#automatic.delete(sessionId);
-    this.#wrapped.delete(sessionId);
     this.#autoAttach.delete(sessionId);
     this.#discover.delete(sessionId);
     this.hasDiscover = this.#discover.size > 0;
     this.#detachAutomatic(sessionId);
+    for (const [child, owner] of this.#wrapped) if (owner === sessionId) this.detach(child);
+    this.#wrapped.delete(sessionId);
     for (const q of this.#pages.values()) q.detachScene(sessionId);
     if (!target) return;
     const parent = target.parents?.get(sessionId);
@@ -566,10 +568,15 @@ export class Browser {
       return this.#receiveOther(response, method, params, page, sessionId);
     } catch (e) { this.#error(response, e); }
   }
+  #reply(response) {
+    // A worker can disappear while the engine is answering. Its route
+    // has gone too, so never send a late response as a flattened packet.
+    if (!response.sessionId || this.#sessions.has(response.sessionId)) this.send(response);
+  }
   #respond(response, pending) {
     if (pending && typeof pending.then === 'function') {
       pending.then(
-        result => { response.result = result; this.send(response); },
+        result => { response.result = result; this.#reply(response); },
         e => { this.#error(response, e); }
       );
       return;
@@ -581,7 +588,7 @@ export class Browser {
     let code = -32000;
     if (e.code && Number.isInteger(e.code)) code = e.code;
     response.error = {code, message:e.message};
-    this.send(response);
+    this.#reply(response);
   }
   // Navigation and tool calls can reply before the command finishes.
   #receiveOther(response, method, params, page, sessionId) {
@@ -590,7 +597,8 @@ export class Browser {
       if (replied) return;
       replied = true;
       response.result = result;
-      this.send(response);
+      if (method === 'Target.detachFromTarget') this.send(response);
+      else this.#reply(response);
     };
     try {
       const pending = this.#handle(method, params, page, sessionId) ?? page?.handle(method, params, sessionId, reply);
@@ -917,12 +925,14 @@ export class Browser {
       case 'Target.attachToTarget': return { sessionId: this.attach(this.#target(p.targetId), false, sessionId ?? null, false, p.flatten !== false) };
       case 'Target.sendMessageToTarget': {
         const sid = p.sessionId;
-        if (typeof sid !== 'string' || !this.#sessions.has(sid))
+        if (typeof sid !== 'string' || this.#wrapped.get(sid) !== (sessionId ?? null))
           throw Object.assign(new Error('No session with given id'), { code: -32602 });
         let inner;
         try { inner = JSON.parse(p.message); } catch {
           throw Object.assign(new Error('Message must be a valid JSON'), { code: -32602 });
         }
+        if (!Number.isInteger(inner?.id) || typeof inner.method !== 'string')
+          throw Object.assign(new Error('Invalid target message'), { code: -32602 });
         this.receive({ ...inner, sessionId: sid });
         return {};
       }

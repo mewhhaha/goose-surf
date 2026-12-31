@@ -396,6 +396,7 @@ export class Frame {
     clearTimeout(this._idleTimer);
     this._idleTimer = null;
     this._idleDue = 0;
+    this.page.revokeGc(this);
     this.page.context.services?.leave(this);
     this.page.context.shared?.leave(this);
     if (this.engine) {
@@ -1612,7 +1613,7 @@ export class Frame {
         sessionStorage: this.opaque ? [] : [...(page.sessionStorage.get(this.origin) ?? [])],
         ...(this.main ? {} : { frame: { name:this.name, parent:this.parent.site, parentIsTop:this.parent === page.main, parentOrigin:this.parent.origin, ancestors:this.ancestors, sized:!!this.sized, topHasOpener:!!page.openerFrame, object:this.object, remoteParent:this.#localRoot ? this.parent.key : 0, localLoad:!keep && !this.object && !this.#localRoot && this.engine instanceof Seat, sight: this.sight || null }, base: /^about:/.test(url) ? this.parent.site : null }),
       },
-      ...page.documentSetup(), metrics: this.#metrics(), layoutOff: page.layoutMode === 'off',
+      ...page.documentSetup(this, url), metrics: this.#metrics(), layoutOff: page.layoutMode === 'off',
     });
     if (keep) this.hook('setToolMeta', { frameId: this.id, docId: this._doc, pageId: page.id, toolsAllowed: this.toolsAllowed }).catch(() => {});
     page.watchTools(this);

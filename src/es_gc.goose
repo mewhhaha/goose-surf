@@ -2777,7 +2777,7 @@ fn gc_task(es: Es&, since: HeapMark, force: bool = false) -> i64 {
 }
 // Controlled synchronous GC hook for CDP-authorized test bindings.
 fn gc_force_sync(es: Es&) {
-    if es.gc_host || es.loading_prelude || es.gc_floor == 0 || es.gc_inside { return; }
+    if es.gc_host || es.loading_prelude || es.gc_floor == 0 || es.gc_inside || es.gc_pinned { return; }
     if es.fp == 0 && es.jit_fp == 0 && es.depth == 0 && es.sp == 0 && !es.in_jobs && es.w_fp == 0 && es.w_sp == 0 {
         let _collected = gc_collect(es, true);
         return;
