@@ -4886,4 +4886,50 @@ K.motionFrame = () => {
 };
 const resetTimeline = () => { if (K.renderHeld) return; motionAt = null; soonDirty = true; lastNowClock = NaN; if (clockDriven) sampledVersion = -1; };
 K.wake = () => { resetTimeline(); if (pendingEffects.size || painted.size || svgTracks.size || svgSamples.size) K.motion(); };
+// Compute replacement overlays without touching live targets. The PDF
+// command owns their lifetime, including invalid jobs and early returns.
+const isRootScrollTimeline = line => {
+  if (!(line instanceof ScrollTimeline) || line[MOTION].unresolved) return false;
+  const { subject, insets, axis: requested, source, nearest, pseudo } = line[MOTION];
+  if (pseudo && !subject) return false;
+  const [el] = insets || nearest ? viewSource(subject || nearest, requested, pseudo) || [] : [source, requested];
+  return !!el && el === docOf(el).scrollingElement;
+};
+K.printMotion = paginated => {
+  if (!painted.size && !held.size) return;
+  const byBox = new Map();
+  const skip = new Set();
+  const consider = a => {
+    const st = a[MOTION], s = st.effect && st.effect[MOTION];
+    if (!s || st.replaceState === 'removed') return;
+    const box = effectBox(s);
+    if (!box) return;
+    if (st.kind === 'transition' || (paginated && isRootScrollTimeline(st.timeline))) {
+      skip.add(box);
+      return;
+    }
+    let list = byBox.get(box);
+    if (!list) byBox.set(box, list = []);
+    list.push(a);
+  };
+  for (const a of live) consider(a);
+  for (const a of held.values()) if (!live.has(a)) consider(a);
+  if (!skip.size) return;
+  const overrides = [];
+  for (const box of skip) {
+    if (!painted.has(box) && !held.has(box)) continue;
+    const list = byBox.get(box);
+    let text = svgSamples.get(box)?.text || '';
+    if (list?.length === 1) {
+      text += sampleInto(list[0], null);
+    } else if (list?.length) {
+      list.sort(compositeOrder);
+      const m = new Map();
+      for (const a of list) sampleInto(a, m);
+      for (const [k, v] of m) text += (text ? ';' : '') + k + ':' + v;
+    }
+    overrides.push(boxNode(box), boxPart(box), text || null);
+  }
+  return overrides;
+};
 if (K._prejit) K._prejit.push(bezier(0.25, 0.1, 0.25, 1));

@@ -212,5 +212,48 @@ export async function decorationLines({page, reference}, base) {
       assert(shadowInk,style+' decoration must contribute red shadow inside the clip');
       assert(clipped.equals(crop),style+' decoration must blur before clipping');
     }
+
+    // Explicit fractional LTR insets snap to device pixels like overflow: clip,
+    // avoiding opaque floor/ceil overdraw beyond strict WPT fuzzy bounds.
+    stripe((await show('text-decoration-inset:10.6px 10.7px',split)).rgb,52,4,[31,129]);
+
+    // Continuous SVG text-decoration-inset merges uniform <tspan> runs across
+    // fractional boundaries without a seam, keeping line-through above glyphs
+    // while preserving per-<tspan> opacity layers.
+    for (const line of ['underline','line-through']) {
+      const svgCase = async (body, inset = '12px 20px') => {
+        await page.setContent(sheet + `<style>tspan{fill:transparent}</style>
+          <svg width="280" height="100"><text x="20.4" y="50" id="ink" fill="blue"
+            style="text-decoration-line:${line};text-decoration-inset:${inset}">${body}</text></svg>`);
+        return (await capture()).rgb;
+      };
+      const single = await svgCase('<tspan>XXXX</tspan>');
+      const splitSvg = await svgCase('<tspan>XX</tspan><tspan>XX</tspan>');
+      assert(splitSvg.equals(single), `fractional SVG tspan ${line} inset must match single run`);
+      const negSingle = await svgCase('<tspan>XXXX</tspan>', '-10px');
+      const negSplit = await svgCase('<tspan>XX</tspan><tspan>XX</tspan>', '-10px');
+      assert(negSplit.equals(negSingle), `fractional SVG tspan negative ${line} inset must match single run`);
+    }
+    const throughOrder = async (body) => {
+      await page.setContent(sheet + `<style>tspan{fill:red}</style>
+        <svg width="280" height="100"><text x="20" y="50" id="ink" fill="blue"
+          style="text-decoration-line:line-through;text-decoration-inset:12px 20px">${body}</text></svg>`);
+      return (await capture()).rgb;
+    };
+    assert((await throughOrder('<tspan>XX</tspan><tspan>XX</tspan>')).equals(await throughOrder('<tspan>XXXX</tspan>')),
+      'merged SVG line-through must stay painted above later tspan glyphs');
+    const opFull = await (async () => {
+      await page.setContent(sheet + `<style>tspan{fill:transparent}</style>
+        <svg width="280" height="100"><text x="20.4" y="50" id="ink" fill="blue"
+          style="text-decoration-line:underline;text-decoration-inset:12px 20px"><tspan>XX</tspan><tspan>XX</tspan></text></svg>`);
+      return (await capture()).rgb;
+    })();
+    const opHalf = await (async () => {
+      await page.setContent(sheet + `<style>tspan{fill:transparent}</style>
+        <svg width="280" height="100"><text x="20.4" y="50" id="ink" fill="blue"
+          style="text-decoration-line:underline;text-decoration-inset:12px 20px"><tspan>XX</tspan><tspan style="opacity:0.5">XX</tspan></text></svg>`);
+      return (await capture()).rgb;
+    })();
+    assert(!opHalf.equals(opFull), 'per-tspan opacity must not be bypassed by merged SVG inset decoration');
   }
 }

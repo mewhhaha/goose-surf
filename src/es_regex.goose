@@ -2870,6 +2870,7 @@ recursive fn regexp_matcher(es: Es&, re: i64, split: bool) -> i64, i64, bool {
     }
     var flags = fs;
     if split && (bits & RE_STICKY) == 0 { flags = str_concat(es, fs, atom(es, "y")); }
+    if flags < 0 { return -1, 0, throw_length(es); }
     let base = es.sp;
     push(es, c); push(es, v_undef()); push(es, rx); push(es, v_str(flags));
     let matcher, made = construct_at(es, base + 2, 2, c);
@@ -2913,6 +2914,7 @@ recursive fn regexp_iter_step(es: Es&, it: i64) -> Val, bool, bool {
     return r, false, true;
 }
 
+// Answers -1 when it takes too many steps, and -2 when the text would be too long.
 fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, sticky: bool, uni: bool) -> i64, i64 {
     let slen = es.strs[s].len;
     let rlen = es.strs[rs].len;
@@ -2927,6 +2929,7 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
         let e = es.re_caps[1];
         let total = m0 + rlen + (slen - e);
         if total == 0 { return A_EMPTY, e; }
+        if !text_fits(es, total) { return -2, 0; }
         let u0 = es.units.len;
         es.units.resize(u0 + total, 0);
         if m0 > 0 { es.units[u0..u0 + m0].copy_from(es.units[s_start..s_start + m0]); }
@@ -2940,15 +2943,17 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
         let lit_len: i64 = es.re_progs[base + 7];
         let c0: i64 = es.re_code[lit_start];
         let lim = slen - lit_len;
+        let from = es.units.len;
         es.ubuf.clear();
+        var whole = true;
         var next_pos: i64 = 0;
         var m = m0;
         var end_e: i64 = 0;
         loop {
             let e = m + lit_len;
             end_e = e;
-            if m > next_pos { es.ubuf.append(es.units[s_start + next_pos..s_start + m]); }
-            if rlen > 0 { es.ubuf.append(es.units[rs_start..rs_start + rlen]); }
+            whole = text_put(es, s_start + next_pos, s_start + m) && text_put(es, rs_start, rs_start + rlen);
+            if !whole { break; }
             next_pos = e;
             var st = e;
             if st > lim { break; }
@@ -2966,9 +2971,8 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
             }
             if m < 0 { break; }
         }
-        if next_pos < slen { es.ubuf.append(es.units[s_start + next_pos..s_start + slen]); }
-        if es.ubuf.len == 0 { return A_EMPTY, end_e; }
-        return js_units(es, es.ubuf[..]), end_e;
+        let id = text_put_done(es, from, whole && text_put(es, s_start + next_pos, s_start + slen));
+        return if id < 0 { -2 } else { id }, end_e;
     }
     if !sticky && fk == RF_ILIT {
         let lit_start: i64 = es.re_progs[base + 6];
@@ -2977,15 +2981,17 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
         let mask0 = code0 >> 16;
         let want0 = code0 & 0xFFFF;
         let lim = slen - lit_len;
+        let from = es.units.len;
         es.ubuf.clear();
+        var whole = true;
         var next_pos: i64 = 0;
         var m = m0;
         var end_e: i64 = 0;
         loop {
             let e = m + lit_len;
             end_e = e;
-            if m > next_pos { es.ubuf.append(es.units[s_start + next_pos..s_start + m]); }
-            if rlen > 0 { es.ubuf.append(es.units[rs_start..rs_start + rlen]); }
+            whole = text_put(es, s_start + next_pos, s_start + m) && text_put(es, rs_start, rs_start + rlen);
+            if !whole { break; }
             next_pos = e;
             var st = e;
             if st > lim { break; }
@@ -3005,9 +3011,8 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
             }
             if m < 0 { break; }
         }
-        if next_pos < slen { es.ubuf.append(es.units[s_start + next_pos..s_start + slen]); }
-        if es.ubuf.len == 0 { return A_EMPTY, end_e; }
-        return js_units(es, es.ubuf[..]), end_e;
+        let id = text_put_done(es, from, whole && text_put(es, s_start + next_pos, s_start + slen));
+        return if id < 0 { -2 } else { id }, end_e;
     }
     let ncap: i64 = es.re_progs[base + 1];
     if !sticky && fk == RF_NONE && ncap == 1 && !uni {
@@ -3035,15 +3040,17 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
                 mode = es.re_code[mask + 4];
             }
             let skip = first >= 0 || first < RE_AT_START;
+            let from = es.units.len;
             es.ubuf.clear();
+            var whole = true;
             var next_pos: i64 = 0;
             var m = m0;
             var e = es.re_caps[1];
             var end_e: i64 = 0;
             loop {
                 end_e = e;
-                if m > next_pos { es.ubuf.append(es.units[s_start + next_pos..s_start + m]); }
-                if rlen > 0 { es.ubuf.append(es.units[rs_start..rs_start + rlen]); }
+                whole = text_put(es, s_start + next_pos, s_start + m) && text_put(es, rs_start, rs_start + rlen);
+                if !whole { break; }
                 next_pos = e;
                 var st = e;
                 m = -1;
@@ -3071,11 +3078,11 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
                 }
                 if m < 0 { break; }
             }
-            if next_pos < slen { es.ubuf.append(es.units[s_start + next_pos..s_start + slen]); }
-            if es.ubuf.len == 0 { return A_EMPTY, end_e; }
-            return js_units(es, es.ubuf[..]), end_e;
+            let id = text_put_done(es, from, whole && text_put(es, s_start + next_pos, s_start + slen));
+            return if id < 0 { -2 } else { id }, end_e;
         }
     }
+    let from = es.units.len;
     es.ubuf.clear();
     var next_pos: i64 = 0;
     var m = m0;
@@ -3083,20 +3090,19 @@ fn re_replace_plain(es: Es&, prog: i64, s: i64, rs: i64, m0: i64, global: bool, 
     loop {
         let e = es.re_caps[1];
         end_e = e;
-        if m > next_pos { es.ubuf.append(es.units[s_start + next_pos..s_start + m]); }
-        if rlen > 0 { es.ubuf.append(es.units[rs_start..rs_start + rlen]); }
+        if m > next_pos && !text_put(es, s_start + next_pos, s_start + m) || !text_put(es, rs_start, rs_start + rlen) { es.units.resize(from); return -2, 0; }
         next_pos = e;
         let npos = if e == m { advance_index(es, s, e, uni) } else { e };
         if npos > slen { break; }
         m = re_exec_at(es, prog, s, npos, sticky);
         if m < 0 {
-            if m == RE_NO_ROOM { return -1, 0; }
+            if m == RE_NO_ROOM { es.units.resize(from); return -1, 0; }
             break;
         }
     }
-    if next_pos < slen { es.ubuf.append(es.units[s_start + next_pos..s_start + slen]); }
-    if es.ubuf.len == 0 { return A_EMPTY, end_e; }
-    return js_units(es, es.ubuf[..]), end_e;
+    let whole = next_pos >= slen || text_put(es, s_start + next_pos, s_start + slen);
+    let id = text_put_done(es, from, whole);
+    return if id < 0 { -2 } else { id }, end_e;
 }
 
 recursive fn regexp_replace(es: Es&, re: i64, s: i64, rep: Val) -> Val, bool {
@@ -3159,7 +3165,7 @@ recursive fn regexp_replace(es: Es&, re: i64, s: i64, rep: Val) -> Val, bool {
                 }
                 if !has_dollar {
                     let res_id, end_e = re_replace_plain(es, prog, s, rs, m0, global, sticky, uni);
-                    if res_id < 0 { return v_undef(), re_no_room(es); }
+                    if res_id < 0 { return v_undef(), if res_id == -1 { re_no_room(es) } else { throw_length(es) }; }
                     if global {
                         if !re_write_index(es, re, 0) { return v_undef(), false; }
                     } else if sticky {
@@ -3169,37 +3175,39 @@ recursive fn regexp_replace(es: Es&, re: i64, s: i64, rep: Val) -> Val, bool {
                 }
                 let s_start = es.strs[s].start;
                 let r_start = es.strs[rs].start;
+                let from = es.units.len;
                 es.ubuf.clear();
+                var whole = true;
                 var next_pos: i64 = 0;
                 var m = m0;
                 var end_e: i64 = 0;
                 loop {
                     let e = es.re_caps[1];
                     end_e = e;
-                    if m > next_pos { es.ubuf.append(es.units[s_start + next_pos..s_start + m]); }
+                    if m > next_pos { whole = whole && text_put(es, s_start + next_pos, s_start + m); }
                     var ri: i64 = 0;
                     var seg: i64 = 0;
                     while ri < rlen {
                         if es.units[r_start + ri] == 36 && ri + 1 < rlen {
                             let d = es.units[r_start + ri + 1] as i64;
                             if d == 36 {
-                                if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
+                                if ri > seg { whole = whole && text_put(es, r_start + seg, r_start + ri); }
                                 es.ubuf.push(36);
                                 ri += 2; seg = ri; continue;
                             }
                             if d == 38 {
-                                if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
-                                if e > m { es.ubuf.append(es.units[s_start + m..s_start + e]); }
+                                if ri > seg { whole = whole && text_put(es, r_start + seg, r_start + ri); }
+                                if e > m { whole = whole && text_put(es, s_start + m, s_start + e); }
                                 ri += 2; seg = ri; continue;
                             }
                             if d == 96 {
-                                if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
-                                if m > 0 { es.ubuf.append(es.units[s_start..s_start + m]); }
+                                if ri > seg { whole = whole && text_put(es, r_start + seg, r_start + ri); }
+                                if m > 0 { whole = whole && text_put(es, s_start, s_start + m); }
                                 ri += 2; seg = ri; continue;
                             }
                             if d == 39 {
-                                if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
-                                if e < slen { es.ubuf.append(es.units[s_start + e..s_start + slen]); }
+                                if ri > seg { whole = whole && text_put(es, r_start + seg, r_start + ri); }
+                                if e < slen { whole = whole && text_put(es, s_start + e, s_start + slen); }
                                 ri += 2; seg = ri; continue;
                             }
                             if d >= 48 && d <= 57 {
@@ -3213,29 +3221,31 @@ recursive fn regexp_replace(es: Es&, re: i64, s: i64, rep: Val) -> Val, bool {
                                     }
                                 }
                                 if num >= 1 && num < ncap {
-                                    if ri > seg { es.ubuf.append(es.units[r_start + seg..r_start + ri]); }
+                                    if ri > seg { whole = whole && text_put(es, r_start + seg, r_start + ri); }
                                     let cs = es.re_caps[num * 2];
                                     let ce = es.re_caps[num * 2 + 1];
-                                    if cs >= 0 && ce > cs { es.ubuf.append(es.units[s_start + cs..s_start + ce]); }
+                                    if cs >= 0 && ce > cs { whole = whole && text_put(es, s_start + cs, s_start + ce); }
                                     ri += used; seg = ri; continue;
                                 }
                             }
                         }
                         ri += 1;
                     }
-                    if seg < rlen { es.ubuf.append(es.units[r_start + seg..r_start + rlen]); }
+                    if seg < rlen { whole = whole && text_put(es, r_start + seg, r_start + rlen); }
+                    if !whole { break; }
                     next_pos = e;
                     if !global { break; }
                     let npos = if e == m { advance_index(es, s, e, uni) } else { e };
                     if npos > slen { break; }
                     m = re_exec_at(es, prog, s, npos, sticky);
                     if m < 0 {
-                        if m == RE_NO_ROOM { return v_undef(), re_no_room(es); }
+                        if m == RE_NO_ROOM { es.units.resize(from); return v_undef(), re_no_room(es); }
                         break;
                     }
                 }
-                if next_pos < slen { es.ubuf.append(es.units[s_start + next_pos..s_start + slen]); }
-                let res_id = if es.ubuf.len == 0 { A_EMPTY } else { js_units(es, es.ubuf[..]) };
+                if next_pos < slen { whole = whole && text_put(es, s_start + next_pos, s_start + slen); }
+                let res_id = text_put_done(es, from, whole);
+                if res_id < 0 { return v_undef(), throw_length(es); }
                 if global {
                     if !re_write_index(es, re, 0) { return v_undef(), false; }
                 } else if sticky {
@@ -3300,12 +3310,11 @@ recursive fn regexp_replace(es: Es&, re: i64, s: i64, rep: Val) -> Val, bool {
                     if !ok9 { return v_undef(), false; }
                     let s_start = es.strs[s].start;
                     let xs_st = es.strs[xs];
+                    let from = es.units.len;
                     es.ubuf.clear();
-                    if m0 > 0 { es.ubuf.append(es.units[s_start..s_start + m0]); }
-                    if xs_st.len > 0 { es.ubuf.append(es.units[xs_st.start..xs_st.start + xs_st.len]); }
-                    if e0 < slen { es.ubuf.append(es.units[s_start + e0..s_start + slen]); }
-                    if es.ubuf.len == 0 { return v_str(A_EMPTY), true; }
-                    return v_str(js_units(es, es.ubuf[..])), true;
+                    let whole = text_put(es, s_start, s_start + m0) && text_put(es, xs_st.start, xs_st.start + xs_st.len) &&
+                        text_put(es, s_start + e0, s_start + slen);
+                    return text_result(es, text_put_done(es, from, whole));
                 }
                 let stride = ncap * 2;
                 let cmark = es.ktmp.len;
@@ -3357,23 +3366,24 @@ recursive fn regexp_replace(es: Es&, re: i64, s: i64, rep: Val) -> Val, bool {
                     between_calls(es, pace);
                 }
                 let s_start = es.strs[s].start;
+                let from = es.units.len;
                 es.ubuf.clear();
+                var whole = true;
                 var next_pos: i64 = 0;
                 for mi in nmatches {
                     let off = cmark + mi * stride;
                     let ms0 = es.ktmp[off];
                     let me0 = es.ktmp[off + 1];
-                    if ms0 > next_pos { es.ubuf.append(es.units[s_start + next_pos..s_start + ms0]); }
                     let rep_id = es.stack[rb + mi].r;
                     let rep_st = es.strs[rep_id];
-                    if rep_st.len > 0 { es.ubuf.append(es.units[rep_st.start..rep_st.start + rep_st.len]); }
+                    whole = text_put(es, s_start + next_pos, s_start + ms0) && text_put(es, rep_st.start, rep_st.start + rep_st.len);
+                    if !whole { break; }
                     next_pos = me0;
                 }
                 es.sp = rb;
                 es.ktmp.resize(cmark);
-                if next_pos < slen { es.ubuf.append(es.units[s_start + next_pos..s_start + slen]); }
-                if es.ubuf.len == 0 { return v_str(A_EMPTY), true; }
-                return v_str(js_units(es, es.ubuf[..])), true;
+                whole = whole && text_put(es, s_start + next_pos, s_start + slen);
+                return text_result(es, text_put_done(es, from, whole));
             }
         }
     }
@@ -3462,11 +3472,15 @@ recursive fn regexp_replace(es: Es&, re: i64, s: i64, rep: Val) -> Val, bool {
     }
     es.sp = rb;
     if next_pos < slen { es.ktmp.push(str_slice(es, s, next_pos, slen)); }
-    return v_str(concat_ktmp(es, mark)), true;
+    return text_result(es, concat_ktmp(es, mark));
 }
 
 // Replacement template expansion with capture values (strings or undefined).
 // Captures are es.stack[cb..cb+m] (strings or undefined).
+// The parts go to es.ktmp first, each as a string, where it begins there and its length.
+fn expand_part(es: Es&, id: i64, from: i64, len: i64) {
+    if len > 0 { es.ktmp.push(id); es.ktmp.push(from); es.ktmp.push(len); }
+}
 recursive fn expand_replacement_vals(es: Es&, repl: i64, s: i64, pos: i64, matched: i64, cb: i64, m: i64, groups: Val) -> i64, bool {
     // Named capture getters and coercion can append arbitrary strings to
     // the engine's string store. Keep partial output private until done.
@@ -3477,15 +3491,15 @@ recursive fn expand_replacement_vals(es: Es&, repl: i64, s: i64, pos: i64, match
     var i: i64 = 0;
     while i < rl && unit_at(es, repl, i) != 36 { i += 1; }
     if i == rl { return repl, true; }
-    for k in i { es.ktmp.push(es.units[es.strs[repl].start + k]); }
+    var text: i64 = 0; // plain text of repl up to i that is no part yet
     while i < rl {
         let c = unit_at(es, repl, i);
         if c == 36 && i + 1 < rl {
             let d = unit_at(es, repl, i + 1);
-            if d == 36 { es.ktmp.push(36); i += 2; continue; }
-            if d == 38 { for k in mlen { es.ktmp.push(es.units[es.strs[matched].start + k]); } i += 2; continue; }
-            if d == 96 { for k in pos { es.ktmp.push(es.units[es.strs[s].start + k]); } i += 2; continue; }
-            if d == 39 { var k = pos + mlen; while k < slen { es.ktmp.push(es.units[es.strs[s].start + k]); k += 1; } i += 2; continue; }
+            if d == 36 { expand_part(es, repl, text, i + 1 - text); i += 2; text = i; continue; }
+            if d == 38 { expand_part(es, repl, text, i - text); expand_part(es, matched, 0, mlen); i += 2; text = i; continue; }
+            if d == 96 { expand_part(es, repl, text, i - text); expand_part(es, s, 0, pos); i += 2; text = i; continue; }
+            if d == 39 { expand_part(es, repl, text, i - text); expand_part(es, s, pos + mlen, slen - pos - mlen); i += 2; text = i; continue; }
             if d >= 48 && d <= 57 {
                 var num = d - 48;
                 var used: i64 = 2;
@@ -3495,8 +3509,10 @@ recursive fn expand_replacement_vals(es: Es&, repl: i64, s: i64, pos: i64, match
                 }
                 if num >= 1 && num <= m {
                     let cv = es.stack[cb + num - 1];
-                    if cv.k == VK_STR { let g = es.strs[cv.r]; for k in g.len { es.ktmp.push(es.units[g.start + k]); } }
+                    expand_part(es, repl, text, i - text);
+                    if cv.k == VK_STR { expand_part(es, cv.r, 0, es.strs[cv.r].len); }
                     i += used;
+                    text = i;
                     continue;
                 }
             }
@@ -3504,6 +3520,7 @@ recursive fn expand_replacement_vals(es: Es&, repl: i64, s: i64, pos: i64, match
                 var j = i + 2;
                 while j < rl && unit_at(es, repl, j) != 62 { j += 1; }
                 if j < rl {
+                    expand_part(es, repl, text, i - text);
                     let name = str_slice(es, repl, i + 2, j);
                     let key = intern(es, name);
                     let gv, ok = get(es, groups, key);
@@ -3511,21 +3528,29 @@ recursive fn expand_replacement_vals(es: Es&, repl: i64, s: i64, pos: i64, match
                     if gv.k != VK_UNDEF {
                         let gs, ok2 = to_string(es, gv);
                         if !ok2 { es.ktmp.resize(mark); return -1, false; }
-                        let g = es.strs[gs];
-                        for k in g.len { es.ktmp.push(es.units[g.start + k]); }
+                        expand_part(es, gs, 0, es.strs[gs].len);
                     }
                     i = j + 1;
+                    text = i;
                     continue;
                 }
             }
         }
-        es.ktmp.push(c as! u16);
         i += 1;
     }
+    expand_part(es, repl, text, rl - text);
     let start = es.units.len;
-    for k in mark..es.ktmp.len { es.units.push(es.ktmp[k] as! u16); }
+    var whole = true;
+    var k = mark;
+    while whole && k < es.ktmp.len {
+        let lo = es.strs[es.ktmp[k]].start + es.ktmp[k + 1];
+        whole = units_copy(es, lo, lo + es.ktmp[k + 2]);
+        k += 3;
+    }
     es.ktmp.resize(mark);
-    return js_tail(es, start), true;
+    let id = text_done(es, start, whole);
+    if id < 0 { return -1, throw_length(es); }
+    return id, true;
 }
 
 fn regexp_getter(es: Es&, obj: i64, key: i64, id: i64) -> bool {
@@ -3728,33 +3753,36 @@ recursive fn regexp_split_native(es: Es&, re: i64, s: i64, lim: i64, out: i64) -
     return v_obj(out), true;
 }
 
+// Answers -1 when the text would be too long.
 fn regexp_source_escaped(es: Es&, src: i64) -> i64 {
     let n = es.strs[src].len;
     if n == 0 { return atom(es, "(?:)"); }
     var need = false;
     for i in n { let c = unit_at(es, src, i); if c == 47 || re_is_lt(c) { need = true; } }
     if !need { return src; }
-    var out: u16[>..] = [];
+    let start = es.units.len;
+    var look: i64 = 0;
     var in_class = false;
     var i: i64 = 0;
     while i < n {
+        if !text_goes_on(es, look) { return text_done(es, start, false); }
         var c = unit_at(es, src, i);
         if c == 92 && i + 1 < n {
             i += 1;
             c = unit_at(es, src, i);
-            if !re_is_lt(c) { out.push(92); out.push(c as! u16); i += 1; continue; }
+            if !re_is_lt(c) { es.units.push(92); es.units.push(c as! u16); i += 1; continue; }
         }
         if c == 91 { in_class = true; }
         if c == 93 { in_class = false; }
-        if c == 47 && !in_class { out.push(92); out.push(47); }
-        else if c == 10 { push_ascii(out, "\\n"); }
-        else if c == 13 { push_ascii(out, "\\r"); }
-        else if c == 0x2028 { push_ascii(out, "\\u2028"); }
-        else if c == 0x2029 { push_ascii(out, "\\u2029"); }
-        else { out.push(c as! u16); }
+        if c == 47 && !in_class { es.units.push(92); es.units.push(47); }
+        else if c == 10 { push_ascii(es.units, "\\n"); }
+        else if c == 13 { push_ascii(es.units, "\\r"); }
+        else if c == 0x2028 { push_ascii(es.units, "\\u2028"); }
+        else if c == 0x2029 { push_ascii(es.units, "\\u2029"); }
+        else { es.units.push(c as! u16); }
         i += 1;
     }
-    return js_units(es, out[..]);
+    return text_done(es, start, true);
 }
 
 recursive fn this_regexp(es: Es&, this: Val, name: const u8[:]) -> i64, bool {
@@ -3775,12 +3803,15 @@ recursive fn is_regexp(es: Es&, v: Val) -> bool, bool {
     return es.objs[v.r].cls == OC_REGEXP, true;
 }
 
+// Answers -1 when the text would be too long.
 fn regexp_escape(es: Es&, s: i64) -> i64 {
     let hex = "0123456789abcdef";
     let start = es.units.len;
     let len = es.strs[s].len;
     var i: i64 = 0;
+    var look: i64 = 0;
     while i < len {
+        if !text_goes_on(es, look) { return text_done(es, start, false); }
         let c = unit_at(es, s, i);
         let first = i == 0 && ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
         let syntax = c == '^' || c == '$' || c == 92 || c == '.' || c == '*' || c == '+' || c == '?' ||
@@ -3808,7 +3839,7 @@ fn regexp_escape(es: Es&, s: i64) -> i64 {
         } else { es.units.push(c as! u16); }
         i += 1;
     }
-    return js_tail(es, start);
+    return text_done(es, start, true);
 }
 
 recursive fn native_regexp(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
@@ -3855,7 +3886,7 @@ recursive fn native_regexp(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
     }
     if id == 969 {
         if a0.k != VK_STR { return v_undef(), throw_type(es, "RegExp.escape requires a string"); }
-        return v_str(regexp_escape(es, a0.r)), true;
+        return text_result(es, regexp_escape(es, a0.r));
     }
     if id == 955 {
         if this.k != VK_OBJ { throw_type(es, "RegExp.prototype.flags getter called on non-object"); return v_undef(), false; }
@@ -3882,7 +3913,7 @@ recursive fn native_regexp(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         if !ok { return v_undef(), false; }
         let bits = es.objs[re].b;
         match id {
-            954 => { return v_str(regexp_source_escaped(es, es.objs[re].a)), true; },
+            954 => { return text_result(es, regexp_source_escaped(es, es.objs[re].a)); },
             956 => { return v_bool((bits & RE_GLOBAL) != 0), true; },
             957 => { return v_bool((bits & RE_ICASE) != 0), true; },
             958 => { return v_bool((bits & RE_MULTI) != 0), true; },
@@ -3907,7 +3938,7 @@ recursive fn native_regexp(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         let slash = atom(es, "/");
         let mark = es.ktmp.len;
         es.ktmp.push(slash); es.ktmp.push(ss); es.ktmp.push(slash); es.ktmp.push(fs);
-        return v_str(concat_ktmp(es, mark)), true;
+        return text_result(es, concat_ktmp(es, mark));
     }
     if this.k != VK_OBJ { throw_type(es, "RegExp method called on non-object"); return v_undef(), false; }
     let s, ok = to_string(es, a0);

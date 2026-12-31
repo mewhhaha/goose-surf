@@ -2642,7 +2642,9 @@ fn handle_download(data: const u8[:]) -> i64 {
     path.append(dir);
     path.push('/');
     path.append(file);
-    let fd = ks_linux::open_create(path[..], 384);
+    // Never over a file that is there, nor through a link.
+    let fd = ks_linux::open_new(path[..], 384);
+    if fd == ks_linux::EEXIST { return -17; }
     if fd < 0 { return -1; }
     let ok = ks_linux::write_all(fd, body);
     let rc = ks_linux::close(fd);

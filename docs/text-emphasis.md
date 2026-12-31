@@ -41,6 +41,19 @@ Audited all 15 pinned `#206` F3 URLs (`ed5a113c628a2fe255aad1861b2b6e6c230b1817`
 * **9/15 preserved truthfully as Chromium-shared fixture discrepancies**: `text-decoration-thickness-length-rounding-002.html` (ID 13; both Goose and Chromium 1259 round `2.7px` to `3px` on the exact same pixel rows against the `.tentative.html` `2px` reference), `text-emphasis-punctuation-3.html` (ID 14; 89 px `worstDelta=64` single-character `&` quarter-pixel bin boundary), and `text-emphasis-style-{002,007,008,010,012,016,021}.html` (IDs 21–27; 86 px `worstDelta=64` single-character `p` quarter-pixel bin boundary, 102 px on `010` without CJK fonts).
 * Independent offline regression coverage on both hosts lives in [text-decoration-ruby-emphasis.mjs](../test/text-decoration-ruby-emphasis.mjs) and covers nested ruby stacking (five writing modes, four emphasis positions, opposite and alternating sides, three levels, empty and padded annotations, and relayout), `text-decoration-thickness` rounding (`0.3px`, `2.3px`, `2.7px`, `4px`), all 23 punctuation exceptions and 10 excluded punctuation characters, and all filled/open/string emphasis shapes.
 
+### Merge check against `c08a5ff5`
+
+On both Node and native, the same six ruby references changed from fail to
+pass. No URL lost a pass. With DejaVu as the only system font family, the
+decoration selection went from 372 to 378 passes out of 387. The workflow
+requires 376 specific passes, including 136 of the 144 emphasis tests.
+
+With local Noto CJK fonts available, the count went from 370 to 376.
+Both builds missed `text-emphasis-style-property-003.html` and `004.html`
+in that environment, so the per-URL gate still fails there. All 59 inset
+tests passed in both environments. The separate [ruby selection](ruby-comparison.tsv)
+kept the same 152 passes and 12 failures on both hosts with local fonts.
+
 ## What the reference pairs missed
 
 * A missing sesame glyph could make both sides blank. The fallback now

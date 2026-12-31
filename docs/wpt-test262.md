@@ -153,8 +153,234 @@ descriptor controls all passed.
 | [Native receipt](wpt-test262/native.json) | `b52877d65c0b1bd4822ca3fc681f548ea8191e9b1c2df78f13753ee66645a1a4` |
 | Joined ledger | `c7dfeba6b6cd4fa244aa5f1970e1eb90673ad1fe0a939a6877cf41b8fa8cedc6` |
 
-## Original offline six-URL pilot
+## Resumable batched execution, parallel workers and merging
 
+Issue #482 extends `tools/wpt-test262.mjs` and `tools/wpt-test262-adapter.mjs`
+for complete, resumable execution across all 423 shards (53,593 eligible URLs
+per host) while preserving the exact plan SHA-256
+`37bed5adea85d457f319bb4b913da8b6b07346fb29949aa220ab06dabf4d1bf6`, all
+strict/module/negative/trace semantics, normal browser loading policy,
+fresh pages per URL and first-attempt accounting.
+
+### Shard ranges and bounded parallel workers
+
+`--run` accepts explicit shard numbers, inclusive `START..END` ranges,
+`--start N --count K` slices (the last shard must be at most 422), or `--all` for all 423
+shards. Pass `--workers W` (`1..16`, default `1`) to execute supported URLs
+across bounded parallel worker processes. Each worker spawns its own ephemeral
+loopback WPT server (`tools/wpt-test262-server.py`), its own normal Surf CDP
+host (`host/ks-serve.mjs` or `out/ks-serve`) in an isolated `TMPDIR`, and a
+fresh browser page per URL. Results retain the requested shard order and the plan's
+URL order. Identical observations yield byte-identical receipts regardless
+of worker count. Contention can still affect real deadlines.
+Unsupported URLs stay `null` without booting extra workers, and a host crash or
+stuck page close recycles the worker host only before subsequent URLs (zero
+retries on the failed attempt). A 31-second deadline covers each attempt,
+including CDP calls. SIGINT, SIGTERM and startup failures stop the pool,
+reap child processes and remove worker directories. An interrupted batch
+has no complete receipt.
+
+```sh
+# Execute two disjoint batches per host with 6 isolated workers
+KS_HOST= node tools/wpt-test262.mjs --run "$MANIFEST" out/test262-full.json \
+  --workers 6 0..9 >out/262-node-b1.json || true
+KS_HOST= node tools/wpt-test262.mjs --run "$MANIFEST" out/test262-full.json \
+  --workers 6 --start 10 --count 10 >out/262-node-b2.json || true
+
+KS_HOST=out/ks-serve node tools/wpt-test262.mjs --run "$MANIFEST" out/test262-full.json \
+  --workers 6 0..9 >out/262-native-b1.json || true
+KS_HOST=out/ks-serve node tools/wpt-test262.mjs --run "$MANIFEST" out/test262-full.json \
+  --workers 6 --start 10 --count 10 >out/262-native-b2.json || true
+```
+
+### Deterministic batch merging and unified ledger ingestion
+
+`--merge` combines one or more disjoint single-host batch receipts and their
+expected SHA-256 digests into one canonical receipt sorted by ascending shard
+index. It verifies every input digest, replays classification against the
+pinned plan and clean build identity, rejects mixed hosts or builds,
+overlapping shards or URLs, missing rows, retry spoofing, tampered traces and
+duplicate JSON keys, and exits `0` on valid merges. Merging batches in any
+argument order yields byte-identical JSON.
+
+```sh
+# Merge disjoint batches per host (order-independent)
+node tools/wpt-test262.mjs --merge "$MANIFEST" out/test262-full.json \
+  out/262-node-b1.json "$NODE_B1_SHA256" \
+  out/262-node-b2.json "$NODE_B2_SHA256" >out/262-node.json
+node tools/wpt-test262.mjs --merge "$MANIFEST" out/test262-full.json \
+  out/262-native-b1.json "$NATIVE_B1_SHA256" \
+  out/262-native-b2.json "$NATIVE_B2_SHA256" >out/262-native.json
+
+# Cross-host audit
+node tools/wpt-test262.mjs --audit "$MANIFEST" out/test262-full.json \
+  out/262-node.json "$NODE_MERGED_SHA256" \
+  out/262-native.json "$NATIVE_MERGED_SHA256" >out/test262-ledger.json
+
+# Publish into the unified #475 current-tree ledger and verify conformance rollup
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/wpt-ledger \
+  --snapshot out/snapshot.json \
+  --test262-plan out/test262-full.json \
+  --test262 out/262-node.json --test262 out/262-native.json
+python3 -B tools/wpt-conformance.py --manifest "$MANIFEST" \
+  --current-tree --ledger out/wpt-ledger >out/wpt-conformance-current.json
+python3 -B tools/wpt-conformance.py --manifest "$MANIFEST" \
+  --current-tree --ledger out/wpt-ledger --verify out/wpt-conformance-current.json
+```
+
+Passing the unmerged batch files (`--test262 out/262-node-b1.json --test262
+out/262-node-b2.json ...`) with `--test262-plan out/test262-full.json` produces
+byte-identical `coverage.jsonl` and `summary.json` outputs in `wpt-ledger.py`.
+
+### Scheduled CI sweep
+
+[`.github/workflows/wpt-test262-scheduled.yml`](../.github/workflows/wpt-test262-scheduled.yml)
+runs on a weekly `schedule` and manual `workflow_dispatch` (never on
+`pull_request` or `push`). The `prepare` job builds Surf once, verifies the
+pinned v9 manifest and full Test262 plan, and emits a matrix of disjoint shard
+batches (defaulting to 12 batches of 36 shards covering `0..422` on both `node`
+and `native` with `--workers 4`). Each `run-batches` job reuses the exact
+digest-checked build artifact, audits its receipt, and uploads the raw receipt
+and `.sha256` digest. `publish-ledger` merges all batch receipts per host via
+`--merge`, runs `--audit`, imports the merged receipts into `tools/wpt-ledger.py`
+and `tools/wpt-conformance.py --current-tree --verify --ledger`, writes a
+progress table to the step summary, and uploads the merged ledger artifacts.
+Dispatch rejects out-of-range selections and matrices above 256 jobs.
+The workflow checks each receipt against its scheduled host, range and
+exit status. An exit of 1 with matching audited failures or exclusions
+still produces evidence. A missing batch prevents a successful publication.
+
+Each Actions receipt carries `runAttempt` from `GITHUB_RUN_ATTEMPT`.
+The URL attempt remains 1 even on a workflow rerun. Rerun observations
+count as retries in the unified ledger and cannot replace attempt 1.
+Artifact names include the workflow attempt, so rerun **all jobs** for
+a fresh build and matching batches. Local receipts without workflow
+metadata remain readable. Merge and audit reject mixed attempts.
+
+### Measured throughput and 20-shard two-batch verification
+
+Measured on Linux x64 at Surf commit `b369fd70f7a0655f56c6d5d548a5ad183b219685`
+(tree `10d8396fe6b15c8ef52cd19b17bcb9e1c210120d`, pure-Goose engine SHA-256
+`845b3a2e2b9ea8a7c5eaef2a40d90fa477a6d738d282b6f657eaf275b11b967f`) against the
+pinned WPT commit `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Each invocation
+includes ~8.4 s for full manifest and plan reconstruction.
+
+On shard 3 (128 URLs, 121 attempted, 7 unsupported), `--workers 1`, `4` and `8`
+produced byte-identical receipts on each host (`8258ae66...` on Node,
+`aafcfefc...` on native):
+
+| Host | Shard 3 (`w=1`) | Shard 3 (`w=4`) | Shard 3 (`w=8`) | Steady-state exec (`w=8`) |
+| --- | ---: | ---: | ---: | ---: |
+| Node (`KS_HOST=`) | 26.1 s | 15.6 s | 13.6 s | ~5.2 s (~23 URLs/s) |
+| Native (`KS_HOST=out/ks-serve`) | 36.7 s | 17.2 s | 16.3 s | ~7.9 s (~15 URLs/s) |
+
+Two disjoint batches (`0..9` and `--start 10 --count 10`, 20 shards = 2,330
+URLs / 2,240 attempted per host, including shards 0 and 1 controls plus 18
+previously unrun shards) ran with `--workers 6`, merged byte-identically in
+both batch orders, audited cleanly, and ingested byte-identically into
+`tools/wpt-ledger.py` and `tools/wpt-conformance.py --current-tree --verify`:
+
+| Host | Selected | Attempted | Pass | Fail | Timeout | Setup error | Unsupported | Wall time (2 batches) | Merged receipt SHA-256 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Node | 2,330 | 2,240 | 1,998 | 240 | 1 | 1 | 90 | 78.0 s | `6747b7c54b96243aa72cd97fd343b7c7d8534a804ceba606c499dd4b6d79c4ab` |
+| Native | 2,330 | 2,240 | 1,996 | 240 | 1 | 3 | 90 | 149.2 s | `5be0d75d480e840d2f26bdd4f2f896d49396e0dd6738627d4ad58e6ad79fcca8` |
+
+Both hosts recorded genuine timeouts on `Array/fromAsync/asyncitems-arraylike-too-long`
+and WPT's deliberate `infrastructure/test262/timeout.js` control (`incomplete-reporter`).
+Under 6-worker contention, native also hit WPT's 10-second outer harness timeout on
+two 65,536-iteration RegExp BMP loop tests (`RegExp-leading-escape-BMP.js` and
+`RegExp-trailing-escape-BMP.js`), preserved truthfully as `harness_setup`. The
+historical pilot receipts (`docs/wpt-test262/{node,native}.json`) and
+`docs/wpt-conformance/summary.json` remain unchanged.
+
+## Test262 v2 plan, exclusion resolution and formal dispositions (#483)
+
+Issue #483 adds a versioned Test262 v2 plan (`--full --v2` / `--plan-version 2`,
+SHA-256 `61abff7dfc417262ecc768ed00897f287b572dc51c946dfa7426939d48f51f59`)
+while leaving the v1 default (`37bed5adea85d457f319bb4b913da8b6b07346fb29949aa220ab06dabf4d1bf6`),
+shard membership (423 shards), historical receipts and `#95` loading isolation
+unchanged. Five of the seven exclusion buckets (110 URLs) are resolved with
+authentic engine and runner semantics:
+
+- **`IsHTMLDDA` (42 → 0)**: engine `[[IsHTMLDDA]]` support on `document.all`
+  (`typeof === 'undefined'`, falsy in boolean conversions, loosely equal to
+  `null`/`undefined`, callable non-constructor), wired to `$262.IsHTMLDDA`
+  including cross-realm `$262.createRealm()` and `TypedArray.from` / `sort`.
+- **`raw-with-wrapper-harness` (32 → 0)**: raw classic (30) and module (2)
+  tests run inside an isolated iframe with zero Test262 harness, provider or
+  reporter scripts injected; classification and `tools/wpt-ledger.py` reject
+  traces containing any injected harness script as `unexpected-raw-harness`.
+  Also fixes an engine OOB crash on malformed `#\041`/`#\x21` and invalid
+  `\u0023\u0021` Unicode escape identifier starts.
+- **`host-gc` (15 → 0)**: CDP-only `Kitesurf.setGcBinding` wires `$262.gc()`
+  directly to Goose's synchronous collector (`gc_force_sync`), scoped to the
+  authorized CDP session. By default the binding applies to the current
+  main document. The adapter requests one exact iframe URL for tests that
+  need GC. Navigation, removal or session detach revokes the grant.
+- **`AbstractModuleSource` (12 → 0)**: `$262.AbstractModuleSource` wired to
+  `Object.getPrototypeOf(WebAssembly.Module)` with spec-compliant
+  `get [Symbol.toStringTag]` descriptor.
+- **`blocking-mode` (9 → 0)**: `CanBlockIsFalse` (2) runs on `Window` where
+  `Atomics.wait` throws `TypeError`; `CanBlockIsTrue` (7) runs in a real
+  Dedicated Web Worker (`importScripts` bootstrap `.test262-worker.js`)
+  observed over standard non-flattened CDP (`Target.setAutoAttach` +
+  `Target.sendMessageToTarget`).
+
+| Exclusion bucket | v1 excluded | v2 excluded | Disposition |
+| --- | ---: | ---: | --- |
+| `IsHTMLDDA` | 42 | 0 | Resolved (`document.all` `[[IsHTMLDDA]]` + `$262.IsHTMLDDA`) |
+| `raw-with-wrapper-harness` | 32 | 0 | Resolved (zero-harness raw classic/module execution) |
+| `host-gc` | 15 | 0 | Resolved (CDP-gated `Kitesurf.setGcBinding` → `gc_force_sync`) |
+| `AbstractModuleSource` | 12 | 0 | Resolved (`Object.getPrototypeOf(WebAssembly.Module)`) |
+| `blocking-mode` | 9 | 0 | Resolved (Window `CanBlockIsFalse` + Dedicated Worker `CanBlockIsTrue`) |
+| `harness-source` | 43 | 43 | Formal non-test disposition (`third_party/test262/harness/*.js` shared helpers, never executable tests) |
+| `agents` | 112 | 112 | Remaining unsupported (109 require cross-process `SharedArrayBuffer` shared memory across separate `ks-engine` OS processes; 3 call `atomicsHelper.js`'s unbound `$262.agent.setTimeout = setTimeout`, which throws WebIDL `Illegal invocation` on `$262.agent`) |
+| **Total unsupported** | **265** | **155** | **53,703 / 53,858 eligible (+110 newly executable URLs)** |
+
+### Measured v2 dual-host verification (23 shards covering all 110 newly executable URLs)
+
+Measured on Linux x64 at Surf commit `5c4a049d8a9c545e59e7a7cef4c8c2a4289ed440`
+(tree `6cc75f29701200a525065e32456b919e5643bbc6`, engine SHA-256
+`a8cf85e90bfbd76d7e9e7b35d4fc66233959162126439cb4002b66ee41ac49ad`) across
+shards `0 1 2 3 4 7 8 10 40 41 228 229 230 330 331 333 413 414 415 419 420 421 422`
+(2,658 URLs per host, `--workers 6`, zero retries). Verified first-attempt
+unified ledger receipts are stored in [wpt-ledger-483.json](wpt-ledger-483.json)
+(SHA-256 `dc1956bcd8858ce8b3513633f9d7a10a458ca0c76045d4b451ca29899b66b956`).
+
+| Newly executable bucket (both hosts identical) | URLs | Pass | Fail | Setup | Timeout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `IsHTMLDDA` | 42 | 38 | 4 | 0 | 0 |
+| `raw-with-wrapper-harness` | 32 | 32 | 0 | 0 | 0 |
+| `host-gc` | 15 | 14 | 1 | 0 | 0 |
+| `AbstractModuleSource` | 12 | 8 | 4 | 0 | 0 |
+| `blocking-mode` | 9 | 9 | 0 | 0 | 0 |
+| **Newly executable total (Node & Native)** | **110** | **101** | **9** | **0** | **0** |
+
+| Host (all 23 shards) | Selected | Attempted | Pass | Fail | Setup error | Timeout | Unsupported | Wall time | Receipt SHA-256 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Node (`KS_HOST=`) | 2,658 | 2,511 | 2,133 | 375 | 3 | 0 | 147 | 54 s | `51b7d567ef292aa734f3a994f16dbf53931a8064ae48ed8cc5ae31e91d0e385a` |
+| Native (`KS_HOST=out/ks-serve`) | 2,658 | 2,511 | 2,132 | 375 | 4 | 0 | 147 | 146 s | `912abbd72c3e4f797a8a6461fb6f3c7cbf97ef174ca433e22b08f35bdefd58be` |
+
+The 9 failures among the 110 newly executable URLs are preserved truthfully:
+4 pre-existing `yield*` `.throw()`/`.return()` delegation gaps (`3 IsHTMLDDA` +
+`1 host-gc` `iteration.js`), 1 pre-existing parser rule (`nullish-coalescing.js`),
+and 4 upstream `source-phase-import` fixtures containing unresolved
+`"<module source>"` specifiers. All 8 `built-ins/AbstractModuleSource/*`,
+all 32 `raw`, and all 9 `blocking-mode` tests pass on both hosts.
+
+### Focused review of the 110 newly executable URLs
+
+A separate run selected the exact URLs excluded by v1 and supported by v2.
+Node and Native produced identical traces for all 110 on engine
+`ee36128e4e7058e6f5c9610259091b6c6c89ad194f185a5beb5fedb8db33dc66`.
+Each host passed 106 with four failures and no setup errors or timeouts.
+Synchronous `yield*` now forwards `throw` and `return` to the delegate, and the
+parser rejects unparenthesized mixtures of `??` and `&&` or `||`. These fixes
+account for the five additional passes. The four unresolved module-source
+fixtures still fail. The earlier 23-shard receipts above retain their original
+build identity and outcomes.
+
+## Original offline six-URL pilot
 
 The original offline workflow maps six reviewed URLs out of the 53,858 Test262 URLs in the pinned
 WPT manifest. It reads metadata and existing Surf reports. It runs no browser

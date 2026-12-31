@@ -3,8 +3,9 @@
 Local builds and **Browser regressions** use Clang by default. For the
 [opt-in Wasm64 page engine](native.md#opt-in-aot-engine), run
 `KS_ENGINE_BACKEND=aot bash build.sh --browser` on Linux x86-64-v3.
-The separate **Browser AOT qualification** workflow selects AOT for
-the same Browser jobs and both Linux package checks. Clang still builds
+The separate **Browser AOT qualification** workflow builds and tests both
+Linux packages. It leaves the browser checks to **Browser regressions**,
+which builds the same backend. Clang still builds
 the native host and sandbox. The offline renderer is a separate target.
 
 `KS_BUILD_TIMINGS=1 bash build.sh --browser` reports each compilation

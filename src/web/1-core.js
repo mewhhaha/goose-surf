@@ -1,6 +1,18 @@
 // The web platform prelude: DOM interfaces over native tree primitives.
 const G = globalThis, $ = G.__ks;
 delete G.__ks;
+// Snapshot pure ECMAScript engine globals before Web APIs are exposed, so
+// JS-shell mode can strip Window, DOM and Worker globals without guesswork.
+const JSSHELL_KEEP = new G.Set(G.Object.getOwnPropertyNames(G));
+for (const k of ['atob', 'btoa', 'requestAnimationFrame', 'cancelAnimationFrame', 'setImmediate']) JSSHELL_KEEP.delete(k);
+for (const k of [
+  'ArrayBuffer', 'SharedArrayBuffer', 'DataView',
+  'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array',
+  'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array',
+  'BigInt64Array', 'BigUint64Array',
+  'Atomics', 'DisposableStack', 'AsyncDisposableStack', 'Intl', 'Temporal',
+  'WebAssembly',
+]) JSSHELL_KEEP.add(k);
 // The prelude keeps its own copies of what a page may replace.
 const own = (f, o) => { for (const k of G.Object.getOwnPropertyNames(o)) if (typeof o[k] === 'function' || k === 'prototype') f[k] = o[k]; return f; };
 const Object = own(v => G.Object(v), G.Object), JSON = own({}, G.JSON), Math = own({ PI: G.Math.PI, E: G.Math.E }, G.Math);
@@ -526,6 +538,7 @@ const errorPlace = e => {
 // Scripts of other sites that ran without their leave to read them.
 const mutedURLs = new Set();
 const report = (e, explicit = false, place = null) => {
+  if (K.isJsShell) { K.jsShellError?.('error', e); $.report(e); return; }
   if (!explicit) place ??= K.unreadPlace?.(e) ?? null;
   // An error handler that throws isn't asked about that.
   if (K.reporting) { K.tellCreator?.(e, place); $.report(e); return; }
@@ -546,12 +559,14 @@ const report = (e, explicit = false, place = null) => {
 };
 K.report = report;
 K.rejected = (promise, reason) => {
+  if (K.isJsShell) { K.jsShellError?.('unhandledrejection', reason); $.report(reason); return; }
   const ev = new PromiseRejectionEvent('unhandledrejection', { cancelable: true, promise, reason });
   ev[EV].trusted = true;
   dispatch(G, ev);
   if (!ev.defaultPrevented) $.report(reason);
 };
 K.rejectionHandled = (promise, reason) => {
+  if (K.isJsShell) return;
   const ev = new PromiseRejectionEvent('rejectionhandled', { promise, reason });
   ev[EV].trusted = true;
   dispatch(G, ev);
@@ -1330,20 +1345,29 @@ const liveHandler = Object.assign(Object.create(null), {
 // Same-origin frames can borrow one another's methods. A proxy or an
 // object inheriting from a real collection must not inherit its brand.
 const liveList = (proto, compute, names, owner) => {
-  let seen = -1, items = null;
-  const t = Object.create(proto);
+  let seen = -1, items = null, list;
+  let t;
+  if (proto === HTMLAllCollection.prototype) {
+    t = ({ call(n = undefined) { return htmlAllItem.call(list, n); } }).call;
+    delete t.length;
+    delete t.name;
+    Object.setPrototypeOf(t, proto);
+  } else {
+    t = Object.create(proto);
+  }
   hide(t, ITEMS, () => {
     const v = owner ? $.childVersion(owner) : $.version();
     if (v !== seen) {
       items = compute();
       seen = v;
-      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === HTMLAllCollection.prototype || proto === K.NamedNodeMapProto || proto === K.DOMTokenListProto)
+      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === K.NamedNodeMapProto || proto === K.DOMTokenListProto)
         $.listSnapshot(t[SELF_LIST], items, t, liveHandler, v, owner || null, treeState.liveBrands.get(t[SELF_LIST]));
     }
     return items;
   });
   hide(t, NAMES, names || null);
-  const list = hide(t, SELF_LIST, new Proxy(t, liveHandler));
+  list = hide(t, SELF_LIST, new Proxy(t, liveHandler));
+  if (proto === HTMLAllCollection.prototype) $.markHTMLDDA(list);
   if (proto === NodeList.prototype || proto === RadioNodeList.prototype) treeState.liveBrands.set(list, 'NodeList');
   if (proto === HTMLCollection.prototype || proto === HTMLFormControlsCollection.prototype ||
       proto === HTMLOptionsCollection.prototype) treeState.liveBrands.set(list, 'HTMLCollection');
@@ -1392,6 +1416,7 @@ class HTMLAllCollection {
   }
   namedItem(n) { need(1, arguments, "'namedItem' on 'HTMLAllCollection'"); return this[NAMES] ? this[NAMES].get(str(n)) : null; }
 }
+const htmlAllItem = HTMLAllCollection.prototype.item;
 const ARRAY = own({}, Array.prototype);
 for (const m of ['entries', 'keys', 'values', 'forEach']) Object.defineProperty(NodeList.prototype, m, { value: ARRAY[m] || Array.prototype[m], writable: true, configurable: true, enumerable: true });
 for (const C of [NodeList, HTMLCollection, HTMLAllCollection]) hide(C.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);

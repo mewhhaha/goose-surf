@@ -75,10 +75,12 @@ try {
   }
   assert.deepEqual(readdirSync(dir).sort(), [...files.keys()].map(name => name.replace('\\', '_')).sort());
 
-  // A shorter file replaces a longer one.
+  // A file that is there stays, and the new one gets a number.
+  const first = files.get('all.bin');
   files.set('all.bin', Buffer.from('short'));
-  await download('all.bin', dir);
-  assert.equal(readFileSync(join(dir, 'all.bin'), 'latin1'), 'short');
+  assert.equal((await download('all.bin', dir)).filePath, join(dir, 'all (1).bin'));
+  assert.ok(readFileSync(join(dir, 'all.bin')).equals(first));
+  assert.equal(readFileSync(join(dir, 'all (1).bin'), 'latin1'), 'short');
   const {guid} = await download('all.bin', top, 'allowAndName');
   assert.equal(readFileSync(join(top, guid), 'latin1'), 'short');
 
