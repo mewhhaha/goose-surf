@@ -60,7 +60,7 @@
     return {config:c,supported};
   };
 
-  // OpenH264 consumes and produces Annex B. In AVC format the parameter
+  // The AVC codec takes and gives Annex B. In AVC format the parameter
   // sets belong to the decoder description and each NAL has a length.
   const avcPacket = (bytes,config) => {
     const src = new Uint8Array(bytes), out = new Uint8Array(src.length);
@@ -143,8 +143,9 @@
     const input = id === -3 && c.description ? annexB(c.description,f.bytes,key) : f.bytes;
     const result = $.videoCodec([id,s.handle,0,0,0,0,0,+key],input,ArrayBuffer.prototype);
     if (!result) fail('EncodingError','Video decoding failed');
-    const [bytes,handle,w,h] = result;
+    const [bytes,handle,w,h,place] = result;
     s.handle = handle;
+    s.depth = place & 31;
     if (!w) return null; // a picture that only others refer to
     const init = {format:'I420',codedWidth:w,codedHeight:h,timestamp,transfer:[bytes],
       colorSpace:c.colorSpace || sd,rotation:c.rotation,flip:c.flip};
@@ -154,7 +155,20 @@
       init.displayWidth = Math.max(w,Math.round(h*ratio));
       init.displayHeight = Math.max(h,Math.round(w/ratio));
     }
-    return [new videoFrames.VideoFrame(bytes,init)];
+    return [new videoFrames.VideoFrame(bytes,init),place];
+  };
+  // AVC pictures come in the order of their packets. Each has its place on the
+  // screen, and the packets of at most `depth` pictures come before those of
+  // pictures that are shown earlier.
+  const show = (s,emit,most) => {
+    while (s.held.length > most) {
+      let first = 0;
+      for (let i=1; i<s.held.length; i++) if (s.held[i][1] < s.held[first][1]) first = i;
+      const [frame] = s.held[first];
+      s.held.splice(first,1);
+      if (!emit(frame)) return false;
+    }
+    return true;
   };
   const release = s => {
     if (s.audio) audioCodecs.release(s);
@@ -167,6 +181,8 @@
     s.state = closed ? 'closed' : 'unconfigured';
     release(s);
     s.count = 0;
+    for (const [frame] of s.held) frame.close();
+    s.held.length = 0;
     for (const msg of s.queue) if (msg.reject) msg.reject(error);
     s.queue.length = 0;
   };
@@ -186,8 +202,9 @@
         return s.epoch === epoch;
       };
       try {
-        if (s.audio && s.config && (msg.config || msg.resolve)) {
-          audioCodecs.flush(s,emit);
+        if (s.config && (msg.config || msg.resolve)) {
+          if (s.audio) audioCodecs.flush(s,emit);
+          else show(s,emit,0);
           if (s.epoch !== epoch) {
             msg.reject?.(new DOMException('Codec reset','AbortError'));
             return;
@@ -206,7 +223,10 @@
           if (s.audio) audioCodecs.process(s,msg.frame,emit);
           else {
             const out = process(s,msg.frame,msg.key);
-            if (out) emit(...out);
+            if (out && s.op === -3) {
+              s.held.push(out);
+              show(s,emit,s.depth);
+            } else if (out) emit(...out);
           }
           if (s.epoch === epoch) fireSimple(s.target,'dequeue');
         }
@@ -237,7 +257,7 @@
         super();
         const {output,error} = init;
         if (typeof output !== 'function' || typeof error !== 'function') throw new TypeError('Missing callbacks');
-        hide(this,slot,{target:this,output,error,encode,audio,epoch:0,state:'unconfigured',queue:[],count:0,handle:0});
+        hide(this,slot,{target:this,output,error,encode,audio,epoch:0,state:'unconfigured',queue:[],held:[],depth:0,count:0,handle:0});
       }
       static async isConfigSupported(config) { return parseConfig(config,encode); }
       get state() { return get(this).state; }

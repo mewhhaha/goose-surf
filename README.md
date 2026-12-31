@@ -176,9 +176,8 @@ sudo apt install git curl clang python3 pkg-config libsoup-3.0-dev libjson-c-dev
   libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
 ```
 
-For local H.264 Baseline video, install the optional OpenH264 development
-package before building. For [compressed audio](docs/native.md#audio-codecs),
-start with the Opus development package. Both are optional.
+VP8, VP9 and H.264 video work in every build. For [compressed audio](docs/native.md#audio-codecs),
+start with the optional Opus development package.
 See [video support and limits](docs/native.md#local-video).
 
 Build the browser and take your first screenshot.
