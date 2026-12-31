@@ -847,6 +847,28 @@ recursive fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage
         pdf_string(es, o, images, g, q.st, s, q.ax - w - off, q.ay + base, s_color_own(es, q.st), lb_alpha(es, q));
     }
 }
+// A row moved to a fresh sheet leaves a gap in continuous layout.
+// On an early break the repeated footer follows the last row, before
+// that gap. Locate the boundary in visual row order, including rowspans.
+fn pdf_footer_gap(es: const Es&, band: const PageBand&, page: const PdfPage&) -> f64 {
+    let id = bx_tbl(es, band.box);
+    if id < 0 || band.sliced { return 0.0; }
+    let table = es.tinfo[id];
+    let h = page.bottom - page.top;
+    let shift = ceil((page.top - es.boxes[band.box].ay) / h) * (band.before + band.after);
+    let edge = page.bottom - shift - band.after;
+    var lo: i64 = 0;
+    var hi = table.nr;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if es.boxes[es.trows[table.rows + mid]].ay < edge - 0.001 { lo = mid + 1; }
+        else { hi = mid; }
+    }
+    if lo == 0 || lo == table.nr || es.boxes[es.trows[table.rows + lo]].ay > edge + 0.001 { return 0.0; }
+    let last = es.boxes[es.trows[table.rows + lo - 1]];
+    return max(0.0, edge - last.ay - last.h - table_rowspacing(es, band.box));
+}
+
 fn pdf_clip_bounds(es: const Es&, clip_id: i64) -> bool, f64, f64, f64, f64 {
     if clip_id <= 0 || clip_id >= es.clips.len { return false, -1.0e9, -1.0e9, 1.0e9, 1.0e9; }
     let cl = es.clips[clip_id];
@@ -930,7 +952,7 @@ fn pdf_fragment(es: Es&, o: u8[>..]&, images: PdfImages&, page: const PdfPage&, 
         let inset = if band.clone { lb_bb(es, box) + lb_pb(es, box) } else { 0.0 };
         g.top = es.boxes[band.foot].ay;
         g.bottom = g.top + es.boxes[band.foot].h;
-        g.y -= (page.bottom - page.top - inset - es.boxes[band.foot].h) * g.k;
+        g.y -= (page.bottom - page.top - inset - es.boxes[band.foot].h - pdf_footer_gap(es, band, page)) * g.k;
     } else {
         let h = page.bottom - page.top;
         let shift = ceil((page.top - box.ay) / h) * (band.before + band.after);
