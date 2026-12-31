@@ -33,7 +33,8 @@ fn error_stack_text(es: Es&, proto: i64, m: i64) -> i64 {
     else if proto == P_SUPPRESSED_ERROR { push_ascii(es.ubuf, "SuppressedError"); }
     else { push_ascii(es.ubuf, "Error"); }
     let ms = es.strs[m];
-    if ms.len > 0 {
+    // A message is here twice before it is a part of the stack.
+    if ms.len > 0 && text_fits(es, ms.len * 2) {
         push_ascii(es.ubuf, ": ");
         es.ubuf.append(es.units[ms.start..ms.start + ms.len]);
     }
@@ -271,6 +272,10 @@ fn push_stack(es: Es&, out: u16[>..]&, from: i64) {
 }
 fn throw_val(es: Es&, v: Val) -> bool { es.exc = v; return false; }
 fn throw_type(es: Es&, msg: const u8[:]) -> bool { es.exc = make_error(es, P_TYPE_ERROR, msg); return false; }
+fn throw_length(es: Es&) -> bool {
+    if es.text_memory > 0 { host_discard_text(es, true); }
+    return throw_range(es, "Invalid string length");
+}
 fn throw_range(es: Es&, msg: const u8[:]) -> bool { es.exc = make_error(es, P_RANGE_ERROR, msg); return false; }
 fn throw_syntax(es: Es&, msg: const u8[:]) -> bool { es.exc = make_error(es, P_SYNTAX_ERROR, msg); return false; }
 fn throw_ref(es: Es&, msg: const u8[:]) -> bool { es.exc = make_error(es, P_REFERENCE_ERROR, msg); return false; }
@@ -406,7 +411,10 @@ recursive fn to_string(es: Es&, v: Val) -> i64, bool {
         VK_NULL => { return A_NULL, true; },
         VK_BOOL => { if v.r != 0 { return A_TRUE, true; } return A_FALSE, true; },
         VK_SYM => { throw_type(es, "Cannot convert a Symbol value to a string"); return A_EMPTY, false; },
-        VK_BIG => { return big_text(es, v.r, 10), true; },
+        VK_BIG => {
+            if !big_text_fits(es, v.r, 10) { return A_EMPTY, throw_length(es); }
+            return big_text(es, v.r, 10), true;
+        },
         VK_OBJ => {
             let p, ok = to_primitive(es, v, 2);
             if !ok { return A_EMPTY, false; }
@@ -839,7 +847,7 @@ recursive fn throw_null_prop(es: Es&, base: Val, key: i64, setting: bool) -> boo
     if setting { b.append("Cannot set properties of "); } else { b.append("Cannot read properties of "); }
     if base.k == VK_NULL { b.append("null"); } else { b.append("undefined"); }
     if setting { b.append(" (setting '"); } else { b.append(" (reading '"); }
-    if key_is_sym(key) { b.append("Symbol()"); } else { str_utf8(es, key, b); }
+    if key_is_sym(key) { b.append("Symbol()"); } else if text_fits(es, es.strs[key].len * 3) { str_utf8(es, key, b); }
     b.append("')");
     return throw_type(es, b[..]);
 }
@@ -2989,9 +2997,14 @@ recursive fn js_conversion_text(es: Es&, v: Val) -> i64, bool {
     if v.k != VK_NUM || es.gc_floor == 0 { return to_string(es, v); }
     return number_text(es, v.n, true), true;
 }
+// What joining texts answered, see str_concat.
+fn text_result(es: Es&, id: i64) -> Val, bool {
+    if id < 0 { return v_undef(), throw_length(es); }
+    return v_str(id), true;
+}
 recursive fn op_add(es: Es&, a: Val, b: Val) -> Val, bool {
     if a.k == VK_NUM && b.k == VK_NUM { return v_num(a.n + b.n), true; }
-    if a.k == VK_STR && b.k == VK_STR { return v_str(str_concat(es, a.r, b.r)), true; }
+    if a.k == VK_STR && b.k == VK_STR { return text_result(es, str_concat(es, a.r, b.r)); }
     if a.k == VK_BIG && b.k == VK_BIG { return big_add(es, a.r, b.r, false), true; }
     let pa, ok1 = to_primitive(es, a, 0);
     if !ok1 { return v_undef(), false; }
@@ -3002,7 +3015,7 @@ recursive fn op_add(es: Es&, a: Val, b: Val) -> Val, bool {
         if !ok3 { return v_undef(), false; }
         let sb, ok4 = js_conversion_text(es, pb);
         if !ok4 { return v_undef(), false; }
-        return v_str(str_concat(es, sa, sb)), true;
+        return text_result(es, str_concat(es, sa, sb));
     }
     if pa.k == VK_BIG && pb.k == VK_BIG { return big_add(es, pa.r, pb.r, false), true; }
     if pa.k == VK_BIG || pb.k == VK_BIG { throw_type(es, MIX_ERROR); return v_undef(), false; }
@@ -4535,7 +4548,7 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
     if for_call { push(es, v_undef()); }
     return true;
 }
-// The texts at from..to of the stack as one.
+// The texts at from..to of the stack as one, or -1.
 fn concat_stack(es: Es&, from: i64, to: i64) -> i64 {
     var total: i64 = 0;
     var non_empty: i64 = 0;
@@ -4550,6 +4563,7 @@ fn concat_stack(es: Es&, from: i64, to: i64) -> i64 {
         }
     }
     if non_empty <= 1 { return last_id; }
+    if !text_fits(es, total) { return -1; }
     let start = es.units.len;
     es.units.resize(start + total, 0);
     var pos = start;
@@ -4567,7 +4581,8 @@ fn concat_stack(es: Es&, from: i64, to: i64) -> i64 {
     if res >= before && es.gc_floor > 0 { res = manage_result(es, res); }
     return res;
 }
-fn exec_concat(es: Es&, count: i64) {
+// Answers false when the text would be too long.
+fn exec_concat(es: Es&, count: i64) -> bool {
     let base = es.sp - count;
     // A long text that is added to at either end grows in place.
     var long: i64 = -1;
@@ -4579,10 +4594,13 @@ fn exec_concat(es: Es&, count: i64) {
     let res = if long < 0 { concat_stack(es, base, es.sp) } else {
         let before = concat_stack(es, base, long);
         let after = concat_stack(es, long + 1, es.sp);
-        str_concat(es, str_concat(es, before, es.stack[long].r), after)
+        let head = if before < 0 || after < 0 { -1 } else { str_concat(es, before, es.stack[long].r) };
+        if head < 0 { -1 } else { str_concat(es, head, after) }
     };
+    if res < 0 { return false; }
     es.stack[base] = v_str(res);
     es.sp = base + 1;
+    return true;
 }
 recursive fn exec_set_prop_slow(es: Es&, b: Val, key: i64, v: Val, fi: i64, pc: i64) -> bool {
     es.frames[fi].pc = pc;
@@ -5316,7 +5334,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let cw = es.code[pc] as i64;
                 let cnt = if cw < CODE_WIDE { cw } else { code_wide(es, pc, cw) };
                 pc += 1;
-                exec_concat(es, cnt);
+                if !exec_concat(es, cnt) { es.frames[fi].pc = pc; ok = throw_length(es); }
             },
             OP_GET_VAR => {
                 let hw = es.code[pc] as i64;
@@ -5751,12 +5769,16 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     }
                     es.stack[es.sp - 1] = v_num(res);
                 }
-                else if a.k == VK_STR && b.k == VK_STR { es.stack[es.sp - 1] = v_str(str_concat(es, a.r, b.r)); }
-                else if a.k == VK_STR && b.k == VK_NUM {
-                    es.stack[es.sp - 1] = v_str(str_concat_num(es, a.r, b.n));
+                else if a.k == VK_STR && b.k == VK_STR {
+                    let id = str_concat(es, a.r, b.r);
+                    if id >= 0 { es.stack[es.sp - 1] = v_str(id); } else { es.frames[fi].pc = pc; ok = throw_length(es); }
+                } else if a.k == VK_STR && b.k == VK_NUM {
+                    let id = str_concat_num(es, a.r, b.n);
+                    if id >= 0 { es.stack[es.sp - 1] = v_str(id); } else { es.frames[fi].pc = pc; ok = throw_length(es); }
                 } else if a.k == VK_NUM && b.k == VK_STR {
                     let sa = number_text(es, a.n, es.gc_floor != 0);
-                    es.stack[es.sp - 1] = v_str(str_concat(es, sa, b.r));
+                    let id = str_concat(es, sa, b.r);
+                    if id >= 0 { es.stack[es.sp - 1] = v_str(id); } else { es.frames[fi].pc = pc; ok = throw_length(es); }
                 } else {
                     es.frames[fi].pc = pc;
                     let r, ok2 = op_add(es, a, b);
@@ -6471,7 +6493,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
             ok = true;
             turns = LOOP_TURNS;
             if !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
-                if limit == 0 { limit = task_limit(es); }
+                if limit == 0 && !limbs_due(es) { limit = task_limit(es); }
                 else if gc_weight(es) >= limit || limbs_due(es) {
                     es.frames[fi].pc = pc;
                     es.frames[fi].env = env;

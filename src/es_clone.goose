@@ -400,6 +400,7 @@ fn unpack_bits(u: Unpacker&) -> u64 {
 fn unpack_text(es: Es&, u: Unpacker&, tag: u8) -> i64 {
     let n = unpack_count(u, if tag == PACK_TEXT { 2 } else { 1 });
     if u.bad || n == 0 { return A_EMPTY; }
+    if !text_fits(es, n) { u.bad = true; return A_EMPTY; }
     let start = es.units.len;
     es.units.resize(start + n, 0);
     let to = es.units[start..start + n];

@@ -13,7 +13,7 @@ import { domAcceptance } from './dom-acceptance.mjs';
 import { richComposition, compositionHistory, editEvents, fillFocus, handledFill } from './editable-input.mjs';
 import { caretLines, liveTextSelection, composedRemoval, selectionVisibility, inlineMovement, backwardDrag, selectionColors } from './live-selection.mjs';
 import { formattingSteps } from './edit-style.mjs';
-import { editingTreeSteps, editingListJoin, editingBlockJoins, editingSelectionChange } from './edit-tree.mjs';
+import { editingTreeSteps, editingListJoin, editingBlockJoins, editingSelectionChange, beforeinputDeletionSafety, beforeinputTargetRanges } from './edit-tree.mjs';
 import { variableRestyles } from './variable-restyles.mjs';
 import { constants as zlib, brotliCompressSync, brotliDecompressSync, crc32, gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync } from 'node:zlib';
 import { createServer } from 'node:http';
@@ -336,6 +336,14 @@ const server = createServer(async (q, r) => {
     'last\n01:00:00.000 --> 01:00:02.500\nend',
   ].join('\n\n') + '\n');
   if (pathname === '/timed.css') return send('text/css','body{color:navy}');
+  if (pathname === '/template-for.xhtml') return send('application/xhtml+xml; charset=utf-8',
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>XHTML template-for</title></head><body>' +
+    '<div id="placeholder"><?start name="p"?>Unchanged<?end?></div>' +
+    '<template id="patch" for="p">Changed</template>' +
+    '<div id="placeholder2"><?marker name="m"?>Still</div>' +
+    '<template id="patch2" for="m">Added</template>' +
+    '</body></html>');
   if (pathname === '/404') return send('text/html', 'nope', 404);
   if (PAGES[pathname]) return send('text/html', PAGES[pathname]);
   send('text/plain', 'missing', 404);
@@ -385,7 +393,7 @@ Object.assign(T, domAcceptance(base), shadowMutations);
 T.shadowReflectionPages = options => shadowMutations.shadowReflectionPages(options,base);
 Object.assign(T, { richComposition, compositionHistory, editEvents, fillFocus, handledFill });
 Object.assign(T, { caretLines, liveTextSelection, composedRemoval, selectionVisibility, inlineMovement, backwardDrag, selectionColors });
-Object.assign(T, { editingTreeSteps, editingListJoin, editingBlockJoins, editingSelectionChange, formattingSteps });
+Object.assign(T, { editingTreeSteps, editingListJoin, editingBlockJoins, editingSelectionChange, beforeinputDeletionSafety, beforeinputTargetRanges, formattingSteps });
 
 T.listBoxArrows = async ({page}) => {
   await page.setContent('<!doctype html><select multiple size=4>' +
@@ -13438,6 +13446,220 @@ T.accessibleRelationships = async ({page, context}) => {
   await client.detach();
 };
 
+T.accessibleNameWhitespace = async ({page, context}) => {
+  await page.setContent(`<!doctype html><meta charset=UTF-8><style>
+    #p-inl::before{content:"pre"}#p-inl::after{content:"post"}
+    #p-blk::before{content:"pre";display:block}#p-blk::after{content:"post";display:block}
+    #p-ib::before{content:"pre";display:inline-block}#p-ib::after{content:"post";display:inline-block}
+    #p-span span::before{content:"["}#p-span span::after{content:"]"}
+    #p-div div::before{content:"["}#p-div div::after{content:"]"}
+  </style>
+    <button id=inl-adj><span>foo</span><span>bar</span></button>
+    <button id=inl-txt>foo<span>bar</span>baz</button>
+    <button id=inl-sp><span>foo</span> <span>bar</span></button>
+    <button id=div-inl><div style="display:inline">foo</div><div style="display:inline">bar</div></button>
+    <button id=inl-cmt><span>foo</span><!--c--><span>bar</span></button>
+    <button id=inl-hid><span>foo</span><span hidden>x</span><span style="visibility:hidden">y</span><span aria-hidden="true">z</span><span>bar</span></button>
+    <button id=blk-adj><div>foo</div><div>bar</div></button>
+    <button id=blk-txt>foo<div>bar</div>baz</button>
+    <button id=sp-blk><span style="display:block">foo</span><span style="display:block">bar</span></button>
+    <button id=sp-ib><span style="display:inline-block">foo</span><span style="display:inline-block">bar</span></button>
+    <button id=flex-sp style="display:flex"><span>foo</span><span>bar</span></button>
+    <button id=br-mid>foo<br>bar</button>
+    <button id=br-none>foo<br style="display:none">bar</button>
+    <button id=nest-blk><span>a<div>b</div></span><span>c</span></button>
+    <button id=emp-blk><span>foo</span><div></div><span>bar</span></button>
+    <button id=hid-blk><span>foo</span><div hidden>x</div><span>bar</span></button>
+    <button id=vis-blk><span>foo</span><div style="visibility:hidden">x</div><span>bar</span></button>
+    <button id=ah-blk><span>foo</span><div aria-hidden="true">x</div><span>bar</span></button>
+    <button id=inl-al>foo<span aria-label="bar">x</span>baz</button>
+    <button id=img-alt>foo<img alt="bar">baz</button>
+    <button id=img-emp>foo<img alt="">bar</button>
+    <button id=role-btn><span role="button">foo</span><span role="button">bar</span></button>
+    <label><span>foo</span><input id=lbl-inl style="display:inline"><span>bar</span></label>
+    <x-label id=sh-open><template shadowrootmode="open"><span>From host</span><label>Label 1</label></template></x-label>
+    <input id=in-open aria-labelledby="sh-open">
+    <x-label id=sh-closed><template shadowrootmode="closed"><span>From host</span><label>Label 1</label></template></x-label>
+    <input id=in-closed aria-labelledby="sh-closed">
+    <x-label id=sh-sp><template shadowrootmode="open"><span>From host</span> <label>Label 1</label></template></x-label>
+    <input id=in-sp aria-labelledby="sh-sp">
+    <button id=sh-host><x-c><template shadowrootmode="open">Quick</template></x-c><span>Save</span></button>
+    <button id=sh-host-blk><x-c style="display:block"><template shadowrootmode="open">Quick</template></x-c><span>Save</span></button>
+    <button id=sh-slot><x-c><template shadowrootmode="open">Quick<slot></slot></template>Save</x-c></button>
+    <button id=sh-slot-sp><x-c><template shadowrootmode="open">x<slot></slot>y</template><span>a</span><span>b</span></x-c></button>
+    <button id=sh-slot-emp><x-c><template shadowrootmode="open">x<slot></slot>y</template></x-c></button>
+    <button id=sh-slot-inl><x-c><template shadowrootmode="open">x<slot style="display:inline"></slot>y</template><span>a</span><span>b</span></x-c></button>
+    <button id=p-inl>mid</button>
+    <button id=p-blk>mid</button>
+    <button id=p-ib>mid</button>
+    <button id=p-span>a<span>b</span>c</button>
+    <button id=p-div>a<div>b</div>c</button>
+    <span id=ref1>foo</span><span id=ref2>bar</span>
+    <button id=lb-pair aria-labelledby="ref1 ref2" aria-describedby="ref1 ref2"></button>
+    <div hidden id=ref-hid><span>foo</span><span>bar</span></div>
+    <button id=lb-hid aria-labelledby="ref-hid"></button>
+    <div hidden><span id=ref-anc><span>foo</span><span>bar</span></span></div>
+    <button id=lb-anc aria-labelledby="ref-anc"></button>
+    <x-label style="visibility:hidden" id=ref-vis><template shadowrootmode="open"><span>From host</span><label>Label 1</label></template></x-label>
+    <input id=in-vis aria-labelledby="ref-vis">
+    <x-label hidden id=ref-none><template shadowrootmode="open"><span>From host</span><label>Label 1</label></template></x-label>
+    <input id=in-none aria-labelledby="ref-none">`);
+  const client = await context.newCDPSession(page);
+  try {
+    const axNode = async id => {
+      const {root} = await client.send('DOM.getDocument');
+      const {nodeId} = await client.send('DOM.querySelector', {nodeId:root.nodeId, selector:'#' + id});
+      const {nodes} = await client.send('Accessibility.getPartialAXTree', {nodeId, fetchRelatives:false});
+      return nodes[0];
+    };
+    const cases = [
+      ['inl-adj', 'foobar'], ['inl-txt', 'foobarbaz'], ['inl-sp', 'foo bar'], ['div-inl', 'foobar'],
+      ['inl-cmt', 'foobar'], ['inl-hid', 'foobar'],
+      ['blk-adj', 'foo bar'], ['blk-txt', 'foo bar baz'], ['sp-blk', 'foo bar'], ['sp-ib', 'foo bar'],
+      ['flex-sp', 'foo bar'], ['br-mid', 'foo bar'], ['br-none', 'foobar'], ['nest-blk', 'a b c'],
+      ['emp-blk', 'foo bar'], ['hid-blk', 'foobar'], ['vis-blk', 'foo bar'], ['ah-blk', 'foo bar'],
+      ['inl-al', 'foo bar baz'], ['img-alt', 'foo bar baz'], ['img-emp', 'foobar'],
+      ['role-btn', 'foo bar'], ['lbl-inl', 'foo bar'],
+      ['in-open', 'From hostLabel 1'], ['in-closed', 'From hostLabel 1'], ['in-sp', 'From host Label 1'],
+      ['sh-host', 'QuickSave'], ['sh-host-blk', 'Quick Save'], ['sh-slot', 'Quick Save'],
+      ['sh-slot-sp', 'x ab y'], ['sh-slot-emp', 'xy'], ['sh-slot-inl', 'xaby'],
+      ['p-inl', 'premidpost'], ['p-blk', 'pre mid post'], ['p-ib', 'pre mid post'],
+      ['p-span', 'a[b]c'], ['p-div', 'a [b] c'],
+      ['lb-pair', 'foo bar', 'foo bar'], ['lb-hid', 'foo bar'], ['lb-anc', 'foo bar'],
+      ['in-vis', 'From hostLabel 1'], ['in-none', 'From host Label 1'],
+    ];
+    for (const [id, name, desc] of cases) {
+      const node = await axNode(id);
+      assert.equal(node.name?.value, name, id + ' name');
+      if (desc !== undefined) assert.equal(node.description?.value, desc, id + ' description');
+    }
+
+    // Keep these documents small. Partial AX snapshots can walk the entire page.
+    const check = async (rows, extra = '') => {
+      await page.setContent('<!doctype html>' + extra + rows.map(([markup], i) =>
+        '<div role=button id=case' + i + '>' + markup + '</div>').join(''));
+      for (const [i, [markup, expected]] of rows.entries()) {
+        assert.equal((await axNode('case' + i)).name?.value, expected, markup);
+      }
+    };
+    await check([
+      ['<span>A </span><label>B</label><a href="#">C</a>', 'A BC'],
+      ['<a href="#">A</a> \n <span>B</span>', 'A B'],
+      ['<span>A</span>&nbsp;<span>B</span>', 'A\u00a0B'],
+      ['A<wbr>C', 'A C'],
+      ['A<span style="display:contents"><span>B</span><i>D</i></span>C', 'A BD C'],
+      ['A<span style="display:contents"><div>B</div><i>D</i></span>C', 'A B D C'],
+      ['A<span style="display:inline-block"></span>C', 'AC'],
+      ['A<span style="display:inline-block"><br></span>C', 'A C'],
+      ['A<span style="display:inline-flex"> </span>C', 'AC'],
+      ['A<span style="display:inline-grid"><i hidden>D</i></span>C', 'AC'],
+      ['A<span style="display:inline-table">B</span>C', 'A B C'],
+      ['A<span style="display:inline-flex">B</span>C', 'A B C'],
+      ['A<span style="display:inline-grid">B</span>C', 'A B C'],
+      ['A<span style="visibility:hidden">bad<i style="visibility:visible">B</i></span>C', 'ABC'],
+      ['A<span style="display:inline-block" aria-hidden=true>bad</span>C', 'AC'],
+    ]);
+    await check([
+      ['A<slot>B</slot>C', 'A B C'],
+      ['A<slot></slot>C', 'A C'],
+      ['A<x-h><template shadowrootmode=open><slot><i>B</i><i>D</i></slot></template></x-h>C', 'A BD C'],
+      ['A<x-h><template shadowrootmode=open><slot></slot></template><div>B</div><div>D</div></x-h>C', 'A B D C'],
+      ['A<x-h><template shadowrootmode=open><slot name=a></slot></template>bad</x-h>C', 'AC'],
+      ['A<x-h><template shadowrootmode=open><slot style="display:block"></slot></template></x-h>C', 'A C'],
+      ['A<x-h><template shadowrootmode=open>X<x-i><template shadowrootmode=closed>Y<slot></slot>Z</template>B</x-i></template></x-h>C', 'AXY B ZC'],
+    ]);
+    await check([
+      ['A<span role=img>bad</span>C', 'AC'],
+      ['A<span role=img title=B>bad</span>C', 'A B C'],
+      ['A<span role=img aria-label=B>bad</span>C', 'A B C'],
+      ['A<span role=none>B</span><span role=presentation>D</span>C', 'ABDC'],
+      ['A<span role=BUTTON>B</span>C', 'A B C'],
+      ['A<span role=option>B</span><span role=treeitem>D</span>C', 'ABDC'],
+      ['A<span role=group>bad</span><span role=separator>bad</span><span role=progressbar>bad</span>C', 'AC'],
+      ['A<span role=combobox>bad</span><span role=listbox>bad</span>C', 'A C'],
+      ['A<span role=slider aria-valuenow=30></span><span role=scrollbar></span><span role=spinbutton></span>C', 'A 30 50 0 C'],
+      ['A<img role=none alt=bad><img role=presentation alt=bad>C', 'AC'],
+      ['A<img alt="" style="display:block">C', 'A C'],
+      ['A<span alt=bad>B</span>C', 'ABC'],
+      ['A<input value=B aria-label=bad><input type=button value=D>C', 'A B D C'],
+      ['A<input type=password value=B>C', 'A • C'],
+      ['A<select><option>B</option><option>bad</option></select>C', 'A B C'],
+      ['A<button style="display:inline">B</button>C', 'A B C'],
+      ['A<svg></svg>C', 'AC'],
+      ['A<svg><desc>bad</desc><text>B</text><text>D</text></svg>C', 'A B D C'],
+      ['A<svg><title>B</title></svg>C', 'A B C'],
+      ['<span aria-label=" A ">B</span>', ' A '],
+    ]);
+    await check([
+      ['A<span class=block>M</span>C', 'AB M C'],
+      ['A<span class=empty>M</span>C', 'AM C'],
+      ['A<span class=atomic>M</span>C', 'AB MC'],
+      ['A<span class=alt>M</span>C', 'Aicon M iconC'],
+      ['A<span class=silent>M</span>C', 'AMC'],
+      ['A<span class=strings>M</span>C', 'Aa/bDMC'],
+      ['M', ' M '],
+    ], `<style>
+      .block::before{display:block;content:"B"}
+      .empty::before{display:block;content:""}
+      .atomic::before{display:inline-block;content:"B"}
+      .alt::before,.alt::after{content:"B" / "ic" "on"}
+      .silent::before{content:"B" / ""}
+      .strings::before{content:"a/b" "D"}
+      #case6::before,#case6::after{content:" "}
+    </style>`);
+    await page.setContent(`<!doctype html>
+      <span id=visible>A<i hidden>bad</i><i aria-hidden=true>bad</i><i style="visibility:hidden">bad</i>B</span>
+      <div hidden><span id=hidden><span>C</span><span>D</span></span></div>
+      <button id=both aria-labelledby="visible hidden" aria-describedby="hidden visible"></button>
+      <span style="visibility:hidden" id=vis>A<i hidden>B</i>C</span>
+      <button id=desc aria-labelledby=vis aria-describedby=vis></button>
+      <button id=self aria-label=Start aria-labelledby="self visible"></button>
+      <button id=circle aria-labelledby=other>bad</button><span id=other aria-labelledby=circle>A<i>B</i></span>
+      <button id=child>A<span aria-labelledby=visible>bad</span>C</button>
+      <button id=back>A<span aria-labelledby=back>B</span>C</button>
+      <x-h><template shadowrootmode=closed><slot hidden></slot></template><span id=slotted><b>A</b><i>B</i></span></x-h>
+      <button id=through aria-labelledby=slotted></button>
+      <x-h><template shadowrootmode=open></template><span id=unassigned>bad</span></x-h>
+      <button id=missing aria-labelledby=unassigned>fallback</button>
+      <label>A<input id=wrapped type=button value=B>C</label>
+      <label>A<input id=field value=bad title=hint>C</label>`);
+    for (const [id, name, description] of [
+      ['both', 'AB C D', 'C D AB'], ['desc', 'A B C', 'A B C'],
+      ['self', 'Start AB'], ['circle', 'AB'], ['child', 'A AB C'], ['back', 'A ABC'],
+      ['through', 'A B'], ['missing', 'fallback'], ['wrapped', 'A C', 'B'], ['field', 'A C', 'hint'],
+    ]) {
+      const node = await axNode(id);
+      assert.equal(node.name?.value, name, id);
+      assert.equal(node.description?.value, description, id);
+    }
+    await page.setContent('<!doctype html><html style="display:inline"><body><div role=button id=live>A<span>B</span>C</div>');
+    for (const [css, parent, display, name] of [
+      ['display:inline', 'block', 'inline', 'ABC'],
+      ['display:block', 'block', 'block', 'A B C'],
+      ['display:inline', 'block', 'inline', 'ABC'],
+      ['display:inline;float:left', 'block', 'block', 'A B C'],
+      ['display:inline;position:absolute', 'block', 'block', 'A B C'],
+      ['display:inline;position:fixed', 'block', 'block', 'A B C'],
+      ['display:inline', 'flex', 'block', 'A B C'],
+      ['display:inline', 'grid', 'block', 'A B C'],
+      ['display:none', 'block', 'none', 'AC'],
+      ['display:inline', 'block', 'inline', 'ABC'],
+    ]) {
+      await page.evaluate(([css, parent]) => {
+        const el = document.getElementById('live');
+        el.style.display = parent;
+        el.firstElementChild.style.cssText = css;
+      }, [css, parent]);
+      assert.equal((await axNode('live')).name?.value, name, css + ' in ' + parent);
+      assert.deepEqual(await page.evaluate(() => {
+        void document.body.offsetWidth;
+        return [getComputedStyle(document.documentElement).display, getComputedStyle(document.querySelector('span')).display];
+      }), ['block', display]);
+      assert.equal((await axNode('live')).name?.value, name, css + ' after layout');
+    }
+  } finally { await client.detach(); }
+};
+
 T.accessibilityTree = async ({page, context}) => {
   await page.setContent(`<title>Cart</title><main>
     <h1>Checkout</h1><label for="q">Quantity</label><input id="q" value="4">
@@ -14790,6 +15012,138 @@ T.editingCommandArgumentComparison = async ({page}) => {
       assert.deepEqual([type,data,trusted,cancelable,targetIsHost],['input',null,true,false,true]);
     }
   }
+  // WebIDL receiver, arity, XML/detached-document, useCSS, recursion,
+  // nested text-control query isolation, and hidden clipboard enablement.
+  await page.setContent('<!doctype html><div id="ce" contenteditable><h1><b><i>hello <input id="inp" value="abc"></i></b></h1></div><div id="ce2" contenteditable>xyz</div>');
+  const validation = await page.evaluate(() => {
+    const tryCall = fn => { try { return ['ok', fn()]; } catch (e) { return ['err', e.name]; } };
+    const badArg = { toString() { throw new Error('COERCED'); } };
+    const xml = document.implementation.createDocument(null, 'r', null);
+    const detached = document.implementation.createHTMLDocument('d');
+    const methods = [
+      'execCommand', 'queryCommandSupported', 'queryCommandEnabled',
+      'queryCommandState', 'queryCommandIndeterm', 'queryCommandValue',
+    ];
+    const arities = methods.map(m => Document.prototype[m].length);
+    const badEmpty = methods.map(m => tryCall(() => Document.prototype[m].call({})));
+    const badReceiver = methods.map(m => tryCall(() => Document.prototype[m].call({}, badArg)));
+    const zeroArgs = methods.map(m => tryCall(() => document[m]()));
+    const xmlZeroArgs = methods.map(m => tryCall(() => xml[m]()));
+    const xmlBadArg = methods.map(m => tryCall(() => xml[m](badArg)));
+    const xmlValidArg = methods.map(m => tryCall(() => xml[m]('bold')));
+    const detachedValid = methods.map(m => tryCall(() => detached[m]('bold')));
+    const undefArg = methods.map(m => tryCall(() => document[m](undefined)));
+    const unknown = methods.map(m => document[m]('nonexistent-command-499'));
+
+    const inp = document.querySelector('#inp');
+    const ce = document.querySelector('#ce');
+    const ce2 = document.querySelector('#ce2');
+    getSelection().selectAllChildren(ce.querySelector('i'));
+    inp.focus();
+    inp.setSelectionRange(1, 2);
+    const useCssSupported = document.queryCommandSupported('useCSS');
+    const useCssEnabled = document.queryCommandEnabled('useCSS');
+    const useCssFalse = document.execCommand('useCSS', false, 'false');
+    const cssOn = document.queryCommandState('styleWithCSS');
+    const useCssTrue = document.execCommand('useCSS', false, 'true');
+    const cssOff = document.queryCommandState('styleWithCSS');
+    const nested = {
+      boldState: document.queryCommandState('bold'),
+      italicState: document.queryCommandState('italic'),
+      boldIndeterm: document.queryCommandIndeterm('bold'),
+      boldEnabled: document.queryCommandEnabled('bold'),
+      boldExec: document.execCommand('bold'),
+      formatBlockVal: document.queryCommandValue('formatBlock'),
+      dpsVal: document.queryCommandValue('defaultParagraphSeparator'),
+    };
+
+    // Recursive execCommand calls from input handlers must be rejected.
+    const tmp = document.createElement('input');
+    tmp.value = 'abc';
+    document.body.append(tmp);
+    tmp.focus();
+    tmp.setSelectionRange(1, 2);
+    let recUndo = null;
+    const onDel = () => { if (recUndo === null) recUndo = document.execCommand('undo'); };
+    tmp.addEventListener('input', onDel);
+    document.execCommand('delete');
+    tmp.removeEventListener('input', onDel);
+    const afterDelVal = tmp.value;
+    let recRedo = null;
+    const onUndo = () => { if (recRedo === null) recRedo = document.execCommand('redo'); };
+    tmp.addEventListener('input', onUndo);
+    document.execCommand('undo');
+    tmp.removeEventListener('input', onUndo);
+    const afterUndoVal = tmp.value;
+    tmp.remove();
+
+    ce2.focus();
+    getSelection().collapse(ce2.firstChild, 1);
+    let richRecUndo = null;
+    const onIns = () => { if (richRecUndo === null) richRecUndo = document.execCommand('undo'); };
+    ce2.addEventListener('input', onIns);
+    document.execCommand('insertText', false, 'Q');
+    ce2.removeEventListener('input', onIns);
+    const richHtml = ce2.innerHTML;
+
+    // Hidden contenteditable must not report copy/cut/paste as enabled.
+    getSelection().setBaseAndExtent(ce2.firstChild, 0, ce2.firstChild, 2);
+    ce2.style.display = 'none';
+    const hiddenClip = [
+      document.queryCommandEnabled('copy'),
+      document.queryCommandEnabled('cut'),
+      document.queryCommandEnabled('paste'),
+    ];
+    ce2.style.display = '';
+
+    return {
+      arities, badEmpty, badReceiver, zeroArgs, xmlZeroArgs, xmlBadArg, xmlValidArg,
+      detachedValid, undefArg, unknown,
+      useCss: [useCssSupported, useCssEnabled, useCssFalse, cssOn, useCssTrue, cssOff],
+      nested,
+      recursive: [recUndo, afterDelVal, recRedo, afterUndoVal, richRecUndo, richHtml],
+      hiddenClip,
+    };
+  });
+  assert.deepEqual(validation, {
+    arities: [1, 1, 1, 1, 1, 1],
+    badEmpty: Array(6).fill(['err', 'TypeError']),
+    badReceiver: Array(6).fill(['err', 'TypeError']),
+    zeroArgs: Array(6).fill(['err', 'TypeError']),
+    xmlZeroArgs: Array(6).fill(['err', 'TypeError']),
+    xmlBadArg: Array(6).fill(['err', 'Error']),
+    xmlValidArg: Array(6).fill(['err', 'InvalidStateError']),
+    detachedValid: [...Array(5).fill(['ok', false]), ['ok', '']],
+    undefArg: [...Array(5).fill(['ok', false]), ['ok', '']],
+    unknown: [false, false, false, false, false, ''],
+    useCss: [true, true, true, true, true, false],
+    nested: {
+      boldState: false, italicState: false, boldIndeterm: false,
+      boldEnabled: false, boldExec: false, formatBlockVal: '', dpsVal: 'div',
+    },
+    recursive: [false, 'ac', false, 'abc', false, 'xQyz'],
+    hiddenClip: [false, false, false],
+  });
+  await page.setContent('<!doctype html><iframe></iframe>');
+  assert.deepEqual(await page.evaluate(() => {
+    getSelection().collapse(document, 0);
+    const frame = document.querySelector('iframe').contentDocument;
+    const n = frame.createElement('textarea');
+    frame.body.append(n);
+    n.focus();
+    frame.execCommand('styleWithCSS', false, 'true');
+    frame.execCommand('defaultParagraphSeparator', false, 'p');
+    const proto = Document.prototype;
+    return [
+      proto.execCommand.call(frame, 'insertText', false, 'ok'), n.value,
+      proto.queryCommandSupported.call(frame, 'bold'),
+      proto.queryCommandEnabled.call(frame, 'insertText'),
+      proto.queryCommandState.call(frame, 'styleWithCSS'),
+      proto.queryCommandIndeterm.call(frame, 'bold'),
+      proto.queryCommandValue.call(frame, 'defaultParagraphSeparator'),
+      document.queryCommandValue('defaultParagraphSeparator'),
+    ];
+  }), [true,'ok',true,true,true,false,'p','div']);
 };
 
 T.editingBlockFormatStateComparison = async ({page}) => {
@@ -14857,6 +15211,393 @@ T.textControlCommandHistory = async ({page}) => {
       events:['deleteContentBackward','historyUndo','historyRedo'],
     });
   }
+
+  // setRangeText, form.reset, and input.type changes clear text-control history
+  // (including preventing deleted password text from resurrecting as plaintext).
+  await page.setContent(`<!doctype html>
+    <form id="f">
+      <input id="inp" value="init">
+      <textarea id="ta">init</textarea>
+    </form>
+    <input id="pw" type="password" value="secret">
+    <input id="lim" maxlength="3" value="abc">
+    <input id="seed" value="public-clip">
+    <div id="outer" contenteditable>outer<input id="inner" value="abc"></div>
+  `);
+  const historyChecks = await page.evaluate(() => {
+    const f = document.querySelector('#f');
+    const inp = document.querySelector('#inp');
+    const ta = document.querySelector('#ta');
+    const pw = document.querySelector('#pw');
+    const lim = document.querySelector('#lim');
+    const outer = document.querySelector('#outer');
+    const inner = document.querySelector('#inner');
+
+    // setRangeText clears undo/redo.
+    inp.focus();
+    inp.value = 'abc';
+    inp.setSelectionRange(1, 2);
+    document.execCommand('delete');
+    const srtBefore = document.queryCommandEnabled('undo');
+    inp.setRangeText('ZZ', 0, 2);
+    const srtAfter = [document.queryCommandEnabled('undo'), document.execCommand('undo'), inp.value];
+
+    // form.reset() clears undo/redo on both <input> and <textarea>.
+    inp.value = 'abc';
+    inp.setSelectionRange(1, 2);
+    document.execCommand('delete');
+    ta.focus();
+    ta.value = 'def';
+    ta.setSelectionRange(1, 2);
+    document.execCommand('delete');
+    f.reset();
+    inp.focus();
+    const resetInp = [document.queryCommandEnabled('undo'), document.execCommand('undo'), inp.value];
+    ta.focus();
+    const resetTa = [document.queryCommandEnabled('undo'), document.execCommand('undo'), ta.value];
+
+    // Changing input.type from password -> text clears undo so deleted secrets never resurrect.
+    pw.focus();
+    pw.setSelectionRange(0, 6);
+    document.execCommand('delete');
+    const pwUndoBeforeType = document.queryCommandEnabled('undo');
+    pw.type = 'text';
+    const pwAfterType = [document.queryCommandEnabled('undo'), document.execCommand('undo'), pw.value];
+
+    // No-op edits (maxLength full, collapsed empty insertText, stripped newline in <input>)
+    // must not push bogus undo entries or wipe redo.
+    lim.focus();
+    lim.setSelectionRange(3, 3);
+    document.execCommand('insertText', false, 'd');
+    const afterMaxLen = [document.queryCommandEnabled('undo'), lim.value];
+    document.execCommand('insertText', false, '');
+    document.execCommand('insertText', false, '\n');
+    const afterEmptyAndNl = [document.queryCommandEnabled('undo'), lim.value];
+    // Real edit -> undo -> redo stack preserved across no-op insertText.
+    lim.setSelectionRange(2, 3);
+    document.execCommand('delete');
+    document.execCommand('undo');
+    const redoBeforeNoop = document.queryCommandEnabled('redo');
+    lim.setSelectionRange(3, 3);
+    document.execCommand('insertText', false, 'z');
+    const redoAfterNoop = document.queryCommandEnabled('redo');
+
+    // Live OpaqueRange (createValueRange) stays within bounds on undo/redo.
+    const vr = inp.createValueRange(0, 4);
+    inp.focus();
+    inp.value = 'abcd';
+    inp.setSelectionRange(0, 4);
+    document.execCommand('delete');
+    const vr2 = inp.createValueRange(0, 0);
+    document.execCommand('undo');
+    const vrUndo = [vr.startOffset, vr.endOffset, vr2.startOffset, vr2.endOffset];
+
+    // Control inside contenteditable keeps its own history isolated from the outer host.
+    outer.focus();
+    getSelection().collapse(outer.firstChild, 5);
+    document.execCommand('insertText', false, '!');
+    inner.focus();
+    inner.setSelectionRange(1, 2);
+    document.execCommand('delete');
+    document.execCommand('undo');
+    const nestedIsolation = [inner.value, outer.firstChild.data];
+
+    return {
+      srtBefore, srtAfter, resetInp, resetTa,
+      pwUndoBeforeType, pwAfterType,
+      afterMaxLen, afterEmptyAndNl, redoBeforeNoop, redoAfterNoop,
+      vrUndo, nestedIsolation,
+    };
+  });
+  assert.deepEqual(historyChecks, {
+    srtBefore: true,
+    srtAfter: [false, false, 'ZZ'],
+    resetInp: [false, false, 'init'],
+    resetTa: [false, false, 'init'],
+    pwUndoBeforeType: true,
+    pwAfterType: [false, false, ''],
+    afterMaxLen: [false, 'abc'],
+    afterEmptyAndNl: [false, 'abc'],
+    redoBeforeNoop: true,
+    redoAfterNoop: true,
+    vrUndo: [0, 0, 0, 0],
+    nestedIsolation: ['abc', 'outer!'],
+  });
+
+  // Keyboard Ctrl+Z must survive beforeinput mutations (clearing .value, readOnly, hidden)
+  // without crashing or clobbering, and hidden controls must reject Ctrl+Z.
+  await page.setContent('<!doctype html><input id="a" value="abc"><input id="b" value="abc"><input id="c" value="abc"><input id="pw" type="password" value="secret"><input id="seed" value="public-clip">');
+  await page.evaluate(() => {
+    for (const id of ['a', 'b', 'c']) {
+      const el = document.getElementById(id);
+      el.focus();
+      el.setSelectionRange(1, 2);
+      document.execCommand('delete');
+    }
+    document.getElementById('a').addEventListener('beforeinput', e => {
+      if (e.inputType === 'historyUndo') e.target.value = 'override';
+    });
+    document.getElementById('b').addEventListener('beforeinput', e => {
+      if (e.inputType === 'historyUndo') e.target.readOnly = true;
+    });
+    const c = document.getElementById('c');
+    c.focus();
+    c.style.display = 'none';
+  });
+  await page.keyboard.press('Control+KeyZ');
+  await page.evaluate(() => document.getElementById('a').focus());
+  await page.keyboard.press('Control+KeyZ');
+  await page.evaluate(() => document.getElementById('b').focus());
+  await page.keyboard.press('Control+KeyZ');
+  assert.deepEqual(await page.evaluate(() => [
+    document.getElementById('a').value,
+    document.getElementById('b').value,
+    document.getElementById('c').value,
+  ]), ['override', 'ac', 'ac']);
+
+  // Password clipboard security boundary + local undo/redo isolation.
+  await page.evaluate(() => {
+    const seed = document.getElementById('seed');
+    seed.focus();
+    seed.select();
+    document.execCommand('copy');
+  });
+  const pwSec = await page.evaluate(() => {
+    const pw = document.getElementById('pw');
+    const seed = document.getElementById('seed');
+    const heard = [];
+    for (const ev of ['copy', 'cut', 'input']) pw.addEventListener(ev, e => heard.push(e.type + ':' + (e.inputType || '')));
+    pw.focus();
+    pw.setSelectionRange(0, 6);
+    const enCopy = document.queryCommandEnabled('copy');
+    const enCut = document.queryCommandEnabled('cut');
+    document.execCommand('copy');
+    document.execCommand('cut');
+    const valAfterCopyCut = pw.value;
+    // Local delete/undo/redo works without leaking to clipboard.
+    pw.setSelectionRange(1, 3);
+    document.execCommand('delete');
+    const afterDel = pw.value;
+    document.execCommand('undo');
+    const afterUndo = pw.value;
+    // Clipboard must still contain 'public-clip', never 'secret'.
+    seed.value = '';
+    seed.focus();
+    document.execCommand('paste');
+    return { enCopy, enCut, valAfterCopyCut, afterDel, afterUndo, pasted: seed.value, heard };
+  });
+  assert.deepEqual(pwSec, {
+    enCopy: false,
+    enCut: false,
+    valAfterCopyCut: 'secret',
+    afterDel: 'sret',
+    afterUndo: 'secret',
+    pasted: 'public-clip',
+    heard: ['input:deleteContentBackward', 'input:historyUndo'],
+  });
+};
+
+T.editingClipboardBoundaries = async ({page}) => {
+  await page.setContent('<!doctype html><input value=abc><input type=password value=secret><div contenteditable>one</div><div contenteditable>two</div>');
+  const results = await page.evaluate(() => {
+    const [n, pw] = document.querySelectorAll('input');
+    const [a, b] = document.querySelectorAll('div');
+    n.focus();
+    n.select();
+    const events = [];
+    n.oninput = e => events.push(e.inputType);
+    document.execCommand('paste');
+    const empty = [n.value, n.selectionStart, n.selectionEnd, document.queryCommandEnabled('undo'), events];
+    document.execCommand('copy');
+    const heard = [];
+    pw.oncopy = pw.oncut = e => heard.push(e.type);
+    n.addEventListener('beforecopy', () => { pw.focus(); pw.select(); }, { once:true });
+    document.execCommand('copy');
+    Object.defineProperty(pw, 'type', { value: 'text' });
+    const blocked = [document.queryCommandEnabled('copy'), document.queryCommandEnabled('cut')];
+    document.execCommand('copy');
+    document.execCommand('cut');
+    a.focus();
+    getSelection().setBaseAndExtent(a.firstChild, 0, b.firstChild, 1);
+    const cross = ['cut','paste'].map(c => [document.queryCommandEnabled(c), document.execCommand(c)]);
+    getSelection().selectAllChildren(b);
+    b.style.display = 'none';
+    const hidden = document.execCommand('copy');
+    n.oninput = null;
+    n.focus();
+    n.select();
+    document.execCommand('paste');
+    return {empty, heard, blocked, cross, hidden, text:[a.textContent,b.textContent,pw.value,n.value]};
+  });
+  assert.deepEqual(results, {
+    empty:['abc',0,3,false,['insertFromPaste']], heard:[], blocked:[false,false],
+    cross:[[false,false],[false,false]], hidden:false, text:['one','two','secret','abc'],
+  });
+};
+
+T.editingCommandListeners = async ({page}) => {
+  await page.setContent('<!doctype html><input value=abc><div contenteditable>abc</div>');
+  const results = await page.evaluate(async () => {
+    const n = document.querySelector('input');
+    const seen = [];
+    const nested = [];
+    const after = [];
+    window.addEventListener('error', e => e.preventDefault());
+    const fail = e => {
+      seen.push(e.type);
+      nested.push(document.execCommand('selectAll'));
+      throw new Error('test listener ' + e.type);
+    };
+    n.focus();
+    for (const type of ['copy', 'cut', 'paste', 'input']) {
+      n.select();
+      n.addEventListener(type, fail, { once: true });
+      if (type === 'input') document.execCommand('insertText', false, 'x');
+      else document.execCommand(type);
+      after.push(document.execCommand('selectAll'));
+    }
+    const host = document.querySelector('div');
+    host.focus();
+    getSelection().collapse(host.firstChild, 0);
+    host.addEventListener('beforeinput', fail, { once: true });
+    document.execCommand('paste');
+    after.push(document.execCommand('insertText', false, 'y'));
+
+    // selectionchange runs in a later task, after the guard has unwound.
+    n.focus();
+    await new Promise(resolve => {
+      n.addEventListener('selectionchange', e => {
+        seen.push(e.type);
+        resolve();
+        throw new Error('test selectionchange');
+      }, { once: true });
+      document.execCommand('insertText', false, 'z');
+    });
+    after.push(document.execCommand('undo'));
+    return { seen, nested, after };
+  });
+  assert.deepEqual(results, {
+    seen: ['copy','cut','paste','input','beforeinput','selectionchange'],
+    nested: Array(5).fill(false),
+    after: Array(6).fill(true),
+  });
+};
+
+T.textControlBeforeInput = async ({page}) => {
+  for (const key of ['z', 'Backspace', 'Control+KeyZ']) {
+    await page.setContent('<!doctype html><form></form>');
+    const results = [];
+    for (const mutation of ['value', 'disable', 'readOnly', 'remove', 'throw']) {
+      await page.evaluate(({key, mutation}) => {
+        const n = window.field = document.createElement('input');
+        document.querySelector('form').append(n);
+        n.value = 'abcd';
+        n.focus();
+        n.setSelectionRange(1, 3);
+        if (key === 'Control+KeyZ') document.execCommand('delete');
+        n.addEventListener('beforeinput', () => {
+          if (mutation === 'value') n.value = 'override';
+          if (mutation === 'disable') n.disabled = true;
+          if (mutation === 'readOnly') n.readOnly = true;
+          if (mutation === 'remove') n.remove();
+          if (mutation === 'throw') throw new Error('test beforeinput');
+        }, {once:true});
+      }, {key, mutation});
+      await page.keyboard.press(key);
+      results.push(await page.evaluate(() => field.value));
+    }
+    if (key === 'z') assert.deepEqual(results, ['overridez','abcd','abcd','abcd','azd']);
+    if (key === 'Backspace') assert.deepEqual(results, ['overrid','abcd','abcd','abcd','ad']);
+    if (key === 'Control+KeyZ') assert.deepEqual(results, ['override','ad','ad','ad','abcd']);
+  }
+  // Replacing the whole stack during undo must not pop the new edit.
+  await page.evaluate(() => {
+    field.value = 'old';
+    field.select();
+    document.execCommand('delete');
+    field.onbeforeinput = () => {
+      field.value = 'new';
+      document.execCommand('insertText', false, '!');
+    };
+  });
+  await page.keyboard.press('Control+KeyZ');
+  assert.deepEqual(await page.evaluate(() => [field.value, document.execCommand('undo'), field.value]), ['new!',true,'new']);
+};
+
+T.textControlLimits = async ({page}) => {
+  await page.setContent('<!doctype html><input value=a maxlength=2><textarea maxlength=3></textarea>');
+  const result = await page.evaluate(() => {
+    const input = document.querySelector('input'), area = document.querySelector('textarea');
+    const events = [];
+    document.oninput = e => events.push(e.data);
+    const insert = text => document.execCommand('insertText', false, text);
+    input.focus();
+    input.setSelectionRange(1, 1);
+    for (const text of ['😀', '\r', '\n', '\r\n', '']) insert(text);
+    input.defaultValue = 'b';
+    const untouched = [input.value, document.queryCommandEnabled('undo'), events.length];
+    input.setSelectionRange(1, 1);
+    insert('\r\nx');
+    const mixed = input.value;
+    input.select();
+    insert('😀x');
+    const replaced = [input.value, input.selectionStart];
+    area.focus();
+    insert('a😀x');
+    const full = [area.value, area.selectionStart];
+    area.select();
+    insert('\r\n😀');
+    return {untouched, mixed, replaced, full, normalized:area.value, events};
+  });
+  assert.deepEqual(result, {
+    untouched:['b',false,0], mixed:'bx', replaced:['😀',2], full:['a😀',3],
+    normalized:'\n😀', events:['x','😀','a😀','\n😀'],
+  });
+};
+
+T.passwordHistoryBoundaries = async ({page}) => {
+  await page.setContent('<!doctype html><form><input type=password></form><iframe></iframe>');
+  const rows = await page.evaluate(() => {
+    const n = document.querySelector('input');
+    const other = document.querySelector('iframe').contentWindow;
+    const mutations = [
+      () => { n.type = 'text'; },
+      () => n.setAttribute('type', 'text'),
+      () => n.removeAttribute('type'),
+      () => n.setRangeText('x', 0, 0),
+      () => n.form.reset(),
+      () => { n.value = ''; },
+      () => { n.defaultValue = 'fresh'; },
+      () => n.setAttribute('value', 'new'),
+      () => other.Element.prototype.setAttribute.call(n, 'type', 'text'),
+    ];
+    return mutations.map(mutate => {
+      n.type = 'password';
+      n.defaultValue = '';
+      n.value = 'secret';
+      n.focus();
+      n.select();
+      document.execCommand('delete');
+      const hadUndo = document.queryCommandEnabled('undo');
+      mutate();
+      return [hadUndo, document.queryCommandEnabled('undo'), document.execCommand('undo'),
+        document.execCommand('redo'), n.value];
+    });
+  });
+  const clean = [true, false, false, false, ''];
+  assert.deepEqual(rows, [clean, clean, clean, [true,false,false,false,'x'], clean, clean, clean, clean, clean]);
+  // Redo can also hold a secret when the original edit was an insertion.
+  assert.deepEqual(await page.evaluate(() => {
+    const n = document.querySelector('input');
+    n.type = 'password';
+    n.value = '';
+    n.focus();
+    document.execCommand('insertText', false, 'secret');
+    document.execCommand('undo');
+    const before = document.queryCommandEnabled('redo');
+    n.removeAttribute('type');
+    return [before, document.queryCommandEnabled('redo'), document.execCommand('redo'), n.value];
+  }), [true,false,false,'']);
 };
 
 T.editingMixedCommandsComparison = async ({page}) => {

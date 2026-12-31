@@ -208,7 +208,7 @@ def webdriver_family(url):
     raise ValueError('unknown WebDriver family: ' + url)
 
 
-def verify_print_doc(doc):
+def verify_print_doc(doc, documents):
     require(isinstance(doc, dict) and hex_digest(doc.get('pdf')), 'invalid print PDF digest')
     pages = doc.get('pages')
     require(isinstance(pages, list) and bool(pages), 'missing print page metadata')
@@ -218,13 +218,12 @@ def verify_print_doc(doc):
         require(isinstance(page, dict) and type(page.get('number')) is int and page['number'] == number
                 and positive(page.get('width')) and positive(page.get('height'))
                 and type(page.get('blank')) is bool and hex_digest(page.get('rgb')), 'invalid print page entry')
+    require(documents.setdefault(doc['pdf'], doc) == doc, 'inconsistent pages for identical PDF')
 
 
-def verify_print_pairs(row, test, link, comp):
+def verify_print_pairs(row, test, link, comp, documents):
     ref = comp['ref']
-    verify_print_doc(ref)
-    if test['pdf'] == ref['pdf']:
-        require(test == ref, 'inconsistent pages for identical PDF')
+    verify_print_doc(ref, documents)
     pairs = comp['pairs']
     require(isinstance(pairs, list), 'missing print page pairs')
     reported = iter(pairs)
@@ -255,12 +254,20 @@ def verify_print_pairs(row, test, link, comp):
             and comp.get('reason') == expected.get('reason'), 'print comparison verdict mismatch')
 
 
-def verify_print_result(url, refs, meta, result, version):
+def verify_print_result(url, refs, meta, result, version, documents):
     require(isinstance(result, dict), 'invalid print result')
     row = dict(url=url, refs=refs, meta=meta)
     status = result.get('status')
     require(status in PRINT_STATUS, f'unknown print status: {status}')
     support, expected_reason = printing['capability'](row, version)
+    if version == 4:
+        fields = {'status', 'reason'}
+        if status in ('PASS', 'FAIL'):
+            fields = {'status', 'test', 'comparisons'}
+        if 'url' in result:
+            fields.update(('url', 'feature', 'refs', 'meta'))
+            require(result.get('feature') == url.rsplit('/', 1)[0], 'print feature mismatch')
+        require(result.keys() == fields, 'unexpected print result fields')
     if support != 'supported':
         require(status == support.upper() and result.get('reason') == expected_reason,
                 f'unsupported or malformed print URL credited: {url}')
@@ -269,9 +276,9 @@ def verify_print_result(url, refs, meta, result, version):
     if status in ('ERROR', 'TIMEOUT'):
         require(nonempty_text(result.get('reason')), f'missing print error reason: {url}')
         return PRINT_STATUS[status]
-    verify_print_doc(result.get('test'))
+    verify_print_doc(result.get('test'), documents)
     if version == 2:
-        verify_print_pairs(row, result['test'], refs[0], result)
+        verify_print_pairs(row, result['test'], refs[0], result, documents)
     else:
         comparisons = result.get('comparisons')
         require(isinstance(comparisons, list) and len(comparisons) == len(refs),
@@ -279,7 +286,7 @@ def verify_print_result(url, refs, meta, result, version):
         for link, comp in zip(refs, comparisons, strict=True):
             require(isinstance(comp, dict) and comp.get('status') in ('PASS', 'FAIL'),
                     f'invalid print comparison: {url}')
-            verify_print_pairs(row, result['test'], link, comp)
+            verify_print_pairs(row, result['test'], link, comp, documents)
         require(printing['verdict'](refs, comparisons) == status, f'print verdict mismatch: {url}')
     return PRINT_STATUS[status]
 
@@ -665,12 +672,14 @@ class Evidence:
         require(self.cases is not None, 'print receipts require pinned inventory')
         require(isinstance(data, dict), 'invalid print receipt')
         version = data.get('version')
-        require(type(version) is int and version in (2, 3), 'unsupported print receipt version')
+        require(type(version) is int and version in (2, 3, 4), 'unsupported print receipt version')
         require(data.get('pin') == self.pin and data.get('manifestSha256') == self.manifest_sha
                 and type(data.get('dpi')) is int and data['dpi'] == 96
                 and encode(data.get('paper')) == encode(printing['PAPER']),
                 'print receipt identity or paper mismatch')
         check_attempt(data, snapshot)
+        printing['verify_content'](data)
+        documents = {}
         print_urls = {u for u, c in self.cases.items() if c['type'] == 'print-reftest'}
 
         if 'mode' in data or 'results' in data:
@@ -697,7 +706,7 @@ class Evidence:
                 refs, meta = meta_pair
                 require(res.get('refs') == refs and encode(res.get('meta')) == encode(meta),
                         f'print receipt metadata mismatch: {url}')
-                status = verify_print_result(url, refs, meta, res, version)
+                status = verify_print_result(url, refs, meta, res, version, documents)
                 self.add(url, host, snapshot['runAttempt'], 1, status)
             return
 
@@ -736,6 +745,9 @@ class Evidence:
             require(row.get('refs') == refs and encode(row.get('meta')) == encode(meta), f'print row metadata mismatch: {url}')
             support, reason = printing['capability'](row, version)
             capabilities[support] += 1
+            if version == 4:
+                require('support' in row and 'reason' in row and 'print_capability' not in row,
+                        'missing or ambiguous print capability')
             require(row.get('support', support) == support and row.get('reason', reason) == reason,
                     'print capability mismatch')
             receipts = row.get('receipts')
@@ -746,10 +758,12 @@ class Evidence:
             require(set(receipts) == set(hosts_meta), f'incomplete print host receipts: {url}')
             for host, res in receipts.items():
                 self.check_metadata(res, host)
-                status = verify_print_result(url, refs, meta, res, version)
+                status = verify_print_result(url, refs, meta, res, version, documents)
                 totals[host][res['status']] += 1
                 self.add(url, host, snapshot['runAttempt'], 1, status)
         require(seen == print_urls, 'incomplete print ledger inventory')
+        if version == 4:
+            require('totals' in data, 'missing print capability totals')
         require(encode(data.get('totals', capabilities)) == encode(capabilities), 'print capability totals mismatch')
         for host, meta in hosts_meta.items():
             require(isinstance(meta.get('totals'), dict)
@@ -1202,7 +1216,7 @@ def add_receipt_arguments(parser):
     parser.add_argument('--shards-plan', type=Path,
                         help='optional wpt-shards.py plan directory to cross-check --shards reports')
     parser.add_argument('--print', dest='print_receipts', type=Path, action='append', default=[],
-                        help='validated print-ledger.py v2/v3 host receipt or audited report JSON')
+                        help='validated print-ledger.py v2/v3/v4 host receipt or audited report JSON')
     parser.add_argument('--test262-plan', type=Path, help='pinned full plan for additional Test262 shards')
     parser.add_argument('--test262', type=Path, action='append', default=[],
                         help='validated wpt-test262.mjs host adapter receipt JSON')

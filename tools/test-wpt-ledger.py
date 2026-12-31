@@ -12,6 +12,7 @@ import unittest
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+seal_print = runpy.run_path(str(ROOT / 'tools/print-ledger.py'))['seal']
 PIN = json.loads((ROOT / 'test/scorecard-manifest.json').read_bytes())['revisions']['wpt']
 IDENTITY = dict(pin=PIN, run='123', tree='a' * 40)
 SNAPSHOT = dict(IDENTITY, commit='b' * 40, runAttempt=1)
@@ -524,9 +525,14 @@ class UnifiedAllNineTypes(unittest.TestCase):
                     dict(comparisons=[dict(ref=make_print_doc('r2'), status='FAIL',
                                            pairs=[dict(testPage=1, refPage=1, difference='pixels')])]))),
             dict(url='/infrastructure/reftest/testdriver-print.html', feature='/infrastructure/reftest',
-                 refs=[['/ref.html', '==']], meta={'testdriver': True}, status='UNSUPPORTED', reason='testdriver'),
+                 refs=[['/ref.html', '==']], meta={'testdriver': True},
+                 **(dict(status='PASS', test=make_print_doc('td'),
+                         comparisons=[dict(ref=make_print_doc('td'), status='PASS',
+                                           pairs=[dict(testPage=1, refPage=1, difference=None)])])
+                    if version == 4 else
+                    dict(status='UNSUPPORTED', reason='testdriver'))),
         ]
-        if version == 3:
+        if version >= 3:
             results.insert(1, dict(
                 url='/css/css-page/fuzzy-print.html', feature='/css/css-page',
                 refs=[['/ref.html', '==']], meta={'fuzzy': [[None, [[0, 2], [0, 5]]]]}, status='PASS',
@@ -542,7 +548,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
             dpi=96, paper=paper, build=make_build(host),
             selection=[r['url'] for r in results], results=results,
         )
-        return receipt
+        return seal_print(receipt)
 
     def make_test262_receipt(self, host='node'):
         rows = [
@@ -733,12 +739,12 @@ class UnifiedAllNineTypes(unittest.TestCase):
             self.fresh_evidence().normalized(current)
 
     def test_print_pairs_match_rasters_and_all_selected_pages(self):
-        for version in (2, 3):
+        for version in (2, 3, 4):
             for change in ('hash', 'geometry', 'page', 'missing', 'boolean'):
                 data = self.make_print_receipt(version=version)
                 row = data['results'][0]
                 comp = row
-                if version == 3:
+                if version >= 3:
                     comp = row['comparisons'][0]
                 comp['ref']['pdf'] = '8'*64
                 if change == 'hash':
@@ -753,7 +759,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
                 else:
                     comp['pairs'][0]['testPage'] = True
                 with self.subTest(version=version, change=change), self.assertRaises(ValueError):
-                    self.fresh_evidence().print_receipt(data, SNAPSHOT)
+                    self.fresh_evidence().print_receipt(seal_print(data), SNAPSHOT)
         for metrics in [dict(maxDifference=0, totalPixels=0), dict(totalPixels=1),
                         dict(maxDifference=1, totalPixels=9999999)]:
             data = self.make_print_receipt()
@@ -990,6 +996,89 @@ class UnifiedAllNineTypes(unittest.TestCase):
         bad_v['results'][2]['status'] = 'PASS'
         bad_vp, _ = self.save('bad-v.json', bad_v)
         self.cli('--snapshot', 'snapshot.json', '--print', str(bad_vp), out='bad-vp', error='print verdict mismatch')
+
+    def test_v4_digest_capability_and_verdict(self):
+        for change in ('pdf', 'capability', 'count', 'status', 'inconsistent', 'feature'):
+            data = self.make_print_receipt(version=4)
+            row = data['results'][-1]
+            if change == 'pdf':
+                row['test']['pdf'] = '8'*64
+            elif change == 'capability':
+                row['print_capability'] = 'unsupported'
+            elif change == 'count':
+                row['test']['count'] = True
+            elif change == 'status':
+                data['results'][2]['status'] = 'PASS'
+            elif change == 'inconsistent':
+                for doc in (row['test'], row['comparisons'][0]['ref']):
+                    doc['pdf'] = data['results'][0]['test']['pdf']
+            else:
+                row['feature'] = '/wrong'
+            if change != 'pdf':
+                seal_print(data)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.fresh_evidence().print_receipt(data, SNAPSHOT)
+
+    def test_print_v4_testdriver_receipt_and_audited_report(self):
+        p4_node = self.make_print_receipt('node', version=4)
+        p4_native = self.make_print_receipt('native', version=4)
+        p4n_path, _ = self.save('p4-node.json', p4_node)
+        p4nat_path, _ = self.save('p4-native.json', p4_native)
+        out_v4 = self.cli('--snapshot', 'snapshot.json', '--print', str(p4n_path), '--print', str(p4nat_path),
+                          out='out-p4')
+        rep = json.loads((out_v4 / 'summary.json').read_bytes())
+        for host in ('node', 'native'):
+            self.assertEqual(rep['types']['print-reftest']['hosts'][host]['first'], {'pass': 3, 'fail': 1})
+        rows_by_url = {json.loads(line)['url']: json.loads(line)
+                       for line in (out_v4 / 'coverage.jsonl').read_bytes().splitlines()}
+        self.assertEqual(rows_by_url['/infrastructure/reftest/testdriver-print.html']['hosts']['node']['first'], 'pass')
+        self.assertEqual(rows_by_url['/infrastructure/reftest/testdriver-print.html']['hosts']['native']['first'], 'pass')
+        # Byte-identical replay from normalized v2 receipts.json.
+        out_replay = self.cli('--receipts', str(out_v4 / 'receipts.json'), out='out-p4-replay')
+        for p in out_v4.iterdir():
+            self.assertEqual(p.read_bytes(), (out_replay / p.name).read_bytes())
+        # v4 audited report also ingests cleanly.
+        aud_rows = []
+        for url in sorted(self.urls['print-reftest']):
+            n_res = next(r for r in p4_node['results'] if r['url'] == url)
+            nat_res = next(r for r in p4_native['results'] if r['url'] == url)
+            aud_rows.append(dict(
+                url=url, support='supported', reason=None, refs=n_res['refs'], meta=n_res['meta'],
+                receipts=dict(
+                    node={k: v for k, v in n_res.items() if k not in ('url', 'feature', 'refs', 'meta')},
+                    native={k: v for k, v in nat_res.items() if k not in ('url', 'feature', 'refs', 'meta')},
+                ),
+            ))
+        audited = dict(
+            version=4, pin=PIN, manifestSha256=self.manifest_sha, dpi=96, paper=p4_node['paper'],
+            snapshot=dict(
+                tree=SNAPSHOT['tree'], commit=SNAPSHOT['commit'], engine='e'*64,
+                selection=p4_node['selection'],
+                hosts=dict(
+                    node=dict(sha256='3'*64, build=make_build('node'), run='r1',
+                              totals=dict(Counter(r['status'] for r in p4_node['results']))),
+                    native=dict(sha256='4'*64, build=make_build('native'), run='r2',
+                                totals=dict(Counter(r['status'] for r in p4_native['results']))),
+                ),
+            ),
+            rows=aud_rows, totals={'supported': len(aud_rows)},
+        )
+        aud_path, _ = self.save('p4-audited.json', seal_print(audited))
+        out_aud = self.cli('--snapshot', 'snapshot.json', '--print', str(aud_path), out='out-p4-aud')
+        self.assertEqual(json.loads((out_aud / 'summary.json').read_bytes())['types']['print-reftest'],
+                         rep['types']['print-reftest'])
+        audited['rows'][-1]['support'] = 'unsupported'
+        with self.assertRaisesRegex(ValueError, 'capability mismatch'):
+            self.fresh_evidence().print_receipt(seal_print(audited), SNAPSHOT)
+        # In v4, reporting UNSUPPORTED for testdriver-print.html must be rejected!
+        bad_unsup = json.loads(json.dumps(p4_node))
+        bad_unsup['results'][-1] = dict(
+            url='/infrastructure/reftest/testdriver-print.html', feature='/infrastructure/reftest',
+            refs=[['/ref.html', '==']], meta={'testdriver': True}, status='UNSUPPORTED', reason='testdriver',
+        )
+        bad_path, _ = self.save('p4-bad-unsup.json', seal_print(bad_unsup))
+        self.cli('--snapshot', 'snapshot.json', '--print', str(bad_path), out='bad-p4-u',
+                 error='unexpected print status')
 
     def test_test262_trace_and_integrity_rejection(self):
         base = self.make_test262_receipt('node')

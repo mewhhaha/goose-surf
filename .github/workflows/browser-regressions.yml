@@ -658,6 +658,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/long-repeats.mjs
           KS_HOST=out/ks-serve timeout 60s node test/long-repeats.mjs
+      - &long_strings
+        name: Check that text that is too long throws and the page goes on, on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 120s node test/long-strings.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/long-strings.mjs
       - &repeated_formats
         name: Check repeated prices, dates and comparisons for a language on both hosts
         env:
@@ -2054,7 +2061,7 @@ jobs:
           checks+=(nestedActivation nestedEventGlobals eventTimeAndHandlers shadowEventActivation pseudoTargets clicks)
           checks+=(parsedDocuments parsedNamespaces templateInstructions writtenPages)
           checks+=(namespaceCollections namespaceReceivers adoptedTagQueries slottedTextChanges detachedObservations collapsedRanges)
-          checks+=(frameMoves frameReplacement frameFragment frameNodeAdoption frameDocumentLifetime frameDisposal navigationDuringFrameCreation lazyFrame popupAdoption)
+          checks+=(frameMoves frameReplacement frameFragment frameNodeAdoption frameDocumentLifetime frameDisposal navigationDuringFrameCreation lazyFrame popupAdoption competingFrameNavigations frameScriptBatch initialFrameTurns competingFormTargets canceledFrameRequests ancestorFrameTargets namedFormWindows)
           checks+=(storage storageProtocol storageFrames storageContexts)
           checks+=(slotLifecycle manualSlotTransfer shadowGeometry shadowRelatedTargets shadowRoundTrip shadowScrollRestore shadowKeys shadowTabOrder shadowWheelHits shadowWheelOrigin shadowReflection shadowReflectionPages shadow locators)
           checks+=(caretLines liveTextSelection composedRemoval selectionVisibility inlineMovement backwardDrag selectionColors)
@@ -3536,6 +3543,7 @@ jobs:
       - *pattern_starts
       - *bytes_as_text
       - *long_repeats
+      - *long_strings
       - *repeated_formats
       - *bigints
       - *counters
