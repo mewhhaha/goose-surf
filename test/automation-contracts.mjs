@@ -152,11 +152,17 @@ try {
   // ----------------------- a click whose press and release arrive together
   const other = `http://localhost:${server.address().port}`;
   const button = (type, y) => page.send('Input.dispatchMouseEvent', { type, x: 20, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 });
-  const click = y => Promise.all(['mouseMoved', 'mousePressed', 'mouseReleased'].map(type => button(type, y)));
+  // In one command, or with the release sent while the page is still busy with the move.
+  const click = y => page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 20, y, button: 'left', clickCount: 1, release: true });
+  const queued = y => Promise.all(['mouseMoved', 'mousePressed', 'mouseReleased'].map(type => button(type, y)));
   const logged = async count => { for (const end = Date.now() + 5000; await page.evaluate('log.length') < count; ) assert(Date.now() < end, 'the click did not end'); return page.evaluate('log.splice(0)'); };
   const whole = ['down', 'microtask', 'mouseup', 'click', 'timer'];
   await page.go('/click');
   for (let i = 0; i < 20; i++) { await click(20); assert.deepEqual(await logged(5), whole, 'a timer ran within a click'); }
+  await page.evaluate(`addEventListener('mousemove', () => { for (const end = performance.now() + 300; performance.now() < end; ); }, { once: true })`);
+  await queued(20);
+  assert.deepEqual(await logged(5), whole, 'a timer ran before a release that waited');
+  await assert.rejects(page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 20, y: 20, release: true }), /only for a press/);
   // A press on its own lets the page go on.
   await button('mouseMoved', 20);
   await button('mousePressed', 20);

@@ -73,8 +73,10 @@ in document order. It rejects a malformed range and a selection without a page.
 Page counters go on over sheets that are left out. A `touchEnd` that names
 several touch points lifts them at once. Without any it lifts all of them, one
 by one. `tiltX` and `tiltY` can have fractions, which a pointer event's
-altitude and azimuth keep. A mouse press and its release at the same place
-go to the page together when both already wait, so no timer runs between them.
+altitude and azimuth keep. A `mousePressed`
+with `release: true`, an addition to the protocol, releases the button in the
+same turn of the page, so no timer runs between. So does a press whose release
+at the same place already waits behind it.
 A script's `window.close()` also closes a tab whose
 history has one entry. The [checks](test/automation-contracts.mjs) run on both hosts.
 

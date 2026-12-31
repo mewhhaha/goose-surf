@@ -234,11 +234,10 @@ command('POST', 'element/:id/click', {}, async (session, body, { id }) => {
   const at = await session.ask('clicking', { id });
   if (at) {
     const offset = await tab.offset(frame), place = { x: at.x + offset.x, y: at.y + offset.y, modifiers: 0 };
-    // One tick: the page gets all three without a turn of its own between.
+    // One tick: the page has no turn of its own between the press and the release.
     await Promise.all([
       tab.act('Input.dispatchMouseEvent', { ...place, type: 'mouseMoved', button: 'none', buttons: 0 }),
-      tab.act('Input.dispatchMouseEvent', { ...place, type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1 }),
-      tab.act('Input.dispatchMouseEvent', { ...place, type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1 }),
+      tab.act('Input.dispatchMouseEvent', { ...place, type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, release: true }),
     ]);
   }
   await tab.settle();

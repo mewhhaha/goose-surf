@@ -1170,6 +1170,7 @@ export class Page {
   // Clients pipeline move, down and up. A frame crossing may need more
   // round trips than the next event, which must not overtake it.
   #mouse(p) {
+    if (p.release !== undefined) return this.#wholeClick(p);
     let next;
     const press = this.#waitingPress;
     this.#waitingPress = null;
@@ -1182,6 +1183,17 @@ export class Page {
     let completed = this.#mouseDone;
     if (p.type === 'mouseReleased') completed = this.#mouseReleased;
     this.#mouseQueue = next.then(completed, this.#mouseDone);
+    return next;
+  }
+  // A press that asks for its release as well, for clients that need both in
+  // one turn of the page. Sent apart, the release can come too late for that.
+  #wholeClick({ release, ...p }) {
+    if (p.type !== 'mousePressed' || release !== true) throw Error('release is only for a press');
+    const click = () => this.#routeClick(p, { ...p, type: 'mouseReleased', buttons: 0 });
+    this.#waitingPress = null;
+    const next = this.#mouseQueue ? this.#mouseQueue.then(click) : click();
+    this.#pendingMouse++;
+    this.#mouseQueue = next.then(this.#mouseReleased, this.#mouseDone);
     return next;
   }
   #queueMouse(p) {
