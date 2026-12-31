@@ -772,7 +772,7 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
 };
 const opensAlone = (n, t) => { const rel = $.attr(n, 'rel') || ''; return /\bno(?:opener|referrer)\b/i.test(rel) || lc(t) === '_blank' && !/\bopener\b/i.test(rel); };
 expose('moveTo', () => {});
-for (const [name, by] of [['scrollTo', false], ['scroll', false], ['scrollBy', true]]) exposeEnum(name, { [name](...a) { if (this != null && this !== G) return Promise.reject(new TypeError('Illegal invocation')); return K.scrolls(a, by); } }[name]);
+for (const [name, by] of [['scrollTo', false], ['scroll', false], ['scrollBy', true]]) exposeEnum(name, { [name](...a) { if (this != null && !isGlobal(this)) return Promise.reject(new TypeError('Illegal invocation')); return K.scrolls(a, by); } }[name]);
 const MQL_LAST = $.symbol('mql last');
 const MQL_BORN = $.symbol('mql born');
 let mediaBorn = 0;

@@ -424,7 +424,7 @@ K.shareCrypto = (receivers, subtles) => {
 };
 K.shareCrypto(new WeakMap(), new WeakSet());
 Object.defineProperty(G, 'crypto', Object.getOwnPropertyDescriptor({
-  get crypto() { if (this !== undefined && this !== null && this !== G) throw new TypeError('Illegal invocation'); return theCrypto; }
+  get crypto() { checkGlobal(this); return theCrypto; }
 }, 'crypto'));
 // Only documents from a safe origin have all of it.
 let cryptoKeyExposed = true;

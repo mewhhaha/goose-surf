@@ -1214,6 +1214,9 @@ fn world_install(es: Es&, r: i64, off: i64) {
     // Inherit DOM accessors, symbol-keyed state (including window listeners)
     // and the current document. Only named globals need the checks below.
     let w = obj_new(es, g, OC_PLAIN);
+    // The brand tells the platform's members that this is their window.
+    let brand = es.hidden_syms.get(atom(es, "global"));
+    if brand { add_prop(es, w, key_sym(brand), v_obj(realm_this(es, world_make(r, 0))), PF_CONF); }
     // Keep the live viewport getters in the isolated world even if page
     // code shadows its own geometry with data properties.
     let src_g = if off > 1 && es.realms[r].alone >= 0 { es.realms[r].alone } else { g };

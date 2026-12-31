@@ -1061,7 +1061,7 @@ class CookieStore extends EventTarget {
 tag(CookieStore, 'CookieStore');
 onHandlers(CookieStore.prototype, ['change']);
 const cookieStore_ = navMade(CookieStore, {}, Object.setPrototypeOf(new EventTarget(), CookieStore.prototype));
-Object.defineProperty(G, 'cookieStore', Object.getOwnPropertyDescriptor({ get cookieStore() { if (this !== undefined && this !== null && this !== G) throw new TypeError('Illegal invocation'); return cookieStore_; } }, 'cookieStore'));
+Object.defineProperty(G, 'cookieStore', Object.getOwnPropertyDescriptor({ get cookieStore() { checkGlobal(this); return cookieStore_; } }, 'cookieStore'));
 
 // -- speech: no voices to speak with
 class SpeechSynthesis extends EventTarget {
