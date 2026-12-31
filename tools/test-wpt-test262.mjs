@@ -13,6 +13,7 @@ import {
   parseShardSelection, parseRunOptions, mergeReceipts,
 } from './wpt-test262.mjs';
 import { classify, sourceURL, workerURL, observe, runPool, runWorker, MAX_WORKERS } from './wpt-test262-adapter.mjs';
+import { SharedMemory } from '../host/shared-memory.mjs';
 import { ROOT } from '../test/manifest.mjs';
 
 const url = '/synthetic.test262.strict.html';
@@ -846,6 +847,42 @@ test('v3 preserves formal helper dispositions and requires both agent bootstraps
     assert.equal(classify(row, event).reason, 'missing-worker-bootstrap');
   }
   assert.throws(() => mapRow('test', [], [], 4));
+});
+
+test('an early host timer leaves the shared waiter eligible for notification', t => {
+  let now = 0, pending;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (callback, ms) => {
+    pending = {callback, ms};
+    return pending;
+  });
+  t.mock.method(globalThis, 'clearTimeout', timer => {
+    if (pending === timer) pending = null;
+  });
+  const broker = new SharedMemory();
+  const wakes = [];
+  const agent = {sharedMemory:broker, engine:{
+    answerDialog() {},
+    fetched(_, {sharedWake}) { wakes.push(sharedWake); },
+  }};
+  const parent = {sharedMemory:broker};
+  const expected = '\0'.repeat(4);
+  broker.answer(agent, parent, {op:'share', value:expected});
+  const word = {id:1, offset:0, size:4};
+  const wait = {op:'wait', ...word, expected, timeout:200};
+  broker.answer(agent, parent, {...wait, ticket:1});
+  now = 199.5;
+  pending.callback();
+  assert.deepEqual(wakes, []);
+  assert.equal(pending.ms, 1);
+  broker.answer(agent, parent, {op:'notify', ...word, count:1});
+  assert.deepEqual(wakes, [{ticket:1, result:'ok'}]);
+  assert.equal(pending, null);
+  broker.answer(agent, parent, {...wait, ticket:2});
+  now += 200;
+  pending.callback();
+  assert.deepEqual(wakes.at(-1), {ticket:2, result:'timed-out'});
+  assert.equal(pending, null);
 });
 
 test('agent reports survive synchronous polling, repeated broadcasts, leaving and timer receivers', () => {
