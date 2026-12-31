@@ -84,7 +84,7 @@ const open = `http://127.0.0.1:${await listen(listed)}`;
 
 const checks = {
   async loads() {
-    const { page, close } = await launch([here, there], authority);
+    const { page, close } = await launch([here, there, open], authority);
     assert.equal(await visit(page, here + '/app'), 200);
     assert.deepEqual(await page.evaluate(() => [document.title, ran, document.images[0].naturalWidth]), ['secure', 'https:', 7]);
     const got = await page.evaluate(async upload => {
@@ -111,6 +111,16 @@ const checks = {
     await page.evaluate(async () => { for (let i = 0; i < 10; i++) await (await fetch('/ok')).text(); });
     assert.ok(app.connections - before <= 1, `${app.connections - before} connections for ten requests`);
     assert.equal(await visit(page, `${here}/to?${encodeURIComponent(there + '/app')}`), 200);
+    // 0 stands for a connection that isn't secure, however soon one began.
+    for (const [url, times] of [[here + '/app', 8], [open, 1]]) for (let i = 0; i < times; i++) {
+      assert.equal(await visit(page, url), 200);
+      const [fetched, secured, asked] = await page.evaluate(() => {
+        const e = performance.getEntriesByType('navigation')[0];
+        return [e.fetchStart, e.secureConnectionStart, e.requestStart];
+      });
+      if (url === open) assert.equal(secured, 0);
+      else assert.ok(secured > 0 && secured === fetched && asked >= secured, `connection timing ${[fetched, secured, asked]}`);
+    }
     await close();
   },
 
