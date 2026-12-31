@@ -483,6 +483,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/selection-depth.mjs
           KS_HOST=out/ks-serve timeout 60s node test/selection-depth.mjs
+      - &isolated_builtins
+        name: Check that isolated worlds find the original built-ins on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/isolated-builtins.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/isolated-builtins.mjs
       - &isolated_members
         name: Check how scripts of isolated worlds read nodes on both hosts
         env:
@@ -490,6 +497,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/isolated-members.mjs
           KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
+      - &coverage_css
+        name: Check CSS coverage on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/coverage-css.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/coverage-css.mjs
+      - &coverage_js
+        name: Check JavaScript coverage on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/coverage-js.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/coverage-js.mjs
       - &node_getters
         name: Check getters of nodes and classes in compiled loops on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -1878,7 +1899,7 @@ jobs:
           lanes=(gridLaneReversal gridLaneOpenings gridLaneDistances)
           checks+=(variablePresentationStroke fractionalScrollExtents canvasTextDirection canvasMetrics variableRestyles numericStages cssomValues displayModes displayReferences)
           checks+=(touchScroll pinch smoothScrolling scrollSnap scrollEndInLocalFrame scrollEndWheelInExternalFrame)
-          checks+=(scrollResnap scrollDispatch scrollWheelRetarget scrollViewport scrollGestures scrollPinch)
+          checks+=(scrollResnap scrollDispatch scrollWheelRetarget scrollViewport scrollGestures scrollPinch iframeChildScrollAndGutter)
           checks+=(emphasisMarks)
           for host in node native chromium; do
             export KS_HOST=
@@ -2069,15 +2090,15 @@ jobs:
         run: |
           set -o pipefail
           checks=(listenerIncumbent collectionReceivers emptyHtmlContext templateChunkAdoption shadowSelectionSnapshot replacementValidation editingBoundarySelection textRangeArguments nestedListState singleLineReplacement)
-          checks+=(nestedActivation nestedEventGlobals eventTimeAndHandlers shadowEventActivation pseudoTargets clicks)
+          checks+=(nestedActivation nestedEventGlobals eventTimeAndHandlers shadowEventActivation shadowBoundaryRetargetAndActivation pseudoTargets clicks)
           checks+=(parsedDocuments parsedNamespaces templateInstructions writtenPages)
           checks+=(namespaceCollections namespaceReceivers adoptedTagQueries slottedTextChanges detachedObservations collapsedRanges)
           checks+=(frameMoves frameReplacement frameFragment frameNodeAdoption frameDocumentLifetime frameDisposal navigationDuringFrameCreation lazyFrame popupAdoption competingFrameNavigations frameScriptBatch initialFrameTurns competingFormTargets canceledFrameRequests ancestorFrameTargets namedFormWindows)
           checks+=(storage storageProtocol storageFrames storageContexts)
-          checks+=(slotLifecycle manualSlotTransfer shadowGeometry shadowRelatedTargets shadowRoundTrip shadowScrollRestore shadowKeys shadowTabOrder shadowWheelHits shadowWheelOrigin shadowReflection shadowReflectionPages shadow locators)
+          checks+=(slotLifecycle manualSlotTransfer shadowGeometry shadowRelatedTargets shadowRoundTrip shadowScrollRestore shadowKeys shadowTabOrder shadowWheelHits shadowWheelOrigin shadowWheelBoundaryAndRemoval shadowReflection shadowReflectionPages shadow locators)
           checks+=(caretLines liveTextSelection composedRemoval selectionVisibility inlineMovement backwardDrag selectionColors)
           checks+=(richComposition compositionHistory editEvents fillFocus handledFill contenteditable)
-          checks+=(editingTreeSteps editingListJoin editingBlockJoins editingSelectionChange keyboard editableAndUndo formattingSteps)
+          checks+=(editingTreeSteps editingListJoin editingListCommandState editingBlockJoins editingSelectionChange keyboard editableAndUndo formattingSteps)
           rc=0
           for host in node native chromium; do
             export KS_HOST=
@@ -2146,6 +2167,8 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/form-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/form-lookups.mjs
+          KS_HOST= timeout 60s node test/form-control-defaults.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/form-control-defaults.mjs
       - &form_image_names
         name: Check the images that forms have by name on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2463,7 +2486,15 @@ jobs:
               marks = {p for p in emphasis if baseline[p][column] == 'PASS'}
               marks.add('/css/css-text-decor/text-emphasis-color-001.xht')
               marks.add('/css/css-text-decor/text-emphasis-line-height-001z.html')
-              assert len(marks) == 130 and marks <= emphasis
+              marks.update({
+                  '/css/css-text-decor/text-emphasis-ruby-001.html',
+                  '/css/css-text-decor/text-emphasis-ruby-002.html',
+                  '/css/css-text-decor/text-emphasis-ruby-003.html',
+                  '/css/css-text-decor/text-emphasis-ruby-003a.html',
+                  '/css/css-text-decor/text-emphasis-ruby-004.html',
+                  '/css/css-text-decor/text-emphasis-ruby-004a.html',
+              })
+              assert len(marks) == 136 and marks <= emphasis
               print(host, 'emphasis passes', len(passes & emphasis), '/ 144')
               assert marks <= passes, sorted(marks - passes)
               previous = {p for p, r in baseline.items() if r[column] == 'PASS'}
@@ -2474,8 +2505,15 @@ jobs:
               required = previous | (lines - disagreements) | {'/css/css-text-decor/text-emphasis-color-001.xht'}
               assert len(required) == 369
               assert required <= passes, sorted(required - passes)
-              assert len(required | marks) == 370  # Both URL sets above must pass.
+              assert len(required | marks) == 376  # Both URL sets above must pass.
           PY
+      - &text_decoration_ruby_emphasis
+        name: Check text-decoration thickness, nested ruby and emphasis marks on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/text-decoration-ruby-emphasis.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/text-decoration-ruby-emphasis.mjs
       - &narrow_lookups
         name: Check selectors, offset parents and appends that look only at what they need
         env:
@@ -3178,11 +3216,13 @@ jobs:
           timeout 60s node test/details.mjs
           timeout 60s node test/modules.mjs
           timeout 60s node test/html-methods.mjs
+          timeout 60s node test/html-dom-idl.mjs
           timeout 60s node test/scroll-markers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/focus-order.mjs
           KS_HOST=out/ks-serve timeout 60s node test/details.mjs
           KS_HOST=out/ks-serve timeout 60s node test/modules.mjs
           KS_HOST=out/ks-serve timeout 60s node test/html-methods.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/html-dom-idl.mjs
           KS_HOST=out/ks-serve timeout 60s node test/scroll-markers.mjs
           timeout 60s node test/view-transitions.mjs
           KS_HOST=out/ks-serve timeout 60s node test/view-transitions.mjs
@@ -3594,6 +3634,7 @@ jobs:
       - *has_focus_restyles
       - *has_focus_empty
       - *selection_depth
+      - *isolated_builtins
       - *hover_leaves
       - *fragment_ranges
       - *animation_effect_changes
@@ -3601,6 +3642,7 @@ jobs:
       - *lato
       - *counters
       - *decorations
+      - *text_decoration_ruby_emphasis
       - *retained
       - *shell_setup
       - *smooth_steps
@@ -3658,6 +3700,8 @@ jobs:
       - *observed_building
       - *element_questions
       - *isolated_members
+      - *coverage_css
+      - *coverage_js
       - *node_getters
       - *startup
       - *input_labels

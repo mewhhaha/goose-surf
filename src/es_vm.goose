@@ -1810,9 +1810,12 @@ recursive fn enter_frame(es: Es&, f: i64, argbase: i64, argc: i64, construct: bo
         es.frames[es.fp] = Frame { world: fw, fobj: f, tmpl: t, pc: cstart, base: es.sp, env: env, entry_env: env, argc: argc, args: argbase, hbase: es.hp, construct: construct, newtarget: newtarget, thisv: thisv, stop: stop };
     }
     es.fp += 1;
-    if es.fp > MAX_JS_FRAMES {
-        es.fp -= 1;
-        return throw_range(es, "Maximum call stack size exceeded");
+    if es.fp > es.free_frames {
+        if es.fp > MAX_JS_FRAMES {
+            es.fp -= 1;
+            return throw_range(es, "Maximum call stack size exceeded");
+        }
+        cov_call(es, t);
     }
     return true;
 }
@@ -3364,16 +3367,6 @@ const LOOP_TURNS_OFF: i64 = 20000; // and this much more when it can't be had
 recursive fn run(es: Es&, floor: i64) -> i64 {
     return run_loop(es, floor, false);
 }
-fn pv_truthy(es: const Es&, u: u64) -> bool {
-    if u < PV_TAG { let n = f64_from(u); return !(n == 0.0 || n != n); }
-    let k = ((u >> 32) & 0xFFFF) as! i32;
-    if k == VK_BOOL { return (u as! u32) != 0; }
-    if k == VK_OBJ { return !es.objs[(u as! u32) as! i32].html_dda; }
-    if k == VK_SYM { return true; }
-    if k == VK_STR { return es.strs[(u as! u32) as! i32].len > 0; }
-    if k == VK_BIG { return !big_zero(es, (u as! u32) as! i32); }
-    return false;
-}
 fn global_ic_fill(es: Es&, at: i64, world: i64, obj: i64, name: i64, kind: i64, idx: i64) {
     if es.global_ic.len == 0 { es.global_ic.resize(GLOBAL_SITES, GlobalCache {}); }
     if kind == 2 { mark_proto(es, obj); }
@@ -3902,6 +3895,12 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                     ok = init_fields(es, fr.fobj, thisv);
                 }
             }
+        },
+        OP_COVER => {
+            let what = code_operand(es, pc);
+            pc += 1;
+            if (what & 1) == 0 { es.cov_slots[what >> 1].count += 1; }
+            else { es.cov_fns[what >> 1].count += 1; es.cov_fns[what >> 1].ran = true; }
         },
         OP_INIT_FIELDS => {
             let thisv = pop(es);
@@ -5079,13 +5078,13 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     if op2 == OP_JF {
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE {
-                            if pv_truthy(es, pu) { pc += 2; } else { pc = code_base + tw; }
+                            if leaf_truthy_u(es, pu) { pc += 2; } else { pc = code_base + tw; }
                             continue;
                         }
                     } else if op2 == OP_JT {
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE {
-                            if pv_truthy(es, pu) { pc = code_base + tw; } else { pc += 2; }
+                            if leaf_truthy_u(es, pu) { pc = code_base + tw; } else { pc += 2; }
                             continue;
                         }
                     } else if op2 == OP_SET_LOCAL_POP {
@@ -5098,7 +5097,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     } else if op2 == OP_JF_KEEP {
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE {
-                            if pv_truthy(es, pu) { pc += 2; continue; }
+                            if leaf_truthy_u(es, pu) { pc += 2; continue; }
                             let pv = if pu < PV_TAG { Val { k: VK_NUM, r: 0, n: f64_from(pu) } } else { Val { k: ((pu >> 32) & 0xFFFF) as! i32, r: (pu as! u32) as! i32, n: 0.0 } };
                             let sp = es.sp;
                             if sp < es.stack.len { es.stack[sp] = pv; es.sp = sp + 1; } else { push_grow(es, pv); }
@@ -5201,13 +5200,13 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                                     if op2 == OP_JF {
                                         let tw = es.code[pc + 1] as i64;
                                         if tw < CODE_WIDE {
-                                            if pv_truthy(es, eu) { pc += 2; } else { pc = code_base + tw; }
+                                            if leaf_truthy_u(es, eu) { pc += 2; } else { pc = code_base + tw; }
                                             continue;
                                         }
                                     } else if op2 == OP_JT {
                                         let tw = es.code[pc + 1] as i64;
                                         if tw < CODE_WIDE {
-                                            if pv_truthy(es, eu) { pc = code_base + tw; } else { pc += 2; }
+                                            if leaf_truthy_u(es, eu) { pc = code_base + tw; } else { pc += 2; }
                                             continue;
                                         }
                                     } else if op2 == OP_SET_LOCAL_POP {
@@ -6658,6 +6657,10 @@ fn add_class_field(es: Es&, ctor: i64, key: Val, init: Val) {
     el_push(es, list, init);
 }
 recursive fn init_fields(es: Es&, f: i64, thisv: Val) -> bool {
+    if es.cov_on && es.objs[f].cls == OC_FUNC {
+        let i = dict_or(es.cov_inits, es.objs[f].a, -1);
+        if i >= 0 { es.cov_fns[i].count += 1; es.cov_fns[i].ran = true; }
+    }
     let list = es.objs[f].d;
     if list < 0 || thisv.k != VK_OBJ { return true; }
     let n = es.objs[list].el_len;

@@ -28,7 +28,7 @@ const SEED_KEPT: i64 = 0x7FFFFFFF;
 // Is the innermost function that runs one of the prelude's? Built-in functions
 // have no frame: what they look up counts as looked up by their caller.
 fn prelude_runs(es: const Es&) -> bool {
-    return es.fp > 0 && es.page_view != es.fp && is_prelude(es, es.frames[es.fp - 1].tmpl);
+    return es.fp > 0 && es.page_view != es.fp && clean_side(es, es.frames[es.fp - 1].tmpl);
 }
 // Lists, styles and the like are proxies with traps in the prelude. When the
 // page asks one for a property, it has to find what it put on the prototype

@@ -45,7 +45,7 @@ const isGlobal = t => t === G || (typeof t === 'object' && t !== null && $.class
 ));
 const checkGlobal = t => { if (t === G || t === undefined || t === null || isGlobal(t)) return G; throw new TypeError('Illegal invocation'); };
 // The same for what may be called on the window of another frame too.
-const checkWindow = t => { if (t !== undefined && t !== null && !isGlobal(t) && !keeperOf(t)) throw new TypeError('Illegal invocation'); };
+const checkWindow = t => { if (t !== undefined && t !== null && !isGlobal(t) && weakGet(treeState.bindings, t)?.type !== 'Window') throw new TypeError('Illegal invocation'); };
 const exposeMethods = methods => { for (const name of Object.keys(methods)) expose(name, methods[name]); };
 const checkET = t => {
   if (t === undefined || t === null || isGlobal(t)) return G;
@@ -293,7 +293,7 @@ const subEvent = (name, Base, fields, extra) => {
       if (init && keys.includes('ctrlKey')) { const on = MODIFIERS.filter(m => init['modifier' + m]); if (on.length) hide(this, MODIFIER, on); }
     }
   } })[name];
-  if (name !== 'PromiseRejectionEvent') Object.defineProperty(cls, 'length', { value: 1, configurable: true });
+  if (name !== 'PromiseRejectionEvent' && name !== 'FormDataEvent') Object.defineProperty(cls, 'length', { value: 1, configurable: true });
   for (const k of Object.keys(fields)) Object.defineProperty(cls.prototype, k, { ...Object.getOwnPropertyDescriptor(k === 'relatedTarget' ? { get [k]() { return this[EV].related; } } : { get [k]() { return this[DATA][k]; } }, k), configurable: true, enumerable: true });
   if (extra) Object.defineProperties(cls.prototype, Object.getOwnPropertyDescriptors(extra));
   return tag(cls, name);
@@ -491,7 +491,19 @@ const StorageEvent = subEvent('StorageEvent', Event, { key: null, oldValue: null
 const PageTransitionEvent = subEvent('PageTransitionEvent', Event, { persisted:false });
 const PageRevealEvent = subEvent('PageRevealEvent', Event, { viewTransition:null });
 const PageSwapEvent = subEvent('PageSwapEvent', Event, { activation:null, viewTransition:null });
-const BeforeUnloadEvent = subEvent('BeforeUnloadEvent', Event, {}, { get returnValue() { return this[EV].returns || ''; }, set returnValue(v) { this[EV].returns = str(v); } });
+const BEFORE_UNLOAD_KEY = $.symbol('beforeunload event');
+class BeforeUnloadEvent extends Event {
+  constructor(k, type, init) {
+    if (k !== BEFORE_UNLOAD_KEY) illegal();
+    super(type, init);
+    this[EV].beforeUnload = true;
+  }
+  get returnValue() { if (!this?.[EV]?.beforeUnload) throw new TypeError('Illegal invocation'); return this[EV].returns || ''; }
+  set returnValue(v) { if (!this?.[EV]?.beforeUnload) throw new TypeError('Illegal invocation'); this[EV].returns = str(v); }
+}
+Object.defineProperty(BeforeUnloadEvent, 'length', { value: 0, configurable: true });
+tag(BeforeUnloadEvent, 'BeforeUnloadEvent');
+K.newBeforeUnloadEvent = (type, init) => new BeforeUnloadEvent(BEFORE_UNLOAD_KEY, type, init);
 subEvent('CloseEvent', Event, { wasClean: false, code: 0, reason: '' });
 // The button an event came from, as far in as what hears of it may know.
 const fromButton = () => ({ get source() { const s = this[DATA].source; return s && retarget(s, this.currentTarget); } });
@@ -790,7 +802,7 @@ const dispatchPlain = (ev, e, path) => {
 // The elements that a <use> showed copies of where the pointer last was on it,
 // from the inside out.
 const lastUsed = new WeakMap();
-const usedAt = K.usedAt = n => {
+const usedAt = n => {
   const now = $.useHit(n);
   if (now) lastUsed.set(n, now);
   return now || lastUsed.get(n) || [];
@@ -831,7 +843,7 @@ const dispatchAlone = (target, ev, e) => {
     if (!completed) e.target = null;
   }
 };
-const dispatch = (target, ev, shown) => {
+const dispatch = (target, ev, shown, prepare) => {
   const e = ev[EV];
   if (shown === undefined && isAlone(target, ev, e)) return dispatchAlone(target, ev, e);
   const path = [];
@@ -843,6 +855,7 @@ const dispatch = (target, ev, shown) => {
       e.target = target;
       e.path = plain;
       e.plain = true;
+      if (prepare) prepare(plain, true);
       dispatchPlain(ev, e, plain);
       completed = true;
       return !e.prevented;
@@ -891,6 +904,7 @@ const dispatch = (target, ev, shown) => {
         return !e.prevented;
       }
       clear = K.shadows && (inShadowRoot(path[last].target) || inShadowRoot(path[last].related));
+      if (prepare) prepare(path, false);
       for (let i = path.length - 1; i >= 0; i--) dispatchStep(ev, e, path, i, path[i].target ? 2 : 1, true, touches);
       const formBubble = (e.type === 'submit' || e.type === 'reset') && $.isNode(target) && $.kind(target) === 1 && $.ns(target) === 0 && $.name(target) === 'form';
       for (let i = 0; i < path.length; i++) {
@@ -925,7 +939,11 @@ K.PARENT = $.symbol('event parent');
 // Dispatch a browser-generated event.
 // Events whose time is measured, see 8-q-inputs.js.
 const TIMED = /^(?:auxclick|click|contextmenu|dblclick|mouse(?:down|enter|leave|out|over|up)|pointer(?:over|enter|down|up|cancel|out|leave)|(?:got|lost)pointercapture|touch(?:start|end|cancel)|key(?:down|press|up)|beforeinput|input|composition(?:start|update|end)|drag(?:start|end|enter|leave|over)|drop)$/;
-const fire = (target, ev) => { ev[EV].trusted = true; return K.timeEvent && TIMED.test(ev[EV].type) ? K.timeEvent(target, ev) : dispatch(target, ev); };
+const fire = (target, ev, prepare) => {
+  ev[EV].trusted = true;
+  if (K.timeEvent && TIMED.test(ev[EV].type)) return K.timeEvent(target, ev, prepare);
+  return dispatch(target, ev, undefined, prepare);
+};
 // Events about the life of a document reach its window alone, but name the
 // document as their target.
 const fireDocument = ev => { ev[EV].trusted = true; return dispatch(G, ev, document); };
@@ -1032,12 +1050,7 @@ class EventTarget {
     e.trusted = false;
     if (inactiveTarget(t)) return false;
     // A synthetic click still activates controls.
-    if (e.type === 'click' && e.mouse && $.isNode(t)) {
-      // Retargeting can suppress the entire path, including any ancestor
-      // activation. Still dispatch for cleanup and the cancellation result.
-      const origin = e.related;
-      if (!origin || hasEventPath(t, origin, retarget(origin, t))) return K.click(t, ev);
-    }
+    if (e.type === 'click' && e.mouse && $.isNode(t)) return K.click(t, ev);
     return dispatch(t, ev);
   }
 }
@@ -1053,21 +1066,32 @@ const onHandlers = (proto, names, types = handlerTypes) => {
   const isGlobalProto = proto === G || (K.WorkerGlobalScope && proto === K.WorkerGlobalScope.prototype);
   const isNodeProto = !isGlobalProto && !!G.Node && G.Node.prototype.isPrototypeOf(proto);
   const owns = isGlobalProto ? null : Object.prototype.isPrototypeOf;
+  // A foreign document or element has its own prototype. Check the node
+  // interface before forwarding a lenient attribute to its owning window.
+  const lenientNode = t => {
+    if (!$.isNode(t)) return false;
+    if (proto === Document.prototype) return $.kind(t) === 9;
+    if ($.kind(t) !== 1) return false;
+    if (proto === HTMLElement.prototype) return $.ns(t) === 0;
+    if (proto === SVGElement.prototype) return $.ns(t) === 1;
+    return proto === MathMLElement.prototype && $.ns(t) === 2;
+  };
   for (const n of names) {
     const type = types[n] || n;
-    const lenient = n === 'mouseenter' || n === 'mouseleave';
+    const lenient = n === 'mouseenter' || n === 'mouseleave' || (n === 'readystatechange' && proto === G.Document?.prototype);
     $.publishHandlers(proto, {
       get ['on' + n]() {
         if (isGlobalProto) {
-          if (this !== undefined && this !== null && !isGlobal(this)) { if (lenient) return null; throw new TypeError('Illegal invocation'); }
+          if (this !== undefined && this !== null && !isGlobal(this)) { if (lenient) return undefined; throw new TypeError('Illegal invocation'); }
           return handlerOf(G, type) || null;
         }
+        if (lenient && isNodeProto && !lenientNode(this)) return undefined;
         if (isNodeProto && K.realms && $.isNode(this)) {
           // What an attribute says is a function of the window that shows it.
           const other = docOf(this)[KEEPER];
           if (other && other !== K && other.handlerOf) return other.handlerOf(this, type) || null;
         }
-        if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return null; throw new TypeError('Illegal invocation'); }
+        if (!(lenient && isNodeProto) && ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this)))) { if (lenient) return undefined; throw new TypeError('Illegal invocation'); }
         return handlerOf(handlerTarget(this, n), type) || null;
       },
       set ['on' + n](v) {
@@ -1076,7 +1100,9 @@ const onHandlers = (proto, names, types = handlerTypes) => {
           if (this !== undefined && this !== null && !isGlobal(this)) { if (lenient) return; throw new TypeError('Illegal invocation'); }
           target = G;
         } else {
-          if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return; throw new TypeError('Illegal invocation'); }
+          if (lenient && isNodeProto) {
+            if (!lenientNode(this)) return;
+          } else if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return; throw new TypeError('Illegal invocation'); }
           target = handlerTarget(this, n);
         }
         if (target !== G) { anyNodeListeners = true; if (!watches.anyNodeListeners && $.isNode(target)) { watches.anyNodeListeners = true; $.walkNext(null, null, -5); } }
@@ -1348,7 +1374,7 @@ const liveList = (proto, compute, names, owner) => {
   let seen = -1, items = null, list;
   let t;
   if (proto === HTMLAllCollection.prototype) {
-    t = ({ call(n = undefined) { return htmlAllItem.call(list, n); } }).call;
+    t = (n = undefined) => allItem(list, n);
     delete t.length;
     delete t.name;
     Object.setPrototypeOf(t, proto);
@@ -1367,10 +1393,13 @@ const liveList = (proto, compute, names, owner) => {
   });
   hide(t, NAMES, names || null);
   list = hide(t, SELF_LIST, new Proxy(t, liveHandler));
-  if (proto === HTMLAllCollection.prototype) $.markHTMLDDA(list);
   if (proto === NodeList.prototype || proto === RadioNodeList.prototype) treeState.liveBrands.set(list, 'NodeList');
   if (proto === HTMLCollection.prototype || proto === HTMLFormControlsCollection.prototype ||
       proto === HTMLOptionsCollection.prototype) treeState.liveBrands.set(list, 'HTMLCollection');
+  if (proto === HTMLAllCollection.prototype) {
+    treeState.liveBrands.set(list, 'HTMLAllCollection');
+    $.markHTMLDDA(list);
+  }
   return list;
 };
 const itemsOf = t => { const f = t[ITEMS]; return f ? f() : null; };
@@ -1404,19 +1433,22 @@ class HTMLCollection {
     return byName(itemsOf(this), n);
   }
 }
+const checkAllCollection = t => {
+  if (treeState.liveBrands.get(t) !== 'HTMLAllCollection') throw new TypeError('Illegal invocation');
+};
+const allItem = (list, n) => {
+  if (n === undefined) return null;
+  n = str(n);
+  const i = indexKey(n);
+  if (i >= 0) return itemsOf(list)[i] || null;
+  return list[NAMES].get(n);
+};
 class HTMLAllCollection {
   constructor() { illegal(); }
-  get length() { return itemsOf(this).length; }
-  item(n = undefined) {
-    if (n === undefined) return null;
-    n = str(n);
-    const i = indexKey(n);
-    if (i >= 0) return itemsOf(this)[i] || null;
-    return this[NAMES] ? this[NAMES].get(n) : null;
-  }
-  namedItem(n) { need(1, arguments, "'namedItem' on 'HTMLAllCollection'"); return this[NAMES] ? this[NAMES].get(str(n)) : null; }
+  get length() { checkAllCollection(this); return itemsOf(this).length; }
+  item(n = undefined) { checkAllCollection(this); return allItem(this, n); }
+  namedItem(n) { checkAllCollection(this); need(1, arguments, "'namedItem' on 'HTMLAllCollection'"); return this[NAMES] ? this[NAMES].get(str(n)) : null; }
 }
-const htmlAllItem = HTMLAllCollection.prototype.item;
 const ARRAY = own({}, Array.prototype);
 for (const m of ['entries', 'keys', 'values', 'forEach']) Object.defineProperty(NodeList.prototype, m, { value: ARRAY[m] || Array.prototype[m], writable: true, configurable: true, enumerable: true });
 for (const C of [NodeList, HTMLCollection, HTMLAllCollection]) hide(C.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);

@@ -82,6 +82,44 @@ const PerformanceResourceTiming = entryClass('PerformanceResourceTiming', ['init
 Object.defineProperty(PerformanceResourceTiming.prototype, 'toJSON', { value: entryToJSON(PerformanceResourceTiming), writable: true, enumerable: true, configurable: true });
 const PerformanceNavigationTiming = entryClass('PerformanceNavigationTiming', ['unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd', 'type', 'redirectCount', 'criticalCHRestart', 'notRestoredReasons', 'confidence'], PerformanceResourceTiming);
 Object.defineProperty(PerformanceNavigationTiming.prototype, 'toJSON', { value: entryToJSON(PerformanceNavigationTiming), writable: true, enumerable: true, configurable: true });
+const visibilityOf = t => {
+  if (!t || !Object.hasOwn(t, PERF) || t[PERF].entryType !== 'visibility-state') throw new TypeError('Illegal invocation');
+  return t[PERF];
+};
+class VisibilityStateEntry extends PerformanceEntry {
+  constructor() { illegal(); }
+  get name() { return visibilityOf(this).name; }
+  get entryType() { return visibilityOf(this).entryType; }
+  get startTime() { return visibilityOf(this).startTime; }
+  get duration() { return visibilityOf(this).duration; }
+}
+tag(VisibilityStateEntry, 'VisibilityStateEntry');
+const NRR = $.symbol('not restored reasons');
+const nrrOf = (t, C) => { if (!(t instanceof C) || !t?.[NRR]) throw new TypeError('Illegal invocation'); return t[NRR]; };
+class NotRestoredReasonDetails {
+  constructor() { illegal(); }
+  get reason() { return nrrOf(this, NotRestoredReasonDetails).reason; }
+  toJSON() { return { reason: nrrOf(this, NotRestoredReasonDetails).reason }; }
+}
+tag(NotRestoredReasonDetails, 'NotRestoredReasonDetails');
+class NotRestoredReasons {
+  constructor() { illegal(); }
+  get src() { return nrrOf(this, NotRestoredReasons).src; }
+  get id() { return nrrOf(this, NotRestoredReasons).id; }
+  get name() { return nrrOf(this, NotRestoredReasons).name; }
+  get url() { return nrrOf(this, NotRestoredReasons).url; }
+  get reasons() { return nrrOf(this, NotRestoredReasons).reasons; }
+  get children() { return nrrOf(this, NotRestoredReasons).children; }
+  toJSON() {
+    const d = nrrOf(this, NotRestoredReasons);
+    return {
+      src: d.src, id: d.id, name: d.name, url: d.url,
+      reasons: d.reasons ? d.reasons.map(r => r.toJSON()) : null,
+      children: d.children ? d.children.map(c => c.toJSON()) : null,
+    };
+  }
+}
+tag(NotRestoredReasons, 'NotRestoredReasons');
 
 // Pages ask for marks and measures by name, so they are kept in a list for
 // each name, in the order in which they were made.
@@ -236,6 +274,14 @@ K.entry = (cls, fields, hidden) => {
   queueForObservers(e);
   return e;
 };
+K.visibilityEntry = startTime => {
+  let name = 'visible';
+  if (K.hidden) name = 'hidden';
+  const e = madeEntry(VisibilityStateEntry, { name, entryType: 'visibility-state', startTime, duration: 0 });
+  e[PERF]._seq = ++perfOrder;
+  perfOther.push(e);
+  queueForObservers(e);
+};
 const picked = (l, name, type) => {
   const out = [];
   for (let i = 0; i < l.length; i++) {
@@ -251,7 +297,7 @@ class PerformanceObserverEntryList {
   getEntriesByName(name, type = undefined) { if (!this?.[PERF]) throw new TypeError('Illegal invocation'); need(1, arguments, "'getEntriesByName' on 'PerformanceObserverEntryList'"); return picked(this[PERF], str(name), type === undefined ? type : str(type)); }
 }
 tag(PerformanceObserverEntryList, 'PerformanceObserverEntryList');
-const WINDOW_ENTRY_TYPES = Object.freeze(['element', 'event', 'first-input', 'largest-contentful-paint', 'layout-shift', 'long-animation-frame', 'longtask', 'mark', 'measure', 'navigation', 'paint', 'resource']);
+const WINDOW_ENTRY_TYPES = Object.freeze(['element', 'event', 'first-input', 'largest-contentful-paint', 'layout-shift', 'long-animation-frame', 'longtask', 'mark', 'measure', 'navigation', 'paint', 'resource', 'visibility-state']);
 const WORKER_ENTRY_TYPES = Object.freeze(['mark', 'measure', 'resource']);
 const supportedTypes = () => (G.document ? WINDOW_ENTRY_TYPES : WORKER_ENTRY_TYPES);
 class PerformanceObserver {

@@ -205,6 +205,7 @@ const OP_BREAK: i64 = 187; // patched breakpoint placeholder
 const OP_ARG_MAP: i64 = 188;  // args slot, slot to keep it in, mask of the shared elements
 const OP_ARG_LOAD: i64 = 189; // hops slot index: replace the parameter's value with the element
 const OP_ARG_SYNC: i64 = 190; // hops slot index: copy the value to the element, keep it
+const OP_COVER: i64 = 191; // counts a part of a function: 2 * its place in Es.cov_slots, or 1 + 2 * that in Es.cov_fns
 
 // Binding kinds.
 const BK_VAR: i64 = 0;
@@ -272,8 +273,10 @@ struct Target {
     fin_node: i64,    // finally block node for kind 3
     is_loop: bool,
     scope: i64 = -1,  // the scope it was pushed in
+    left: bool = false, again: bool = false, // coverage: code that can run breaks and continues
 }
 struct FnCtx {
+    cov: i64 = -1, // in Es.cov_fns
     fi: i64,
     code_mark: i64,
     scope: i64,
@@ -321,6 +324,19 @@ root struct Cs {
     mark_pos: i32[>..] = [],
     block_names: dictionary<i64, i64> = dictionary<i64, i64> {},
     block_list: i64[>..] = [],
+    // Coverage, see cov_hit.
+    cov: bool = false,
+    cov_ids: dictionary<i64, i64> = dictionary<i64, i64> {}, // node or function, and kind -> its counter
+    cov_hints: dictionary<i64, i64> = dictionary<i64, i64> {}, // function -> what it is assigned to
+    cov_at: i64[>..] = [],   // counters in `code`
+    cov_own: i64 = -1,       // the next function is a part of this one
+    cov_from: i64 = -1,      // and starts here
+    cov_last: i64 = -1,      // the statement that ends a list
+    cov_list: bool = false,  // it is in one
+    cov_chain: i64 = -1,     // where the optional chain ends
+    cov_dead: bool = false,  // nothing gets behind the last statement
+    cov_end: i64 = -1,       // of the statement in another one that is compiled now
+    cov_mute: bool = false,  // V8 has no counters for what can't run
 }
 
 // Generation-stamped open-addressed tables for O(1) cs_reset across modules.
@@ -470,6 +486,7 @@ fn cs_reset(c: Cs&, relocatable: bool) {
     c.mark_pos.clear();
     if c.block_names.count > 0 { c.block_names.clear(); }
     c.block_list.clear();
+    c.cov = false;
 }
 
 fn cs_release(c: Cs&) {
@@ -575,6 +592,12 @@ fn code_done(c: Cs&, es: Es&, mark: i64, marks: i64) -> i64 {
         while first > 0 && c.refs[first - 1] >= mark { first -= 1; }
         for i in first..c.refs.len { es.script_refs.push((start + c.refs[i] - mark) as i32); }
         c.refs.resize(first, 0);
+    }
+    if c.cov {
+        var first = c.cov_at.len;
+        while first > 0 && c.cov_at[first - 1] >= mark { first -= 1; }
+        for i in first..c.cov_at.len { es.cov_at.push(start + c.cov_at[i] - mark); }
+        c.cov_at.resize(first, 0);
     }
     c.code.resize(mark, 0);
     let mcount = c.mark_pc.len - marks;
@@ -1674,7 +1697,7 @@ recursive fn compile_callee(c: Cs&, p: const Ps&, es: Es&, callee: i64) {
             }
         }
         compile_expr(c, p, es, n.a);
-        if n.f == 1 { record_chain(c, emit_jnullish(c, 0)); }
+        if n.f == 1 { record_chain(c, emit_jnullish(c, 0)); if c.cov { cov_hit(c, es, x, 1, cov_skip(c, es, p.nodes[n.a].end), c.cov_chain); } }
         mark_at(c, n.end - es.strs[n.b].len);
         emit1(c, OP_GET_METHOD, n.b);
         return;
@@ -1689,7 +1712,7 @@ recursive fn compile_callee(c: Cs&, p: const Ps&, es: Es&, callee: i64) {
             return;
         }
         compile_expr(c, p, es, n.a);
-        if n.f == 1 { record_chain(c, emit_jnullish(c, 0)); }
+        if n.f == 1 { record_chain(c, emit_jnullish(c, 0)); if c.cov { cov_hit(c, es, x, 1, cov_skip(c, es, p.nodes[n.a].end), c.cov_chain); } }
         compile_expr(c, p, es, n.b);
         emit(c, OP_GET_ELEM_KEEP);
         emit(c, OP_SWAP);
@@ -1712,6 +1735,269 @@ recursive fn compile_callee(c: Cs&, p: const Ps&, es: Es&, callee: i64) {
     }
     compile_expr(c, p, es, callee);
     emit(c, OP_UNDEF);
+}
+
+// ---------------------------------------------------------------------------
+// Coverage
+//
+// While a document is measured, its scripts are compiled with an OP_COVER where
+// V8 counts, so that both tell the same of every part of a function. The host
+// turns the counts into what Chromium answers, see host/coverage-js.mjs. A call
+// is counted in enter_frame: compiled code doesn't run meanwhile.
+
+fn covering(es: const Es&) -> bool {
+    return es.cov_on && !es.cov_quiet && !es.loading_prelude && world_off(es.compile_world) == 0 &&
+        (es.realms[world_realm(es.compile_world)].debug_mask & COVER_MASK) != 0;
+}
+recursive fn cov_begin(c: Cs&) {
+    c.cov = true;
+    c.cov_ids.clear();
+    c.cov_hints.clear();
+    c.cov_at.clear();
+    c.cov_own = -1; c.cov_from = -1; c.cov_last = -1; c.cov_chain = -1;
+    c.cov_dead = false; c.cov_mute = false;
+}
+recursive fn cov_emit(c: Cs&, what: i64) {
+    c.cov_at.push(c.code.len);
+    emit1(c, OP_COVER, what);
+}
+// The next token at or behind a place in the source.
+recursive fn cov_skip(c: const Cs&, es: const Es&, from: i64) -> i64 {
+    var i = c.base + from;
+    let n = es.src.len;
+    while i < n {
+        let b = es.src[i];
+        if b == ' ' || (b >= 9 && b <= 13) { i += 1; }
+        else if b == '/' && i + 1 < n && es.src[i + 1] == '/' { while i < n && !ends_line(es.src[..], i) { i += 1; } }
+        else if b == '/' && i + 1 < n && es.src[i + 1] == '*' {
+            i += 2;
+            while i + 1 < n && !(es.src[i] == '*' && es.src[i + 1] == '/') { i += 1; }
+            i += 2;
+        } else {
+            let wide = if b >= 0x80 { odd_space(es.src[..], i) } else { 0 };
+            if wide == 0 { break; }
+            i += wide;
+        }
+    }
+    return i - c.base;
+}
+// The counter of a part of the function, or of what follows a statement (`to` is
+// -1). Code that is compiled more than once, as that of `finally`, has only one.
+recursive fn cov_slot(c: Cs&, es: Es&, id: i64, kind: i64, from: i64, to: i64) -> i64 {
+    let f = c.fctx[c.fctx.len - 1].cov;
+    if f < 0 || c.cov_mute { return -1; }
+    let key = id * 8 + kind;
+    let known = dict_or(c.cov_ids, key, -1);
+    if known >= 0 { return known; }
+    let s = es.cov_slots.len;
+    es.cov_slots.push(CovSlot { start: c.base + from, end: if to < 0 { -1 } else { c.base + to }, prev: es.cov_fns[f].slots });
+    es.cov_fns[f].slots = s;
+    c.cov_ids.insert(key, s);
+    return s;
+}
+recursive fn cov_hit(c: Cs&, es: Es&, id: i64, kind: i64, from: i64, to: i64) {
+    let s = cov_slot(c, es, id, kind, from, to);
+    if s >= 0 { cov_emit(c, s * 2); }
+}
+recursive fn cov_body(c: Cs&, p: const Ps&, part: i64) {
+    c.cov_last = part;
+    c.cov_list = false;
+    c.cov_end = p.nodes[part].end;
+    c.cov_dead = false;
+}
+// A statement in another one. What follows it is what follows that.
+recursive fn cov_part(c: Cs&, p: const Ps&, es: Es&, id: i64, part: i64) {
+    cov_hit(c, es, id, 1, p.nodes[part].pos, p.nodes[part].end);
+    cov_body(c, p, part);
+}
+recursive fn cov_right(c: Cs&, p: const Ps&, es: Es&, id: i64) {
+    cov_hit(c, es, id, 1, cov_skip(c, es, p.nodes[p.nodes[id].b].end), p.nodes[p.nodes[id].c].end);
+    let left = cov_const(p, p.nodes[id].b);
+    let op = p.nodes[id].a;
+    if (op == P_ANDAND && left == COV_NO) || (op == P_OROR && left == COV_YES) || (op == P_QQ && left != 0 && !cov_nullish(p, p.nodes[id].b)) { c.cov_mute = true; }
+}
+// V8 leaves out what a literal rules out.
+const COV_YES: i64 = 1;
+const COV_NO: i64 = 2;
+recursive fn cov_const(p: const Ps&, id: i64) -> i64 {
+    let n = p.nodes[unparen(p, id)];
+    match n.k {
+        N_TRUE => { return COV_YES; },
+        N_FALSE, N_NULL => { return COV_NO; },
+        N_NUM => { if n.a >= 0 { return 0; } let x = p.numbers[n.b]; return if x == 0.0 || x != x { COV_NO } else { COV_YES }; },
+        N_UNARY => { if n.a != P_BANG { return 0; } let x = cov_const(p, n.b); return if x == 0 { 0 } else { 3 - x }; },
+        _ => { return 0; },
+    }
+}
+recursive fn cov_nullish(p: const Ps&, id: i64) -> bool { return p.nodes[unparen(p, id)].k == N_NULL; }
+// Before each statement of a list. Nothing after `return` has counters.
+recursive fn cov_next(c: Cs&, p: const Ps&, start: i64, count: i64, i: i64) {
+    if c.cov_dead { c.cov_mute = true; }
+    c.cov_list = true;
+    var last = count - 1;
+    while last > i && p.nodes[p.lists[start + last]].k == N_EMPTY { last -= 1; }
+    c.cov_last = if i == last { p.lists[start + i] } else { -1 };
+}
+recursive fn cov_listed(c: Cs&, muted: bool) {
+    if c.cov_mute && !muted { c.cov_dead = true; }
+    c.cov_mute = muted;
+}
+recursive fn cov_resumed(c: Cs&, es: Es&, id: i64, end: i64) {
+    let at = cov_skip(c, es, end);
+    let next = if c.base + at < es.src.len && es.src[c.base + at] == ';' { at + 1 } else { end };
+    if next != c.cov_end { cov_hit(c, es, id, 0, next, -1); }
+}
+// Where the keyword before the block of a finally clause is.
+recursive fn cov_finally(c: const Cs&, es: const Es&, open: i64) -> i64 {
+    var at = open - 7;
+    while at > 0 && !(es.src[c.base + at] == 'f' && es.src[c.base + at..c.base + at + 7] == "finally") { at -= 1; }
+    return at;
+}
+// What follows a statement, unless that ends a list.
+recursive fn cov_after(c: Cs&, p: const Ps&, es: Es&, id: i64) {
+    let n = p.nodes[id];
+    var end: i64 = n.end;
+    match n.k {
+        N_RETURN, N_THROW, N_BREAK, N_CONTINUE => { let _never = cov_slot(c, es, id, 0, end, -1); return; },
+        N_DO => { end = p.nodes[n.a].end; },
+        N_IF, N_WHILE, N_FOR, N_FOR_IN, N_FOR_OF, N_TRY, N_SWITCH, N_BLOCK => {},
+        _ => { return; },
+    }
+    cov_hit(c, es, id, 0, end, -1);
+}
+// V8 puts a loop with variables of its own in a block, and doesn't see that the
+// loop ends the list then.
+recursive fn cov_wrapped(p: const Ps&, id: i64) -> bool {
+    let n = p.nodes[id];
+    return (n.k == N_FOR || n.k == N_FOR_IN || n.k == N_FOR_OF) && n.a >= 0 && p.nodes[n.a].k == N_VAR && p.nodes[n.a].a != 0;
+}
+// A function starts. Its own code is counted for `cov_own`, when that is set.
+recursive fn cov_open(c: Cs&, es: Es&, t: i64, fi: i64, start: i64, end: i64) {
+    let own = c.cov_own;
+    let from = c.cov_from;
+    c.cov_own = -1;
+    c.cov_from = -1;
+    let at = c.fctx.len - 1;
+    c.cov_dead = false;
+    if own >= 0 { c.fctx[at].cov = own; return; }
+    if c.cov_mute { return; }
+    let key = fi * 8 + 4;
+    var f = dict_or(c.cov_ids, key, -1);
+    if f < 0 {
+        let hint = dict_or(c.cov_hints, fi, -1);
+        f = es.cov_fns.len;
+        es.cov_fns.push(CovFn {
+            tmpl: t, start: if from >= 0 { c.base + from } else { start }, end: end, realm: world_realm(es.compile_world), parts: true,
+            hint: if hint < 0 { -1 } else { hint >> 16 }, hint_len: hint & 0xffff,
+        });
+        c.cov_ids.insert(key, f);
+    }
+    if es.cov_of.len <= t { es.cov_of.resize(t + 1, -1); }
+    es.cov_of[t] = f as i32;
+    // Its calls never take the short way of a leaf.
+    es.tmpl_tier[t] = -1;
+    c.fctx[at].cov = f;
+}
+// The fields of a class together are one function.
+recursive fn cov_fields(c: Cs&, p: const Ps&, es: Es&, id: i64, t: i64, kind: i64) -> i64 {
+    let key = id * 8 + 4 + kind;
+    let known = dict_or(c.cov_ids, key, -1);
+    if known >= 0 { return known; }
+    if c.cov_mute { return -1; }
+    let n = p.nodes[id];
+    var first: i64 = -1;
+    var end: i64 = -1;
+    for i in n.d {
+        let m = p.nodes[p.lists[n.c + i]];
+        let runs = m.c == CM_STATIC_BLOCK || (m.c == CM_FIELD && (m.f & 1) != 0);
+        if if kind == COV_STATICS { !runs } else { m.c != CM_FIELD || runs } { continue; }
+        if first < 0 { first = m.pos; }
+        end = if m.b >= 0 { p.funcs[p.nodes[m.b].a].src_end - p.base } else { m.end };
+        // Without a value, the field's semicolon is not a part of it.
+        if m.b < 0 && es.src[c.base + end - 1] == ';' {
+            end -= 1;
+            while es.src[c.base + end - 1] <= 32 { end -= 1; }
+        }
+    }
+    if first < 0 { return -1; }
+    let f = es.cov_fns.len;
+    es.cov_fns.push(CovFn { tmpl: t, kind: kind, start: c.base + first, end: c.base + end, realm: world_realm(es.compile_world), parts: true });
+    c.cov_ids.insert(key, f);
+    return f;
+}
+// Functions without a name are called after what they are assigned to.
+recursive fn cov_path(p: const Ps&, es: Es&, id: i64) {
+    let n = p.nodes[unparen(p, id)];
+    var name: i64 = -1;
+    if n.k == N_IDENT { name = n.a; }
+    else if n.k == N_STR { name = n.a; }
+    else if n.k == N_NUM && n.a < 0 { name = num_to_str(es, p.numbers[n.b]); }
+    else if n.k == N_DOT { cov_path(p, es, n.a); name = n.b; }
+    else if n.k == N_INDEX { 
+        cov_path(p, es, n.a);
+        if p.nodes[n.b].k == N_STR { name = p.nodes[n.b].a; } else {
+            if es.cov_text.len > cov_text_from { es.cov_text.push('.'); }
+            es.cov_text.append("<computed>");
+        }
+    }
+    if name >= 0 { cov_word(es, name); }
+}
+recursive fn cov_word(es: Es&, name: i64) {
+    let at = es.cov_text.len;
+    if at > cov_text_from { es.cov_text.push('.'); }
+    let from = es.cov_text.len;
+    let word = es.strs[name];
+    units_to_utf8(es.cov_text, es.units[word.start..word.start + word.len]);
+    if es.cov_text[from..] == "prototype" { es.cov_text.resize(at); }
+}
+var cov_text_from: i64 = 0;
+recursive fn cov_name(c: Cs&, p: const Ps&, es: Es&, target: i64, value: i64) {
+    cov_text_from = es.cov_text.len;
+    // V8 takes a function with a capital for a constructor.
+    let around = p.funcs[c.fctx[c.fctx.len - 1].fi].name;
+    if around >= 0 && p.nodes[target].k != N_STR && p.nodes[target].k != N_NUM {
+        let word = es.strs[around];
+        if word.len > 0 && es.units[word.start] >= 'A' && es.units[word.start] <= 'Z' { cov_word(es, around); }
+    }
+    let own = es.cov_text.len;
+    cov_path(p, es, target);
+    if es.cov_text.len == own { es.cov_text.resize(cov_text_from); return; }
+    let len = es.cov_text.len - cov_text_from;
+    if len == 0 || len > 0xffff || !cov_named(c, p, value, (cov_text_from << 16) | len) { es.cov_text.resize(cov_text_from); }
+}
+recursive fn cov_named(c: Cs&, p: const Ps&, id: i64, hint: i64) -> bool {
+    if id < 0 { return false; }
+    let n = p.nodes[unparen(p, id)];
+    match n.k {
+        N_FUNC => {
+            if p.funcs[n.a].name >= 0 { return false; }
+            c.cov_hints.insert(n.a, hint);
+            return true;
+        },
+        N_CLASS => {
+            if n.a >= 0 { return false; }
+            for i in n.d {
+                let m = p.nodes[p.lists[n.c + i]];
+                if m.d == 1 { c.cov_hints.insert(p.nodes[m.b].a, hint); return true; }
+            }
+            return false;
+        },
+        N_LOGICAL, N_COND => {
+            let left = cov_named(c, p, n.b, hint);
+            return cov_named(c, p, n.c, hint) || left;
+        },
+        N_ASSIGN => { return cov_named(c, p, n.c, hint); },
+        N_OBJECT => {
+            var some = false;
+            for i in n.b {
+                let m = p.nodes[p.lists[n.a + i]];
+                if m.c != PK_SPREAD && m.d != 1 && (m.f & PF_COMPUTED) != 0 && anon_fn(p, m.b) && cov_named(c, p, m.b, hint) { some = true; }
+            }
+            return some;
+        },
+        N_SEQ => { return n.b > 0 && cov_named(c, p, p.lists[n.a + n.b - 1], hint); },
+        _ => { return false; },
+    }
 }
 
 fn record_chain(c: Cs&, at: i64) {
@@ -1743,6 +2029,7 @@ recursive fn compile_call(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         // optional call: check fn (below this)
         emit(c, OP_SWAP);
         record_chain(c, emit_jnullish(c, 1));
+        if c.cov { cov_hit(c, es, id, 1, cov_skip(c, es, p.nodes[n.a].end), c.cov_chain); }
         emit(c, OP_SWAP);
     }
     let spread = compile_args(c, p, es, n.b, n.c);
@@ -1904,17 +2191,26 @@ recursive fn compile_expr(c: Cs&, p: const Ps&, es: Es&, id: i64) {
             if n.a == P_OROR { op = OP_JT_KEEP; }
             if n.a == P_QQ { op = OP_JNN_KEEP; }
             let j = emit_jump(c, op);
+            let muted = c.cov_mute;
+            if c.cov { cov_right(c, p, es, id); }
             compile_expr(c, p, es, n.c);
+            c.cov_mute = muted;
             patch(c, j);
         },
         N_ASSIGN => { compile_assign(c, p, es, id); },
         N_COND => {
+            let muted = c.cov_mute;
+            let sure = if c.cov { cov_const(p, n.a) } else { 0 };
             compile_expr(c, p, es, n.a);
             let jf = emit_jump(c, OP_JF);
+            if c.cov { cov_hit(c, es, id, 1, cov_skip(c, es, p.nodes[n.a].end), p.nodes[n.b].end); c.cov_mute = muted || sure == COV_NO; }
             compile_expr(c, p, es, n.b);
+            c.cov_mute = muted;
             let je = emit_jump(c, OP_JMP);
             patch(c, jf);
+            if c.cov { cov_hit(c, es, id, 2, cov_skip(c, es, p.nodes[n.b].end), p.nodes[n.c].end); c.cov_mute = muted || sure == COV_YES; }
             compile_expr(c, p, es, n.c);
+            c.cov_mute = muted;
             patch(c, je);
         },
         N_CALL => { compile_call(c, p, es, id); },
@@ -1961,7 +2257,7 @@ recursive fn compile_expr(c: Cs&, p: const Ps&, es: Es&, id: i64) {
                 }
             }
             compile_expr(c, p, es, n.a);
-            if n.f == 1 { record_chain(c, emit_jnullish(c, 0)); }
+            if n.f == 1 { record_chain(c, emit_jnullish(c, 0)); if c.cov { cov_hit(c, es, id, 1, cov_skip(c, es, p.nodes[n.a].end), c.cov_chain); } }
             mark_at(c, n.end - es.strs[n.b].len);
             emit1(c, OP_GET_PROP, n.b);
         },
@@ -1981,13 +2277,16 @@ recursive fn compile_expr(c: Cs&, p: const Ps&, es: Es&, id: i64) {
                 }
             }
             compile_expr(c, p, es, n.a);
-            if n.f == 1 { record_chain(c, emit_jnullish(c, 0)); }
+            if n.f == 1 { record_chain(c, emit_jnullish(c, 0)); if c.cov { cov_hit(c, es, id, 1, cov_skip(c, es, p.nodes[n.a].end), c.cov_chain); } }
             compile_expr(c, p, es, n.b);
             emit(c, OP_GET_ELEM);
         },
         N_CHAIN => {
             let mark = c.chain_lists.len;
+            let outer_end = c.cov_chain;
+            c.cov_chain = n.end;
             compile_expr(c, p, es, n.a);
+            c.cov_chain = outer_end;
             let target = here(c);
             for i in mark..c.chain_lists.len { patch_to(c, c.chain_lists[i], target); }
             c.chain_lists.resize(mark, 0);
@@ -2001,13 +2300,15 @@ recursive fn compile_expr(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         N_AWAIT => {
             compile_expr(c, p, es, n.a);
             emit(c, OP_AWAIT);
+            if c.cov { cov_resumed(c, es, id, n.end); }
         },
         N_YIELD => {
-            if n.f == 1 { compile_yield_star(c, p, es, n.a); }
+            if n.f == 1 { compile_yield_star(c, p, es, n.a); if c.cov { cov_resumed(c, es, id, n.end); } }
             else {
                 compile_expr(c, p, es, n.a);
                 if (c.fctx[c.fctx.len - 1].flags & FN_ASYNC) != 0 { emit(c, OP_AWAIT); }
                 emit(c, OP_YIELD);
+                if c.cov { cov_resumed(c, es, id, n.end); }
             }
         },
         N_SPREAD => { cs_error(c, "Unexpected spread"); emit(c, OP_UNDEF); },
@@ -2093,6 +2394,7 @@ recursive fn compile_object(c: Cs&, p: const Ps&, es: Es&, id: i64) {
             emit1(c, OP_CLOSURE, t);
             emit(c, OP_SET_HOME_OBJ_K);
         } else {
+            if c.cov && !computed { cov_name(c, p, es, key, pn.b); }
             compile_expr(c, p, es, pn.b);
             if anon_fn(p, pn.b) { emit(c, OP_SET_FN_NAME); }
         }
@@ -2291,6 +2593,7 @@ recursive fn compile_assign(c: Cs&, p: const Ps&, es: Es&, id: i64) {
     let n = p.nodes[id];
     let op = n.a;
     let target = n.b;
+    if c.cov { cov_name(c, p, es, target, n.c); }
     let tk = p.nodes[unparen(p, target)].k;
     if op == 0 && (tk == N_ARRAY_PAT || tk == N_OBJ_PAT) {
         compile_expr(c, p, es, n.c);
@@ -2542,6 +2845,7 @@ recursive fn compile_finally(c: Cs&, p: const Ps&, es: Es&, fin: i64) {
         emit(c, OP_SAVE_COMPLETION);
         push_target(c, -1, 7, false);
     }
+    if c.cov { cov_hit(c, es, fin, 2, cov_finally(c, es, p.nodes[fin].pos), p.nodes[fin].end); c.cov_last = fin; c.cov_dead = false; }
     compile_stmt(c, p, es, fin);
     if save {
         c.targets.pop();
@@ -2583,10 +2887,14 @@ fn find_continue(c: const Cs&, label: i64) -> i64 {
 }
 
 recursive fn compile_block_list(c: Cs&, p: const Ps&, es: Es&, start: i64, count: i64) {
+    let muted = c.cov_mute;
+    c.cov_dead = false;
     for i in count {
         let st = p.lists[start + i];
+        if c.cov { cov_next(c, p, start, count, i); }
         compile_stmt(c, p, es, st);
     }
+    if c.cov { cov_listed(c, muted); }
 }
 
 // The handler of a try statement can't declare the names of its parameter.
@@ -2725,7 +3033,10 @@ recursive fn compile_condition(c: Cs&, p: const Ps&, es: Es&, id: i64, list: i64
     if n.k == N_LOGICAL && (n.a == P_ANDAND || n.a == P_OROR) {
         let join = (n.a == P_OROR) == on_true;
         let left = compile_condition(c, p, es, n.b, if join { list } else { -1 }, n.a == P_OROR);
+        let muted = c.cov_mute;
+        if c.cov { cov_right(c, p, es, unparen(p, id)); }
         let right = compile_condition(c, p, es, n.c, if join { left } else { list }, on_true);
+        c.cov_mute = muted;
         if !join { plist_patch(c, left, here(c)); }
         return right;
     }
@@ -2744,6 +3055,7 @@ recursive fn compile_expr_discard(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         }
     } else if en.k == N_ASSIGN && en.a != P_ANDAND && en.a != P_OROR && en.a != P_QQ {
         let tgt = unparen(p, en.b);
+        if c.cov { cov_name(c, p, es, tgt, en.c); }
         let tn = p.nodes[tgt];
         if tn.k == N_IDENT {
             let s = direct_mut_local_slot(c, p, tgt);
@@ -2813,6 +3125,18 @@ recursive fn compile_expr_discard(c: Cs&, p: const Ps&, es: Es&, id: i64) {
     emit(c, OP_POP);
 }
 recursive fn compile_stmt(c: Cs&, p: const Ps&, es: Es&, id: i64) {
+    if !c.cov || id < 0 { compile_plain_stmt(c, p, es, id); return; }
+    let last = c.cov_last == id;
+    let list = c.cov_list;
+    var own = id;
+    // Whoever breaks out of a labeled statement goes on after it too.
+    if p.nodes[id].k == N_LABELED { own = p.nodes[id].b as i64; c.cov_last = own; }
+    compile_plain_stmt(c, p, es, id);
+    match p.nodes[own].k { N_RETURN, N_THROW, N_BREAK, N_CONTINUE => { c.cov_dead = true; }, _ => {}, }
+    while p.nodes[own].k == N_LABELED { own = p.nodes[own].b as i64; }
+    if !last || (list && cov_wrapped(p, own)) { cov_after(c, p, es, own); }
+}
+recursive fn compile_plain_stmt(c: Cs&, p: const Ps&, es: Es&, id: i64) {
     if id < 0 { return; }
     let n = p.nodes[id];
     if !es.loading_prelude && n.pos >= 0 && n.k != N_BLOCK && n.k != N_EMPTY && n.k != N_FUNC_DECL { mark_at(c, n.pos); }
@@ -2847,16 +3171,31 @@ recursive fn compile_stmt(c: Cs&, p: const Ps&, es: Es&, id: i64) {
             }
         },
         N_IF => {
+            let muted = c.cov_mute;
+            let sure = if c.cov { cov_const(p, n.a) } else { 0 };
             let jfs = compile_condition(c, p, es, n.a, -1, false);
+            if c.cov { cov_part(c, p, es, id, n.b); c.cov_mute = muted || sure == COV_NO; }
             compile_stmt(c, p, es, n.b);
+            let ends = c.cov_dead || sure == COV_NO;
+            c.cov_mute = muted;
+            c.cov_dead = false;
             if n.c >= 0 {
                 let je = emit_jump(c, OP_JMP);
                 plist_patch(c, jfs, here(c));
+                if c.cov {
+                    // To V8 an empty one is none, but it has a counter.
+                    if p.nodes[n.c].k == N_EMPTY { let _never = cov_slot(c, es, id, 2, p.nodes[n.b].end, p.nodes[n.c].end); }
+                    else { cov_hit(c, es, id, 2, p.nodes[n.b].end, p.nodes[n.c].end); }
+                    cov_body(c, p, n.c);
+                    c.cov_mute = muted || sure == COV_YES;
+                }
                 compile_stmt(c, p, es, n.c);
+                c.cov_mute = muted;
                 patch(c, je);
             } else {
                 plist_patch(c, jfs, here(c));
             }
+            c.cov_dead = ends && (c.cov_dead || sure == COV_YES);
         },
         N_BLOCK => {
             if n.b == 0 {
@@ -2902,6 +3241,7 @@ recursive fn compile_stmt(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         N_BREAK => {
             let t = find_break(c, n.a);
             if t < 0 { cs_error(c, "Illegal break statement"); return; }
+            if !c.cov_mute { c.targets[t].left = true; }
             emit_unwind(c, p, es, t, false);
             let j = emit_jump(c, OP_JMP);
             c.targets[t].brk = plist_add(c, c.targets[t].brk, j);
@@ -2909,6 +3249,7 @@ recursive fn compile_stmt(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         N_CONTINUE => {
             let t = find_continue(c, n.a);
             if t < 0 { cs_error(c, "Illegal continue statement"); return; }
+            if !c.cov_mute { c.targets[t].again = true; }
             emit_unwind(c, p, es, t, true);
             let j = emit_jump(c, OP_JMP);
             c.targets[t].cont = plist_add(c, c.targets[t].cont, j);
@@ -2954,7 +3295,7 @@ recursive fn compile_var(c: Cs&, p: const Ps&, es: Es&, id: i64) {
             emit(c, OP_UNDEF);
         } else {
             var name: i64 = -1;
-            if p.nodes[dn.a].k == N_IDENT { name = p.nodes[dn.a].a; }
+            if p.nodes[dn.a].k == N_IDENT { name = p.nodes[dn.a].a; if c.cov { cov_name(c, p, es, dn.a, dn.b); } }
             compile_named(c, p, es, dn.b, name);
         }
         if is_using && dslot >= 0 {
@@ -2984,6 +3325,7 @@ recursive fn compile_labeled(c: Cs&, p: const Ps&, es: Es&, id: i64) {
     if bk == N_SWITCH { compile_switch(c, p, es, body, n.a); return; }
     let t = push_target(c, n.a, 2, false);
     compile_stmt(c, p, es, body);
+    c.cov_dead = c.cov_dead && !c.targets[t].left;
     plist_patch(c, c.targets[t].brk, here(c));
     c.targets.pop();
 }
@@ -2993,7 +3335,12 @@ recursive fn compile_while(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i64) {
     let t = push_target(c, label, 0, true);
     let top = here(c);
     let jf = compile_cond_jf(c, p, es, n.a);
+    let muted = c.cov_mute;
+    let sure = if c.cov { cov_const(p, n.a) } else { 0 };
+    if c.cov { cov_part(c, p, es, id, n.b); c.cov_mute = muted || sure == COV_NO; }
     compile_stmt(c, p, es, n.b);
+    c.cov_mute = muted;
+    c.cov_dead = sure == COV_YES && !c.targets[t].left;
     plist_patch(c, c.targets[t].cont, top);
     emit1(c, OP_JMP, top);
     patch(c, jf);
@@ -3005,9 +3352,12 @@ recursive fn compile_do(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i64) {
     let n = p.nodes[id];
     let t = push_target(c, label, 0, true);
     let top = here(c);
+    if c.cov { cov_part(c, p, es, id, n.a); }
     compile_stmt(c, p, es, n.a);
+    let ends = c.cov_dead && !c.targets[t].again;
     plist_patch(c, c.targets[t].cont, here(c));
     compile_expr(c, p, es, n.b);
+    c.cov_dead = c.cov && (ends || cov_const(p, n.b) == COV_YES) && !c.targets[t].left;
     emit1(c, OP_JT, top);
     plist_patch(c, c.targets[t].brk, here(c));
     c.targets.pop();
@@ -3381,7 +3731,12 @@ recursive fn compile_for(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i64) {
     if n.b >= 0 {
         jf = compile_cond_jf(c, p, es, n.b);
     }
+    let muted = c.cov_mute;
+    let sure = if !c.cov { 0 } else if n.b < 0 { COV_YES } else { cov_const(p, n.b) };
+    if c.cov { cov_part(c, p, es, id, n.d); c.cov_mute = muted || sure == COV_NO; }
     compile_stmt(c, p, es, n.d);
+    c.cov_mute = muted;
+    c.cov_dead = sure == COV_YES && !c.targets[t].left;
     plist_patch(c, c.targets[t].cont, here(c));
     // A closure can retain the old binding. Keep the environment copy in
     // that case and never batch across it.
@@ -3535,6 +3890,7 @@ recursive fn compile_for_in_of(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i6
     }
     // stack: ... value
     let body_pc = here(c);
+    if c.cov { cov_part(c, p, es, id, n.c); }
     var pushed = false;
     var scoped = false;
     let is_using = decl_kind == 3 || decl_kind == 4;
@@ -3604,6 +3960,7 @@ recursive fn compile_for_in_of(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i6
     // iteration finished: iterator exhausted, just drop it
     patch(c, jdone);
     if is_of { emit(c, OP_TRY_POP); emit(c, OP_POP); emit(c, OP_POP); } else { emit(c, OP_POP); }
+    c.cov_dead = false;
     let jend = emit_jump(c, OP_JMP);
     // break: close the iterator
     plist_patch(c, c.targets[t].brk, here(c));
@@ -3697,11 +4054,13 @@ recursive fn compile_switch(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i64) 
         if c.jstack[jb + i] >= 0 { let j = c.jstack[jb + i]; patch(c, j); }
         if i == default_idx { patch(c, jdefault); }
         if i > 0 && pushed { tdz_set(c, c.cur_scope, TDZ_DONE, TDZ_MAYBE); }
+        if c.cov { cov_part(c, p, es, p.lists[n.b + i], p.lists[n.b + i]); c.cov_end = -1; }
         compile_block_list(c, p, es, cn.b, cn.c);
     }
     if pushed { tdz_end(c, c.cur_scope); }
     if default_idx < 0 { patch(c, jdefault); }
     c.jstack.resize(jb);
+    c.cov_dead = c.cov_dead && default_idx >= 0 && !c.targets[t].left;
     plist_patch(c, c.targets[t].brk, here(c));
     c.targets.pop();
     c.targets.pop();
@@ -3731,11 +4090,14 @@ recursive fn compile_try(c: Cs&, p: const Ps&, es: Es&, id: i64) {
     if handler >= 0 {
         let jcatch = emit_jump(c, OP_CATCH_PUSH);
         push_target(c, -1, 8, false);
+        c.cov_last = blk_node;
         compile_stmt(c, p, es, blk_node);
+        let ends = c.cov_dead;
         c.targets.pop();
         emit(c, OP_TRY_POP);
         let jover = emit_jump(c, OP_JMP);
         patch(c, jcatch);
+        if c.cov { cov_hit(c, es, id, 1, cov_skip(c, es, p.nodes[blk_node].end), p.nodes[handler].end); }
         // The handler starts with a fresh result and the exception on the stack.
         begin_result(c, N_TRY);
         if param >= 0 {
@@ -3746,6 +4108,8 @@ recursive fn compile_try(c: Cs&, p: const Ps&, es: Es&, id: i64) {
             compile_pattern(c, p, es, param, 1);
             if p.nodes[param].k == N_IDENT { c.binds[c.scopes[s].first_bind].soft = BS_CATCH; }
             c.catch_scope = s;
+            c.cov_last = handler;
+            c.cov_dead = false;
             compile_stmt(c, p, es, handler);
             c.catch_scope = -1;
             emit(c, OP_POP_ENV);
@@ -3753,10 +4117,15 @@ recursive fn compile_try(c: Cs&, p: const Ps&, es: Es&, id: i64) {
             pop_scope(c);
         } else {
             emit(c, OP_POP);
+            c.cov_last = handler;
+            c.cov_dead = false;
             compile_stmt(c, p, es, handler);
         }
+        c.cov_dead = c.cov_dead && ends;
         patch(c, jover);
+        if c.cov && fin >= 0 { cov_hit(c, es, id, 3, p.nodes[handler].end, -1); }
     } else {
+        c.cov_last = blk_node;
         compile_stmt(c, p, es, blk_node);
     }
     if fin >= 0 {
@@ -3768,6 +4137,7 @@ recursive fn compile_try(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         // An abrupt exit discards the pending exception as well.
         push_target(c, -1, 7, false);
         begin_result(c, N_TRY);
+        if c.cov { cov_hit(c, es, fin, 2, cov_finally(c, es, p.nodes[fin].pos), p.nodes[fin].end); c.cov_last = fin; c.cov_dead = false; }
         compile_stmt(c, p, es, fin);
         c.targets.pop();
         emit(c, OP_RETHROW);
@@ -4210,6 +4580,7 @@ recursive fn compile_function(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
     c.nfns += 1;
     c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: fr.flags, inner: c.nfns });
     es.tmpls[t].flags = tf as u16;
+    if c.cov { cov_open(c, es, t, fi, fr.src_start, fr.src_end); }
     let arrow = (fr.flags & FN_ARROW) != 0;
     let mod_body = (fr.flags & FN_MODULE_BODY) != 0;
     var want: i64 = 0;
@@ -4332,6 +4703,7 @@ recursive fn compile_function(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
     let start = code_done(c, es, mark, marks);
     if c.fctx[c.fctx.len - 1].inner == c.nfns && (tf & (TF_ASYNC | TF_GEN)) == 0 { es.tmpls[t].flags = es.tmpls[t].flags | TF_CLOSED as u16; }
     c.fctx.pop();
+    c.cov_dead = false;
     es.tmpls[t].code_start = start as i32;
     es.tmpls[t].code_len = (es.code.len - start) as i32;
     es.tmpls[t].nparams = fr.length as i32;
@@ -4391,6 +4763,13 @@ recursive fn compile_class(c: Cs&, p: const Ps&, es: Es&, id: i64, name: i64) {
         ctor_t = default_ctor(c, es, n.b >= 0, has_fields);
         c.nfns += 1;
     }
+    var fields: i64 = -1;
+    var statics: i64 = -1;
+    if c.cov {
+        fields = cov_fields(c, p, es, id, ctor_t, COV_FIELDS);
+        statics = cov_fields(c, p, es, id, ctor_t, COV_STATICS);
+        if fields >= 0 { es.cov_inits.insert(ctor_t, fields); }
+    }
     var nm = name;
     if n.a >= 0 { nm = n.a; }
     if nm < 0 { nm = A_EMPTY; }
@@ -4411,7 +4790,9 @@ recursive fn compile_class(c: Cs&, p: const Ps&, es: Es&, id: i64, name: i64) {
     // computed keys still belong to the source order of the second pass, and
     // wait in unnamed slots behind the class's own names.
     var next_key = c.scopes[s].nslots;
-    for pass in 3 { for i in n.d {
+    for pass in 3 {
+        if pass == 2 && statics >= 0 { cov_emit(c, statics * 2 + 1); }
+        for i in n.d {
         let mi = p.lists[n.c + i];
         let m = p.nodes[mi];
         if m.d == 1 { continue; }
@@ -4432,6 +4813,7 @@ recursive fn compile_class(c: Cs&, p: const Ps&, es: Es&, id: i64, name: i64) {
         var st: i64 = 0;
         if is_static { st = 1; }
         if m.c == CM_STATIC_BLOCK {
+            c.cov_own = statics;
             compile_expr(c, p, es, m.b);
             emit(c, OP_CLASS_STATIC_BLOCK);
             continue;
@@ -4447,6 +4829,10 @@ recursive fn compile_class(c: Cs&, p: const Ps&, es: Es&, id: i64, name: i64) {
         }
         if m.c == CM_FIELD {
             if m.b >= 0 {
+                if c.cov {
+                    c.cov_own = if is_static { statics } else { fields };
+                    cov_name(c, p, es, m.a, p.funcs[p.nodes[m.b].a].expr);
+                }
                 let t = compile_function(c, p, es, p.nodes[m.b].a);
                 emit1(c, OP_CLOSURE, t);
             } else {
@@ -4455,6 +4841,7 @@ recursive fn compile_class(c: Cs&, p: const Ps&, es: Es&, id: i64, name: i64) {
             emit1(c, OP_CLASS_FIELD, st);
             continue;
         }
+        if c.cov && is_static { c.cov_from = cov_skip(c, es, m.pos + 6); }
         let t = compile_function(c, p, es, p.nodes[m.b].a);
         emit1(c, OP_CLOSURE, t);
         emit2(c, OP_CLASS_METHOD, m.c, st);
@@ -4548,6 +4935,7 @@ fn compile_script(c: Cs&, p: const Ps&, es: Es&, fi: i64, eval_mode: bool) -> i6
     let marks = c.mark_pc.len;
     c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: fr.flags });
     // script scope: names resolve globally
+    if covering(es) { cov_begin(c); cov_open(c, es, t, fi, fr.src_start, fr.src_end); }
     let s = push_scope(c, true, false);
     c.scopes[s].script = true;
     c.fctx[c.fctx.len - 1].scope = s;
@@ -4611,6 +4999,7 @@ fn compile_script(c: Cs&, p: const Ps&, es: Es&, fi: i64, eval_mode: bool) -> i6
         let st = p.lists[fr.body + i];
         let k = p.nodes[st].k;
         if k == N_FUNC_DECL { continue; }
+        if c.cov { cov_next(c, p, fr.body, fr.nbody, i); }
         if k == N_EXPR {
             if !es.loading_prelude && p.nodes[st].pos >= 0 { mark_at(c, p.nodes[st].pos); }
             emit(c, OP_POP);
@@ -4650,6 +5039,7 @@ fn compile_eval_script(c: Cs&, p: const Ps&, es: Es&, fi: i64, site_id: i64) -> 
     let mark = c.code.len;
     let marks = c.mark_pc.len;
     c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: fr.flags | (if strict { FN_STRICT } else { 0 }) });
+    if covering(es) { cov_begin(c); cov_open(c, es, t, fi, fr.src_start, fr.src_end); }
     let ss = push_scope(c, true, false);
     c.scopes[ss].script = true;
     let nhops: i64 = site.max_hops + 1;
@@ -4710,6 +5100,7 @@ fn compile_eval_script(c: Cs&, p: const Ps&, es: Es&, fi: i64, site_id: i64) -> 
         let st = p.lists[fr.body + i];
         let k = p.nodes[st].k;
         if k == N_FUNC_DECL { continue; }
+        if c.cov { cov_next(c, p, fr.body, fr.nbody, i); }
         if k == N_EXPR {
             emit(c, OP_POP);
             compile_expr(c, p, es, p.nodes[st].a);
@@ -4802,6 +5193,7 @@ fn compile_module(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
     let mark = c.code.len;
     let marks = c.mark_pc.len;
     c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: FN_STRICT });
+    if covering(es) { cov_begin(c); }
     let s = push_scope(c, true, true);
     c.fctx[c.fctx.len - 1].scope = s;
     let b_this = declare(c, s, A_THIS_PSEUDO, BK_PSEUDO);

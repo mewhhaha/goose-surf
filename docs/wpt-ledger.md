@@ -24,6 +24,27 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Issue #508 · HTML/DOM IDL first attempts
+
+The [initial run](wpt-ledger-508.json) on [`23b2a25c`](https://github.com/mewhhaha/goose-surf/commit/23b2a25cc9c8bc1772547e010cd002616ac8a02b)
+and the [review run](wpt-ledger-527.json) on [`76846917`](https://github.com/mewhhaha/goose-surf/commit/76846917879732789025479a200c5b3eed0c932a)
+produced the same counts at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`.
+The review run used a 31-second deadline and zero retries. The HTTPS rows below
+are the exact query strings for `/html/dom/idlharness.https.html`.
+
+| URL or query | Node | Native | Chromium 1259 |
+|---|---:|---:|---:|
+| `?include=(Document\|Window)` | 296/298 | Unrun | 296/298 |
+| `?include=HTML.+` | 3,908/3,979 | Unrun | 3,815/3,979 |
+| `?exclude=(Document\|Window\|HTML.+)` | 1,784/1,878 | Unrun | 1,777/1,878 |
+| `/html/dom/idlharness.any.worker.html` | 808/808 | 808/808 | 800/808 |
+
+All three HTTPS URLs remain **fail**. Of 508 original failures, 167 remain.
+All 167 also failed in Chromium, leaving zero of the original 333 Surf-only
+failures. Native HTTPS remains unrun under [#480](https://github.com/mewhhaha/goose-surf/issues/480).
+Replay each run separately with `--receipts` and a fresh output directory.
+The review receipt records the tested tree, builds and input digests.
+
 ## Competing frame navigation follow-up
 
 For [#512](https://github.com/mewhhaha/goose-surf/issues/512), [build `7bde7777`](https://github.com/mewhhaha/goose-surf/commit/7bde7777392c78bf3ed0fc82f5749376af4acd6c) passed `005.html` through `008.html` in `/html/browsers/browsing-the-web/navigating-across-documents/` on Node, native and Chromium 161. Each URL passed its one assertion on the first attempt. In `007.html`, the target frame delivered `href` without the competing `click` message.
@@ -50,6 +71,32 @@ Of 53,858 Test262 URLs, 53,828 were unattempted on each host, including the bloc
 and harness-source exclusions. The engine SHA-256 was
 `841d29fa096d9a3ce647c8b1aed5e38394ac147d51684fade90d13d0e7eac2b0`.
 
+## Issue #493 · Text-decoration, ruby and emphasis first attempts
+
+[Local receipts for #493](wpt-ledger-493.json) cover Surf `fa2ae86cd21ac8021c47eaedd662cd46ca819baf`
+(tree `31489ed4212295599499ddecff12173b3ea7e6b4`) at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`
+for all 15 `#206` F3 reference URLs (IDs 13–27). Each host ran with `ONCE=1 VERIFY_MANIFEST=1`,
+a 31-second deadline, zero retries and zero lost contexts; Chromium headless shell 1259
+(`160.0.8195.19`) scored 0/15 on the same selection.
+
+| Host | Selected | Attempted | Pass | Fail | Unsupported | Timeout or setup error |
+|---|---:|---:|---:|---:|---:|---:|
+| Node | 15 | 15 | 6 | 9 | 0 | 0 |
+| Native | 15 | 15 | 6 | 9 | 0 | 0 |
+
+All six ruby placement references (`text-emphasis-ruby-{001,002,003,003a,004,004a}.html`)
+flipped from `FAIL` to byte-equal `PASS` on both Surf hosts (with and without CJK fonts).
+The remaining nine failures are verified Chromium-shared fixture discrepancies kept visible
+without expectation edits (see [text-emphasis.md](text-emphasis.md)). The engine SHA-256 was
+`8531f80c5fb72c5bc6edda124e2cbf84d7a1ebd6d0700ce28a790fb618c8abe6` and native host SHA-256 was
+`17e67e35a736508ffc2ce3cd12bd9b736a26f7e0376b8a34e2cb5cd3f4b46960`.
+
+[Review receipts for #493](wpt-ledger-493-review.json) record the same 15 URLs after
+the nested emphasis, empty annotation and sideways fixes in `bce8e011981097e2389d03f11288404f990b9d9c`.
+Both hosts again passed the six ruby references byte for byte and failed the other nine
+on their first attempts, with no retries or lost contexts. The new receipts include
+the build hashes and replay to the same coverage as the original run.
+
 ## Issue #481 · Print-reftest first attempts
 
 [Local receipts for #481](wpt-ledger-481.json) (version 2 normalized envelope) cover Surf
@@ -72,6 +119,27 @@ Both deliberate infrastructure negative controls (`reftest_match_fail-print.html
 [current-tree non-pass differences](print-reftest-differences-481.tsv), and
 [per-URL PDF digests](print-evidence-481.tsv). The engine SHA-256 was
 `2538372ff8f08e52ba192ccd0350fd0b336d0d249b8da86cbb0591ddd35dfd02`.
+
+## Ordered and unordered list editing follow-up
+
+For [#500](https://github.com/mewhhaha/goose-surf/issues/500), [build `3fc072c8`](https://github.com/mewhhaha/goose-surf/commit/3fc072c806319dea2fe06fe210e0e217278ba12f) ran 14 exact URLs on Node and native at the WPT pin above. The two hosts returned identical results on attempt 1 with a 31-second deadline and no retries. Each passed 10 URLs and failed four. The [28 version 2 receipts](wpt-ledger-500.json) include both builds and source digests. Replay them with `--receipts docs/wpt-ledger-500.json` in a fresh output directory, separate from the historical sample.
+
+| Pinned editing test | Node and native, each | Chromium 160.0.8195.19 |
+|---|---:|---:|
+| `insertorderedlist.html?1-1000` | 844/1000 | 767/1000 |
+| `insertorderedlist.html?1001-last` (#206 ID 66) | 644/761 | 600/761 |
+| `insertunorderedlist.html?1-1000` (72) | 828/1000 | 766/1000 |
+| `insertunorderedlist.html?1001-2000` (73) | 873/1000 | 800/1000 |
+| `insertunorderedlist.html?2001-last` | 65/65 | 55/65 |
+| `insert-list-items-in-table-cell.html` | 112/112 | 110/112 |
+| Selection preservation, four variants | 92/92 | 92/92 |
+| List crashtests, URLs | 4/4 | 4/4 |
+
+IDs 66, 72 and 73 retain all 416 failures on each Surf host.
+
+- **410 value queries** expect an empty string (114, 170 and 126 respectively). Surf and Chromium return boolean strings, as required by other rows in the same data files and the table-cell tests. The sibling ordered-list URL has another 156 empty-string misses outside the issue scope.
+- **Four list state queries** expect false after converting a selection from the outer item into a nested list. The pinned `editing/include/implementation.js` returns true for all four resulting trees, as does Surf. Eight pre-command checks expect true for the same selected content. For the two cases with trailing text the whole trees match. In the other two, the unselected `baz` item is in a separate list after conversion. Chromium passes the four post-command checks and fails all eight pre-command checks.
+- **Two initial CSS state queries** expect false after the runner has explicitly enabled `styleWithCSS`. Chromium also fails both. See [#501](https://github.com/mewhhaha/goose-surf/issues/501).
 
 ## Reproduce the inventory and historical join
 
@@ -114,6 +182,44 @@ Both CDP and Classic returned `From hostLabel 1` for `adjacent-inline`.
 Neither host ran any of the 301 `aamtest` URLs. All 301 remain
 `unavailable-platform-api` per host, with zero passes and no change to
 the historical totals.
+
+## Issue #503 · Form control defaults first attempts
+
+[Local receipts for Issue #503](wpt-ledger-503.json) cover Surf `2526af1c1d6621c913ef605ca6ebf60d72f645c4`
+(tree `37653cf66060ddbac943c2229b95f705f687bb81`) at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`.
+Keep this run separate from the historical sample. Both Surf hosts ran all three `#206` IDs 106–108 URLs
+plus eleven sibling textarea, listbox and select rendering URLs on attempt 1 (`ONCE=1`, `VERIFY_MANIFEST=1`,
+31-second deadline, zero retries, zero lost contexts).
+
+| Host | Selected | Pass | Fail | Timeout or error |
+|---|---:|---:|---:|---:|
+| Node | 14 | 11 | 3 | 0 |
+| Native | 14 | 11 | 3 | 0 |
+| Chromium 1259 (`160.0.8195.19`) | 14 | 8 | 6 | 0 |
+
+Both Surf hosts agreed by name on all 14 URLs: all eleven sibling textarea/listbox/select cases passed,
+while `#206` IDs 106–108 preserved their truthful outcomes matching stock Chromium 1259:
+`resets.html` (`410/411`, shared `<textarea> - overflow` `auto` vs `visible`),
+`select-as-listbox-default-styles.tentative.html` (`151/184` vs Chromium `150/184`, all 33 Surf misses matching Chromium's UA listbox widget defaults),
+and `customizable-combobox-option-attributes.html` (`0/1` on Surf and stock Chromium 1259; `1/1` only under Chromium's experimental `AppearanceBase`/`CustomizableCombobox` flags).
+The engine SHA-256 was `30deba6344dfb95383501d288c966833c65fa3a6deb98e5cd22ffd9cc44b9a24`,
+Node host SHA-256 `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`, and
+native host SHA-256 `6f421c1fe2641713cb2043258a2703f57318e9b8983d5bdd7cdcad1d04ce9c65`.
+
+### Review of PR #531
+
+[Review receipts](wpt-ledger-503-review.json) record the same 14 URLs at Surf
+`1eb3b381036e956670f2309be68a18555876946d` (tree `a9a8f12ce91b0f006dcc5ed4339026dd61d1f60b`).
+The runner used the same pin and deadline on a private loopback network with
+`VERIFY_MANIFEST=1` and `ONCE=1`. Both hosts passed 11/14 on the first attempt,
+with zero retries and zero lost contexts. All 35 failing assertions matched
+stock Chromium 1259 by name and message. The select size, option padding and
+accessibility fixes are covered separately in `test/form-control-defaults.mjs`.
+
+The ledger imported both result and summary pairs. Replaying the review
+receipts reproduced all three exports byte for byte. The original and review
+runs have identical `coverage.jsonl` (SHA-256
+`6fc22cfe8005b4529acf3f053e7043dae045e498a364a424613098e4938106c6`).
 
 ## Schema and accounting
 
@@ -247,3 +353,24 @@ Minimal version-1 envelopes for `--wdspec` and `--aamtest` receipts:
   ]
 }
 ```
+
+## Shadow-event retargeting, activation and scrollbar fixture follow-up
+
+[Build `b0c46756`](https://github.com/mewhhaha/goose-surf/commit/b0c46756acb49dddb85312d433db323faacf5858) ran the three [#496](https://github.com/mewhhaha/goose-surf/issues/496) URLs and 17 adjacent controls at the pinned WPT revision. Node and native returned identical first attempts with `ONCE=1`, a 31-second deadline and zero retries. Each passed all 17 controls (216/216 subtests). Chromium passed nine controls (201/216 subtests). Two initial Chromium runs lost the fixture server to port conflicts and produced no usable comparison. The table uses isolated loopback networks with the original ports for all three hosts.
+
+Replay the [40 version 2 receipts](wpt-ledger-496.json) with `--receipts docs/wpt-ledger-496.json` in a fresh output directory, separate from the historical sample.
+
+| Pinned WPT URL | Node and native, each | Chromium 160.0.8195.19 |
+|---|---:|---:|
+| `/dom/events/relatedTarget.window.html` (#206 ID 35) | FAIL 4/6 | FAIL 3/6 |
+| `/dom/events/scrolling/scrollend-event-fires-to-iframe-window.html` (36) | TIMEOUT 1/6 (1 TIMEOUT, 4 NOTRUN) | TIMEOUT 1/6 (1 TIMEOUT, 4 NOTRUN) |
+| `/shadow-dom/wheel-event-related-target.html` (169) | FAIL 0/1 | FAIL 0/1 |
+| Adjacent shadow `relatedTarget` & drag controls (5 URLs) | 5/5 PASS (35/35) | 3/5 PASS (33/35) |
+| Adjacent click activation controls (3 URLs) | 3/3 PASS (171/171) | 1/3 PASS (162/171) |
+| Adjacent `scrollend` & wheel transaction controls (9 URLs) | 9/9 PASS (10/10) | 5/9 PASS (6/10) |
+
+Across IDs 35, 36 and 169, each Surf host recorded three failed assertions, one timeout and four unrun subtests. The independent controls below leave these results unchanged.
+
+- **ID 35** tests the same host and shadow root twice. Subtest 2 expects both targets to be the host. Subtest 5 expects both to be null, which Surf passes. Subtest 6 expects both targets to clear before checkbox activation even though the light-DOM checkbox and the retargeted host are outside the shadow tree. See [DOM dispatch steps 6.9–6.12](https://dom.spec.whatwg.org/#concept-event-dispatch). `shadowBoundaryRetargetAndActivation` checks clearing and activation across shadow roots and slots, including label forwarding when a listener moves the target.
+- **ID 36** passes touch drag and times out waiting for a scrollbar click. The fixture counts both 1 px borders as a scrollbar (`offsetWidth - clientWidth = 202 - 200`). It sends child coordinates (201, 182) to the top viewport. With the iframe’s 2 px border, that lands at (199, 180) on the child’s inner spacer. `iframeChildScrollAndGutter` checks the hit, overlay and stable gutter geometry, touch drag, child wheel and keyboard scrolling, and iframe viewport scrolling.
+- **ID 169** puts the spacer’s CSS in `id` and uses a center-relative wheel offset of (10, 10). Surf already hits the host on the first event. Chromium reports a null `relatedTarget`. `shadowWheelBoundaryAndRemoval` starts above the host, crosses open and closed roots, and checks when removal ends a wheel transaction.

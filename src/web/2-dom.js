@@ -47,7 +47,37 @@ const treeState = K.treeState = embedder?.treeState || {
   // How much of the render version comes from animation samples that differ
   // only because time went by.
   clockSteps: 0, anyCustom: 0, anyShadows: false, faceReactions: false,
-  ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), tokenLists: new WeakMap(), implementations: new WeakMap(), undoStacks: new WeakMap(),
+  ranges: [], iterators: [], editLog: null, bindings: new WeakMap(), storage: new WeakMap(), liveBrands: new WeakMap(), tokenLists: new WeakMap(), implementations: new WeakMap(), undoStacks: new WeakMap(),
+};
+// A borrowed operation must execute with the receiver's document, history,
+// etc. Save the original implementations before page code can replace them.
+// Register instances at start (after frame seed replay), never in the seed.
+const applyMember = Reflect.apply;
+const weakGet = Function.prototype.call.bind(WeakMap.prototype.get);
+const weakSet = Function.prototype.call.bind(WeakMap.prototype.set);
+const realmMembers = (proto, type, names = Object.getOwnPropertyNames(proto)) => {
+  const local = { type, ops: [] };
+  for (const name of names) {
+    if (name === 'constructor') continue;
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    for (const key of ['get', 'set', 'value']) {
+      const op = d[key];
+      if (typeof op !== 'function') continue;
+      const slot = local.ops.push(op) - 1;
+      const fn = { [name](...args) {
+        const owner = weakGet(treeState.bindings, this);
+        if (owner && owner.type === type) return applyMember(owner.ops[slot], this, args);
+        // Inert documents and isolated globals use the normal receiver checks.
+        if (type === 'Document' || type === 'Window') return applyMember(op, this, args);
+        throw new TypeError('Illegal invocation');
+      } }[name];
+      _defProp(fn, 'name', { value: op.name, configurable: true });
+      _defProp(fn, 'length', { value: op.length, configurable: true });
+      d[key] = fn;
+    }
+    _defProp(proto, name, d);
+  }
+  return instance => weakSet(treeState.bindings, instance, local);
 };
 const PREFIX = $.symbol('prefix');
 
@@ -1047,8 +1077,8 @@ class ShadowRoot extends DocumentFragment {
   set referenceTarget(v) { if (this[SROOT]) { this[SROOT].referenceTarget = v === null ? null : str(v); K.retargets = true; } }
   get innerHTML() { return K.xmlDocs && isXML(docOf(this)) ? K.xmlOf(this, false) : $.html(this, false, htmlScripting(this)); }
   set innerHTML(v) { setHTML(this, this, v, 'ShadowRoot innerHTML'); }
-  getHTML(options) { return htmlWith(this, options); }
-  get activeElement() { let a = $.focus(); while (a) { const r = $.root(a); if (r === this) return a; a = $.kind(r) === 11 ? $.hostOf(r) : null; } return null; }
+  getHTML(options = undefined) { shadowOptions(this); return htmlWith(this, options); }
+  get activeElement() { shadowOptions(this); let a = $.focus(); while (a) { const r = $.root(a); if (r === this) return a; a = $.kind(r) === 11 ? $.hostOf(r) : null; } return null; }
 }
 mixin(ShadowRoot, DocumentOrShadow);
 onHandlers(ShadowRoot.prototype, ['slotchange']);
@@ -1432,6 +1462,11 @@ const illegalElement = () => { throw new TypeError('Illegal invocation'); };
 const checkElementReceiver = el => {
   if ($.kind(el) !== 1) illegalElement();
 };
+const checkHtmlEl = el => { if ($.kind(el) !== 1 || $.ns(el) !== 0) illegalElement(); };
+const checkSvgEl = el => { if ($.kind(el) !== 1 || $.ns(el) !== 1) illegalElement(); };
+const checkMathEl = el => { if ($.kind(el) !== 1 || $.ns(el) !== 2) illegalElement(); };
+const checkHtmlTag = (el, tag) => { if ($.kind(el) !== 1 || $.ns(el) !== 0 || $.name(el) !== tag) illegalElement(); };
+const checkHtmlTags = (el, re) => { if ($.kind(el) !== 1 || $.ns(el) !== 0 || !re.test($.name(el))) illegalElement(); };
 const attrLookupName = (el, n) => {
   if (typeof n === 'string') {
     // When ASCII folding changes nothing, the namespace and document don't matter.
@@ -1584,6 +1619,7 @@ class Element extends Node {
   insertAdjacentElement(where, el) { need(2, arguments, "'insertAdjacentElement' on 'Element'"); if (!$.isNode(el) || $.kind(el) !== 1) throw new TypeError("Failed to execute 'insertAdjacentElement' on 'Element': parameter 2 is not of type 'Element'."); return adjacent(this, where, el, 'insertAdjacentElement'); }
   insertAdjacentText(where, t) { need(2, arguments, "'insertAdjacentText' on 'Element'"); adjacent(this, where, textIn(docOf(this), str(t)), 'insertAdjacentText'); }
   insertAdjacentHTML(where, html) {
+    checkElementReceiver(this);
     need(2, arguments, "'insertAdjacentHTML' on 'Element'");
     where = str(where);
     html = K.typesNeeded ? K.compliant('TrustedHTML', html, 'Element insertAdjacentHTML') : str(html);
@@ -1606,7 +1642,7 @@ class Element extends Node {
     const f = fragmentFrom($.kind(p) === 1 ? p : bodyFor(p), v);
     replaceNode(p, f, this);
   }
-  getHTML(options) { return htmlWith(this, options); }
+  getHTML(options = undefined) { checkElementReceiver(this); return htmlWith(this, options); }
   get assignedSlot() { return slotFor(this); }
   getBoundingClientRect() { K.motionCheck(); const r = cachedRect(this); return makeRect(r[0], r[1], r[2], r[3]); }
   getClientRects() { K.motionCheck(); return rectList($.rects(this)); }
@@ -2152,18 +2188,22 @@ const mayBeCustom = el => el[UP] === undefined && ($.name(el).includes('-') || $
 const upgradeTree = (root, registry = undefined) => {
   for (const el of customTree(root)) if (mayBeCustom(el) && (registry === undefined || registryFor(el) === registry)) upgrade(el, $.connected(el));
 };
+const checkCERegistry = r => {
+  if (!r || !_hasOwn.call(r, CE_DATA)) throw new TypeError('Illegal invocation');
+  return r[CE_DATA];
+};
 class CustomElementRegistry {
   constructor() {
     hide(this, CE_DATA, {defs:new Map(), ctors:new Map(), waiting:new Map(), running:false, global:false, docs:[]});
   }
-  define(name, ctor, opts) {
+  define(name, ctor, opts = undefined) {
+    const data = checkCERegistry(this);
     need(2, arguments, "'define' on 'CustomElementRegistry'");
     name = str(name);
     if (!$.isConstructor(ctor)) throw new TypeError('The element constructor is not constructible');
     const extend = opts?.extends, is = extend === undefined ? null : name;
     const tag = is ? str(extend) : name;
     if (!ceValid(name)) throw ceInvalid(name);
-    const data = this[CE_DATA];
     if (data.defs.has(name) || data.ctors.has(ctor)) fail('NotSupportedError', 'This name or constructor has already been registered');
     if (is && (ceValid(tag) || !tag || $.create(1, tag) instanceof G.HTMLUnknownElement)) fail('NotSupportedError', 'Expected a built-in HTML element');
     if (data.running) fail('NotSupportedError', 'A custom element definition is already in progress');
@@ -2207,17 +2247,18 @@ class CustomElementRegistry {
     const w = data.waiting.get(name);
     if (w) { data.waiting.delete(name); w.resolve(ctor); }
   }
-  get(name) { need(1, arguments, "'get' on 'CustomElementRegistry'"); return this[CE_DATA].defs.get(str(name))?.ctor; }
+  get(name) { const data = checkCERegistry(this); need(1, arguments, "'get' on 'CustomElementRegistry'"); return data.defs.get(str(name))?.ctor; }
   getName(ctor) {
+    const data = checkCERegistry(this);
     if (typeof ctor !== 'function') throw new TypeError('Expected a constructor');
-    return this[CE_DATA].ctors.get(ctor)?.name ?? null;
+    return data.ctors.get(ctor)?.name ?? null;
   }
   whenDefined(name) {
     try {
+      const data = checkCERegistry(this);
       need(1, arguments, "'whenDefined' on 'CustomElementRegistry'");
       name = str(name);
       if (!ceValid(name)) return Promise.reject(ceInvalid(name));
-      const data = this[CE_DATA];
       if (data.defs.has(name)) return Promise.resolve(data.defs.get(name).ctor);
       let w = data.waiting.get(name);
       if (!w) { w = {}; w.promise = new Promise(r => w.resolve = r); data.waiting.set(name, w); }
@@ -2225,16 +2266,17 @@ class CustomElementRegistry {
     } catch (e) { return Promise.reject(e); }
   }
   initialize(root) {
+    const data = checkCERegistry(this);
     isNode(root,'initialize');
     const kind = $.kind(root);
     if (kind !== 1 && kind !== 9 && kind !== 11) fail('NotSupportedError', 'Expected a document, element or shadow root');
-    if (this[CE_DATA].global) checkRegistry(this, docOf(root));
+    if (data.global) checkRegistry(this, docOf(root));
     if (kind === 9) { if (!documentRegistry(root)) setRegistry(root, this); }
     else if (isRoot(root) && !registryFor(root)) setRegistry(root, this);
     for (const el of kind === 1 ? inclusive(root) : $.query(root, '*', true)) if (!registryFor(el)) setRegistry(el, this);
     upgradeTree(root, this);
   }
-  upgrade(root) { isNode(root,'upgrade'); upgradeTree(root, this); }
+  upgrade(root) { checkCERegistry(this); isNode(root,'upgrade'); upgradeTree(root, this); }
 }
 const defaultRegistry = new CustomElementRegistry(), customs = defaultRegistry[CE_DATA].defs;
 defaultRegistry[CE_DATA].global = true;
@@ -2330,11 +2372,37 @@ class HTMLElement extends Element {
   set style(v) { Reflect.set(this.style, 'cssText', v); }
   get attributeStyleMap() { return cached(this, 'stylemap', () => declaredMap(...inlineBlock(this))); }
   set style(v) { Reflect.set(this.style, 'cssText', v); }
-  get dataset() { const c = this[CACHE]; return (c && c.dataset) || datasetOf(this); }
-  get innerText() { return $.connected(this) ? $.innerText(this) : $.text(this); }
+  get dataset() { checkHtmlEl(this); const c = this[CACHE]; return (c && c.dataset) || datasetOf(this); }
+  get innerText() { checkHtmlEl(this); return $.connected(this) ? $.innerText(this) : $.text(this); }
   set innerText(v) {
+    checkHtmlEl(this);
     replaceAll(this, innerFragment(v));
   }
+  get writingSuggestions() {
+    checkHtmlEl(this);
+    for (let e = this; e && $.kind(e) === 1; e = $.parent(e)) {
+      if ($.ns(e) !== 0) continue;
+      const v = $.attr(e, 'writingsuggestions');
+      if (v !== null) {
+        if (lc(v) === 'false') return 'false';
+        break;
+      }
+    }
+    return 'true';
+  }
+  set writingSuggestions(v) { checkHtmlEl(this); this.setAttribute('writingsuggestions', str(v)); }
+  get autocorrect() {
+    checkHtmlEl(this);
+    const tag = $.name(this);
+    if (tag === 'input' && /^(email|password|url)$/.test(inputType($.attr(this, 'type')))) return false;
+    let v = $.attr(this, 'autocorrect');
+    if (v === null && /^(button|fieldset|input|output|select|textarea)$/.test(tag)) {
+      const form = formOf(this);
+      if (form) v = $.attr(form, 'autocorrect');
+    }
+    return v === null || lc(v) !== 'off';
+  }
+  set autocorrect(v) { checkHtmlEl(this); this.setAttribute('autocorrect', v ? 'on' : 'off'); }
   get hidden() { const v = $.attr(this, 'hidden'); return v !== null && lc(v) === 'until-found' ? 'until-found' : v !== null; }
   set hidden(v) { if (typeof v === 'string' && lc(v) === 'until-found') this.setAttribute('hidden', 'until-found'); else if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden'); }
   get tabIndex() { return countIn($.attr(this, 'tabindex')) ?? K.defaultTabIndex(this); }
@@ -2349,8 +2417,8 @@ class HTMLElement extends Element {
     return true;
   }
   set spellcheck(v) { this.setAttribute('spellcheck', !!v); }
-  get contentEditable() { const v = lc($.attr(this, 'contenteditable') ?? 'inherit'); return v === '' ? 'true' : v === 'true' || v === 'false' || v === 'plaintext-only' ? v : 'inherit'; }
-  set contentEditable(v) { v = lc(str(v)); if (v === 'inherit') this.removeAttribute('contenteditable'); else if (v === 'true' || v === 'false' || v === 'plaintext-only') this.setAttribute('contenteditable', v); else throw new DOMException(`The value provided ('${v}') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.`, 'SyntaxError'); }
+  get contentEditable() { checkHtmlEl(this); const v = lc($.attr(this, 'contenteditable') ?? 'inherit'); return v === '' ? 'true' : v === 'true' || v === 'false' || v === 'plaintext-only' ? v : 'inherit'; }
+  set contentEditable(v) { checkHtmlEl(this); v = lc(str(v)); if (v === 'inherit') this.removeAttribute('contenteditable'); else if (v === 'true' || v === 'false' || v === 'plaintext-only') this.setAttribute('contenteditable', v); else throw new DOMException(`The value provided ('${v}') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.`, 'SyntaxError'); }
   get isContentEditable() { let e = this; while (e && $.kind(e) === 1) { const v = $.attr(e, 'contenteditable'); if (v !== null) return v !== 'false'; e = $.parent(e); } return !!G.document && G.document.designMode === 'on'; }
   get draggable() { return K.draggable(this); }
   set draggable(v) { this.setAttribute('draggable', !!v); }
@@ -2414,8 +2482,8 @@ class HTMLElement extends Element {
   get offsetTop() { K.motionCheck(); const p = this.offsetParent; return Math.round($.offset(this, K.offsetBase(p))[1] / $.zoom(this)); }
   get offsetLeft() { K.motionCheck(); const p = this.offsetParent; return Math.round($.offset(this, K.offsetBase(p))[0] / $.zoom(this)); }
   click() { if (!$.disabled(this)) K.click(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: 0, pointerId: -1 }), false); }
-  focus(opts) { focusNode(this, opts); }
-  blur() { blurNode(this); }
+  focus(opts = undefined) { checkHtmlEl(this); focusNode(this, opts); }
+  blur() { checkHtmlEl(this); blurNode(this); }
   attachInternals() {
     if (!(this instanceof HTMLElement)) throw new TypeError('Illegal invocation');
     const def = this[UP] || this[CE_UPGRADING];
@@ -2523,7 +2591,7 @@ class ElementInternals {
   reportValidity() { return validateControls([internalsControl(this)], true); }
 }
 tag(ElementInternals, 'ElementInternals');
-class DOMStringMap {}
+class DOMStringMap { constructor() { illegal(); } }
 tag(DOMStringMap, 'DOMStringMap');
 // Reflected attributes: property -> attribute, by type.
 const reflect = (C, props) => {
@@ -2634,26 +2702,28 @@ Object.defineProperty(Element.prototype, 'ariaNotify', {
 });
 
 class SVGElement extends Element {
-  get dataset() { const c = this[CACHE]; return (c && c.dataset) || datasetOf(this); }
+  get dataset() { checkSvgEl(this); const c = this[CACHE]; return (c && c.dataset) || datasetOf(this); }
   get style() { return cached(this, 'style', () => inlineStyle(this)); }
   set style(v) { Reflect.set(this.style, 'cssText', v); }
   get attributeStyleMap() { return cached(this, 'stylemap', () => declaredMap(...inlineBlock(this))); }
   get tabIndex() { return countIn($.attr(this, 'tabindex')) ?? K.defaultTabIndex(this); }
   set tabIndex(v) { this.setAttribute('tabindex', toLong(v)); }
-  focus(opts) { focusNode(this, opts); }
-  blur() { blurNode(this); }
+  focus(opts = undefined) { checkSvgEl(this); focusNode(this, opts); }
+  blur() { checkSvgEl(this); blurNode(this); }
 }
+reflect(SVGElement, 'autofocus:b');
 tag(SVGElement, 'SVGElement');
 class MathMLElement extends Element {
-  get dataset() { const c = this[CACHE]; return (c && c.dataset) || datasetOf(this); }
+  get dataset() { checkMathEl(this); const c = this[CACHE]; return (c && c.dataset) || datasetOf(this); }
   get style() { return cached(this, 'style', () => inlineStyle(this)); }
   set style(v) { Reflect.set(this.style, 'cssText', v); }
   get attributeStyleMap() { return cached(this, 'stylemap', () => declaredMap(...inlineBlock(this))); }
   get tabIndex() { return countIn($.attr(this, 'tabindex')) ?? K.defaultTabIndex(this); }
   set tabIndex(v) { this.setAttribute('tabindex', toLong(v)); }
-  focus(opts) { focusNode(this, opts); }
-  blur() { blurNode(this); }
+  focus(opts = undefined) { checkMathEl(this); focusNode(this, opts); }
+  blur() { checkMathEl(this); blurNode(this); }
 }
+reflect(MathMLElement, 'autofocus:b');
 tag(MathMLElement, 'MathMLElement');
 for (const c of [HTMLElement, SVGElement, MathMLElement]) onHandlers(c.prototype, ON);
 

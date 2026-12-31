@@ -72,10 +72,10 @@ fn ns_index(es: Es&, uri: i64) -> i64 {
     return 6 + es.ns_uris.len;
 }
 fn ua_css(b: u8[>..]&) {
-    b.append("@namespace url(http://www.w3.org/1999/xhtml);\n@namespace math url(http://www.w3.org/1998/Math/MathML);\nstyle,script,title,desc,metadata{display:none}*|*:root{color:canvastext}\nhtml,address,blockquote,body,center,dialog,dir,div,dl,dt,dd,fieldset,figcaption,figure,footer,form,header,hgroup,hr,legend,listing,main,menu,nav,ol,optgroup,option,p,plaintext,pre,search,section,article,aside,summary,ul,xmp,h1,h2,h3,h4,h5,h6,details{display:block}\narea,base,basefont,datalist,head,link,meta,noembed,noframes,param,rp,script,style,template,title{display:none}@media (scripting:enabled){noscript{display:none}}\n[hidden]:not([hidden=until-found i]){display:none}[hidden=until-found i]{content-visibility:hidden}embed[hidden][hidden]{display:inline;width:0;height:0;content-visibility:visible}\nframe{display:block!important;position:static!important;overflow:clip}frameset{display:block!important;position:static!important;width:auto!important;height:100vh!important}\n[dir]:dir(ltr),bdi:dir(ltr),input[type=tel i]:dir(ltr){direction:ltr}[dir]:dir(rtl),bdi:dir(rtl){direction:rtl}\naddress,blockquote,center,div,figure,figcaption,footer,form,header,hr,legend,listing,main,p,plaintext,pre,search,summary,xmp,article,aside,h1,h2,h3,h4,h5,h6,hgroup,nav,section,table,caption,colgroup,col,thead,tbody,tfoot,tr,td,th,dir,dd,dl,dt,menu,ol,ul,li,bdi,output,[dir=ltr i],[dir=rtl i],[dir=auto i]{unicode-bidi:isolate}\nbdo,bdo[dir]{unicode-bidi:isolate-override}\ninput[dir=auto i]:is([type=search i],[type=tel i],[type=url i],[type=email i]),textarea[dir=auto i],pre[dir=auto i]{unicode-bidi:plaintext}\nlegend{display:block;padding-inline:2px}\ndetails>summary:first-of-type{display:list-item;counter-increment:list-item 0;list-style:disclosure-closed inside}details[open]>summary:first-of-type{list-style-type:disclosure-open}\ninput[type=hidden i],:is(table,thead,tbody,tfoot,tr)>form:-ks-html{display:none!important}\nbody{margin:8px}\np,dl,blockquote,figure,ul,ol,menu,dir,pre,xmp,listing,plaintext{margin-block:1em}\n:is(dir,dl,menu,ol,ul) :is(dir,dl,menu,ol,ul){margin-block:0}\nblockquote,figure{margin-inline:40px}\ndd{margin-inline-start:40px}\nul,ol,menu,dir{padding-inline-start:40px}\nol{list-style-type:decimal}\ndir,menu,ul{list-style-type:disc}\nol,ul,menu{counter-reset:list-item}\nq::before{content:open-quote}\nq::after{content:close-quote}\n:is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:circle}\n:is(dir,menu,ol,ul) :is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:square}\nli{display:list-item;text-align:match-parent}\nnobr{white-space:nowrap}\nsummary{display:block}\nh1{font-size:2em;margin-block:.67em;font-weight:bold}\nh2{font-size:1.5em;margin-block:.83em;font-weight:bold}\nh3{font-size:1.17em;margin-block:1em;font-weight:bold}\nh4{margin-block:1.33em;font-weight:bold}\nh5{font-size:.83em;margin-block:1.67em;font-weight:bold}\nh6{font-size:.67em;margin-block:2.33em;font-weight:bold}\nth{font-weight:bold}b,strong{font-weight:bolder}\ni,em,cite,dfn,var,address{font-style:italic}\nu,ins{text-decoration:underline}\ns,del,strike{text-decoration:line-through}\ncode,kbd,samp,tt,pre,xmp,listing{font-family:monospace}\npre,xmp,listing{white-space:pre}\nsmall{font-size:smaller}\nbig{font-size:larger}\nsub{vertical-align:sub;font-size:smaller}\nsup{vertical-align:super;font-size:smaller}\nmark{background-color:yellow;color:black}\ncenter{text-align:-webkit-center}\na:link{color:linktext;text-decoration:underline;cursor:pointer}area:link,*|a:any-link{cursor:pointer}\nhr{color:gray;border:1px inset;margin:.5em auto;overflow:hidden}\n::marker,::before::marker,::after::marker{unicode-bidi:isolate;font-variant-numeric:tabular-nums;text-transform:none;text-indent:0}\n::placeholder{color:#757575;display:block;overflow:hidden;writing-mode:inherit!important;direction:inherit!important;text-orientation:inherit!important}input::placeholder{white-space:pre}\ntable{display:table;border-collapse:separate;border-spacing:2px;box-sizing:border-box;text-indent:0}\ncaption{display:table-caption;text-align:-webkit-center}\nthead{display:table-header-group;vertical-align:middle}\ntbody{display:table-row-group;vertical-align:middle}\ntable>tr{vertical-align:middle}\ntfoot{display:table-footer-group;vertical-align:middle}\ntr{display:table-row;vertical-align:inherit}\ntd,th{display:table-cell;vertical-align:inherit;padding:1px}\nth{text-align:-ks-center}\ncol{display:table-column}\ncolgroup{display:table-column-group}\ngeolocation,usermedia,install{display:inline-block;vertical-align:middle;background-color:buttonface;color:buttontext;border:1px solid;border-radius:3px;padding:8px 16px;cursor:pointer}\ninput,textarea,select,button,meter,progress{appearance:auto}input:is([type=hidden i],[type=file i],[type=image i]){appearance:none}\ninput,textarea,select,button{font:10pt sans-serif;margin:0;display:inline-block;color:fieldtext;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:start;cursor:default}\ninput,textarea{background-color:field;border:2px inset light-dark(#767676,#858585);padding-block:1px;padding-inline:2px;cursor:text}\ninput[type=search i]{box-sizing:border-box}input:is([type=date i],[type=time i],[type=month i],[type=week i],[type=datetime-local i]){font-family:monospace;padding:0;padding-inline-start:1px}\ntextarea{white-space:pre-wrap;overflow-wrap:break-word;font-family:monospace;padding:2px;border:1px solid light-dark(#767676,#858585);resize:both}\nimg:is([sizes=auto i],[sizes^='auto,' i]){contain:size!important;contain-intrinsic-size:300px 150px}\ntextarea[wrap=off i]{white-space:pre;overflow-wrap:normal}\nselect{overflow-inline:hidden;overflow-block:scroll;box-sizing:border-box;border:1px solid light-dark(#767676,#858585);background-color:buttonface;border-radius:0;white-space:pre}option,optgroup{white-space:nowrap}option{font-weight:normal;padding-inline:2px;padding-block-end:1px;min-block-size:1.2em}\nselect:disabled{border-color:rgba(118,118,118,.3)}option:disabled,optgroup:disabled{color:graytext}optgroup{font-weight:bolder}optgroup option{padding-left:20px}select hr{margin:.5em 0 0;border:0}\nselect:is([size],[multiple]) option{line-height:normal}\nselect:-ks-list:not(:-ks-base){display:inline-block;vertical-align:text-bottom;background-color:field;border-radius:2px;white-space:nowrap}\ndialog:modal,:fullscreen{interactivity:auto}[inert]{interactivity:inert!important}\n");
+    b.append("@namespace url(http://www.w3.org/1999/xhtml);\n@namespace math url(http://www.w3.org/1998/Math/MathML);\nstyle,script,title,desc,metadata{display:none}*|*:root{color:canvastext}\nhtml,address,blockquote,body,center,dialog,dir,div,dl,dt,dd,fieldset,figcaption,figure,footer,form,header,hgroup,hr,legend,listing,main,menu,nav,ol,optgroup,option,p,plaintext,pre,search,section,article,aside,summary,ul,xmp,h1,h2,h3,h4,h5,h6,details{display:block}\narea,base,basefont,datalist,head,link,meta,noembed,noframes,param,rp,script,style,template,title{display:none}@media (scripting:enabled){noscript{display:none}}\n[hidden]:not([hidden=until-found i]){display:none}[hidden=until-found i]{content-visibility:hidden}embed[hidden][hidden]{display:inline;width:0;height:0;content-visibility:visible}\nframe{display:block!important;position:static!important;overflow:clip}frameset{display:block!important;position:static!important;width:auto!important;height:100vh!important}\n[dir]:dir(ltr),bdi:dir(ltr),input[type=tel i]:dir(ltr){direction:ltr}[dir]:dir(rtl),bdi:dir(rtl){direction:rtl}\naddress,blockquote,center,div,figure,figcaption,footer,form,header,hr,legend,listing,main,p,plaintext,pre,search,summary,xmp,article,aside,h1,h2,h3,h4,h5,h6,hgroup,nav,section,table,caption,colgroup,col,thead,tbody,tfoot,tr,td,th,dir,dd,dl,dt,menu,ol,ul,li,bdi,output,[dir=ltr i],[dir=rtl i],[dir=auto i]{unicode-bidi:isolate}\nbdo,bdo[dir]{unicode-bidi:isolate-override}\ninput[dir=auto i]:is([type=search i],[type=tel i],[type=url i],[type=email i]),textarea[dir=auto i],pre[dir=auto i]{unicode-bidi:plaintext}\nlegend{display:block;padding-inline:2px}\ndetails>summary:first-of-type{display:list-item;counter-increment:list-item 0;list-style:disclosure-closed inside}details[open]>summary:first-of-type{list-style-type:disclosure-open}\ninput[type=hidden i],:is(table,thead,tbody,tfoot,tr)>form:-ks-html{display:none!important}\nbody{margin:8px}\np,dl,blockquote,figure,ul,ol,menu,dir,pre,xmp,listing,plaintext{margin-block:1em}\n:is(dir,dl,menu,ol,ul) :is(dir,dl,menu,ol,ul){margin-block:0}\nblockquote,figure{margin-inline:40px}\ndd{margin-inline-start:40px}\nul,ol,menu,dir{padding-inline-start:40px}\nol{list-style-type:decimal}\ndir,menu,ul{list-style-type:disc}\nol,ul,menu{counter-reset:list-item}\nq::before{content:open-quote}\nq::after{content:close-quote}\n:is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:circle}\n:is(dir,menu,ol,ul) :is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:square}\nli{display:list-item;text-align:match-parent}\nnobr{white-space:nowrap}\nsummary{display:block}\nh1{font-size:2em;margin-block:.67em;font-weight:bold}\nh2{font-size:1.5em;margin-block:.83em;font-weight:bold}\nh3{font-size:1.17em;margin-block:1em;font-weight:bold}\nh4{margin-block:1.33em;font-weight:bold}\nh5{font-size:.83em;margin-block:1.67em;font-weight:bold}\nh6{font-size:.67em;margin-block:2.33em;font-weight:bold}\nth{font-weight:bold}b,strong{font-weight:bolder}\ni,em,cite,dfn,var,address{font-style:italic}\nu,ins{text-decoration:underline}\ns,del,strike{text-decoration:line-through}\ncode,kbd,samp,tt,pre,xmp,listing{font-family:monospace}\npre,xmp,listing{white-space:pre}\nsmall{font-size:smaller}\nbig{font-size:larger}\nsub{vertical-align:sub;font-size:smaller}\nsup{vertical-align:super;font-size:smaller}\nmark{background-color:yellow;color:black}\ncenter{text-align:-webkit-center}\na:link{color:linktext;text-decoration:underline;cursor:pointer}area:link,*|a:any-link{cursor:pointer}\nhr{color:gray;border:1px inset;margin:.5em auto;overflow:hidden}\n::marker,::before::marker,::after::marker{unicode-bidi:isolate;font-variant-numeric:tabular-nums;text-transform:none;text-indent:0}\n::placeholder{color:#757575;display:block;overflow:hidden;writing-mode:inherit!important;direction:inherit!important;text-orientation:inherit!important}input::placeholder{white-space:pre}\ntable{display:table;border-collapse:separate;border-spacing:2px;box-sizing:border-box;text-indent:0}\ncaption{display:table-caption;text-align:-webkit-center}\nthead{display:table-header-group;vertical-align:middle}\ntbody{display:table-row-group;vertical-align:middle}\ntable>tr{vertical-align:middle}\ntfoot{display:table-footer-group;vertical-align:middle}\ntr{display:table-row;vertical-align:inherit}\ntd,th{display:table-cell;vertical-align:inherit;padding:1px}\nth{text-align:-ks-center}\ncol{display:table-column}\ncolgroup{display:table-column-group}\ngeolocation,usermedia,install{display:inline-block;vertical-align:middle;background-color:buttonface;color:buttontext;border:1px solid;border-radius:3px;padding:8px 16px;cursor:pointer}\ninput,textarea,select,button,meter,progress{appearance:auto}input:is([type=hidden i],[type=file i],[type=image i]){appearance:none}\ninput,textarea,select,button{font:10pt sans-serif;margin:0;display:inline-block;color:fieldtext;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:start;cursor:default}\ninput,textarea{background-color:field;border:2px inset light-dark(#767676,#858585);padding-block:1px;padding-inline:2px;cursor:text}\ninput[type=search i]{box-sizing:border-box}input:is([type=date i],[type=time i],[type=month i],[type=week i],[type=datetime-local i]){font-family:monospace;padding:0;padding-inline-start:1px}\ntextarea{white-space:pre-wrap;overflow-wrap:break-word;font-family:monospace;padding:2px;border:1px solid light-dark(#767676,#858585);resize:both}\nimg:is([sizes=auto i],[sizes^='auto,' i]){contain:size!important;contain-intrinsic-size:300px 150px}\ntextarea[wrap=off i]{white-space:pre;overflow-wrap:normal}\nselect{overflow-inline:hidden;overflow-block:scroll;box-sizing:border-box;border:1px solid light-dark(#767676,#858585);background-color:buttonface;border-radius:0;white-space:pre}option,optgroup{white-space:nowrap}option{font-weight:normal;padding-inline:2px;padding-block-end:1px;min-block-size:1.2em}\nselect:disabled{border-color:rgba(118,118,118,.3)}option:disabled,optgroup:disabled{color:graytext}optgroup{font-weight:bolder}select:-ks-list:not(:-ks-base) optgroup option{padding-inline-start:20px}select hr{margin:.5em 0 0;border:0}\nselect:-ks-list option{line-height:normal}\nselect:-ks-list:not(:-ks-base){display:inline-block;vertical-align:text-bottom;background-color:field;border-radius:2px;white-space:nowrap}\ndialog:modal,:fullscreen{interactivity:auto}[inert]{interactivity:inert!important}\nselect[multiple]:not(:-ks-list) option{display:flex;align-items:center;gap:.5em;min-block-size:24px;padding-inline:.5em;padding-block-end:0}select[multiple]:not(:-ks-list) optgroup option{padding-inline-start:1em}\n");
     // A focused list box keeps the selected foreground and background
     // even when an author sets important colors on the option.
-    let list_box = "select:is([multiple]:not([size='1']),[size]:not([size='1'],[size='0'],[size=''])):not(:-ks-base)";
+    let list_box = "select:-ks-list:not(:-ks-base)";
     b.append(list_box); b.append(" option:checked{background-color:#cecece;color:#101010}\n");
     b.append(list_box); b.append(" option:checked:disabled,");
     b.append(list_box); b.append(":disabled option:checked{color:graytext}\n");
@@ -89,7 +89,7 @@ fn ua_css(b: u8[>..]&) {
 fn ua_base_select(b: u8[>..]&) {
     // Controls that ask for `appearance: base-select`. What is written here
     // is in the standard, so that a page can count on it.
-    b.append("select:-ks-base{box-sizing:border-box;display:inline-flex;gap:.5em;padding-block:.25em;padding-inline:.5em;border:1px solid currentColor;border-radius:.5em;background-color:transparent;color:inherit;font:inherit;letter-spacing:inherit;word-spacing:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;white-space:initial;overflow:visible;user-select:none;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh))}\nselect:-ks-base:enabled:hover{background-color:color-mix(in oklab,currentColor 10%,transparent)}select:-ks-base:enabled:active{background-color:color-mix(in oklab,currentColor 20%,transparent)}\nselect:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}\nselect>button:-ks-select-button:-ks-base{all:unset;display:contents!important}\nselect::picker-icon{content:counter(fake-counter-name,disclosure-open);display:block;margin-inline-start:auto}\n::picker(select){display:block}::picker(select):not(:popover-open){display:none}::picker(select):not(:-ks-base){display:none!important}::picker(select)::backdrop{display:block;position:fixed;inset:0;pointer-events:none}\n::picker(select):-ks-base{position:fixed;inset:auto;box-sizing:border-box;width:fit-content;height:fit-content;margin:0;border:1px solid;padding:0;color:canvastext;background-color:canvas;overflow:auto;min-inline-size:anchor-size(self-inline);min-block-size:1lh;max-block-size:stretch;position-area:block-end span-inline-end;position-try-order:most-block-size;position-try-fallbacks:block-start span-inline-end,block-end span-inline-start,block-start span-inline-start}\noption:-ks-base{font-weight:inherit;min-inline-size:24px;min-block-size:max(24px,1lh);padding-inline:.5em;padding-block-end:0;display:flex;align-items:center;gap:.5em;white-space:nowrap;line-height:inherit}\noption:-ks-base::checkmark{content:'\\2713'/''}option:-ks-base:not(:checked)::checkmark{visibility:hidden}\noption:-ks-base:enabled:hover{background-color:color-mix(in oklab,currentColor 10%,transparent)}option:-ks-base:enabled:active{background-color:color-mix(in oklab,currentColor 20%,transparent)}\noption:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}\nselect:-ks-base[hidden],option:-ks-base[hidden]{display:none}optgroup:-ks-base{color:inherit;white-space:inherit}optgroup:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}optgroup option:-ks-base{padding-left:.5em;font-weight:normal}optgroup legend:-ks-base{padding-inline:.5em;min-block-size:1lh}select hr:-ks-base{margin:.5em auto;border:1px inset}\nselect:-ks-base:-ks-list{display:inline-block;box-sizing:content-box;padding:0;border-radius:0;overflow:auto;gap:normal;white-space:normal;vertical-align:baseline;background-color:transparent;cursor:auto}\nselect:-ks-list:disabled option:-ks-base:disabled,select:-ks-list optgroup:disabled option:-ks-base:not([disabled]):disabled{color:inherit}select:-ks-list option:-ks-base{line-height:inherit;cursor:auto}\n");
+    b.append("select:-ks-base{box-sizing:border-box;display:inline-flex;gap:.5em;padding-block:.25em;padding-inline:.5em;border:1px solid currentColor;border-radius:.5em;background-color:transparent;color:inherit;font:inherit;letter-spacing:inherit;word-spacing:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;white-space:initial;overflow:visible;user-select:none;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh))}\nselect:-ks-base:enabled:hover{background-color:color-mix(in oklab,currentColor 10%,transparent)}select:-ks-base:enabled:active{background-color:color-mix(in oklab,currentColor 20%,transparent)}\nselect:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}\nselect>button:-ks-select-button:-ks-base{all:unset;display:contents!important}\nselect::picker-icon{content:counter(fake-counter-name,disclosure-open);display:block;margin-inline-start:auto}\n::picker(select){display:block}::picker(select):not(:popover-open){display:none}::picker(select):not(:-ks-base){display:none!important}::picker(select)::backdrop{display:block;position:fixed;inset:0;pointer-events:none}\n::picker(select):-ks-base{position:fixed;inset:auto;box-sizing:border-box;width:fit-content;height:fit-content;margin:0;border:1px solid;padding:0;color:canvastext;background-color:canvas;overflow:auto;min-inline-size:anchor-size(self-inline);min-block-size:1lh;max-block-size:stretch;position-area:block-end span-inline-end;position-try-order:most-block-size;position-try-fallbacks:block-start span-inline-end,block-end span-inline-start,block-start span-inline-start}\noption:-ks-base{font-weight:inherit;min-inline-size:24px;min-block-size:max(24px,1lh);padding-inline:.5em;padding-block-end:0;display:flex;align-items:center;gap:.5em;white-space:nowrap;line-height:inherit}\noption:-ks-base::checkmark{content:'\\2713'/''}option:-ks-base:not(:checked)::checkmark{visibility:hidden}\noption:-ks-base:enabled:hover{background-color:color-mix(in oklab,currentColor 10%,transparent)}option:-ks-base:enabled:active{background-color:color-mix(in oklab,currentColor 20%,transparent)}\noption:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}\nselect:-ks-base[hidden],option:-ks-base[hidden]{display:none}optgroup:-ks-base{color:inherit;white-space:inherit}optgroup:-ks-base:disabled{color:color-mix(in oklab,currentColor 50%,transparent)}optgroup option:-ks-base{padding-inline-start:.5em;font-weight:normal}optgroup legend:-ks-base{padding-inline:.5em;min-block-size:1lh}select hr:-ks-base{margin:.5em auto;border:1px inset}\nselect:-ks-base:-ks-list{display:inline-block;box-sizing:content-box;padding:0;border-radius:0;overflow:auto;gap:normal;white-space:normal;vertical-align:baseline;background-color:transparent;cursor:auto}\nselect:-ks-list:disabled option:-ks-base:disabled,select:-ks-list optgroup:disabled option:-ks-base:not([disabled]):disabled{color:inherit}select:-ks-list option:-ks-base{line-height:inherit;cursor:auto}\n");
 }
 
 var W_PERSPECTIVE: i64 = -1;
@@ -3542,6 +3542,149 @@ fn css_text_key(es: Es&, text: i64) -> i64 {
     es.have_quirks_css = true;
     return text | (1 << 31);
 }
+// Rule usage, while a controller asks for it (host/coverage-css.mjs). A place is
+// a style rule, or an at-rule with declarations of its own, in one version of a
+// sheet. Its name is the text before its brace, after those of the blocks it is
+// in: a sheet that scripts change gets new places, but keeps the names.
+struct CovPlace { owner: i64, at: i64, len: i64, used: bool = false }
+var cov_on: bool = false;
+var cov_run: i64 = 0; // the number of the controllers' last start
+var cov_places: CovPlace[>..] = [];
+var cov_names: u16[>..] = [];
+var cov_rules: i64[>..] = []; // the place of each of es.rules, or -1
+var cov_used: i64[>..] = []; // places not told yet
+var cov_in: i64 = -1; // the place being read
+var cov_head: bool = false; // is it a style rule whose body comes next?
+var cov_hidden: bool = false; // did rules match where nothing is shown?
+// Reads every sheet again, with or without places, and styles everything.
+// Several documents and controllers can share an engine: only a later start, or
+// the end of the last one, counts.
+fn cov_track(es: Es&, on: bool, run: i64) {
+    if if on { run <= cov_run } else { run != cov_run || !cov_on } { return; }
+    cov_run = run;
+    cov_on = on;
+    cov_places.clear();
+    cov_names.clear();
+    cov_used.clear();
+    cov_rules.clear();
+    cov_rules.resize(es.rules.len, -1);
+    cov_in = -1;
+    cov_head = false;
+    cov_hidden = false;
+    es.sheet_limit = -1;
+    es.sd_full = true;
+    es.dom_ver += 1;
+}
+// Forgets the places of sheets that are read again, but not what was used.
+fn cov_recycle(es: Es&) {
+    cov_rules.resize(min(cov_rules.len, es.rules.len));
+    var places: CovPlace[>..] = [];
+    var names: u16[>..] = [];
+    var seen = dictionary<i64, i64> {};
+    for i in cov_used {
+        let x = cov_places[i];
+        var key = x.owner;
+        for k in x.len { key = (key * 1000003 + cov_names[x.at + k] as i64) & 0xFFFFFFFFFFF; }
+        let was = dict_or(seen, key, -1);
+        if was >= 0 && places[was].owner == x.owner && places[was].len == x.len {
+            var same = true;
+            for k in x.len { if names[places[was].at + k] != cov_names[x.at + k] { same = false; break; } }
+            if same { continue; }
+        }
+        seen.insert(key, places.len);
+        places.push(CovPlace { owner: x.owner, at: names.len, len: x.len, used: true });
+        for k in x.len { names.push(cov_names[x.at + k]); }
+    }
+    cov_places.clear(); cov_places.append(places[..]);
+    cov_names.clear(); cov_names.append(names[..]);
+    cov_used.clear();
+    for i in places.len { cov_used.push(i); }
+}
+// The rule that starts at p has its brace at b. Returns the place it is in.
+fn cov_enter(es: Es&, p: i64, b: i64, head: bool) -> i64 {
+    let was = cov_in;
+    if es.cur_sheet_owner < 0 { return was; }
+    let at = cov_names.len;
+    if was >= 0 {
+        let up = cov_places[was];
+        for k in up.len { let u = cov_names[up.at + k]; cov_names.push(u); }
+        cov_names.push(1);
+    }
+    var e = b;
+    while e > p && is_css_space(es.units[e - 1] as i64) { e -= 1; }
+    for k in p..e { cov_names.push(es.units[k]); }
+    cov_places.push(CovPlace { owner: es.cur_sheet_owner, at: at, len: cov_names.len - at });
+    cov_in = cov_places.len - 1;
+    cov_head = head;
+    return was;
+}
+fn cov_note(es: const Es&) {
+    let place = if es.cur_sheet_owner < 0 { -1 } else { cov_in };
+    while cov_rules.len < es.rules.len { cov_rules.push(place); }
+}
+// The rules in es.mlist are for n, or its part pe.
+fn cov_mark(es: Es&, n: i64, pe: i64) {
+    if es.mlist.len == 0 || es.part_ask { return; }
+    if pe == W_BEFORE || pe == W_AFTER {
+        var shown = false;
+        for i in es.mlist { if rule_has_content(es, es.rules[es.act[i].rule], pe_a_content_atom, pe_a_all_atom) { shown = true; break; } }
+        if !shown { return; }
+    }
+    let own = es.nodes[n].style as i64;
+    if pe >= 0 && own >= 0 && (str_eq_ascii(es, pe, "first-line") || str_eq_ascii(es, pe, "first-letter")) && s_kw(es, own, X_DISPLAY) == W_INLINE { return; }
+    if pe == A_PLACEHOLDER && !attr_has(es, n, A_PLACEHOLDER) { return; }
+    let hidden = cov_unseen(es, n, pe);
+    for i in es.mlist { cov_use(es.act[i].rule, hidden); }
+}
+fn cov_use(rule: i64, hidden: bool) {
+    let place = if rule < cov_rules.len { cov_rules[rule] } else { -1 };
+    if place < 0 || cov_places[place].used { return; }
+    if hidden { cov_hidden = true; return; }
+    cov_places[place].used = true;
+    cov_used.push(place);
+}
+// Is n, or for a part of it what it is in, not to be shown? What isn't gets a
+// style here, but none in Chromium, where its rules then aren't used.
+fn cov_unseen(es: const Es&, n: i64, pe: i64) -> bool {
+    var at = if pe >= 0 { n } else { flat_up(es, n) };
+    if at < 0 || es.nodes[at].style < 0 { return false; }
+    var st = es.nodes[at].style as i64;
+    while st >= 0 {
+        if s_kw(es, st, X_DISPLAY) == W_NONE || s_kw(es, st, X_CONTENT_VISIBILITY) == W_HIDDEN { return true; }
+        st = es.styles[st].parent;
+    }
+    return false;
+}
+var cov_parts_of: i64 = -1; // the index of rules that cov_parts is for
+var cov_parts: i64[>..] = [];
+// Parts whose rules are only looked up here once they are drawn.
+fn cov_look(es: Es&, n: i64) {
+    if cov_parts_of != rule_idx_gen as! i64 {
+        cov_parts_of = rule_idx_gen as! i64;
+        cov_parts.clear();
+        for x in es.act {
+            let pe = es.rules[x.rule].pe as i64;
+            if x.origin == 0 || pe < 0 { continue; }
+            if !(pe == A_PLACEHOLDER || str_eq_ascii(es, pe, "selection") || str_eq_ascii(es, pe, "target-text") || str_eq_ascii(es, pe, "search-text") ||
+                 str_eq_ascii(es, pe, "spelling-error") || str_eq_ascii(es, pe, "grammar-error") || str_eq_ascii(es, pe, "first-letter") ||
+                 str_eq_ascii(es, pe, "highlight") || es.units[es.strs[pe].start] as i64 == ':' || str_eq_ascii(es, pe, "-webkit-scrollbar")) { continue; }
+            var known = false;
+            for k in cov_parts { if k == pe { known = true; } }
+            if !known { cov_parts.push(pe); }
+        }
+    }
+    let st = es.nodes[n].style as i64;
+    for pe in cov_parts {
+        if str_eq_ascii(es, pe, "-webkit-scrollbar") && es.nodes[n].name != A_BODY {
+            let x = s_kw(es, st, X_OVERFLOW_X);
+            let y = s_kw(es, st, X_OVERFLOW_Y);
+            if x != W_AUTO && x != W_SCROLL && y != W_AUTO && y != W_SCROLL { continue; }
+        }
+        es.mlist.clear(); es.mkeys.clear(); es.mroots.clear(); es.mhosts.clear();
+        css_match_part(es, n, pe);
+    }
+    es.mlist.clear(); es.mkeys.clear(); es.mroots.clear(); es.mhosts.clear();
+}
 // Parse the sheet text once; returns a sheet index.
 fn css_sheet(es: Es&, text: i64, owner: i64) -> i64 {
     // Identical sheets normally share rules. Each anonymous layer must
@@ -3551,7 +3694,7 @@ fn css_sheet(es: Es&, text: i64, owner: i64) -> i64 {
     let base_opt = es.sheet_base.get(owner);
     let has_base = !!base_opt;
     let base_id = if base_opt { base_opt } else { -1 };
-    if has_base {
+    if has_base || cov_on {
         let own = es.sheet_by_str.get(local);
         if own { return own; }
     } else {
@@ -3586,6 +3729,7 @@ fn css_sheet(es: Es&, text: i64, owner: i64) -> i64 {
     es.cur_sheet_owner = owner;
     es.cur_sheet_text = text;
     css_rules(es, st.start, st.start + st.len, -1, -1, -1);
+    if cov_on { cov_note(es); }
     es.cur_sheet_start = prev_start;
     es.cur_sheet_base = prev_base;
     es.cur_sheet_owner = prev_owner;
@@ -3596,7 +3740,7 @@ fn css_sheet(es: Es&, text: i64, owner: i64) -> i64 {
     for i in fonts..es.css_fonts.len { es.css_fonts[i].offset -= st.start; }
     es.sheets.push(CssSheet { fonts: fonts, nfonts: es.css_fonts.len - fonts, first: first, n: es.rules.len - first, uses: uses, nuses: es.layer_uses.len - uses, named: named, nnamed: es.named_rules.len - named, regs: regs0, nregs: es.css_regs.len - regs0, funcs: funcs0, nfuncs: es.css_funcs.len - funcs0, fparams: fparams0, nfparams: es.css_fparams.len - fparams0, vt_rule: es.vt_rules_read != vt_rules0 });
     let id = es.sheets.len - 1;
-    if has_base {
+    if has_base || cov_on {
         es.sheet_by_str.insert(local, id);
         return id;
     }
@@ -3688,7 +3832,9 @@ recursive fn css_rules(es: Es&, lo: i64, hi: i64, media: i64, layer: i64, parent
         es.sel_ns_open = false;
         if css_like_custom(es, p, b) { p = e + 1; continue; }
         let sel = traced_atom(es, es.units[p..b]);
+        let was = if cov_on { cov_enter(es, p, b, true) } else { -1 };
         css_style_rule(es, sel, b + 1, e, media, layer, -1);
+        if cov_on { cov_in = was; }
         p = e + 1;
     }
 }
@@ -3746,6 +3892,15 @@ recursive fn css_at_rule(es: Es&, p0: i64, hi: i64, media: i64, layer: i64, pare
     }
     let e = css_scan(es, b + 1, hi, '}', -1, -1);
     es.sel_ns_open = false;
+    let was_in = if cov_on { cov_enter(es, p0, b, false) } else { -1 };
+    css_at_block(es, name, p0, sp, b, e, media, layer, parent);
+    if cov_on { cov_in = was_in; }
+    return e + 1;
+}
+// The at-rule `name` with a block in es.units[b + 1..e], read up to its name.
+recursive fn css_at_block(es: Es&, name: i64, p0: i64, sp0: SelP, b: i64, e: i64, media: i64, layer: i64, parent: i64) {
+    var sp = sp0;
+    let is_layer = str_eq_ascii(es, name, "layer");
     if str_eq_ascii(es, name, "media") {
         let q0 = css_skip(es, sp.pos, b);
         var q = css_text(es, q0, b);
@@ -3831,7 +3986,7 @@ recursive fn css_at_rule(es: Es&, p0: i64, hi: i64, media: i64, layer: i64, pare
         } else if str_eq_ascii(es, name, "container") {
             let was = es.css_cont;
             let q = css_skip(es, sp.pos, b);
-            if !cq_fits(es, q, b) { return e + 1; }
+            if !cq_fits(es, q, b) { return; }
             let text = css_text(es, q, b);
             es.conts.push(CssCont { text: text, up: was });
             es.css_cont = es.conts.len - 1;
@@ -3881,7 +4036,6 @@ recursive fn css_at_rule(es: Es&, p0: i64, hi: i64, media: i64, layer: i64, pare
             }
         }
     }
-    return e + 1;
 }
 // Is a string a syntax a custom property can have?
 fn css_syntax_ok(es: Es&, s: i64) -> bool {
@@ -4060,12 +4214,15 @@ fn css_rule_ready(es: Es&, ri: i64) {
 recursive fn css_style_rule(es: Es&, sel0: i64, lo: i64, hi: i64, media: i64, layer: i64, parent: i64) {
     var sel = sel0;
     if parent >= 0 { sel = css_nest(es, sel0, parent); }
+    // A rule that declares nothing counts too, once it is asked which are used.
+    let bare = cov_on && cov_head;
+    cov_head = false;
     var l: i64 = -2;
     if es.ua_quirks >= 0 && es.cur_sheet_text >= 0 &&
         !(es.sheet_sources.count > 0 && es.cur_sheet_owner >= 0 && es.sheet_sources.contains(es.cur_sheet_owner << 32)) {
         let can_defer, has_colon = css_body_can_defer(es, lo, hi);
         if can_defer {
-            if !has_colon { return; }
+            if !has_colon && !bare { return; }
             l = sel_compile(es, sel);
             if l < 0 { return; }
             var has_pe = false;
@@ -4088,17 +4245,19 @@ recursive fn css_style_rule(es: Es&, sel0: i64, lo: i64, hi: i64, media: i64, la
                     let c = es.sel[l + 1 + i];
                     es.rules.push(CssRule { sel: c, spec: es.sel[c], pe: es.sel[c + 1], d0: ld0, dn: 0, media: media as i32, layer: layer as i32, cont: es.css_cont as i32, scope: es.css_scope as i32 });
                 }
+                if cov_on { cov_note(es); }
                 return;
             }
         }
     }
     // Declarations and nested rules, in the order they are written.
     var p = lo;
+    var first = true;
     loop {
         let d0 = es.decls.len;
         p = css_decl_list_ex(es, p, hi, true, false);
         let dn = es.decls.len - d0;
-        if dn > 0 {
+        if dn > 0 || bare && first {
             if l == -2 { l = sel_compile(es, sel); }
             if l >= 0 {
                 for i in es.sel[l] {
@@ -4106,13 +4265,17 @@ recursive fn css_style_rule(es: Es&, sel0: i64, lo: i64, hi: i64, media: i64, la
                     es.rules.push(CssRule { sel: c, spec: es.sel[c], pe: es.sel[c + 1], d0: d0 as i32, dn: dn as i32, media: media as i32, layer: layer as i32, cont: es.css_cont as i32, scope: es.css_scope as i32 });
                 }
             }
+            if cov_on { cov_note(es); }
         }
+        first = false;
         if p < 0 { break; }
         if es.units[p] as i64 == '@' { p = css_at_rule(es, p, hi, media, layer, sel); continue; }
         let b = css_scan(es, p, hi, '{', ';', -1);
         let e = css_scan(es, b + 1, hi, '}', -1, -1);
         let s = traced_atom(es, es.units[p..b]);
+        let was = if cov_on { cov_enter(es, p, b, true) } else { -1 };
         css_style_rule(es, s, b + 1, e, media, layer, sel);
+        if cov_on { cov_in = was; }
         p = e + 1;
     }
 }
@@ -5367,6 +5530,7 @@ fn discard_author_sheets(es: Es&) {
     es.sheet_by_str.clear();
     es.sheet_units = 0;
     es.rules.resize(ua.first + ua.n);
+    if cov_on { cov_recycle(es); }
     es.lazy_decls.clear();
     es.starting_rules.clear();
     es.layer_uses.resize(ua.uses + ua.nuses);
@@ -5631,7 +5795,7 @@ fn style_sheets(es: Es&) {
     es.layout_struct_dirty = true;
     es.sd_full = true;
     if es.ua_sheet < 0 || es.root_st < 0 || es.rule_stale || es.cq_again || es.cq_used || es.any_parts || es.cvd_on ||
-       es.vts.len > 0 || es.forced_pseudo.count > 0 || sheets_full(es) { return; }
+       es.vts.len > 0 || es.forced_pseudo.count > 0 || cov_on || sheets_full(es) { return; }
     var act: ActRule[>..] = []; act.append(es.act[..]);
     var named: i64[>..] = []; named.append(es.named_use[..]);
     var named_roots: i64[>..] = []; named_roots.append(es.named_roots[..]);
@@ -5714,6 +5878,7 @@ fn style_all(es: Es&) {
     // for what the changed rules concern.
     if !es.sd_full && (es.has_due.len > 0 || es.has_due_all) { has_ask_again(es); }
     if es.sheets_dirty { style_sheets(es); }
+    if cov_hidden { cov_hidden = false; es.sd_full = true; }
     if es.doc_quirks && !es.sd_full && tables_beside_body(es) { es.sd_full = true; }
     // Image IDs stay stable for outstanding callbacks. Periodically
     // rediscover URLs in a full cascade, including pseudo elements and
@@ -5868,7 +6033,7 @@ fn style_all(es: Es&) {
     let sh_base = !sweep_images && !tag_rf_over && !cls_rf_over &&
         es.hover_end == -1 && es.pressed_end == -1 && es.forced_pseudo.count == 0 &&
         !es.pseudo_motion && !es.cq_used && es.funcs.count == 0 &&
-        es.ua_sheet >= 0 && es.act.len > 0 && !es.any_parts && !es.cvd_on;
+        es.ua_sheet >= 0 && es.act.len > 0 && !es.any_parts && !es.cvd_on && !cov_on;
     el_sh_active = sh_base;
     el_sh_mode = if sh_base { 2 } else { 0 };
     psig_next = 2;
@@ -9600,7 +9765,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
                 if ar.root >= 0 && (ar.root != root || ar.root == host) { continue; }
                 let r = es.rules[ar.rule];
                 if has_starting && es.starting_rules.contains(ar.rule) {
-                    if !es.include_starting { continue; }
+                    if !es.include_starting { if cov_on { cov_use(ar.rule, cov_unseen(es, n, pe)); } continue; }
                     es.matched_starting = true;
                 }
                 let layer = if r.layer < 0 { 4000 } else { css_layer_at(es, r.layer) };
@@ -9677,7 +9842,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
                 if !cq_holds(es, n, r.cont, pe >= 0, pe >= 0 && es.part_owner >= 0 && beside_scroller(es, pe)) { continue; }
             }
             if es.starting_rules.count > 0 && es.starting_rules.contains(ar.rule) {
-                if !es.include_starting { continue; }
+                if !es.include_starting { if cov_on { cov_use(ar.rule, cov_unseen(es, n, pe)); } continue; }
                 es.matched_starting = true;
             }
             var layer = if r.layer < 0 { 4000 } else { css_layer_at(es, r.layer) };
@@ -9714,6 +9879,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             es.mhosts[k] = mhost;
         }
     }
+    if cov_on { cov_mark(es, n, pe); }
 }
 fn style_element(es: Es&, n: i64) {
     let pn = flat_up(es, n);
@@ -9866,7 +10032,8 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
     }
     if es.nodes[n].name == A_SELECT && es.nodes[n].ns == 0 || es.nodes[n].ns == NS_PICKER {
         // The browser's own rules for a control depend on its appearance.
-        let base = s_kw(es, st, X_APPEARANCE) == es.w_base_select;
+        let multiple_dropdown = es.nodes[n].ns == 0 && attr_has(es, n, A_MULTIPLE) && !is_list(es, n);
+        let base = !multiple_dropdown && s_kw(es, st, X_APPEARANCE) == es.w_base_select;
         let state = es.nodes[n].state as i64;
         if base && es.nodes[n].ns == 0 && !is_list(es, n) { picker_make(es, n); }
         if base != (state & SELECT_BASE != 0) {
@@ -9902,6 +10069,7 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
     }
     if es.ua_sheet >= 0 && es.act.len > 0 && es.nodes[n].ns != NS_VT {
         if es.rule_stale { css_index(es); }
+        if cov_on { cov_look(es, n); }
         let nm = es.nodes[n].name;
         var b: i64 = -1;
         if pe_before_mask != 0 && (pe_before_tag < 0 || nm == pe_before_tag) &&
@@ -13948,9 +14116,18 @@ fn style_fix(es: Es&, st: i64, n: i64) {
     }
     // Single-row selects clip even when an author requests overflow.
     // List boxes use overridable defaults on their logical axes.
-    if es.nodes[n].name == A_SELECT && es.nodes[n].ns == 0 && list_rows(es, n) <= 1 && !base_control(es, n) {
-        es.cvals[at + X_OVERFLOW_X] = cv_kw(W_CLIP);
-        es.cvals[at + X_OVERFLOW_Y] = cv_kw(W_CLIP);
+    let style_up = es.styles[st].parent;
+    let is_pseudo = style_up >= 0 && es.styles[style_up].node == n;
+    if !is_pseudo && es.nodes[n].ns == 0 {
+        if es.nodes[n].name == A_SELECT && !is_list(es, n) && !base_control(es, n) {
+            es.cvals[at + X_OVERFLOW_X] = cv_kw(W_CLIP);
+            es.cvals[at + X_OVERFLOW_Y] = cv_kw(W_CLIP);
+        }
+        // A textarea never computes overflow to visible; each visible axis computes to auto.
+        if es.nodes[n].name == A_TEXTAREA {
+            if s_kw(es, st, X_OVERFLOW_X) == W_VISIBLE { es.cvals[at + X_OVERFLOW_X] = cv_kw(W_AUTO); }
+            if s_kw(es, st, X_OVERFLOW_Y) == W_VISIBLE { es.cvals[at + X_OVERFLOW_Y] = cv_kw(W_AUTO); }
+        }
     }
     // visible next to a scrolling axis computes to auto
     let ox = s_kw(es, st, X_OVERFLOW_X);

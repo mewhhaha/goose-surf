@@ -338,6 +338,22 @@ struct Src { start: i64, end: i64, script_id: i64 = 0, host: i64 = 0, url: i64 =
 // Interpreter frames grow on demand. Leave room for JS serializers
 // which use multiple calls per level before CDP applies its wire limit.
 const MAX_JS_FRAMES: i64 = 4096;
+// What Profiler.takePreciseCoverage tells of a function: see es_compile.goose.
+struct CovFn {
+    tmpl: i64,          // has the name and the flags
+    kind: i64 = COV_CODE,
+    start: i64, end: i64, realm: i64, // where it is in Es.src
+    count: i64 = 0,
+    parts: bool = false, // its parts have counters
+    ran: bool = false,
+    slots: i64 = -1,     // the last of those
+    hint: i64 = -1, hint_len: i64 = 0, // in Es.cov_text: what it is assigned to
+}
+const COV_CODE: i64 = 0;
+const COV_FIELDS: i64 = 1;  // all that a class does for each of its instances
+const COV_STATICS: i64 = 2; // and once for itself
+// A part of a function. With `end` -1 it lasts until the next part starts, or its parent ends.
+struct CovSlot { start: i64, end: i64, count: i64 = 0, prev: i64 = -1 }
 struct Frame {
     world: i64 = 0,   // inherited from the executing closure
     fobj: i64,
@@ -894,7 +910,8 @@ struct BoxExt {
     fl_edges: i32 = -1,               // inline edges resolved with that font
     overflow_line: bool = false,      // scrolling can move an ellipsis
     ruby_start: i32 = 0, ruby_count: i32 = 0,
-    ruby_under: bool = false,         // annotation below a nested base
+    ruby_over: f32 = 0.0,             // annotation reach from first baseline toward block start
+    ruby_below: f32 = 0.0,            // annotation reach from last baseline toward block end
     mark_before: f32 = 0.0,           // emphasis outside the ruby annotation stack
     mark_after: f32 = 0.0,
     ruby_leading: f32 = 0.0,          // unused leading below the last line
@@ -1602,6 +1619,17 @@ root struct Es {
     debug_binds: DebugBind[>..] = [],
     debug_tmpl_scopes: dictionary<i64, i64> = dictionary<i64, i64> {},
     debug_bps: dictionary<i64, i64> = dictionary<i64, i64> {},
+    // Coverage. `cov_on`: a document's debug_mask has COVER_MASK.
+    cov_on: bool = false,
+    free_frames: i64 = MAX_JS_FRAMES, // calls nobody has to look at. While covering, there are none
+    cov_of: i32[>..] = [],    // by template: its place in cov_fns, or -1
+    cov_fns: CovFn[>..] = [],
+    cov_slots: CovSlot[>..] = [],
+    cov_at: i64[>..] = [],    // where in the code the counters are
+    cov_text: u8[>..] = [],
+    cov_quiet: bool = false, // compiling something for the host itself
+    cov_around: dictionary<i64, i64> = dictionary<i64, i64> {}, // Es.srcs -> what a command put before its text, and after
+    cov_inits: dictionary<i64, i64> = dictionary<i64, i64> {}, // of a constructor's template: its COV_FIELDS
     debug_step: i64 = 0,
     debug_step_fp: i64 = 0,
     debug_step_file: i64 = -1,
@@ -4184,6 +4212,8 @@ fn world_iso(es: const Es&, w: i64) -> i64 {
     if off == 1 { return es.realms[w >> 8].alone; }
     return dict_or(es.iso_worlds, w, -1);
 }
+// Code that sees the built-ins as they were: the prelude and isolated worlds.
+fn clean_side(es: const Es&, t: i64) -> bool { return is_prelude(es, t) || world_off(es.tmpls[t].world as i64) != 0; }
 fn realm_this(es: const Es&, world: i64) -> i64 {
     if world_off(world) != 0 { return world_iso(es, world); }
     let proxy = es.realms[world_realm(world)].window_proxy;
@@ -4193,6 +4223,12 @@ fn realm_this(es: const Es&, world: i64) -> i64 {
 fn realm_global(es: const Es&, world: i64) -> i64 { return es.realms[world_realm(world)].global; }
 // Is the function part of the prelude?
 fn is_prelude(es: const Es&, t: i64) -> bool { return t < es.quiet_tmpls; }
+const COVER_MASK: i32 = 16; // in Realm.debug_mask
+fn cov_index(es: const Es&, t: i64) -> i64 { return if t < es.cov_of.len { es.cov_of[t] as i64 } else { -1 }; }
+recursive fn cov_call(es: Es&, t: i64) {
+    let i = cov_index(es, t);
+    if i >= 0 { es.cov_fns[i].count += 1; es.cov_fns[i].ran = true; }
+}
 fn pmap_hash(k: u64) -> u64 {
     var x = k ^ (k >> 30);
     x = x * 0xBF58476D1CE4E5B9;

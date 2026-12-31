@@ -1401,6 +1401,7 @@ const sheetChanged = (s, at = 0, gone = 0, come = 0) => {
   if (d.locked) return;
   d.revision = (d.revision || 0) + 1;
   let t = d.texts;
+  if (observed && d.made && !t) d.before = d.src;
   if (!t || t.of !== rules) { t = d.texts = { of: rules, said: [], given: [], odd: 0, loose: new Set() }; at = gone = 0; come = rules.length; }
   for (const x of t.said.splice(at, gone)) if (ODD_RULE.test(x)) t.odd--;
   t.given.splice(at, gone);
@@ -2030,7 +2031,101 @@ const applySheetEditText = (sheet, entry, newText) => {
   $.touch();
   $.post('sheet', JSON.stringify({ event: 'Changed', id: entry.id }));
 };
+// The style rules of a text, for CSS.takeCoverageDelta: under which name the
+// engine knows each (see cov_places in ks_css.goose), what it declares, and what
+// Chromium reports when it is used: its place, and those of what it is in.
+const USED_IN = /^@(media|supports|container|layer|scope|starting-style)(?![-\w])/i, ANY_SPACE = { get: () => '', has: () => true };
+const usablePlaces = (text, base = 0) => {
+  const out = [], n = text.length;
+  const cut = b => { while (b > 0 && /[ \t\n\r\f]/.test(text[b - 1])) b--; return b; };
+  const counts = (s, b, styled) => { const head = text.slice(s, b); return head[0] === '@' && isAtIdent(text, s) ? USED_IN.test(head) : SELECT.text(head, { nested: styled, under: styled, ns: ANY_SPACE }) !== null; };
+  const place = (s, b, hi, up, styled) => {
+    const head = text.slice(s, cut(b)), at = USED_IN.exec(head), items = [], after = Math.min(hi + 1, n);
+    const name = up.name + (at ? lowered(head + '{').slice(0, -1) : head), inside = styled || !at || lc(at[1]) === 'scope';
+    const say = (from, to) => [...up.at, [base + from, base + to]];
+    if (inside) scanBodyOffsets(text, b + 1, hi, (from, colon, last, to) => { if (Array.isArray(items.at(-1))) items.at(-1)[1] = to; else items.push([from, to]); },
+      (from, brace, lo, to) => { if (lo >= 0 && counts(from, brace, true)) items.push({ from, brace, to }); });
+    let own;
+    if (at) own = say(skipWsComments(text, s + at[0].length, b), lc(at[1]) === 'layer' ? after : cut(b) + 1);
+    else {
+      const first = Array.isArray(items[0]) && items.shift();
+      own = say(s, !items.length ? after : first ? first[1] : cut(b) + 1);
+      out.push({ name, says: items.length ? first ? text.slice(...first) : '' : text.slice(b + 1, hi), at: own });
+    }
+    const here = { name: name + '\x01', at: own };
+    if (!inside) each(b + 1, hi, here);
+    for (const x of items) {
+      if (!Array.isArray(x)) place(x.from, x.brace, x.to, here, true);
+      else if (DECLS.read(text.slice(...x)).size) out.push({ name, says: text.slice(...x), at: [...own, [base + x[0], base + x[1]]] });
+    }
+  };
+  const each = (lo, hi, up) => statements(text.slice(lo, hi), (head, body, s) => {
+    const from = lo + s, brace = from + head.length;
+    if (body !== null && counts(from, brace, false)) place(from, brace, brace + 1 + body.length, up, false);
+  });
+  each(0, n, { name: '', at: [] });
+  return out;
+};
+// The same for a sheet that script has changed. The engine has its rules as the
+// CSSOM writes them, so `now` is each place as it is in that text.
+const editedPlaces = (text, sheet) => {
+  const out = [];
+  statements(text, (head, body, s, e) => {
+    const rule = body === null ? null : makeRule(head, body, null, sheet, []);
+    const was = rule ? usablePlaces(text.slice(s, e), s) : [], now = was.length ? usablePlaces(rule.cssText) : [];
+    if (was.length === now.length) was.forEach((x, i) => out.push({ ...x, now: now[i] }));
+  });
+  return out;
+};
+const placeKey = x => x.name + '\x02' + x.says;
+// A sheet that was changed before it was first looked at: rules that script
+// left alone as they were written, and the others as the CSSOM writes them.
+const editedText = (text, sheet) => {
+  const written = new Map();
+  statements(text, (head, body, s, e) => { const rule = makeRule(head, body, null, sheet, []); if (rule) written.set(rule.cssText, text.slice(s, e)); });
+  return sheet[SH].texts.said.map(x => written.get(x) ?? x).join('');
+};
+// Where the rules are that the engine has used: [sheet, start, end].
+const usedPlaces = used => {
+  const names = new Map(), out = [], none = new Set();
+  for (const [owner, name] of used) { if (!names.has(owner)) names.set(owner, new Set()); names.get(owner).add(name); }
+  const look = (sheets, owner, whole) => {
+    const has = names.get($.backendId(owner)) || none, flat = sheets.length > 1 && whole !== null ? usablePlaces(whole) : null;
+    let next = 0;
+    if (!has.size) return;
+    for (const s of sheets) {
+      const d = s[SH], entry = observed.get(s);
+      if (!entry || s.disabled) continue;
+      const places = d.texts ? editedPlaces(entry.text, s) : usablePlaces(entry.text);
+      const left = d.texts && new Set(d.texts.said.flatMap(x => usablePlaces(x)).map(placeKey));
+      const media = whole === null && s.media.mediaText, inside = media ? `@media ${media}\x01` : '';
+      const before = new Map(d.texts && d.before ? editedPlaces(d.before, s).map(x => [x.now.name, x.name]) : []);
+      const seen = new Set();
+      for (const x of places) {
+        const now = x.now || x;
+        let hit;
+        if (flat) {
+          // Imports are part of the engine's text, in the same order but
+          // perhaps inside of the conditions they were asked for with.
+          let i = next;
+          while (i < flat.length && flat[i].name !== now.name && !flat[i].name.endsWith('\x01' + now.name)) i++;
+          if (i < flat.length) { hit = has.has(flat[i].name); next = i + 1; }
+        } else hit = [now.name, x.name, before.get(now.name)].some(name => name !== undefined && has.has(inside + name));
+        if (!hit || left && !left.has(placeKey(now))) continue;
+        for (const [from, to] of x.at) if (!seen.has(from + ':' + to)) { seen.add(from + ':' + to); out.push([entry.id, from, to]); }
+      }
+    }
+  };
+  const withImports = s => [...sheetRules(s).flatMap(r => r instanceof CSSImportRule && r.styleSheet ? withImports(r.styleSheet) : []), s];
+  for (const root of collectAllRoots()) {
+    for (const s of styleSheetsOf(root)) { const n = s[SH].owner; if (n) look(withImports(s), n, $.value(n) ?? ''); }
+    const adopted = [...(root[ADOPTED] || []), ...(root === document ? inspectorSheets : [])];
+    if (adopted.length) look(adopted, root, null);
+  }
+  return out;
+};
 const inspectSheets = {
+  used(names) { this.refresh(); return observed ? usedPlaces(names) : []; },
   watch(enabled) {
     observed = enabled ? new Map() : null;
     if (enabled) this.refresh();
@@ -2078,8 +2173,8 @@ const inspectSheets = {
         }
       }
       const id = ++serial;
-      const text = rawText;
-      observed.set(s, { id, text, current: text, domText, revision: d.revision, root: meta.root, origin: meta.origin, edited: false });
+      const text = inline && d.texts ? editedText(rawText, s) : rawText;
+      observed.set(s, { id, text, current: rawText, domText, revision: d.revision, root: meta.root, origin: meta.origin, edited: false });
       const lines = text.split(/\r\n?|\n/);
       const isConstructed = !!d.made;
       const header = {
@@ -2090,7 +2185,7 @@ const inspectSheets = {
         endLine: lines.length - 1, endColumn: lines[lines.length - 1].length,
       };
       if (n) header.ownerNode = $.backendId(n);
-      $.post('sheet', JSON.stringify({ event: 'Added', id, header }));
+      $.post('sheet', JSON.stringify({ event: 'Added', id, header, text }));
     }
   },
   edit(p) {

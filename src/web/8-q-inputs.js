@@ -65,7 +65,7 @@ const releaseShifts = recent => {
   for (const f of l || []) keepEntry('LayoutShift', recent ? { ...f, hadRecentInput: true, lastInputTime: w.lastInput } : f);
 };
 K.inputNow = at => { watching.lastInput = at; if (watching.held) releaseShifts(true); };
-K.timeEvent = (target, ev) => {
+K.timeEvent = (target, ev, prepare) => {
   const type = ev[EV].type, w = watching;
   inputCounts.set(type, inputCounts.get(type) + 1);
   const rec = { type, start: ev.timeStamp, from: K.now(), to: 0, end: 0, id: 0, cancelable: ev.cancelable, target: null, selector: '', settled: type !== 'pointerdown' };
@@ -78,7 +78,7 @@ K.timeEvent = (target, ev) => {
   else if (type === 'pointerup' && w.held) K.inputNow(rec.start);
   else if (type === 'pointercancel' && w.held) releaseShifts(false);
   timed.open.push(rec);
-  try { return dispatch(target, ev); }
+  try { return dispatch(target, ev, undefined, prepare); }
   finally {
     timed.open.splice(timed.open.indexOf(rec), 1);
     rec.to = K.now();
