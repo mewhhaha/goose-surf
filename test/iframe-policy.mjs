@@ -19,7 +19,9 @@ const serve = async () => {
     if (!file) return res.writeHead(404).end();
     const [body, headers] = file;
     res.writeHead(200, { 'content-type':'text/html', 'origin-agent-cluster':'?0', ...headers });
-    res.end(body);
+    if (!Array.isArray(body)) return res.end(body);
+    res.write(body[0]);
+    setTimeout(() => res.end(body[1]), 100);
   });
   servers.push(server);
   server.listen(0, '127.0.0.1');
@@ -389,4 +391,13 @@ test('an opaque response is kept from a page only when it says something', async
   const ask = path => page.evaluate(url => fetch(url, { mode:'no-cors' }).then(r => r.type, () => 'blocked'), far + path);
   for (const i of types.keys()) for (const j of bodies.keys()) assert.equal(await ask(`/orb-${i}-${j}`), j < 2 ? 'opaque' : 'blocked', `${types[i]} ${bodies[j]}`);
   assert.equal(await ask('/orb-nosniff'), 'blocked');
+  // A blank start is no answer while there is more to come.
+  for (const [i, type] of types.entries()) {
+    files.set(`/orb-late-${i}`, [[' '.repeat(2000), bodies[3]], { 'content-type':type }]);
+    assert.equal(await ask(`/orb-late-${i}`), 'blocked', type);
+    assert.equal(await page.evaluate(url => new Promise(done => {
+      const script = document.head.appendChild(document.createElement('script'));
+      script.onload = () => done('loaded'); script.onerror = () => done('blocked'); script.src = url;
+    }), far + `/orb-late-${i}`), 'blocked', type);
+  }
 });

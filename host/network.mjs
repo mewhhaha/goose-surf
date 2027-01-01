@@ -1649,7 +1649,7 @@ const hasMediaMagic = b => {
 };
 // A prefix that is neither recognizable data nor a complete script is
 // inconclusive (null). Only true permits use of the response bytes.
-const orbAllowsSniffedBody = (bytes, contentType, hint) => {
+const orbAllowsSniffedBody = (bytes, contentType, hint, whole = true) => {
   if (hasMediaMagic(bytes)) return true;
   const enc = sniffBom(bytes) ?? inHeader(contentType) ?? hint;
   let text;
@@ -1660,7 +1660,7 @@ const orbAllowsSniffedBody = (bytes, contentType, hint) => {
     if (text.includes('\ufffd')) text = bytes.toString('latin1');
   }
   const trimmed = text.replace(/^\ufeff/, '').trim();
-  if (!trimmed) return true; // an empty script, and nothing to keep from the page
+  if (!trimmed) return whole; // an empty script, unless data follows
   if (/^<(?:!doctype|html|head|script|iframe|h1|div|font|table|a|style|title|b|body|br|p|!--|\?xml)\b/i.test(trimmed)) return false;
   try { JSON.parse(trimmed); return false; } catch {}
   try { new Function(text); return true; } catch {
@@ -2669,7 +2669,7 @@ export class PageNetwork {
                 orbSize += chunk.length;
                 if (orbSize >= 1024) {
                   const sniffBuf = Buffer.concat(orbChunks);
-                  const allowed = orbAllowsSniffedBody(sniffBuf, get('content-type'), hint);
+                  const allowed = orbAllowsSniffedBody(sniffBuf, get('content-type'), hint, false);
                   // A text stream may never reach EOF. Resolve only the
                   // opaque shell at the sniff limit and keep its abort
                   // signal live. No bytes go to the renderer or caches.
