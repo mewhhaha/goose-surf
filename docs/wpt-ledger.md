@@ -226,9 +226,9 @@ timeout and a pass.
 [Build `38ff60a2`](https://github.com/mewhhaha/goose-surf/commit/38ff60a27196656775d6092df8fd94c74775c759)
 adds the later changes of `main`, among them a new compiler, and a fix to the HTTP/2
 authority when a DevTools client sets `Host`. A repeat there, in one batch per host and
-outside of these receipts, passed 713 on native and 715 on Node. Two repeats on builds in
-between passed 714 to 716. In the last one three outcomes differed on native and five on
-Node, all in tests that depend on time or on other files of the batch:
+outside of these receipts, passed 713 on native and 715 on Node. Three outcomes differ from
+the receipts on native and five on Node, all in tests that depend on time or on other
+files of the batch. Two repeats on builds in between passed 714 to 716.
 
 - Four timeouts became passes.
 - `abort-in-initial-upgradeneeded.any.serviceworker.html` timed out on both hosts. It
