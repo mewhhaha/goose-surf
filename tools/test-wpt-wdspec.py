@@ -65,6 +65,7 @@ class Inventory(unittest.TestCase):
                 bidi={'b.py': ['h', [None, {}]]}, interop={'i.py': ['h', [None, {}]]})),
             infrastructure=dict(webdriver=dict(tests={'test_load_file.py': ['h', [None, {}]]})))))
         self.assertEqual(wdspec.inventory(manifest, 'bidi'), {'/webdriver/tests/bidi/b.py': None})
+        self.assertEqual(wdspec.inventory(manifest, 'interop'), {'/webdriver/tests/interop/i.py': None})
         self.assertEqual(wdspec.inventory(manifest, 'classic'), {
             CLASSIC: None, LONG: 'long', '/webdriver/tests/classic/variants/v.py?a': None, '/webdriver/tests/classic/variants/v.py?b': None,
             wdspec.INFRASTRUCTURE: None})
@@ -108,7 +109,7 @@ class Outcomes(unittest.TestCase):
         rows = wdspec.rows(cases, report)
         self.assertEqual([(r['url'], r['family'], r['status']) for r in rows],
                          [(CLASSIC, 'classic', 'pass'), (LONG, 'classic', 'incomplete'), (wdspec.INFRASTRUCTURE, 'infrastructure', 'incomplete')])
-        self.assertEqual(wdspec.family('/webdriver/tests/bidi/log/x.py'), 'bidi')
+        self.assertEqual([wdspec.family(f'/webdriver/tests/{x}.py') for x in ('bidi/log/x', 'interop/x', 'x')], ['bidi', 'interoperability', None])
         for bad in (dict(results=report['results'] * 2), dict(results=[result('/webdriver/tests/bidi/x.py')])):
             with self.assertRaises(ValueError):
                 wdspec.rows(cases, bad)

@@ -2,6 +2,7 @@
 // client's arguments, and the remote values that stand for a page's.
 // https://w3c.github.io/webdriver-bidi/#type-script-LocalValue
 import { randomUUID } from 'node:crypto';
+import { sharedId } from '../nodes.mjs';
 import { boolean, invalid, isObject, list, maybe, nullable, object, one, string, unsigned } from './protocol.mjs';
 
 export const ownership = one('root', 'none');
@@ -83,14 +84,6 @@ export const BUILD = `(told, references) => {
   };
   return told.map(make);
 }`;
-
-// A node is known by the document that it was found in. A later document of
-// the same frame has none of its nodes.
-export const sharedId = ({ frameId, loaderId, backendNodeId }) => `f.${frameId}.d.${loaderId}.e.${backendNodeId}`;
-export const readSharedId = id => {
-  const m = /^f\.([^.]+)\.d\.([^.]+)\.e\.(\d+)$/.exec(id);
-  return m && { frame: m[1], loader: m[2], backendNodeId: Number(m[3]) };
-};
 
 // The remote value for what the browser serialized. An object that is there
 // more than once has the same internal id each time.
