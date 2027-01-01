@@ -22,7 +22,7 @@ MANIFEST_SHA256 = 'eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482b
 TOTALS = {'classic': {'classic': 253, 'infrastructure': 1}, 'bidi': {'bidi': 438}, 'interop': {'interoperability': 6}}
 FOLDERS = {'classic': 'classic', 'bidi': 'bidi', 'interop': 'interoperability'}
 INFRASTRUCTURE = '/infrastructure/webdriver/tests/test_load_file.py'
-# The native host only loads loopback names, so there WPT's servers have these
+# The tool gives the native host loopback names only, so there WPT's servers have these
 # in place of web-platform.test and not-web-platform.test.
 LOOPBACK = dict(browser_host='localhost', alternate_hosts=dict(alt='127.0.0.1'))
 WDSPEC = {'PASS': 'pass', 'FAIL': 'fail', 'ERROR': 'error', 'SKIP': 'skip', 'TIMEOUT': 'timeout', 'NOTRUN': 'notrun'}

@@ -2501,7 +2501,7 @@ fn start_host() -> i64 {
     var origins: u8[>..] = [];
     if ks_linux::getenv("KS_FIXTURE_ORIGINS", origins) {
         if !ks_http1::set_allowed_origins(origins[..]) {
-            write_stderr("KS_FIXTURE_ORIGINS requires comma-separated loopback HTTP(S) origins\n");
+            write_stderr("KS_FIXTURE_ORIGINS requires comma-separated HTTP(S) origins on loopback or under .test or .localhost\n");
             return -1;
         }
     }
@@ -2510,6 +2510,13 @@ fn start_host() -> i64 {
         var pem: u8[>..] = [];
         if !ks_http1::filtered || !ks_linux::read_file_raw(authority[..], pem) || !ks_tls::trust(pem[..]) {
             write_stderr("KS_FIXTURE_CA requires KS_FIXTURE_ORIGINS and a PEM file with one certificate authority\n");
+            return -1;
+        }
+    }
+    var proxy: u8[>..] = [];
+    if ks_linux::getenv("KS_FIXTURE_PROXY", proxy) {
+        if !ks_http1::filtered || !ks_http1::set_proxy(proxy[..]) {
+            write_stderr("KS_FIXTURE_PROXY requires KS_FIXTURE_ORIGINS and rules like *.example.test=ORIGIN with an origin listed there\n");
             return -1;
         }
     }

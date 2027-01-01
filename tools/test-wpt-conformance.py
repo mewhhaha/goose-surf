@@ -217,6 +217,7 @@ class CurrentTreeUnifiedLedger(unittest.TestCase):
             'tools/aam_wpt.py',
             'test/scorecard-manifest.json',
             'test/wpt-suite.mjs',
+            'test/wpt-sites.json',
             'docs/wpt-conformance/summary.json',
         ):
             dest = self.root / name

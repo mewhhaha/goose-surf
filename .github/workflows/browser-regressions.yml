@@ -7,6 +7,8 @@ on:
       - '.github/workflows/browser-regressions.yml'
       - 'examples/package-lock.json'
       - 'test/wpt-suite.mjs'
+      - 'test/wpt-sites.json'
+      - 'test/wpt-sites.mjs'
       - 'test/manifest.mjs'
       - 'test/scorecard-manifest.json'
       - 'tools/chromium-oracle-cache.py'
@@ -1539,7 +1541,7 @@ jobs:
             dpkg-query -W | LC_ALL=C sort
             fc-list : file | LC_ALL=C sort -u
             sha256sum "$CHROMIUM" examples/package-lock.json out/pr-wpt/chromium-tests.json \
-              test/wpt-suite.mjs test/manifest.mjs test/scorecard-manifest.json tools/chromium-oracle-cache.py
+              test/wpt-suite.mjs test/wpt-sites.json test/wpt-sites.mjs test/manifest.mjs test/scorecard-manifest.json tools/chromium-oracle-cache.py
           } | sha256sum | cut -d' ' -f1)"
           echo "key=surf-chromium-oracle-v1-$key" >> "$GITHUB_OUTPUT"
       - &oracle_cache

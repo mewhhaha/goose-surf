@@ -36,6 +36,7 @@ const errorText = (e, beforeHeaders = false) => {
   if (code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') return 'net::ERR_CONNECTION_TIMED_OUT';
   if (code === 'ERR_TLS_CERT_ALTNAME_INVALID') return 'net::ERR_CERT_COMMON_NAME_INVALID';
   if (code === 'CERT_HAS_EXPIRED' || code === 'CERT_NOT_YET_VALID') return 'net::ERR_CERT_DATE_INVALID';
+  if (code === 'ERR_TUNNEL') return 'net::ERR_TUNNEL_CONNECTION_FAILED';
   if (/^ERR_SSL_/.test(String(code))) return 'net::ERR_SSL_PROTOCOL_ERROR';
   if (/CERT|SIGNED|SSL|TLS|UNABLE_TO_VERIFY/.test(String(code))) return 'net::ERR_CERT_AUTHORITY_INVALID';
   if (e?.name === 'AbortError') return 'net::ERR_ABORTED';
@@ -1649,8 +1650,7 @@ const hasMediaMagic = b => {
 };
 // A prefix that is neither recognizable data nor a complete script is
 // inconclusive (null). Only true permits use of the response bytes.
-const orbAllowsSniffedBody = (bytes, contentType, hint) => {
-  if (!bytes.length) return false;
+const orbAllowsSniffedBody = (bytes, contentType, hint, whole = true) => {
   if (hasMediaMagic(bytes)) return true;
   const enc = sniffBom(bytes) ?? inHeader(contentType) ?? hint;
   let text;
@@ -1661,7 +1661,7 @@ const orbAllowsSniffedBody = (bytes, contentType, hint) => {
     if (text.includes('\ufffd')) text = bytes.toString('latin1');
   }
   const trimmed = text.replace(/^\ufeff/, '').trim();
-  if (!trimmed) return false;
+  if (!trimmed) return whole; // an empty script, unless data follows
   if (/^<(?:!doctype|html|head|script|iframe|h1|div|font|table|a|style|title|b|body|br|p|!--|\?xml)\b/i.test(trimmed)) return false;
   try { JSON.parse(trimmed); return false; } catch {}
   try { new Function(text); return true; } catch {
@@ -1972,7 +1972,7 @@ export class PageNetwork {
       let fetchSite = kind === 'document' && (!firstFrom || !(firstFrom.startsWith('http:') || firstFrom.startsWith('https:'))) ? 'none' : 'same-origin';
       for (let n = 0; n <= MAX_REDIRECTS; n++) {
         const target = new URL(hop);
-        if (script && isBadPortObj(target)) return fail('net::ERR_UNSAFE_PORT');
+        if (isBadPortObj(target)) return fail('net::ERR_UNSAFE_PORT');
         const isHttp = target.protocol === 'http:' || target.protocol === 'https:';
         const from = kind === 'document' ? frame.navigationSource : (sourceSite || frame.site);
         const crossOrigin = kind !== 'document' && isHttp && target.origin !== origin;
@@ -2703,7 +2703,7 @@ export class PageNetwork {
                 orbSize += chunk.length;
                 if (orbSize >= 1024) {
                   const sniffBuf = Buffer.concat(orbChunks);
-                  const allowed = orbAllowsSniffedBody(sniffBuf, get('content-type'), hint);
+                  const allowed = orbAllowsSniffedBody(sniffBuf, get('content-type'), hint, false);
                   // A text stream may never reach EOF. Resolve only the
                   // opaque shell at the sniff limit and keep its abort
                   // signal live. No bytes go to the renderer or caches.

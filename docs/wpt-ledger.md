@@ -90,6 +90,60 @@ are separate. Only the native result of that file changed, from fail to pass.
 Both hosts pass 15 of 45. The engine and host hashes are the same for both
 builds because the page scripts are in `out/assets`. Tell them apart by commit.
 
+## Issue #486 · Subdomain and proxy first attempts
+
+[Build `e0b2ef9c`](https://github.com/mewhhaha/goose-surf/commit/e0b2ef9cff9ef36f34915c464a11fe9e1cdd4099)
+ran the 92 URLs of [#486](https://github.com/mewhhaha/goose-surf/issues/486) on both
+hosts at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Before [plan version
+5](wpt-shards.md#plan-and-reproduce-the-sample) the planner deferred them. The
+[184 receipts](wpt-ledger-486.json) hold one first attempt per URL and host, with
+a 31-second deadline and no retries.
+
+| Fixtures | URLs | Pass | Fail | Harness error |
+|---|---:|---:|---:|---:|
+| `www` flag | 3 | 2 | 0 | 1 |
+| PAC, outside of FedCM | 7 | 7 | 0 | 0 |
+| PAC, FedCM | 82 | 1 | 79 | 2 |
+| **Total** | **92** | **10** | **79** | **3** |
+
+The counts hold for Node and for native. All 92 URLs also have the same
+assertion results on both.
+
+The routing works for each of the [four proxy scripts](wpt-shards.md#subdomains-and-proxies)
+and for the subdomain. What fails comes later, and these results stay as they are.
+
+- Neither host has the Federated Credential Management API. In 75 files at least
+  one assertion says `FedCM is not supported`. `fedcm-resolve-side-effects.https.html`
+  passes without it.
+- Two FedCM files and `/cookies/size/attributes.www.sub.html` end with a harness
+  error, because the runner's test driver lacks `get_fedcm_dialog_type()` and
+  `delete_all_cookies()`.
+
+The 34 shards per host went through `wpt-shards.py run` and `report` in a network
+namespace that had only a loopback interface. The machine was busy with other
+work, with a load average of up to 57 on 16 threads. All 92 URLs had
+run once before on
+[`93154aeb`](https://github.com/mewhhaha/goose-surf/commit/93154aeb54f7659a722120902735473cea5c5b8d),
+with the same result for every assertion. That build lacked a later merge of `main` and
+a fix to the check below. Six of them had been tried before that on uncommitted builds
+to test the runner.
+
+One of the six, `request-bad-port.any.html`, had failed on both hosts and showed
+a defect. An empty cross-origin response in `no-cors` mode was a network error if
+its type was HTML, XML, JSON or plain text. The check for opaque responses now
+lets it through, as Chromium does. Both complete runs have that fix.
+
+```sh
+python3 -B tools/wpt-ledger.py out/MANIFEST.json out/ledger-486 \
+  --receipts docs/wpt-ledger-486.json
+python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json --current-tree \
+  --ledger out/ledger-486 >out/conformance-486.json
+```
+
+Replay reproduced the coverage, receipts and summary byte for byte. The receipt
+SHA-256 is `c8717d590f79301517f3b7d5a6aba899c136c64fce4f37a5d72742488524f4c4`.
+The other 133,542 URLs per host are unrun in this snapshot.
+
 ## Issue #495 · Frame globals and opaque XML
 
 [First attempts](wpt-ledger-495.json) on [`b1cf4d59`](https://github.com/mewhhaha/goose-surf/commit/b1cf4d59c75102e666b53f92251a39a3dfc25304) retain one TIMEOUT (#206 ID 34) and three FAIL (40, 174–175) on each Surf host. Chromium 1259 passed 34 and 174–175. All three denied the opaque XML document read in 40. The [four-URL analysis](wpt-495.md) separates the #95/#486 gates from the two fixed same-origin channel defects. The 31-second runs had no retries. The other 133,630 URLs per host are unrun in this snapshot.
