@@ -95,7 +95,7 @@ pass that way.
 
 ### Results
 
-[Build `b68c707b`](https://github.com/mewhhaha/goose-surf/commit/b68c707bdc3443b1c7a5214de1a9bef3e7c711d7)
+[Build `c13095db`](https://github.com/mewhhaha/goose-surf/commit/c13095db9e83f6a36b5ebedf94322fa03ad9b376)
 ran all 254 URLs once per host. The
 [ledger](wpt-ledger.md#webdriver-classic-on-both-hosts-488) has the receipts.
 The first run, for [#487](wpt-ledger.md#webdriver-classic-first-attempts-487),
