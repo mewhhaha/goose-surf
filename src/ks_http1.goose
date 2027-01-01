@@ -899,6 +899,7 @@ fn secure(c: Conn&) {
     if !ks_tls::ready(c.sock.tls) { return; }
     if ks_tls::picked_http2(c.sock.tls) {
         c.sock.h2 = ks_http2::start();
+        if !fits(c.sock.framed, plain.len) { fail(c, ""); return; }
         add(c.sock.framed, plain[..]);
     } else if plain.len > 0 { insecure(c, ks_tls::BROKEN); return; }
     if !fits(c.output, reply.len) { fail(c, ""); return; }
@@ -1646,7 +1647,8 @@ fn send_along(c: Conn&) -> bool {
 // connection that closes before it is broken.
 fn receive_stream(c: Conn&) -> i64 {
     let h2 = c.sock.h2;
-    for _ in 64 {
+    // Ends with what it has read: no event would tell of that again.
+    for turn in 65 {
         var text: u8[>..] = [];
         var reply: u8[>..] = [];
         let used = ks_http2::receive(h2, bytes(c.sock.framed), text, reply);
@@ -1665,6 +1667,7 @@ fn receive_stream(c: Conn&) -> i64 {
             return text.len;
         }
         if c.asked && ks_http2::ended(h2) { return 0; }
+        if turn == 64 { break; }
         var plain: u8[>..] = [];
         let n = receive_sealed(c, plain);
         if n <= 0 { return if n == 0 { ks_linux::ECONNRESET } else { n }; }
@@ -1894,7 +1897,8 @@ fn pull(c: Conn&) {
         consume(c.input, c.offset);
         c.offset = 0;
         var n = ks_linux::EAGAIN;
-        if reads < max_reads { n = receive(c); reads += 1; }
+        // A stream that has ended leaves nothing on the connection to wait for.
+        if reads < max_reads || (c.sock.h2 >= 0 && ks_http2::ended(c.sock.h2)) { n = receive(c); reads += 1; }
         if n > 0 { continue; }
         if part.len > 0 { pause_body(c, part[..]); return; }
         if n == ks_linux::EAGAIN { interest(c, ks_linux::EPOLLIN); return; }

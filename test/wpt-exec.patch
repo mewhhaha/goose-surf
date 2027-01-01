@@ -308,28 +308,35 @@
      };
 -  })()`);
  }
-@@ -505,2 +666,5 @@ async function detectReftest(page) {
+@@ -505,2 +666,6 @@ async function detectReftest(page) {
  async function waitForReftestReady(page, deadline) {
-+  // Match WPT's test-wait.js. Some tests start their mutation only once
++  // Match WPT's test-wait.js. No picture is taken before the load event and the
++  // web fonts that the page uses. Some tests start their mutation only once
 +  // the harness reports the initial render. Signal once per navigation.
 +  let first = true;
    while (Date.now() < deadline) {
-@@ -508,7 +672,31 @@ async function waitForReftestReady(page, deadline) {
+@@ -508,7 +673,37 @@ async function waitForReftestReady(page, deadline) {
      try {
 -      waiting = await page.evaluate(`document.documentElement.classList.contains("reftest-wait")`);
 -    } catch {
 -      return false;
-+      waiting = await page.evaluate(async (first) => {
++      waiting = await page.evaluate(async (first, left) => {
 +        if (document.readyState === "loading" || !document.documentElement) return null;
 +        const root = document.documentElement;
 +        const pending = () => root.classList.contains("reftest-wait");
 +        const paints = () => new Promise(resolve =>
 +          requestAnimationFrame(() => requestAnimationFrame(resolve)));
 +        if (first) {
++          const shown = async () => {
++            if (document.readyState !== "complete")
++              await new Promise(resolve => addEventListener("load", resolve, { once: true }));
++            // Layout is what asks for the fonts.
++            root.getBoundingClientRect();
++            await document.fonts?.ready;
++            return true;
++          };
++          if (!(await Promise.race([shown(), new Promise(resolve => setTimeout(resolve, left, false))]))) return true;
 +          if (!pending()) return false;
-+          if (document.readyState !== "complete")
-+            await new Promise(resolve => addEventListener("load", resolve, { once: true }));
-+          await document.fonts?.ready;
 +          await paints();
 +          if (!pending()) return false;
 +          root.dispatchEvent(new Event("TestRendered", { bubbles: true }));
@@ -337,7 +344,7 @@
 +        if (pending()) return true;
 +        await paints();
 +        return pending();
-+      }, first);
++      }, first, Math.max(0, deadline - Date.now()));
 +      if (waiting !== null) first = false;
 +    } catch (error) {
 +      // Navigation can interrupt an evaluation inside the two animation
@@ -350,7 +357,7 @@
 -    if (!waiting) return true;
 +    if (waiting === false) return true;
      await new Promise((r) => setTimeout(r, REFTEST_READY_POLL_INTERVAL_MS));
-@@ -518,38 +706,93 @@ async function waitForReftestReady(page, deadline) {
+@@ -518,38 +713,93 @@ async function waitForReftestReady(page, deadline) {
 
 -function parseFuzzy(spec) {
 -  if (!spec) return { maxDiff: 0, maxPixels: 0 };
@@ -475,12 +482,12 @@
 +function resolveFuzzyForRef(fuzzyRules, href) {
 +  return fuzzyRules.byHref.get(href) ?? fuzzyRules.defaultRule ?? null;
  }
-@@ -561,3 +804,3 @@ async function captureScreenshotPng(page, _timeoutMs) {
+@@ -561,3 +811,3 @@ async function captureScreenshotPng(page, _timeoutMs) {
 
 -// Raster quantization needs a one-level floor even when the WPT tolerance is zero.
 +// Raster quantization needs a one-level floor when no WPT fuzzy tolerance is declared.
  const MAX_DIFF_FLOOR = 1;
-@@ -565,8 +808,24 @@ const MAX_DIFF_FLOOR = 1;
+@@ -565,8 +815,24 @@ const MAX_DIFF_FLOOR = 1;
  function comparePngs(testPng, refPng, fuzzy, isMismatch) {
 +  const hasFuzzy = fuzzy !== null && fuzzy !== undefined;
    if (testPng.equals(refPng)) {
@@ -507,31 +514,31 @@
 +      worstDelta: 0,
 +      reason,
      };
-@@ -582,2 +841,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -582,2 +848,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
        totalPixels: 0,
 +      worstDelta: -1,
        reason: `png decode failed: ${e.message}`,
-@@ -590,2 +850,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -590,2 +857,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
        totalPixels: 0,
 +      worstDelta: -1,
        reason: `size mismatch: test=${testImg.width}x${testImg.height} ref=${refImg.width}x${refImg.height}`,
-@@ -595,3 +856,2 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -595,3 +863,2 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    const totalPixels = width * height;
 -  const maxDiff = Math.max(fuzzy.maxDiff, MAX_DIFF_FLOOR);
    const diffData = Buffer.alloc(width * height * 4);
-@@ -601,3 +861,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -601,3 +868,5 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    let worstDelta = 0;
 -  // WPT counts a pixel when any RGBA channel exceeds maxDifference; it does not use YIQ distance.
 +  // WPT counts a pixel when any RGBA channel differs; without a fuzzy
 +  // declaration, retain the one-level raster quantization floor.
 +  const threshold = hasFuzzy ? 0 : MAX_DIFF_FLOOR;
    for (let i = 0; i < a.length; i += 4) {
-@@ -609,3 +871,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -609,3 +878,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
      if (delta > worstDelta) worstDelta = delta;
 -    if (delta > maxDiff) {
 +    if (delta > threshold) {
        diffPixels++;
-@@ -620,8 +882,21 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -620,8 +889,21 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
    }
 -  const matchPx = isMismatch ? diffPixels > 0 : diffPixels <= fuzzy.maxPixels;
 -  const floored = maxDiff !== fuzzy.maxDiff ? `, floor=${MAX_DIFF_FLOOR}` : "";
@@ -557,11 +564,11 @@
 -    `${isMismatch ? " [mismatch]" : ""}`;
 +    `${fuzzyDesc}${isMismatch ? " [mismatch]" : ""}`;
    return {
-@@ -630,2 +905,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
+@@ -630,2 +912,3 @@ function comparePngs(testPng, refPng, fuzzy, isMismatch) {
      totalPixels,
 +    worstDelta,
      width,
-@@ -639,11 +915,104 @@ const refShotCache = new Map();
+@@ -639,11 +922,104 @@ const refShotCache = new Map();
  let refShotHits = 0;
 +const MAX_REFTEST_CHAIN_DEPTH = 32;
 +
@@ -661,8 +668,8 @@
 
 -  if (testInfo.waiting) await waitForReftestReady(page, deadline);
 -  await waitForImagesSettled(page, deadline);
-+  if (testInfo.waiting && !(await waitForReftestReady(page, deadline))) {
-+    return { actual: "TIMEOUT", reason: "reftest-wait did not clear", subtests: [] };
++  if (!(await waitForReftestReady(page, deadline))) {
++    return { actual: "TIMEOUT", reason: testInfo.waiting ? "reftest-wait did not clear" : "test fonts did not load", subtests: [] };
 +  }
 +  if (!(await waitForImagesSettled(page, deadline)) || Date.now() >= deadline) {
 +    return { actual: "TIMEOUT", reason: "test images did not settle", subtests: [] };
@@ -672,7 +679,7 @@
 +    return { actual: "ERROR", reason: "reftest left its original path", subtests: [] };
 +  }
    lap("refWaitMs");
-@@ -657,14 +1026,41 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -657,14 +1033,41 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
 
 -  const renderRef = async () => {
 +  const renderRef = async (href) => {
@@ -709,7 +716,7 @@
 +    const refDeadline = Math.min(deadline, Date.now() + timeoutMs);
 +    const ready = await waitForReftestReady(page, refDeadline);
 +    if (!ready) {
-+      throw { actual: "TIMEOUT", reason: `reference reftest-wait did not clear (${href})`, subtests: [] };
++      throw { actual: "TIMEOUT", reason: `reference reftest-wait did not clear or its fonts did not load (${href})`, subtests: [] };
 +    }
 +    if (!(await waitForImagesSettled(page, refDeadline)) || Date.now() >= refDeadline) {
 +      throw { actual: "TIMEOUT", reason: `reference images did not settle (${href})`, subtests: [] };
@@ -722,7 +729,7 @@
 +      throw { actual: "ERROR", reason: `ref metadata read failed (${href}): ${e.message}`, subtests: [] };
 +    }
      lap("refWaitMs");
-@@ -674,27 +1070,147 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -674,27 +1077,147 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
      } catch (e) {
 -      throw { actual: "ERROR", reason: `ref screenshot failed: ${e.message}`, subtests: [] };
 +      throw { actual: "ERROR", reason: `ref screenshot failed (${href}): ${e.message}`, subtests: [] };
@@ -890,7 +897,7 @@
 -  if (!cmp.match && argv.saveDiff && cmp.diffData) {
 +  if (verdict.status === "FAIL" && argv.saveDiff && lastEval?.cmp?.diffData) {
      try {
-@@ -702,6 +1218,6 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -702,6 +1225,6 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
        const safe = testInfo.testPath.replace(/^\//, "").replace(/[\/]/g, "_");
 -      writeFileSync(resolve(argv.saveDiff, `${safe}.test.png`), testPng);
 -      writeFileSync(resolve(argv.saveDiff, `${safe}.ref.png`), refPng);
@@ -901,7 +908,7 @@
 +      const diffPng = new PNG({ width: lastEval.cmp.width, height: lastEval.cmp.height });
 +      lastEval.cmp.diffData.copy(diffPng.data);
        const out = PNG.sync.write(diffPng);
-@@ -710,5 +1226,19 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -710,5 +1233,19 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
    }
 +
 +  const formatEntry = (c) => {
@@ -923,7 +930,7 @@
 +    actual: verdict.status,
 +    reason,
      subtests: [],
-@@ -716,8 +1246,12 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -716,8 +1253,12 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
      reftest: {
 -      rel: testInfo.rel,
 -      href: testInfo.href,
@@ -941,7 +948,7 @@
 +      nested,
 +      comparisons,
      },
-@@ -726,17 +1260,126 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -726,17 +1267,126 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
 
 -async function runCrashTest(page, testPath, deadline) {
 -  const probe = `(() => {
@@ -1080,7 +1087,7 @@
 +        actual: "PASS",
 +        reason: "crashtest: test document finished before navigation, replacement responsive",
          subtests: [],
-@@ -745,3 +1388,6 @@ async function runCrashTest(page, testPath, deadline) {
+@@ -745,3 +1395,6 @@ async function runCrashTest(page, testPath, deadline) {
      }
 -    if (last && last.path === testUrlPath && !last.waiting) {
 +    if (last?.url === expectedUrl.href && last.settled) {
@@ -1088,7 +1095,7 @@
 +        return await exercisePrintCrashTest(page, deadline, session, setMedia);
 +      }
        return {
-@@ -753,9 +1399,17 @@ async function runCrashTest(page, testPath, deadline) {
+@@ -753,9 +1406,17 @@ async function runCrashTest(page, testPath, deadline) {
      }
 -    await sleep(CRASHTEST_POLL_INTERVAL_MS);
 +    if (bridge) {
@@ -1110,7 +1117,7 @@
 +        ? `crashtest: document never finished loading (readyState=${last.ready})`
 +        : "crashtest: navigate never settled",
      subtests: [],
-@@ -777,3 +1431,9 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -777,3 +1438,9 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    };
 -  const withProf = (r) => (prof ? { ...r, profile: prof } : r);
 +  const routing = classifyTest(testPath);
@@ -1121,7 +1128,7 @@
 +    ...(prof ? { profile: prof } : {}),
 +  });
    if (expected === "TIMEOUT" && argv.skipExpectedTimeouts && !FORCE_RUN.has(testPath)) {
-@@ -801,8 +1461,3 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -801,8 +1468,3 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 -  const wantsPrintMedia =
 -    /-print(?:-ref)?(?:\.tentative)?\.html$/.test(testPath) ||
@@ -1131,7 +1138,7 @@
 -    /-crash(?:\.[\w-]+)*\.x?html?$/.test(testPath) || testPath.includes("/crashtests/");
 +  const { wantsPrintMedia, isCrashTest, isPrintCrashTest } = routing;
 
-@@ -822,18 +1477,87 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -822,18 +1484,87 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    page.on("pageerror", onPageError);
 +  const marker = isCrashTest ? crypto.randomUUID() : null;
 +  let departed = false, original = null;
@@ -1229,7 +1236,7 @@
 +      });
 +      if (hook) await page.removeScriptToEvaluateOnNewDocument(hook.identifier);
        lap("gotoMs");
-@@ -849,3 +1573,39 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -849,3 +1580,39 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        if (isCrashTest) {
 -        const crashTestResult = await runCrashTest(page, testPath, t0 + timeoutMs);
 +        if (!navigated && isTimeoutError(navError)) {
@@ -1270,7 +1277,7 @@
 +          setMedia,
 +        });
          lap("crashPollMs");
-@@ -855,9 +1615,45 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -855,9 +1622,45 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        let reftest = null;
 -      try {
 -        reftest = await detectReftest(page);
@@ -1321,12 +1328,12 @@
          reftest.testPath = testPath;
 -        reftest.href = referenceUrlForVariant(reftest.href, testPath);
          reftest.media = wantsPrintMedia ? "print" : "";
-@@ -867,2 +1663,4 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -867,2 +1670,4 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 +      // A failed navigation can leave the preceding variant's harness in the page.
 +      if (navError) throw navError;
        const scrapeDeadline = t0 + timeoutMs;
-@@ -882,4 +1680,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -882,4 +1687,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
            lap("pathCheckMs");
 -          // Reused pages may retain an old #log; reject readable pathname mismatches only.
 -          if (livePath && livePath !== testUrlPath) {
@@ -1334,7 +1341,7 @@
 +          // installed on this test's original path can attest to that.
 +          if (livePath && livePath !== testUrlPath && scraped.value.initialPath !== testUrlPath) {
            } else {
-@@ -902,2 +1701,17 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -902,2 +1708,17 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    } finally {
 +    finished = true;
 +    if (mediaSession) {
@@ -1352,13 +1359,13 @@
 +    popups.clear();
 +    page.off("console", onConsole);
      page.off("pageerror", onPageError);
-@@ -905,2 +1719,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -905,2 +1726,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 +  if (crashed) {
 +    return withProf({ actual: "CRASH", reason: String(crashed.message || crashed), subtests: [] });
 +  }
    if (outcome.kind === "deadline") {
-@@ -912,5 +1729,13 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -912,5 +1736,13 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    }
 +  if (cleanupFailure) {
 +    let actual = "TIMEOUT";
@@ -1373,7 +1380,7 @@
 -      actual: "CRASH",
 +      actual: failureStatus(outcome.err),
        reason: String((outcome.err && outcome.err.message) || outcome.err),
-@@ -947,5 +1772,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -947,5 +1779,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 +  let reason = null;
 +  if (harnessStatus === "OK" && !subtests.length && !Object.keys(counts ?? {}).length)
@@ -1383,7 +1390,7 @@
 -    reason: null,
 +    reason,
      source,
-@@ -969,2 +1797,13 @@ async function main() {
+@@ -969,2 +1804,13 @@ async function main() {
    }
 +  if (MANIFEST_TYPES.byPath) {
 +    const missingTypes = filtered.filter((t) => !MANIFEST_TYPES.byPath.has(t));
@@ -1397,14 +1404,14 @@
 +    }
 +  }
 
-@@ -1224,4 +2063,5 @@ async function main() {
+@@ -1224,4 +2070,5 @@ async function main() {
        inFlight.set(laneTag, { testPath, idx, startedAt: t0, engine });
 -      let r;
 +      let r, observed;
        try {
 +        observed = await observeTransport(page, WPT_BASE + testPath).catch(() => null);
          r =
-@@ -1261,3 +2101,7 @@ async function main() {
+@@ -1261,3 +2108,7 @@ async function main() {
          unexpected,
 +        ...(r.source ? { source: r.source } : {}),
 +        ...(r.manifestType ? { manifestType: r.manifestType } : {}),
@@ -1412,12 +1419,12 @@
          ...(r.profile ? { profile: r.profile } : {}),
 +        ...(observed ? { transport: observed() } : {}),
        };
-@@ -1269,3 +2113,3 @@ async function main() {
+@@ -1269,3 +2120,3 @@ async function main() {
 
 -      if ((r.actual === "TIMEOUT" || r.actual === "CRASH") && !r.synthetic) {
 +      if ((r.recyclePage || r.actual === "TIMEOUT" || r.actual === "CRASH") && !r.synthetic) {
          const alive = await probeKitesurf(engine, 2000);
-@@ -1481,2 +2325,5 @@ async function main() {
+@@ -1481,2 +2332,5 @@ async function main() {
                originalActual: old.actual,
 +              ...(r.source ? { source: r.source } : {}),
 +              ...(r.manifestType ? { manifestType: r.manifestType } : {}),

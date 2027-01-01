@@ -149,7 +149,7 @@ The other 133,542 URLs per host are unrun in this snapshot.
 
 ## Issue #485 · Protocols from the manifest
 
-[Build `db35a268`](https://github.com/mewhhaha/goose-surf/commit/db35a26866f0bf5d0e4e9dd5ed299d1d1834906e)
+[Build `eb067e72`](https://github.com/mewhhaha/goose-surf/commit/eb067e7211f5cf6d74af092366200d58f4c228d6)
 ran the URLs of [#485](https://github.com/mewhhaha/goose-surf/issues/485) on both hosts
 at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Before [plan version 6](wpt-shards.md#protocols)
 the planner deferred all 823 for their protocol. The [1,682 receipts](wpt-ledger-485.json)
@@ -157,15 +157,15 @@ hold one first attempt per URL and host, with a 31-second deadline and no retrie
 
 | Server | URLs | Node pass | Native pass |
 |---|---:|---:|---:|
-| HTTPS | 538 | 501 | 500 |
+| HTTPS | 538 | 502 | 501 |
 | HTTP/2 | 284 | 213 | 214 |
 | HTTP/3 | 1 | unavailable | unavailable |
-| **Total** | **823** | **714** | **714** |
+| **Total** | **823** | **715** | **715** |
 
 | Host | Run | Pass | Fail | Timeout | Harness error |
 |---|---:|---:|---:|---:|---:|
-| Node | 822 | 714 | 92 | 15 | 1 |
-| Native | 822 | 714 | 94 | 13 | 1 |
+| Node | 822 | 715 | 94 | 12 | 1 |
+| Native | 822 | 715 | 94 | 12 | 1 |
 
 The manifest's flags give six more HTTPS URLs than the 532 that the issue counts.
 `/websockets/binary/001.html?wpt_flags=websocket-h3` stays deferred as `HTTP/3
@@ -188,24 +188,25 @@ The four service worker files that had run before, over plain HTTP, now run over
 and pass on both hosts again: `microtasks/serviceworker.any.serviceworker.html` and the
 `object`, `resolve` and `url` files of `import-meta` with `.any.serviceworker-module.html`.
 
-What fails stays as it is. 104 URLs fail on both hosts. The pinned Chromium ran the
-112 that failed somewhere, once and with the same deadline.
+What fails stays as it is. 103 URLs fail on both hosts. The pinned Chromium ran the
+111 that failed somewhere, once and with the same deadline.
 
 | Cause | Node | Native | Chromium 159 |
 |---|---:|---:|---:|
-| No `WebSocketStream` or `WebSocketError` | 45 | 45 | 24 of 45 |
-| No preloads or timing from Early Hints | 28 | 27 | 24 of 28 |
-| Sockets that send more than the [HTTP/2 server takes](wpt-shards.md#https-on-the-native-host) | 7 | 7 | 6 of 7 |
-| Four other HTTP/2 files | 4 | 4 | 4 of 4 |
+| No `WebSocketStream` or `WebSocketError` | 45 | 45 | 20 of 45 |
+| No preloads or timing from Early Hints | 27 | 26 | 24 of 27 |
+| Sockets that send more than the [HTTP/2 server takes](wpt-shards.md#https-on-the-native-host) | 6 | 6 | 4 of 6 |
+| Five other HTTP/2 files | 5 | 5 | 4 of 5 |
 | `/websockets/cookies/007.html?wss&wpt_flags=https` | 1 | 1 | 1 of 1 |
-| Tests in a service worker | 23 | 24 | 20 of 27 |
-| **Total** | **108** | **108** | **79 of 112** |
+| Tests in a service worker | 23 | 24 | 21 of 27 |
+| **Total** | **107** | **107** | **74 of 111** |
 
 - Most tests that fail in a service worker check features that the hosts lack anywhere,
   such as `owning` streams and `URLPattern.generate()`.
 - Only native fails four of them, which send or read unusual header bytes or use a name
-  with a trailing dot. Only Node fails three: two IndexedDB timeouts and
-  `delivery-type.tentative`.
+  with a trailing dot. Only Node fails three: `delivery-type.tentative` and the `default`
+  and `wss` variants of `third-param-ignored`. Those two pass only sometimes on Node, and
+  the Node host of `main` does the same.
 - Node's HTTP/2 library lets invalid Early Hints through, so only Node fails
   `invalid-headers-in-early-hints.h2.window.html`.
 
@@ -219,30 +220,26 @@ The runs found four defects in the hosts' sockets. Each is fixed, with a check i
 - Native sent no `error` event before an unclean close.
 - Neither host sent the credentials in a socket's URL.
 
-The 217 shards per host went through `wpt-shards.py run` and `merge` in a network
-namespace that had only a loopback interface. The machine was busy with other work,
-with a load average of up to 33 on 16 threads. All 822 URLs had run before, with a 12-second
-deadline, on the development builds that led to these fixes. Since the last of those,
-the outcome changed for four URLs on native and eight on Node, most of them between a
-timeout and a pass.
+The review found another defect, which these 822 URLs do not show. Native waited until
+the deadline when an HTTP/2 answer ended just as the host paused its reading. The
+`bursts` check in the same file covers it.
 
-[Build `38ff60a2`](https://github.com/mewhhaha/goose-surf/commit/38ff60a27196656775d6092df8fd94c74775c759)
-adds the later changes of `main`, among them a new compiler, and a fix to the HTTP/2
-authority when a DevTools client sets `Host`. A repeat there, in one batch per host and
-outside of these receipts, passed 713 on native and 715 on Node. Three outcomes differ from
-the receipts on native and five on Node, all in tests that depend on time or on other
-files of the batch. Two repeats on builds in between passed 714 to 716.
+The 217 shards per host went through `wpt-shards.py run` and `merge` in network
+namespaces that had only a loopback interface, in three batches per host. An earlier
+start of this run was stopped and discarded, because a new WPT checkout took more than a
+minute to start its server and broke the first shard of each batch. All shards then ran
+again from the beginning, and nothing of the stopped run is in the receipts.
 
-- Four timeouts became passes.
-- `abort-in-initial-upgradeneeded.any.serviceworker.html` timed out on both hosts. It
-  expects that no other file has a database open, and passes alone.
-- `cookies.any.serviceworker.html` failed on native, because of a cookie that an earlier
-  file had left. It passes alone.
-- `third-param-ignored.any.serviceworker.html?default` failed on Node. It passes only
-  sometimes there, and the Node host of `main` does the same.
+The receipts replace those of build `db35a268`, where each host passed 714. Since then the
+outcome changed for one URL on native and five on Node.
+
+- Four timeouts became passes: `interleaved-cursors-small` and
+  `nested-cloning-large-multiple` on Node, and `encodeInto-tail-unmodified` on both hosts.
+- The two variants of `third-param-ignored` above went from pass to fail on Node.
 
 These runs used Node 26.7. CI uses Node 24.22, where every WebSocket over HTTP/2 failed
-until a fix after `38ff60a2`. With it, a repeat on Node 24.22.3 passed 717 of the 822.
+until a fix after `db35a268`. A repeat with that fix on Node 24.22.3, before the review and
+outside of these receipts, passed 717 of the 822.
 
 ```sh
 python3 -B tools/wpt-ledger.py out/MANIFEST.json out/ledger-485 \
@@ -252,7 +249,7 @@ python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json --current-tree 
 ```
 
 Replay reproduced the coverage, receipts and summary byte for byte. The receipt
-SHA-256 is `e8b09eb842a9c6c0d5a07142b5a719eb47a8942145003a95ae2368db7634e798`. The transport record comes from the merged `report.json`.
+SHA-256 is `36c2e2b2fdcdee65ee52ec3ba2fae1ca62d87e1384eb549600a33578a57840c3`. The transport record comes from the merged `report.json`.
 
 ```sh
 jq -c '[.hosts | to_entries[] | .key as $host | .value.results | to_entries[]
