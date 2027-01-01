@@ -7,6 +7,8 @@ and the geometric mean don't change to suit a result.
   CHROMIUM=... COMP0=... KITESURF_TEST_DEPS=... python3 tools/bench-overall.py
   python3 tools/bench-overall.py --render | --check
 
+KS_HOST, KS_ENGINE, KS_ASSETS and KS_REVISION name a build of another commit.
+
 Both browsers run in the same session. Each block starts both, throws away a
 warmup and alternates which goes first. A block only counts if the rest of the
 machine was quiet while it ran, whatever its result. Finished blocks are kept in
@@ -197,8 +199,9 @@ def identify(env):
     # The last commit that changed the browser, rather than these tools.
     sources = ("build.sh", "src", "host", "fonts")
     dirty = output("git", "status", "--porcelain", "--", *sources, cwd=ROOT)
+    here = output("git", "log", "-1", "--format=%h", "--", *sources, cwd=ROOT) + ("+local" if dirty else "")
     return {
-        "revision": output("git", "log", "-1", "--format=%h", "--", *sources, cwd=ROOT) + ("+local" if dirty else ""),
+        "revision": env.get("KS_REVISION") or here,
         "engine": sha256(Path(env["KS_ENGINE"]).read_bytes()).hexdigest(),
         "chromium": output(env["CHROMIUM"], "--version"),
         "comp0": output("git", "rev-parse", "--short", "HEAD", cwd=env["COMP0"]),
@@ -336,9 +339,21 @@ def ratio(data, task, session=None):
 
 
 def scores(data, session=None):
-    ratios = {task: ratio(data, task, session) for task in TASKS}
+    return means({task: ratio(data, task, session) for task in TASKS})
+
+
+def means(ratios):
     groups = {name: geometric_mean(ratios[t] for t in tasks) for name, tasks in GROUPS.items()}
     return ratios, groups, geometric_mean(ratios.values())
+
+
+def history(old, new):
+    """The ratios of earlier builds, so that the starting point stays on record."""
+    if old is None:
+        return []
+    last = {key: old[key] for key in ("revision", "chromium", "comp0", "system", "measured")}
+    last["ratios"] = {task: round(value, 4) for task, value in scores(old)[0].items()}
+    return [entry for entry in old.get("history", []) + [last] if entry["revision"] != new["revision"]]
 
 
 def number(value):
@@ -362,6 +377,14 @@ def render(data):
     for name, tasks in GROUPS.items():
         lines.append(f"| {name} | {len(tasks)} | {groups[name]:.2f} | {between([e[1][name] for e in each])} |")
     lines.append(f"| **Overall** | {len(TASKS)} | **{overall:.2f}** | {between([e[2] for e in each])} |")
+    if data.get("history"):
+        lines += ["", "| Build | Measured | " + " | ".join(GROUPS) + " | Overall |", "| --- | --- |" + " ---: |" * (len(GROUPS) + 1)]
+        for entry in data["history"]:
+            _, parts, whole = means(entry["ratios"])
+            lines.append(f"| `{entry['revision']}` | {entry['measured']} | "
+                         + " | ".join(f"{parts[name]:.2f}" for name in GROUPS) + f" | {whole:.2f} |")
+        lines.append(f"| `{data['revision']}` | {data['measured']} | "
+                     + " | ".join(f"{groups[name]:.2f}" for name in GROUPS) + f" | **{overall:.2f}** |")
     for name, tasks in GROUPS.items():
         lines += ["", f"| {name} | Goose Surf (ms) | Chromium (ms) | Ratio | Sessions |", "| --- | ---: | ---: | ---: | ---: |"]
         for task in tasks:
@@ -410,6 +433,7 @@ def main():
             if args.only:
                 return
         data = collect()
+        data["history"] = history(json.loads(DATA.read_text()) if DATA.exists() else None, data)
         text = json.dumps(data, indent=1, ensure_ascii=False)
         # One trial on a line, so changes are readable in Git.
         DATA.write_text(re.sub(r"\{[^{}\[\]]*\}", lambda m: json.dumps(json.loads(m[0])), text) + "\n")
