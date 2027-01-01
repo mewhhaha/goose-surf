@@ -28,7 +28,7 @@ PAGES = {
     '/main': '''<!doctype html><html lang=en><title>Main</title><style>body{margin:0}#far{position:absolute;top:3000px}</style>
       <p id=words>A&#x1F600;b word. Second one. <a id=link href="/next">link</a> tail</p>
       <table id=table><caption>cap</caption><tr><th id=h1>H1<th id=h2>H2<th id=h3 colspan=2>H34<tr><th scope=row>R<td id=c1 rowspan=2>c1<td id=c2>c2<td>c3<tr><td>d1<td>d2<td>d3</table>
-      <input id=field value="a&#x1F600;bcd"><input id=fixed value=zz readonly><input id=secret type=password value=open><input type=range id=range value=30 aria-labelledby=words><div id=rich contenteditable>hello <b>big</b> world</div>
+      <input id=field value="a&#x1F600;bcd"><input id=fixed value=zz readonly><input id=secret type=password value=open><input id=count type=number value=5><input type=range id=range value=30 aria-labelledby=words><div id=rich contenteditable>hello <b>big</b> world</div>
       <button id=press aria-keyshortcuts="Alt+P" onclick="this.textContent='pressed'">Press</button><button id=ask onclick="alert('hi')">ask</button><button id=off disabled>no</button>
       <div role=listbox id=list><div role=option aria-selected=true id=one>one</div><div role=option aria-selected=false id=two>two</div></div>
       <div role=checkbox id=check aria-checked=false aria-invalid=spelling>check</div><div id=far role=note>far</div>
@@ -204,6 +204,8 @@ class Provider(unittest.TestCase):
         self.assertTrue(edit.set_text_contents(field, 'new'))
         self.assertEqual(self.driver.run('return [field.value, log[0], log[1]]'), ['new', 'insertText', True])
         self.assertIsNone(self.node('fixed').get_editable_text_iface())
+        self.assertTrue(edit.set_text_contents(self.node('count'), '12'))
+        self.assertEqual([self.driver.run('return count.value'), text.get_text(self.node('count'), 0, -1)], ['12', '12'])
         rich = self.node('rich')
         # Its offsets aren't the DOM's with an element in between.
         self.assertFalse(edit.insert_text(rich, 1, '!', 1))

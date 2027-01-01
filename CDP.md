@@ -254,7 +254,15 @@ stacks can be omitted.
 
 The [WPT mapping inventory and local pilot](docs/wpt-accessibility-mappings.md)
 compare browser roles, names and descriptions with Chromium and explain
-which assertions require a separate operating system accessibility tree.
+which assertions require a separate operating system accessibility tree. The
+same page describes how the WebDriver tool puts this tree on an AT-SPI bus.
+
+Roles follow HTML-AAM and MathML-AAM. Elements without an ARIA role have
+Chromium's internal names, such as `Date`, `Figcaption` or `MathMLFraction`.
+Nodes list the properties that Chromium gives them for states, live regions,
+values and ID references (`controls`, `details`, `errormessage`, `flowto`,
+`owns` and others, with their `relatedNodes`). A closed `details` element only
+has its summary in the tree.
 
 The [accessibility check](test/playwright-features.mjs) compares all six
 tree queries with Chromium. Reads reflect the current DOM, including
@@ -274,8 +282,8 @@ node for a partial tree query. Button names include literal text from
 `::before` and `::after`. The tree follows DOM order even when flex items
 have a different visual order.
 
-Complex relationships, generated text boxes and layout-based reading
-order remain incomplete. `Document.prototype.ariaNotify` and
+Generated content as text of its own, text as its white space renders and
+layout-based reading order remain incomplete. `Document.prototype.ariaNotify` and
 `Element.prototype.ariaNotify` deliver announcements for active
 documents and connected elements as `Kitesurf.ariaNotification` events
 (`{frameId, backendDOMNodeId, announcement, priority}`) to sessions with

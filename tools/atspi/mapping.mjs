@@ -71,7 +71,7 @@ const REFERENCES = { labelledby: ['LABELLED_BY', 'LABEL_FOR'], describedby: ['DE
 
 const said = (node, name) => node.attributes[`aria-${name}`]?.trim() ?? '';
 const REGIONAL = {
-  live: n => n.properties.live, atomic: n => (n.properties.atomic ? 'true' : said(n, 'atomic').replace(/^(?!true$|false$).*/, '')),
+  live: n => n.properties.live ?? said(n, 'live').toLowerCase(), atomic: n => (n.properties.atomic ? 'true' : said(n, 'atomic').replace(/^(?!true$|false$).*/, '')),
   relevant: n => n.properties.relevant ?? said(n, 'relevant').toLowerCase(), busy: n => n.properties.busy,
 };
 const above = function* (node) { for (let n = node.parent; n; n = n.parent) yield n; };
@@ -117,10 +117,9 @@ const states = node => {
   on('INDETERMINATE', p.checked === 'mixed' || p.pressed === 'mixed' || Number(said(node, 'setsize')) < 0 || role === 'progressbar' && typeof node.value !== 'number');
   on('EXPANDABLE', p.expanded !== undefined || role === 'combobox');
   on('EXPANDED', p.expanded);
-  on('COLLAPSED', p.expanded === false);
   on('HAS_POPUP', p.hasPopup !== undefined);
   on('READ_ONLY', p.readonly);
-  on('EDITABLE', (typing || rich) && !p.readonly && !disabled);
+  on('EDITABLE', (p.editable || rich) && !p.readonly && !disabled);
   if (typing || rich) on(p.multiline || tag === 'textarea' || rich && !TYPING.has(role) ? 'MULTI_LINE' : 'SINGLE_LINE', true);
   on('REQUIRED', p.required);
   on('INVALID_ENTRY', !!p.invalid && p.invalid !== 'false');

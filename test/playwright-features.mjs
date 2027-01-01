@@ -14203,7 +14203,7 @@ T.accessibilityMappings = async ({page, context}) => {
     '<em id=t>x</em>':'emphasis', '<strong id=t>x</strong>':'strong', '<abbr id=t title=n>x</abbr>':'Abbr "n"', '<figure>x<figcaption id=t>c</figcaption></figure>':'Figcaption',
     '<table id=t><caption>c<tr><td>x</table>':'table "c"', '<table><caption id=t>c<tr><td>x</table>':'caption', '<table><tr><th id=t>h<td>x</table>':'rowheader "h"', '<table><tr><th id=t>h<tr><td>x</table>':'columnheader "h"',
     '<table role=grid><tr><td id=t>x</table>':'gridcell "x"', '<fieldset id=t><legend>l</legend></fieldset>':'group "l"', '<fieldset><legend id=t>l</legend></fieldset>':'Legend',
-    '<input type=date id=t>':'Date', '<input type=time id=t>':'InputTime', '<input type=color id=t>':'ColorWell', '<input type=number id=t value=5 min=1 max=9>':'spinbutton valuemin=1 valuemax=9',
+    '<input type=date id=t>':'Date editable=undefined', '<input type=time id=t>':'InputTime', '<input type=color id=t>':'ColorWell', '<input type=number id=t value=5 min=1 max=9>':'spinbutton editable=plaintext valuemin=1 valuemax=9',
     '<input id=t list=l><datalist id=l><option>x</datalist>':'combobox autocomplete=list hasPopup=listbox', '<select id=t size=4><option>x</select>':'listbox multiselectable=false orientation=vertical',
     '<math id=t><mi>x</mi></math>':'MathMLMath', '<math><mfrac id=t><mn>1</mn><mn>2</mn></mfrac></math>':'MathMLFraction', '<math><msqrt id=t><mn>1</mn></msqrt></math>':'MathMLSquareRoot', '<math><mtable id=t><mtr><mtd>x</mtd></mtr></mtable></math>':'MathMLTable',
     '<div role=heading id=t aria-level=3>x</div>':'heading "x" level=3', '<div role=checkbox id=t aria-checked=mixed>x</div>':'checkbox "x" checked=mixed', '<button id=t aria-pressed=true>x</button>':'button "x" pressed=true',

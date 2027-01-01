@@ -35,7 +35,7 @@ class View {
 
 export class Provider {
   id = 0;
-  #views = new Map(); #changed = 0; #listening = false; #timer = null; #closed = false;
+  #views = new Map(); #changed = 0; #listening = false; #watch = 0; #timer = null; #closed = false;
   constructor(bus, { name, version, tabs }) {
     this.bus = bus;
     this.version = version;
@@ -69,10 +69,10 @@ export class Provider {
     if (on === this.#listening || this.#closed) return;
     this.#listening = on;
     clearTimeout(this.#timer);
-    const look = async () => {
+    const watch = ++this.#watch, look = async () => {
       const begun = performance.now();
       await this.#pages(ROOT).catch(() => {});
-      if (this.#listening && !this.#closed) this.#timer = setTimeout(look, Math.max(LIFE, 2 * (performance.now() - begun))).unref();
+      if (watch === this.#watch && !this.#closed && !this.bus.closed) this.#timer = setTimeout(look, Math.max(LIFE, 2 * (performance.now() - begun))).unref();
     };
     if (on) look();
   }

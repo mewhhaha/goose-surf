@@ -413,7 +413,7 @@ const axProperties = (n, tag, role, prop, offset, inLabel) => {
   if (invalid) prop('invalid', 'token', invalid);
   if (axClean(said['aria-keyshortcuts'])) prop('keyshortcuts', 'string', said['aria-keyshortcuts']);
   if (axClean(said['aria-roledescription'])) prop('roledescription', 'string', said['aria-roledescription']);
-  if (isEditable(n)) prop('editable', 'token', 'plaintext');
+  if (isEditable(n) && !/^(Date|DateTime|InputTime)$/.test(role)) prop('editable', 'token', 'plaintext');
   else if ($.attr(n, 'contenteditable') !== null && n.isContentEditable) prop('editable', 'token', 'richtext');
   if (/^(combobox|textbox|searchbox)$/.test(role)) {
     if (axLists.has(word('autocomplete'))) prop('autocomplete', 'token', word('autocomplete'));

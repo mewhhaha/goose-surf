@@ -69,7 +69,7 @@ const build = (frames, elements, main, loading) => {
       for (const child of ax.childIds) { const next = known.get(child); if (next) walk(next, into); }
       if (into !== object) return;
       object.text = object.tag === 'pre' ? object.text : object.text.trim();
-      if (/^(textbox|searchbox|combobox)$/.test(role) && /^(input|textarea)$/.test(object.tag)) object.text = String(object.value ?? '');
+      if (/^(textbox|searchbox|combobox|spinbutton)$/.test(role) && /^(input|textarea)$/.test(object.tag)) object.text = String(object.value ?? '');
       if (role === 'Iframe' && frames.has(ax.backendDOMNodeId)) document(ax.backendDOMNodeId, object);
     };
     walk(nodes[0], parent);

@@ -46,11 +46,11 @@ const extents = async (node, type) => {
   const x = Math.floor(rect.x), y = Math.floor(rect.y);
   return [x - Math.floor(from.x), y - Math.floor(from.y), Math.ceil(rect.x + rect.width) - x, Math.ceil(rect.y + rect.height) - y];
 };
-// An object shows when some of its box is in the window.
+// An object shows when its box, which may be empty, is in the window.
 const states = async node => {
   if (!node.view) return node.platform.states;
   const rect = await box(node), { width, height } = node.view.tab.viewport ?? node.view.tab.rect;
-  const shows = rect && rect.width > 0 && rect.height > 0 && rect.x < width && rect.y < height && rect.x + rect.width > 0 && rect.y + rect.height > 0;
+  const shows = rect && rect.x < width && rect.y < height && rect.x + rect.width >= 0 && rect.y + rect.height >= 0;
   return shows ? new Set([...node.platform.states, 'SHOWING']) : node.platform.states;
 };
 const locale = node => { for (let n = node; n; n = n.parent) if (n.attributes?.lang !== undefined) return n.attributes.lang; return ''; };
@@ -88,6 +88,8 @@ const selection = async node => {
 };
 const select = (node, from, to) => {
   if (!field(node)) return false;
+  // A number has no offsets to select from, but all of it can be.
+  if (from === 0 && to < 0) return page(node, 'function() { this.select(); return true }');
   const all = characters(node), units = n => all.slice(0, n < 0 ? all.length : n).join('').length;
   return page(node, 'function(from, to) { try { this.setSelectionRange(from, to); return true } catch { return false } }', units(from), units(to));
 };
