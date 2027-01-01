@@ -158,7 +158,8 @@ deferred, as do JS shell tests and `print-reftest` PDF
 comparisons (handled separately by `test/print-wpt.mjs`). Nested reference
 chains are traversed directly and rejected as `ERROR` when cyclic or
 incomplete, retaining per-link comparison evidence. A harness with no
-assertions reports `ERROR`. Crashtests wait for document and font readiness,
+assertions reports `ERROR`. Reftests and their references wait for web fonts
+before the screenshot, as in wptrunner. Crashtests wait for document and font readiness,
 two animation frames and removal of `test-wait` and `reftest-wait`.
 A `-print` crashtest must also enter print media, render two frames,
 produce a PDF, return to screen media and render two more frames.
