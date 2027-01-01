@@ -665,9 +665,9 @@ closed its own window.
 | Native | 438 | 366 | 60 | 12 | 0 | 0 | 0 |
 
 Every URL was attempted, so a command that Surf refuses counts as a failure or a
-setup error, not as unsupported. The [URL table](wpt-488.tsv) gives the reason
-for each of the 72 URLs that did not pass. The [BiDi page](webdriver-bidi.md#results)
-sums them up.
+setup error, not as unsupported. 72 URLs did not pass. 14 of them, one on native
+only, were differences between Surf and the standard, and
+[pass now](#webdriver-bidi-after-its-differences-were-fixed-488).
 
 Both hosts used engine
 `f0f50042718968e3168e3d4443fee942db35f5d3990cea7c5e8827a58ae486ec`. The host
@@ -709,6 +709,39 @@ python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-488-classic \
 
 This replay is byte for byte the same too. The SHA-256 is
 `9236cfc075498f2ff6067827250d2401a7f5face86861e41887e08e22f67f9b0`.
+
+### WebDriver BiDi after its differences were fixed (#488)
+
+[Build `643175c5`](https://github.com/mewhhaha/goose-surf/commit/643175c5b4cc7517bab59a4d1fe594ffeae048f6)
+(tree `9cceb4d0554bdbbe4b81541c7554636398394deb`) ran the 438 BiDi URLs again
+after the 14 differences had been fixed. The
+[876 normalized receipts](wpt-ledger-488-differences.json) are the only full run
+at this build. Parts of the files ran on earlier builds during the work.
+
+| Host | URLs | Pass | Fail | Setup error | Unsupported | Timeout | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | 438 | 380 | 46 | 12 | 0 | 0 | 0 |
+| Native | 438 | 380 | 46 | 12 | 0 | 0 | 0 |
+
+The 14 URLs went from fail to pass, and no other outcome changed. The
+[URL table](wpt-488.tsv) gives the reason for each of the 58 that did not pass.
+The same build also ran the 254 Classic URLs and the 6
+[interoperability URLs](#webdriver-classic-with-bidi-first-attempts-490) once per
+host. Each had the outcome recorded for it here.
+
+Both hosts used engine
+`b5d585aa567e79468623c6afa2062fb63c213ced08281ef3ab939afd4ce114b5`. The host
+digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
+(Node) and `965f800f1e15204d36e376bc20e698441206d9395cce3725301bee3b6314d5b2`
+(native).
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-488-differences \
+  --receipts docs/wpt-ledger-488-differences.json
+```
+
+This replay is byte for byte the same as well. The SHA-256 is
+`2752057cd18c132ac87a450fa08b88e4541f098fccc812ac7bda4bf9cfe0b741`.
 
 ## WebDriver Classic with BiDi first attempts (#490)
 
