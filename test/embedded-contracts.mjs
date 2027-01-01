@@ -288,3 +288,75 @@ export const sandboxedClose = async ({ page }) => {
     assert.deepEqual(got, [false, true]);
   } finally { near.close(); }
 };
+
+// AVIF pictures: colours with more bits, wide and bright ones, transparency,
+// turns, tiles, and pictures that move.
+export const avifPictures = async ({ page }) => {
+  const films = JSON.parse(readFileSync(new URL('./fixtures/avif.json', import.meta.url)));
+  const bytes = n => Buffer.from(films[n], 'base64');
+  const names = Object.keys(films);
+  // Its second picture is outside of the file.
+  const torn = bytes('moving');
+  torn.writeUInt32BE(0x7fffffff, torn.indexOf('stsz') + 20);
+  const near = await serve({
+    ...Object.fromEntries(names.map(n => [`/${n}.avif`, ['image/avif', bytes(n)]])),
+    '/torn.avif': ['image/avif', torn],
+    '/cut.avif': ['image/avif', bytes('grid').subarray(0, 200)],
+    '/plain.svg': svg(10, 10, '#a00'),
+    '/': ['text/html', HEAD],
+    '/all': ['text/html', HEAD + `<picture><source type="image/avif" srcset="/p3.avif"><img src="/plain.svg"></picture><img src="/turned.avif" style="image-orientation:none"><div style="width:128px;height:64px;background:image-set(url(/plain.svg) type('image/none'), url(/grid.avif) type('image/avif'))"></div><svg width="32" height="32"><image href="data:image/avif;base64,${films.deep}"/></svg>`],
+  });
+  try {
+    await page.goto(near.at + '/');
+    const got = await page.evaluate(async names => {
+      const out = {};
+      for (const n of names) {
+        const i = new Image();
+        i.src = `/${n}.avif`;
+        try { await i.decode(); } catch (e) { out[n] = e.name; continue; }
+        const w = i.naturalWidth, h = i.naturalHeight, c = new OffscreenCanvas(w, h).getContext('2d');
+        c.drawImage(i, 0, 0);
+        out[n] = [w, h, ...[[1, 1], [3, 1], [1, 3], [3, 3]].flatMap(([x, y]) => [...c.getImageData(w * x / 4, h * y / 4, 1, 1).data])];
+      }
+      return out;
+    }, [...names, 'cut']);
+    const want = {
+      turned: [32, 64, 39, 180, 41, 255, 221, 219, 60, 128, 200, 40, 40, 255, 38, 40, 199, 128],
+      grid: [128, 64, 199, 40, 40, 255, 39, 180, 41, 255, 41, 39, 197, 255, 220, 220, 63, 255],
+      pq: [32, 32, 255, 0, 0, 255, 0, 0, 255, 255, 114, 114, 114, 255, 255, 255, 255, 255],
+      hlg: [32, 32, 230, 0, 0, 255, 0, 8, 171, 255, 92, 92, 92, 255, 241, 243, 242, 255],
+      p3: [32, 32, 220, 0, 6, 255, 29, 30, 207, 255, 120, 120, 120, 255, 240, 240, 240, 255],
+      deep: [32, 32, 197, 31, 31, 255, 30, 31, 195, 255, 119, 119, 119, 255, 236, 238, 237, 255],
+      moving: [32, 32, 199, 1, 0, 255, 199, 1, 0, 255, 199, 1, 0, 255, 199, 1, 0, 255],
+    };
+    for (const n of names) assert.ok(got[n].length === 18 && got[n].every((v, k) => Math.abs(v - want[n][k]) <= (k < 2 ? 0 : 4)), `${n}: ${got[n]} instead of ${want[n]}`);
+    assert.equal(got.cut, 'EncodingError');
+
+    await page.goto(near.at + '/all');
+    assert.deepEqual(await page.evaluate(() => [...document.images].map(i => [i.currentSrc.split('/').pop(), i.width, i.height])), [['p3.avif', 32, 32], ['turned.avif', 64, 32]]);
+    const close = (a, b) => a.match(/\w\w/g).every((v, k) => Math.abs(parseInt(v, 16) - parseInt(b.replaceAll(' ', '').match(/\w\w/g)[k], 16)) <= 4);
+    const seen = await colours(page, [[8, 8], [48, 8], [32, 80], [8, 104]]);
+    assert.ok(close(seen.replaceAll(' ', ''), 'dc0006 c82828 2927c5 c51f1f'), seen);
+
+    // It shows its second picture after half a second, and stays there.
+    await page.goto(near.at + '/');
+    await page.evaluate(async () => {
+      const i = new Image();
+      i.src = '/moving.avif';
+      await i.decode();
+      document.body.append(i);
+    });
+    let shown;
+    for (let i = 0; i < 40 && !(shown && close(shown, '009600')); i++) { await page.waitForTimeout(100); shown = await colours(page, [[16, 16]]); }
+    assert.ok(close(shown, '009600'), shown);
+    await page.waitForTimeout(700);
+    assert.ok(close(await colours(page, [[16, 16]]), '009600'));
+
+    // A file without its second picture doesn't stop the page.
+    await page.goto(near.at + '/');
+    await page.evaluate(() => { const i = new Image(); i.src = '/torn.avif'; document.body.append(i); });
+    await page.waitForTimeout(800);
+    await page.screenshot();
+    assert.equal(await page.evaluate(() => 1 + 1), 2);
+  } finally { near.close(); }
+};

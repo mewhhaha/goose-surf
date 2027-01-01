@@ -673,7 +673,7 @@ windows in the same and different agent clusters.
 On secure contexts such as loopback, pages and dedicated workers can
 use [`ImageDecoder`](../src/web/4-media-z-image.js) with a buffer or a
 readable stream. The engine shares its PNG, JPEG, GIF and WebP decoders
-with page images, and its AV1 decoder with films. Page images can't be AVIF.
+with page images, and its AV1 decoder with films.
 
 The decoder exposes complete GIF frames as they arrive. It buffers other
 formats through the end of the stream. Inputs are limited to 64 MiB.
@@ -691,6 +691,15 @@ frame metadata, plane samples and canvas output on loopback. For ten
 planar AVIF images it also compares SHA-256 digests of the full
 `VideoFrame.copyTo()` buffers. The command exits nonzero on differences,
 including the [known HLG results](../ROADMAP.md#image-decoding).
+
+Page images have [their own way through AVIF files](../src/ks_avif.goose). It
+covers tiled grids, transparency, turned and mirrored pictures, color profiles
+and animation, with up to 40 million pixels. Wide and HDR colors are brought
+to sRGB with the tone curve that Chromium uses. Colors are within 4 of 255 levels
+of Chromium's for most pictures, and a few pixels of very saturated wide colors
+differ by up to 31. Pictures with a clean aperture show whole, as in Chromium.
+One core takes about 1.1 s for a photo of 12 megapixels, and the page waits for
+it. A single layer out of several can't be chosen, and gain maps are ignored.
 
 ## Audio codecs
 
