@@ -2,6 +2,7 @@
 // Preserves the host network stack and loading policy (#95) on both Node and native hosts.
 import { Engine, sendAnswer } from './engine.mjs';
 import { PageNetwork } from './network.mjs';
+import { Emulation } from './emulation.mjs';
 import { answer } from './encoding.mjs';
 import { newId } from './common.mjs';
 import { site } from './cookies.mjs';
@@ -71,6 +72,7 @@ export const runJsShell = (browser, context, params = {}) => new Promise((resolv
     browser,
     context,
     userAgent: USER_AGENT,
+    emulation: new Emulation({ context }),
     singleNetSession() { return null; },
     _netState: '',
     emit() {},

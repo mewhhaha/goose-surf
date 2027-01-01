@@ -110,7 +110,7 @@ export class Worker {
   async #load(text, module, credentials) {
     if (typeof text === 'string') this.#frame.page.network.tellLocal(this.#frame, { kind: 'worker', url: this.url }, { asker: this.#creatorOrigin }).catch(() => {});
     if (typeof text !== 'string') {
-      const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}) });
+      const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', dest: this.#shared ? 'sharedworker' : 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}) });
       if (this.#closed) return;
       this.#tell({ type: 'timed', url: this.url, timed: r.timed });
       if (r.error || r.status >= 400) {

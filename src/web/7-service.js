@@ -306,7 +306,7 @@
       if (m.body != null && !['GET','HEAD'].includes(m.method)) init.body = unpack(m.body);
       const request = new Request(m.url,init);
       const raw = request[BODY];
-      raw.destination = ['fetch','xhr'].includes(m.kind) ? '' : m.kind === 'stylesheet' ? 'style' : m.kind;
+      raw.destination = m.destination;
       if (m.kind === 'document') {
         raw.mode = 'navigate';
         raw.navigation = m.navigation;

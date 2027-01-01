@@ -48,6 +48,10 @@ const cases = {
       't.style.height="200px"', 't.style.width="50%"', 'u.textContent="a"', 't.style.containerType="normal"', 't.style.containerType="inline-size"'],
     'pseudo-elements with the letters of their element': [`<style>.w{container-type:inline-size}.s{font-feature-settings:"liga" 0}.s::before{content:"fi "}@container (min-width:300px){b{padding:9px}}</style>${rows}<div class=w id=u style="width:400px"><b>a</b></div><p class=s id=t>a</p><select style="appearance:base-select;font-variation-settings:normal"><option>c</select>`,
       't.textContent="fi"', 'u.style.width="200px"', "t.style.fontFeatureSettings='\"smcp\"'", 'u.style.width="350px"', 't.style.fontSize="30px"', 't.className=""', 'u.style.width="200px"'],
+    'parts that differ, and letters that come from further up': [`<style>.w{container-type:inline-size}p{margin:0}.s{font-feature-settings:"kern" 0}.a::before,.q::before{content:"AVAVAV"}
+      @container (min-width:300px){.a::after{content:"AVAVAVAVAV";display:block}.k{font-feature-settings:"kern" 0}.k::before{content:"AVAVAV"}}@container (max-width:150px){.a::before{font-feature-settings:"kern"}}</style>${flex.repeat(40)}
+      <div class=w id=u style="width:400px"><div class=s id=t><p class="s a">AV<b>AV</b></p><p class=q><i>AVAV</i></p><p class=a>AV</p></div><p class="k q">AVAV</p></div><p class="s q">AVAV</p>`,
+      'u.style.width="200px"', 'u.style.width="100px"', 't.className=""', 'u.style.width="400px"', 't.className="s"', 't.after(t.lastChild)', 'u.style.width="140px"', 't.style.fontKerning="none"', 'u.style.width="310px"', 't.remove()', 'u.style.width="200px"'],
     'the first query comes later': [`${rows}<div id=t style="container-type:inline-size"><b>a</b></div><p id=u>${text}</p>`,
       'u.textContent="b"', 'document.head.append(Object.assign(document.createElement("style"),{textContent:"@container (min-width:9px){b{display:block;height:33px}}"}))', 'u.textContent="c"', 't.style.width="5px"', 'document.head.lastChild.remove()'],
   },
