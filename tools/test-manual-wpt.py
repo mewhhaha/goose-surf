@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from manual_wpt import ROOT, FILES, TOTALS, audit, cards, digest, entries, report, summarize, surf_source
+from manual_wpt import BATCHES, CASES, MIMES, ROOT, FILES, TOTALS, audit, cards, digest, entries, instruction, recorded, report, summarize, surf_source
 
 
 class Receipt(unittest.TestCase):
@@ -45,7 +45,9 @@ class Receipt(unittest.TestCase):
             data = image.read_bytes()
             (self.folder / (name + '.png')).write_bytes(data)
             frames[name] = dict(sha256=digest(data), viewport=[800, 600], windowScroll=[0, 0])
-            if self.card['kind'] == 'manual':
+            if 'steps' in self.card:
+                frames[name].update(state=dict(hover=i > 0, active=False, focus=False, scroll=[0, 0]))
+            elif self.card['kind'] == 'manual':
                 frames[name].update(target='#test-container', scrollTop=i * 120)
         (self.root / 'out/ks-engine').write_bytes(b'engine')
         (self.root / 'out/ks-serve').write_bytes(b'native')
@@ -283,6 +285,76 @@ class Receipt(unittest.TestCase):
         with patch('manual_wpt.cards', return_value={}):
             with self.assertRaisesRegex(ValueError, 'unknown receipt'):
                 report(None, None, self.root)
+
+    def test_input_must_reach_its_target(self):
+        self.card.update(checks=['The link is green.'], target='a', steps={'before': [], 'after': [{'hover': 'a'}]})
+        self.capture()
+        self.assertEqual((self.read()['state'], self.read()['verdict']), ('manual-required', None))
+        frames = self.attempt['captures']
+        before, after = frames['before'], frames['after']
+        for change in (dict(state=before['state']), dict(state=dict(after['state'], hover=1)), dict(state=dict(after['state'], verdict='PASS')),
+                       dict(viewport=[799, 600]), dict(target='a'), dict(sha256='0'*64)):
+            self.write('attempt', dict(self.attempt, captures=dict(frames, after=dict(after, **change))))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.read()
+        # A wheel may move the page in place of the element, but not before any input.
+        moved = dict(after, state=before['state'], windowScroll=[0, 40])
+        self.write('attempt', dict(self.attempt, captures=dict(frames, after=moved)))
+        self.assertEqual(self.read()['state'], 'manual-required')
+        self.write('attempt', dict(self.attempt, captures=dict(before=dict(before, windowScroll=[0, 40]), after=after)))
+        with self.assertRaisesRegex(ValueError, 'viewport'):
+            self.read()
+
+    def test_archived_attempts_name_one_source_and_build(self):
+        self.capture()
+        root = self.folder.parent / 'receipts'
+        root.mkdir()
+        self.folder = self.folder.rename(root / 'node-local')
+        self.assertEqual(recorded(root), (self.source, {'node': self.build}))
+        planned = {'node-local': self.card}
+        with patch('manual_wpt.cards', return_value=planned) as plan:
+            # No checkout of the producer is needed, and a review is still bound to its attempt.
+            found = report(None, None, root, Path('/nonexistent'), archived=True)['node-local']
+            self.assertEqual((found['state'], found['producer']), ('manual-required', self.build))
+            self.assertEqual(plan.call_args.args[-1], self.source)
+            self.write('review', dict(self.review, attemptSha256='0'*64))
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                report(None, None, root, archived=True)
+        other = root / 'node-other'
+        other.mkdir()
+        for change, why in ((dict(producer=dict(self.build, ksEngineSha256='0'*64)), 'more than one build'),
+                            (dict(card=dict(self.card, surf={})), 'more than one source')):
+            (other / 'attempt.json').write_text(json.dumps(dict(self.attempt, **change)))
+            with self.assertRaisesRegex(ValueError, why):
+                recorded(root)
+
+
+class Batches(unittest.TestCase):
+    def test_every_card_can_be_planned_and_counted_once(self):
+        seen = [url for url, _, _ in CASES.values()]
+        for batch in BATCHES.values():
+            self.assertFalse(set(batch) & set(CASES))
+            for name, case in batch.items():
+                with self.subTest(name=name):
+                    self.assertLessEqual(set(case), {'url', 'resources', 'checks', 'target', 'frames'})
+                    self.assertTrue(case['checks'] and len(set(case['checks'])) == len(case['checks']))
+                    self.assertTrue(all(check.endswith('.') for check in case['checks']))
+                    self.assertTrue(all(Path(url).suffix in MIMES for url in [case['url'], *case.get('resources', ())]))
+                    self.assertEqual('target' in case, 'frames' in case)
+                    if 'frames' in case:
+                        (first, nothing), *later = case['frames'].items()
+                        self.assertEqual((first, nothing), ('before', []))
+                        self.assertIn('after', dict(later))
+                        for steps in dict(later).values():
+                            self.assertTrue(steps)
+                            for step in steps:
+                                self.assertIn(set(step), ({'hover'}, {'press'}, {'release'}, {'key'}, {'wheel', 'over'}))
+                seen.append(case['url'])
+        self.assertEqual(len(seen), len(set(seen)))
+
+    def test_instruction_is_the_first_paragraph_as_text(self):
+        page = b'<title>x</title><p>Test passes if\n  there is <strong>no &lt;red&gt;</strong>.</p><p>other</p>'
+        self.assertEqual(instruction(page), 'Test passes if there is no <red>.')
 
 
 class Inventory(unittest.TestCase):

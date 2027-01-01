@@ -71,17 +71,17 @@ def record(group, answers):
         require(type(met) is bool and isinstance(note, str), 'answer every check')
         require(met or text(note), 'say what is different: ' + check)
         observations[check] = dict(met=met, note=note.strip() or 'The reviewer confirmed this check in the pictures.')
-    pending = [f for f, r in zip(group['folders'], group['reports']) if r['state'] == 'manual-required']
+    pending = {f: r['card'] for f, r in zip(group['folders'], group['reports']) if r['state'] == 'manual-required'}
     require(pending, 'nothing is pending for this card')
     written = []
     try:
-        for folder in pending:
+        for folder, own in pending.items():
             raw = (folder / 'attempt.json').read_bytes()
             review = dict(kind='human', reviewer=reviewer.strip(), attemptSha256=digest(raw), observations=observations, verdict=verdict)
             with (folder / 'review.json').open('x') as out:
                 written.append(folder / 'review.json')
                 out.write(json.dumps(review, indent=2, ensure_ascii=False) + '\n')
-            audit(card, folder, expected_build=json.loads(raw)['producer'])
+            audit(own, folder, expected_build=json.loads(raw)['producer'])
     except Exception:
         for path in written:
             path.unlink()
@@ -112,9 +112,9 @@ def sheet(receipts, target):
     target.write_text('\n'.join(lines).rstrip() + '\n')
 
 
-STYLE = '''body { font: 16px/1.5 system-ui; max-width: 1000px; margin: auto; padding: 16px 16px 50vh }
-header { position: sticky; top: 0; background: Canvas; padding: 8px 0; border-bottom: 1px solid GrayText }
-section { border-bottom: 1px solid GrayText; padding: 16px 0 } figure { margin: 8px 0 } figcaption, small { color: GrayText }
+STYLE = '''body { font: 16px/1.5 system-ui; max-width: 1640px; margin: auto; padding: 16px 16px 50vh }
+header { position: sticky; top: 0; z-index: 1; background: Canvas; padding: 8px 0; border-bottom: 1px solid GrayText }
+section { border-bottom: 1px solid GrayText; padding: 16px 0 } .pictures { display: flex; flex-wrap: wrap; gap: 16px } figure { margin: 8px 0; flex: 0 1 802px } figcaption, small { color: GrayText }
 img { max-width: 100%; border: 1px solid GrayText } blockquote { font-size: 1.2em; margin: 8px 0 } fieldset { border: 0; padding: 4px 0; margin: 0 }
 textarea { width: 100%; box-sizing: border-box } .done { opacity: .6 } output { font-weight: bold; margin-left: 8px } :root { color-scheme: light dark }'''
 SCRIPT = '''const reviewer = document.querySelector('#reviewer');
@@ -161,7 +161,7 @@ def page(receipts):
         checks = ''.join(f'<fieldset data-check="{escape(c)}">{escape(c)}<br><label><input type="radio" name="{i}" value="yes"> Yes</label> '
                          f'<label><input type="radio" name="{i}" value="no"> No</label><textarea hidden placeholder="What do you see instead?"></textarea></fieldset>'
                          for i, c in enumerate(card['checks']))
-        shown.append(f'<section>{head}{pictures}<form id="{number}">{checks}<button value="PASS">Record PASS</button> '
+        shown.append(f'<section>{head}<div class="pictures">{pictures}</div><form id="{number}">{checks}<button value="PASS">Record PASS</button> '
                      f'<button value="FAIL">Record FAIL</button><output></output></form></section>')
     return (f'<!doctype html><meta charset="utf-8"><title>Review {escape(receipts.name)}</title><style>{STYLE}</style><header><label>Your name '
             f'<input id="reviewer" autocomplete="off"></label> <small>Recorded with each decision. Leave a card that you cannot judge: it stays pending.</small></header>'
