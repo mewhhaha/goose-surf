@@ -1,0 +1,72 @@
+{
+  "card": {
+    "host": "native",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/CSS2/backgrounds/background-011.xht",
+    "kind": "visual",
+    "criterion": "Test passes if the box below has a cat image repeated across the screen, but not down the screen (there is not a cat on top of a cat).",
+    "checks": [
+      "The cat is repeated across the box.",
+      "No cat is on top of another cat."
+    ],
+    "frames": [
+      "view"
+    ],
+    "expectedResponses": {
+      "/css/CSS2/backgrounds/background-011.xht": {
+        "sha256": "58329299618d15be0410f30bc0de6aa9a015345df1cf58fa678b55b5681f8e19",
+        "blob": "70a54aebdb5f6c744290f139951fe1cba2e66884",
+        "mime": "application/xhtml+xml",
+        "status": 200
+      },
+      "/css/CSS2/backgrounds/support/cat.png": {
+        "sha256": "18ca1a3f23c106c4b31f0faec34a24cb17d4f2cb31abd1a51df814ba3f58ed7d",
+        "blob": "85dd7324815b8f8ef1a1d0496224c1a0661db9d8",
+        "mime": "image/png",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "native",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "dda74e3d7cc3882d26a67f43b7b9d9d9ba381735840f32889128cc254043f695",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/CSS2/backgrounds/background-011.xht": {
+      "status": 200,
+      "mime": "application/xhtml+xml",
+      "sha256": "58329299618d15be0410f30bc0de6aa9a015345df1cf58fa678b55b5681f8e19",
+      "blob": "70a54aebdb5f6c744290f139951fe1cba2e66884"
+    },
+    "/css/CSS2/backgrounds/support/cat.png": {
+      "status": 200,
+      "mime": "image/png",
+      "sha256": "18ca1a3f23c106c4b31f0faec34a24cb17d4f2cb31abd1a51df814ba3f58ed7d",
+      "blob": "85dd7324815b8f8ef1a1d0496224c1a0661db9d8"
+    }
+  },
+  "captures": {
+    "view": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "sha256": "d604343501adfa54d22a527b4204bdbe12514eb04f4787597f61605c6a591065"
+    }
+  }
+}

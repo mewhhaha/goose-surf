@@ -1,0 +1,115 @@
+{
+  "card": {
+    "host": "native",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/CSS2/backgrounds/background-012.xht",
+    "kind": "manual",
+    "criterion": "Test passes if the box below has a cat image tiled throughout, and when scrolling the box the cat images scroll.",
+    "checks": [
+      "The cat image is tiled throughout the box.",
+      "The cat images have moved with the box's content."
+    ],
+    "frames": [
+      "before",
+      "after"
+    ],
+    "target": "#div1",
+    "steps": {
+      "before": [],
+      "after": [
+        {
+          "wheel": [
+            0,
+            40
+          ],
+          "over": "#div1"
+        }
+      ]
+    },
+    "expectedResponses": {
+      "/css/CSS2/backgrounds/background-012.xht": {
+        "sha256": "78f80b562643b9979cfe713cb276daff2937d92db5a132bfb1b4c64953179699",
+        "blob": "186ebc8cb0aa33fa2b55fe8ccbe295fc55ea9200",
+        "mime": "application/xhtml+xml",
+        "status": 200
+      },
+      "/css/CSS2/backgrounds/support/cat.png": {
+        "sha256": "18ca1a3f23c106c4b31f0faec34a24cb17d4f2cb31abd1a51df814ba3f58ed7d",
+        "blob": "85dd7324815b8f8ef1a1d0496224c1a0661db9d8",
+        "mime": "image/png",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "native",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "dda74e3d7cc3882d26a67f43b7b9d9d9ba381735840f32889128cc254043f695",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/CSS2/backgrounds/background-012.xht": {
+      "status": 200,
+      "mime": "application/xhtml+xml",
+      "sha256": "78f80b562643b9979cfe713cb276daff2937d92db5a132bfb1b4c64953179699",
+      "blob": "186ebc8cb0aa33fa2b55fe8ccbe295fc55ea9200"
+    },
+    "/css/CSS2/backgrounds/support/cat.png": {
+      "status": 200,
+      "mime": "image/png",
+      "sha256": "18ca1a3f23c106c4b31f0faec34a24cb17d4f2cb31abd1a51df814ba3f58ed7d",
+      "blob": "85dd7324815b8f8ef1a1d0496224c1a0661db9d8"
+    }
+  },
+  "captures": {
+    "before": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "state": {
+        "hover": false,
+        "active": false,
+        "focus": false,
+        "scroll": [
+          0,
+          0
+        ]
+      },
+      "sha256": "d1298597bcb426c62353341d07947a6056ffb51d2e2c7407e1f4e3af7414a327"
+    },
+    "after": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "state": {
+        "hover": true,
+        "active": false,
+        "focus": false,
+        "scroll": [
+          0,
+          40
+        ]
+      },
+      "sha256": "dabd8e0d03e63bbd363fe793b45b55f6766b672cc3138e17573dd6c10cb05e9e"
+    }
+  }
+}

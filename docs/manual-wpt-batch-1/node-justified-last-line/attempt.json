@@ -1,0 +1,59 @@
+{
+  "card": {
+    "host": "node",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/css-text/text-align/text-align-last-006.html",
+    "kind": "visual",
+    "criterion": "Test passes if the last line of \"FillerText\" below is aligned to both left and right edges inside the blue box.",
+    "checks": [
+      "The last line of FillerText reaches both the left and the right inside edge of the blue box."
+    ],
+    "frames": [
+      "view"
+    ],
+    "expectedResponses": {
+      "/css/css-text/text-align/text-align-last-006.html": {
+        "sha256": "875ea7f57677cad29a77976c9e9e4f669a10bb2754bc32df940bf2b256030334",
+        "blob": "469df1630a37b655a628f7a2f92fb78d17bfc7d1",
+        "mime": "text/html",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "node",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/css-text/text-align/text-align-last-006.html": {
+      "status": 200,
+      "mime": "text/html",
+      "sha256": "875ea7f57677cad29a77976c9e9e4f669a10bb2754bc32df940bf2b256030334",
+      "blob": "469df1630a37b655a628f7a2f92fb78d17bfc7d1"
+    }
+  },
+  "captures": {
+    "view": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "sha256": "8bb0a537dbae6088c95ecdf7eea0d79f1820544d00f5d354e8afd412aaee9edd"
+    }
+  }
+}

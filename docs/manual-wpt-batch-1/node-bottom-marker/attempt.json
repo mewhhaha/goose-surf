@@ -1,0 +1,60 @@
+{
+  "card": {
+    "host": "node",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/CSS2/positioning/bottom-applies-to-010.xht",
+    "kind": "visual",
+    "criterion": "Test passes if there is a filled green square at the bottom of the page and a marker bullet on its left-hand side.",
+    "checks": [
+      "A filled green square is at the bottom of the page.",
+      "A marker bullet is on its left-hand side."
+    ],
+    "frames": [
+      "view"
+    ],
+    "expectedResponses": {
+      "/css/CSS2/positioning/bottom-applies-to-010.xht": {
+        "sha256": "b3f6c618db64466063d3256ea6a30f4c08446e7a2d0a298ec9c4cd207d25e4aa",
+        "blob": "dbeedbbff22aa796a5c0e0274db361c342551170",
+        "mime": "application/xhtml+xml",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "node",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/CSS2/positioning/bottom-applies-to-010.xht": {
+      "status": 200,
+      "mime": "application/xhtml+xml",
+      "sha256": "b3f6c618db64466063d3256ea6a30f4c08446e7a2d0a298ec9c4cd207d25e4aa",
+      "blob": "dbeedbbff22aa796a5c0e0274db361c342551170"
+    }
+  },
+  "captures": {
+    "view": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "sha256": "421f4749063529faa363c888bd71ba42e310d2b815aa4bfd8b50401865223b6a"
+    }
+  }
+}

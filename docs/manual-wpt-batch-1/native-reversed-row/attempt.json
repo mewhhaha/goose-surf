@@ -1,0 +1,59 @@
+{
+  "card": {
+    "host": "native",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/css-flexbox/flex-direction-row-reverse-002-visual.html",
+    "kind": "visual",
+    "criterion": "Test passes if both the lines below are identical.",
+    "checks": [
+      "Both lines below the instruction are identical."
+    ],
+    "frames": [
+      "view"
+    ],
+    "expectedResponses": {
+      "/css/css-flexbox/flex-direction-row-reverse-002-visual.html": {
+        "sha256": "3b092b762f38768d00ee0db27389a78b359497fffba5bd96f877b3be970c5675",
+        "blob": "627da5c66151fe6948b36b5f95b4df685d85d710",
+        "mime": "text/html",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "native",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "dda74e3d7cc3882d26a67f43b7b9d9d9ba381735840f32889128cc254043f695",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/css-flexbox/flex-direction-row-reverse-002-visual.html": {
+      "status": 200,
+      "mime": "text/html",
+      "sha256": "3b092b762f38768d00ee0db27389a78b359497fffba5bd96f877b3be970c5675",
+      "blob": "627da5c66151fe6948b36b5f95b4df685d85d710"
+    }
+  },
+  "captures": {
+    "view": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "sha256": "0984267739763ce630ee2c64f18106ce00a505e997418ae7ca305d0e6318f0de"
+    }
+  }
+}

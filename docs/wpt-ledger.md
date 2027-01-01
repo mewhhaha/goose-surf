@@ -1002,3 +1002,32 @@ python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-489 \
 Replay reproduced the original coverage, receipts and summary byte for byte.
 The normalized receipt SHA-256 is
 `25495a18d91513eed8e96272715175655b6dcac50e89141e10dc9f8761815584`.
+
+## Manual and visual batch 1 (#484)
+
+[Build `8517a4a1`](https://github.com/mewhhaha/goose-surf/commit/8517a4a13e01f9316743c00163364f40a34728fc)
+(tree `8a0c3c0c62342408240fd87302ae19ac503c9097`) captured the 24 cards of
+[batch 1](manual-wpt.md#review-a-batch) once per host. The
+[48 normalized receipts](wpt-ledger-484.json) are its only attempts. A capture is no
+outcome: each URL waits for a person, and none counts as a pass.
+
+| Host | Type | URLs | Pass | Fail | Setup error | Manual required | Unrun |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | visual | 2,714 | 0 | 0 | 0 | 12 | 2,702 |
+| Node | manual | 3,047 | 0 | 0 | 0 | 12 | 3,035 |
+| Native | visual | 2,714 | 0 | 0 | 0 | 12 | 2,702 |
+| Native | manual | 3,047 | 0 | 0 | 0 | 12 | 3,035 |
+
+The two pilot URLs are from an older build and aren't in these receipts. The engine and
+host digests are on the [manual WPT page](manual-wpt.md#capture-or-add-a-batch).
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-484 \
+  --receipts docs/wpt-ledger-484.json
+```
+
+Replay reproduced the original coverage, receipts and summary byte for byte.
+The normalized receipt SHA-256 is
+`4ad8e2757f8b3fd6d53bbe288b281bd3ccf8239b012c8b7af732291b37d6e116`. Once cards are
+decided, make new receipts with `--manual-evidence AUDIT docs/manual-wpt-batch-1`, where
+`AUDIT` is the output of the audit without `--summary`.
