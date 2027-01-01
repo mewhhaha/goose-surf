@@ -79,28 +79,28 @@
    "where": "browser",
    "title": "No CSS Painting API",
    "fix": "Add CSS.paintWorklet, registerPaint() and paint().",
-   "url": "^/css/css-paint-api/|/worklet-paint"
+   "url": "^/css/css-paint-api/|/worklet-paint|^/worklets/paint-worklet"
   },
   {
    "id": "worklet-layout",
    "where": "browser",
    "title": "No CSS Layout API",
    "fix": "Add CSS.layoutWorklet, registerLayout() and display: layout().",
-   "url": "^/css/css-layout-api/|/worklet-layout"
+   "url": "^/css/css-layout-api/|/worklet-layout|^/worklets/layout-worklet"
   },
   {
    "id": "worklet-animation",
    "where": "browser",
    "title": "No Animation Worklet",
    "fix": "Add CSS.animationWorklet and WorkletAnimation.",
-   "url": "^/animation-worklet/|/worklet-animation"
+   "url": "^/animation-worklet/|/worklet-animation|^/worklets/animation-worklet"
   },
   {
    "id": "worklet-audio",
    "where": "browser",
    "title": "No AudioWorklet",
    "fix": "Add BaseAudioContext.audioWorklet, AudioWorkletNode and its global scope.",
-   "url": "^/webaudio/the-audio-api/the-audioworklet-interface/|/worklet-audio"
+   "url": "^/webaudio/the-audio-api/the-audioworklet-interface/|/worklet-audio|^/worklets/audio-worklet|/audio-worklet\\."
   },
   {
    "id": "mathml-links",
@@ -384,9 +384,171 @@
    "title": "No class prefix selectors",
    "fix": "Match .name-*.",
    "url": "/class-prefix-selector"
+  },
+  {
+   "id": "graphics-module",
+   "where": "build",
+   "title": "WebGL 2 and textures need the graphics module, which this build leaves out",
+   "fix": "Install EGL, GLES and Mesa for the build and the run (docs/native.md, Software WebGL), then run these again.",
+   "url": "^/webgl/(?!idlharness)"
+  },
+  {
+   "id": "graphics-module",
+   "where": "build",
+   "title": "WebGL 2 and textures need the graphics module, which this build leaves out",
+   "fix": "Install EGL, GLES and Mesa for the build and the run (docs/native.md, Software WebGL), then run these again.",
+   "says": "of null \\(reading '(?:createProgram|createTexture|createFramebuffer|bindTexture|bindBuffer|RGBA8?|TEXTURE_2D|getParameter)'"
+  },
+  {
+   "id": "initiator-url",
+   "where": "browser",
+   "title": "Resource timing has no initiatorUrl",
+   "fix": "Keep the URL of the script or document that asked for each resource (tentative).",
+   "url": "^/resource-timing/tentative/initiator-url/"
+  },
+  {
+   "id": "about-blank-origin",
+   "where": "browser",
+   "title": "about:blank gets the wrong origin when another document navigates to it",
+   "fix": "Give it the origin of the document that navigates, popups and sandboxed frames too.",
+   "url": "^/html/browsers/origin/inheritance/"
+  },
+  {
+   "id": "cross-origin-objects",
+   "where": "browser",
+   "title": "Cross-origin Window and Location objects refuse less than they must",
+   "fix": "Throw SecurityError for descriptors, setters and toString(), too. This is a stricter check, never a looser one.",
+   "url": "^/html/browsers/origin/cross-origin-objects/"
+  },
+  {
+   "id": "media-while-hidden",
+   "where": "browser",
+   "title": "No media-playback-while-not-visible policy",
+   "fix": "Pause media in a hidden frame that the policy names (tentative).",
+   "url": "/media-playback-while-not-visible-permission-policy/"
+  },
+  {
+   "id": "critical-ch",
+   "where": "browser",
+   "title": "No Critical-CH",
+   "fix": "Send a navigation again with the client hints that its answer calls critical.",
+   "url": "^/client-hints/critical-ch/"
+  },
+  {
+   "id": "focusgroup",
+   "where": "browser",
+   "title": "focusgroup in grids and its roles",
+   "fix": "Follow rows, columns and wrapping of grid focus groups, and infer the roles (tentative).",
+   "url": "/focus/focusgroup/"
+  },
+  {
+   "id": "filesystem-new",
+   "where": "browser",
+   "title": "No FileSystemObserver, move() and getUniqueId()",
+   "fix": "Add them to the file system of the origin.",
+   "url": "^/fs/",
+   "says": "FileSystemObserver is not defined|undefined is not a function"
+  },
+  {
+   "id": "scrollbars",
+   "where": "browser",
+   "title": "Scrollbars are not drawn",
+   "fix": "Draw classic scrollbars with scrollbar-color and scrollbar-width, at least in screenshots of tests.",
+   "url": "^/css/css-scrollbars/scrollbar-(?:color|width)"
+  },
+  {
+   "id": "updatefound",
+   "where": "browser",
+   "title": "updatefound never reaches the page that registers the service worker",
+   "fix": "Fire it a task after register() or update() resolves. wait_for_update() and service_worker_test() wait for it.",
+   "outcomes": "TT.",
+   "source": "wait_for_update\\(|service_worker_test\\(|updatefound"
+  },
+  {
+   "id": "compression-dictionary",
+   "where": "browser",
+   "title": "No compression dictionaries",
+   "fix": "Keep the dictionaries that Use-As-Dictionary names, send Available-Dictionary and decode dcb and dcz.",
+   "url": "^/fetch/compression-dictionary/"
+  },
+  {
+   "id": "samesite-blank",
+   "where": "browser",
+   "title": "A blank or reloaded frame sees no SameSite cookies, or too many",
+   "fix": "Take the site for cookies from the document that made the frame or asked for the reload.",
+   "url": "^/cookies/samesite/"
+  },
+  {
+   "id": "client-hints",
+   "where": "browser",
+   "title": "Client hints ignore delegation, permissions policy and Clear-Site-Data",
+   "fix": "Apply Accept-CH per origin with the policy of the frame, and forget it when told to.",
+   "url": "^/client-hints/"
+  },
+  {
+   "id": "sab-exposure",
+   "where": "browser",
+   "title": "SharedArrayBuffer is there without cross-origin isolation",
+   "fix": "Hide the constructor and refuse to clone shared memory when the agent is not isolated.",
+   "url": "/shared-array-buffers/no-coop-coep|^/wasm/serialization/memory/clone-error"
+  },
+  {
+   "id": "idl-shapes",
+   "where": "browser",
+   "title": "Interfaces differ from their IDL: lengths, getter names, and throwing where a promise should reject",
+   "fix": "Check the functions that are made by hand with the IDL.",
+   "url": "/idl[^/]*$",
+   "says": "has wrong \\.length|instead of rejecting promise|getter must have the name"
+  },
+  {
+   "id": "bound-sessions",
+   "where": "browser",
+   "title": "No Device Bound Session Credentials",
+   "fix": "Add registration and refresh of bound sessions (proposal).",
+   "url": "^/device-bound-session-credentials/"
+  },
+  {
+   "id": "shadow-adopted-sheets",
+   "where": "browser",
+   "title": "No shadowrootadoptedstylesheets",
+   "fix": "Add the attribute and its IDL member (tentative).",
+   "url": "/shadowrootadoptedstylesheets/"
+  },
+  {
+   "id": "open-features",
+   "where": "browser",
+   "title": "window.open() ignores sizes, positions and bars",
+   "fix": "Parse the features as the standard says, and give the popup its size, screenX and hidden bars.",
+   "url": "/the-window-object/open-close/open-features"
+  },
+  {
+   "id": "named-access",
+   "where": "browser",
+   "title": "Named access on the window object differs",
+   "fix": "Take only the elements that the standard names, and frames by name.",
+   "url": "/named-access-on-the-window-object/"
+  },
+  {
+   "id": "user-activation",
+   "where": "browser",
+   "title": "User activation outlives navigations",
+   "fix": "Reset it in the document that a navigation makes, and consume it when window.open() and the like use it.",
+   "url": "^/html/user-activation/"
   }
  ],
  "titles": {
+  "test262:staging/sm": [
+   "Tests of SpiderMonkey, each with its own cause",
+   "Go through them after the larger causes, which take some of them along."
+  ],
+  "test262:built-ins/Iterator": [
+   "Iterator helpers check their receiver late and close iterators at the wrong time",
+   "Follow the steps of take(), drop(), map(), filter(), flatMap(), from() and concat() in order."
+  ],
+  "test262:language/eval-code/direct": [
+   "Names that a direct eval declares go to the wrong scope",
+   "Follow EvalDeclarationInstantiation for var and function, with arguments in parameter lists."
+  ],
   "test262:import-defer": [
    "No import defer",
    "Add import defer and import.defer()."
@@ -442,6 +604,18 @@
   "test262:canonical-tz": [
    "Time zone names are canonicalized",
    "Keep the identifier that was given."
+  ],
+  "web-locks: behaves otherwise": [
+   "Web Locks do not check their options, and shared locks wait",
+   "Refuse steal with ifAvailable, signal or mode shared, grant shared locks together, and abort by signal."
+  ],
+  "editing/other: behaves otherwise": [
+   "Editing makes other markup than the tests want",
+   "Chromium fails most of them too. Compare joining and splitting of blocks with the tests."
+  ],
+  "editing/run: behaves otherwise": [
+   "document.execCommand() makes other markup than the tests want",
+   "Chromium fails them too. Compare with the editing tests command by command."
   ]
  },
  "test262": [
@@ -515,9 +689,37 @@
   },
   {
    "id": "calendars",
-   "path": "intl402/DateTimeFormat/.*temporal-lunisolar",
+   "path": "intl402/DateTimeFormat/.*(?:temporal-lunisolar|dangi|related-year|pattern-on-calendar)",
    "title": "Temporal has only the ISO and Gregorian calendars",
    "fix": "Put the other calendars into the engine, with their eras and leap months. Native refuses them, and the Node host has what its version of Node has."
+  },
+  {
+   "id": "calendars",
+   "feature": "Intl.Era-monthcode",
+   "path": "",
+   "title": "Temporal has only the ISO and Gregorian calendars",
+   "fix": "Put the other calendars into the engine, with their eras and leap months. Native refuses them, and the Node host has what its version of Node has."
+  },
+  {
+   "id": "missing-modules",
+   "reason": "load-or-setup",
+   "where": "runner",
+   "path": "dynamic-import/",
+   "title": "The Test262 adapter refuses tests that import a missing file on purpose",
+   "fix": "Let the file be missing when the test catches the rejection."
+  },
+  {
+   "id": "import-tostring",
+   "path": "dynamic-import/assignment-expression/",
+   "title": "import() turns an object into text without the page's own toString()",
+   "fix": "Call ToString on the specifier in the realm of the caller, so that a changed Array.prototype.toString counts."
+  },
+  {
+   "id": "empty-import",
+   "where": "test",
+   "path": "dynamic-import/(?!.*import-(?:defer|source))syntax/valid/",
+   "title": "import('') rejects, and the reporter counts rejections that nobody handles",
+   "fix": "Run them on Chromium first. They may fail in every browser."
   },
   {
    "id": "class-eval",
@@ -586,6 +788,18 @@
    "url": "^/css/css-nesting/implicit-parent-insertion-crash",
    "title": "An array of 2 GB ends the page",
    "fix": "Throw a RangeError when the memory for a buffer is not there."
+  },
+  {
+   "id": "border-area",
+   "url": "^/css/css-backgrounds/background-clip/clip-border-area",
+   "title": "background-clip: border-area reads past the end of an array",
+   "fix": "Find the index (array index out of bounds, line 402) and check it."
+  },
+  {
+   "id": "argument-lists",
+   "url": "/window-stop-cross-origin-pipe-near-stack-limit",
+   "title": "A call takes a million arguments, which keeps the page busy for too long",
+   "fix": "Throw a RangeError beyond some length, as the stack of other engines makes them do, and copy long lists faster."
   }
  ],
  "reasons": [

@@ -483,7 +483,8 @@ class Test262:
         # The first statement of a test that must not run throws a string.
         early = row.get('reason') == 'wrong-phase' and row['observedType'] == 'String'
         for path, rule in self.rules:
-            if path.search(row['path']) and rule.get('early', False) == early:
+            if (path.search(row['path']) and rule.get('early', False) == early and rule.get('reason') in (None, row.get('reason'))
+                    and rule.get('feature') in (None, *self.features[url])):
                 return rule['id'], row
         mostly = [name for name in self.features[url] if self.bad[name] >= 5 and self.bad[name] * 2 >= self.total[name]]
         if mostly:
@@ -777,7 +778,7 @@ def step(entry):
         return 'Add ' + lacks
     if entry['id'].startswith('css:'):
         return 'Parse it, and give it its effect'
-    return 'See its URLs'
+    return 'Several causes: look through its URLs'
 
 
 def urls(args):

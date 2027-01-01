@@ -198,7 +198,7 @@ class Worklist(unittest.TestCase):
             # Something has to tell it from the others.
             self.assertTrue(rule.keys() & {'url', 'says', 'source', 'hosts', 'outcomes'}, rule['id'])
             self.assertTrue(rule['title'] and rule['fix'], rule['id'])
-            self.assertIn(rule['where'], ('browser', 'plan', 'runner', 'policy', 'test'))
+            self.assertIn(rule['where'], ('browser', 'plan', 'build', 'runner', 'policy', 'test'))
             for key in ('url', 'says', 'source', 'outcomes'):
                 re.compile(rule.get(key, ''))
         for rule in written['test262'] + written['crashes']:
