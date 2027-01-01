@@ -45,5 +45,17 @@
         "*.wpt"
       ]
     }
+  },
+  "tests": {
+    "/WebCryptoAPI/historical.any.worker.html": "a page that is not a secure context",
+    "/dom/events/EventListener-incumbent-global-1.sub.html": "www1 and www2",
+    "/html/browsers/browsing-the-web/navigating-across-documents/004.html": "www",
+    "/webmessaging/Transferred_objects_unusable.sub.htm": "www1",
+    "/webmessaging/event.ports.sub.htm": "www1",
+    "/webmessaging/multi-globals/broadcastchannel-current.sub.html": "www",
+    "/webmessaging/multi-globals/broadcastchannel-incumbent.sub.html": "www",
+    "/webmessaging/postMessage_CryptoKey_insecure.sub.html": "a secure popup of a page that is not a secure context",
+    "/webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm": "three origins",
+    "/webmessaging/without-ports/020.html": "www1"
   }
 }

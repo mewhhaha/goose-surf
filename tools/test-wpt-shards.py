@@ -130,7 +130,7 @@ class Shards(unittest.TestCase):
         self.inputs()
         self.cli()
         plan = json.loads((self.root / 'out/plan.json').read_bytes())
-        self.assertEqual(plan['version'], 6)
+        self.assertEqual(plan['version'], 7)
         row = next(c for c in plan['cases'] if c['url'] == self.urls[3])
         self.assertTrue(row['nested'])
         self.assertEqual(row['metadata'], [[[target, '==']], {'timeout': 'long'}])
@@ -209,6 +209,49 @@ class Shards(unittest.TestCase):
                     else:
                         expected = ('out/ks-serve', 'localhost', '1', '1', '0')
                     self.assertEqual(tuple(env[k] for k in keys), (*expected, shard.get('pac', '')))
+
+    def test_listed_tests_have_names_without_moving_any_other(self):
+        rows = [f'/messages/{name}.html' for name in 'abcdefg'] + ['/messages/h.https.html']
+        self.cases = self.cases[:3] + [case(url) for url in rows]
+        self.urls = [row['url'] for row in self.cases]
+        self.inputs()
+        a, b, c, d, e, f, g, h = rows
+        # One of a batch, two whole batches, and one that this selection doesn't have.
+        sites = json.loads((self.root / 'test/wpt-sites.json').read_bytes())
+        plans, shards = [], []
+        for listed in ({}, dict.fromkeys(['/messages/elsewhere.html', b, e, f, h], 'another origin')):
+            (self.root / 'test/wpt-sites.json').write_text(json.dumps(dict(sites, tests=listed)))
+            shutil.rmtree(self.root / 'out', ignore_errors=True)
+            self.cli()
+            self.cli('verify')
+            plans.append(json.loads((self.root / 'out/plan.json').read_bytes()))
+            shards.append({s['tests']: (json.loads((self.root / 'out' / s['tests']).read_bytes()), s.get('names', False))
+                           for s in plans[-1]['hosts']['native']['shards']})
+        before, after = shards
+        self.assertEqual(plans[0]['hosts']['node'], plans[1]['hosts']['node'])
+        name = {urls[0]: number for number, (urls, _) in before.items()}
+        self.assertEqual([before[name[url]] for url in (a, c, e, g, h)],
+                         [([a, b], False), ([c, d], False), ([e, f], False), ([g], False), ([h], False)])
+        last = len(before)
+        kept = {number: shard for number, shard in before.items() if number not in (name[e], name[h])}
+        self.assertEqual(after, kept | {name[a]: ([a], False), f'native-{last:04}.json': ([b, e], True),
+                                        f'native-{last + 1:04}.json': ([f], True), f'native-{last + 2:04}.json': ([h], True)})
+        # Node had those names all along.
+        self.assertEqual({c['url'] for c in plans[1]['cases'] if c.get('names')}, {b, e, f, h})
+        mod = self.module()
+        for host, entry in plans[1]['hosts'].items():
+            for shard in entry['shards']:
+                named = host == 'node' or shard.get('names', False)
+                self.assertEqual(mod.shard_setup(host, shard)['origin'], 'web-platform.test' if named else 'localhost')
+                self.assertEqual(mod.native_origins(shard) == LISTED, shard.get('names', False))
+        self.replay(plans[1], 'native', f, dict(transport=seen()))
+        self.replay(plans[1], 'native', f, dict(transport=seen('http://localhost:8000')), 'wrong transport')
+        self.replay(plans[1], 'native', f, dict(transport=seen()), 'wrong native routing', fixtureOrigins=None)
+        self.replay(plans[1], 'native', f, dict(transport=seen()), 'wrong setup', wptHost='localhost')
+        # The frozen plans have no such list.
+        old, _ = mod.generate(self.root / 'inventory', self.root / 'selection', 2, defer_sites=True)
+        self.assertEqual(old['version'], 2)
+        self.assertFalse([row for row in old['cases'] + [s for entry in old['hosts'].values() for s in entry['shards']] if 'names' in row])
 
     def replay(self, plan, host, url, row, error=None, actual='PASS', stored=None, **changes):
         # Reports on a run of one page under WPT's own names.

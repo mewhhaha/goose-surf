@@ -19,10 +19,11 @@ HOSTS = {
     'node': {'KS_HOST': '', 'WPT_LOOPBACK_SITES': '0', 'WPT_NATIVE_HTTPS': '0', 'WPT_NATIVE_NAMES': '0', 'origin': 'web-platform.test'},
     'native': {'KS_HOST': 'out/ks-serve', 'WPT_LOOPBACK_SITES': '1', 'WPT_NATIVE_HTTPS': '1', 'WPT_NATIVE_NAMES': '0', 'origin': 'localhost'},
 }
-# What the native host has instead where a test needs a subdomain, a proxy, HTTP/2
-# or a service worker.
+# What the native host has instead where a test needs a subdomain, a proxy, HTTP/2,
+# a service worker or anything else that only names of its own can give it.
 NAMED = {'WPT_LOOPBACK_SITES': '0', 'WPT_NATIVE_HTTPS': '0', 'WPT_NATIVE_NAMES': '1', 'origin': 'web-platform.test'}
-# WPT's names, and its proxy scripts (PAC) as the rules they were read as.
+# WPT's names, its proxy scripts (PAC) as the rules they were read as, and the
+# tests that nothing but their content marks as needing those names, with the reason.
 SITES = json.loads((ROOT / 'test/wpt-sites.json').read_bytes())
 
 
@@ -43,7 +44,7 @@ FIXTURE_ORIGINS = origins(('localhost', '127.0.0.1'))
 
 def named(item):
     """Whether a shard or a case runs under WPT's own names on both hosts."""
-    return bool(item.get('subdomain') or item.get('pac') or item['protocol'] == 'h2'
+    return bool(item.get('subdomain') or item.get('pac') or item.get('names') or item['protocol'] == 'h2'
                 or item['global'].startswith('serviceworker'))
 
 
@@ -288,10 +289,12 @@ def generate(inventory, selection, size, *, historical_setup=None, defer_nested=
     cases, baseline, dependencies = load_cases(inventory, selection, config['wpt'])
     files = {}
     version = 2 if (historical_setup is not None or defer_nested or defer_routing or defer_https or defer_sites
-                    or defer_protocols) else 6
+                    or defer_protocols) else 7
+    if version == 7:
+        cases = [{**case, 'names': True} if case['url'] in SITES['tests'] else case for case in cases]
     plan = {'version': version, 'setup': config, 'size': size, 'baseline': baseline,
             'coverageSha256': digest(encode(cases)), 'cases': cases, 'hosts': {}}
-    if dependencies and version == 6:
+    if dependencies and version == 7:
         plan['referenceDependencies'] = dependencies
     for host in HOSTS:
         groups = defaultdict(list)
@@ -307,15 +310,27 @@ def generate(inventory, selection, size, *, historical_setup=None, defer_nested=
                 key = (*(case[k] for k in ('feature', 'type', 'global', 'protocol')),
                        case['subdomain'], urljoin(case['url'], pac) if pac else '')
                 groups[key].append(case['url'])
+        batches = [(key, urls[start:start + size], False) for key, urls in sorted(groups.items())
+                   for start in range(0, len(urls), size)]
+        if host == 'native' and version == 7:
+            # The listed tests leave their batch and come last, so that every other one
+            # keeps its shard and its number. Node has WPT's names for all of them.
+            apart = defaultdict(list)
+            for key, batch, _ in batches:
+                apart[key].extend(url for url in batch if url in SITES['tests'])
+            batches = ([(key, [url for url in batch if url not in SITES['tests']], False) for key, batch, _ in batches]
+                       + [(key, urls[start:start + size], True) for key, urls in sorted(apart.items())
+                          for start in range(0, len(urls), size)])
         shards = []
-        for key, urls in sorted(groups.items()):
-            for start in range(0, len(urls), size):
-                batch = urls[start:start + size]
-                path = f'{host}-{len(shards):04}.json'
-                files[path] = encode(batch)
-                shards.append({'tests': path, 'sha256': digest(files[path]), 'count': len(batch),
-                               'feature': key[0], 'type': key[1], 'global': key[2], 'protocol': key[3],
-                               **({'subdomain': True} if key[4] else {}), **({'pac': key[5]} if key[5] else {})})
+        for number, (key, batch, own) in enumerate(batches):
+            if not batch:
+                continue
+            path = f'{host}-{number:04}.json'
+            files[path] = encode(batch)
+            shards.append({'tests': path, 'sha256': digest(files[path]), 'count': len(batch),
+                           'feature': key[0], 'type': key[1], 'global': key[2], 'protocol': key[3],
+                           **({'subdomain': True} if key[4] else {}), **({'pac': key[5]} if key[5] else {}),
+                           **({'names': True} if own else {})})
         # Eligibility and prior coverage supply no results for this plan.
         plan['hosts'][host] = {
             'denominator': len(cases), 'outcomes': {'unrun': len(cases)},
