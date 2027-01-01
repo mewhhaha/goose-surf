@@ -89,26 +89,33 @@ URL fingerprint against [the reviewed baseline](../tools/wpt-shards-baseline.jso
 python3 tools/wpt-shards.py plan out/MANIFEST.json all out/shards --size 5
 python3 tools/wpt-shards.py verify out/MANIFEST.json all out/shards --size 5
 python3 tools/wpt-shards.py run out/MANIFEST.json all out/shards --size 5 --receipts out/results --shards \
-  node-10616.json native-10616.json node-3337.json native-3337.json \
-  node-13680.json native-13680.json node-3336.json native-3336.json \
-  node-11469.json native-11469.json node-9320.json native-9320.json \
-  node-10615.json native-10615.json
+  node-10644.json native-10644.json node-3338.json native-3338.json \
+  node-13712.json native-13712.json node-3337.json native-3337.json \
+  node-11497.json native-11497.json node-9348.json native-9348.json \
+  node-10643.json native-10643.json
 python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --receipts out/results
 ```
 
-The current version-4 size-five plan has SHA-256
-`543d6b3dbc35d4efcaa4ed1d13d1aab7331306d787a5fd50952a1c3696f3ef9c`.
-The digest includes the runner and scorecard hashes. Each host has 15,110
-shards covering the same 71,565 candidates, with zero gaps and zero duplicate
-variants across its shards and deferrals.
+The current version-5 size-five plan has SHA-256
+`52aa82d7efa7f86dd49f3e5f9647c0cb91f3b82c8b9d2b8b477ff98ac8b3a289`.
+The digest includes the runner, scorecard and [site list](../test/wpt-sites.json)
+hashes. Each host has 15,144 shards covering the same 71,657 candidates, with
+zero gaps and zero duplicate variants across its shards and deferrals.
 
-Version 4 schedules `.https.` files on native ([#480](https://github.com/mewhhaha/goose-surf/issues/480)).
+Version 5 schedules the 92 URLs that need a subdomain or a proxy
+([#486](https://github.com/mewhhaha/goose-surf/issues/486)). They are 89 with a
+`pac` file and three with the `www` flag, and have 34 shards of their own on each
+host. A shard has one site and one proxy file, given as `subdomain` and `pac`.
+Other shards keep their membership, but later ones have new numbers.
+
+Version 4 (`543d6b3d…`) had 15,110 shards covering 71,565 candidates and
+deferred those 92 as `subdomain or proxy setup unavailable`. It was the first to
+schedule `.https.` files on native ([#480](https://github.com/mewhhaha/goose-surf/issues/480)).
 Version 3 (`d6755f82…`) had 13,412 native shards covering 64,307 candidates and
 deferred 7,258 URLs as `native HTTPS unavailable`. These are the 7,255 URLs
 counted in #480 (6,925 testharness, 287 reftest and 43 crashtest) and three
 testharness files that the version-2 plan had deferred for their crash-like
-names. Shards of other files keep their membership. Native shards after the
-first HTTPS shard have new numbers and now match the Node numbers. Only
+names. Since then both hosts have the same shards with the same numbers. Only
 historical #203 replay uses the frozen deferrals and version-2 plan
 (`767d3a0d…`). The 6 service-worker HTTPS variants stay deferred under protocol
 routing for `#485`.
@@ -139,8 +146,9 @@ the runner's server lock, patches and [loading policy](loading-policy.md).
 The Node host uses `host/ks-serve.mjs` and `web-platform.test`. Native uses
 `KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1` with `localhost` and
 `127.0.0.1`. For `.https.` files it adds `WPT_NATIVE_HTTPS=1`, described
-[below](#https-on-the-native-host). Routes the runner cannot select remain
-deferred, as do proxy and subdomain setups, JS shell tests and `print-reftest` PDF
+[below](#https-on-the-native-host). Shards with a subdomain or a proxy
+have [their own settings](#subdomains-and-proxies). Routes the runner cannot select remain
+deferred, as do JS shell tests and `print-reftest` PDF
 comparisons (handled separately by `test/print-wpt.mjs`). Nested reference
 chains are traversed directly and rejected as `ERROR` when cyclic or
 incomplete, retaining per-link comparison evidence. A harness with no
@@ -190,18 +198,58 @@ stay as recorded.
 
 - Names such as `www1.localhost` are not listed, so requests to a subdomain
   are refused. Many generated mixed content, CSP and upgrade
-  tests use one.
+  tests use one. Only the shards [below](#subdomains-and-proxies) list names.
 - `localhost` and `127.0.0.1` count as trustworthy over plain HTTP. A test that
   expects `http:` content to be blocked as mixed content can see it load.
 - HTTP/2, HTTP/3 and WebTransport servers do not run.
 
 Node keeps using `web-platform.test` and its existing certificate settings.
 
+## Subdomains and proxies
+
+Three files have the `www` flag in their name, and wptrunner loads those from
+`www.web-platform.test`. Another 89 name a proxy script (PAC) in their `pac`
+metadata. [`test/wpt-sites.json`](../test/wpt-sites.json) has the names and
+proxies for both.
+
+For these shards the native host runs with `WPT_NATIVE_NAMES=1` in place of
+`WPT_LOOPBACK_SITES` and `WPT_NATIVE_HTTPS`. It then loads tests from
+`web-platform.test`, as Node does. The runner lists the six ports of the [table
+above](#https-on-the-native-host) for each of 12 names and signs a
+certificate for exactly those. They are `web-platform.test`,
+`not-web-platform.test` and the subdomains `www`, `www1`, `www2`, `天気の良い日` and
+`élève` of both. WPT's names with two levels, such as `www1.www2`, are not listed.
+No name is looked up. The [loading policy](loading-policy.md#names-and-proxies-for-fixtures)
+describes what the host refuses.
+
+No host runs a proxy script. All four in the pin were read and written down as rules
+together with their SHA-256. The runner stops if a script differs, and the
+planner defers a test that names any other as `proxy script without reviewed rules`.
+
+| Script | Tests | Proxy | Hosts in the rules |
+| --- | ---: | --- | --- |
+| `/fedcm/support/proxy.sub.pac` | 82 | `http://127.0.0.1:8000` | `*.test` |
+| `/common/proxy-all.sub.pac` | 4 | `http://web-platform.test:8000` | `*.test`, `*.wpt` |
+| `/websockets/resources/https-proxy.sub.pac` | 2 | `https://web-platform.test:8443` | `*.wpt` |
+| `/infrastructure/server/resources/proxy.sub.pac` | 1 | `http://127.0.0.1:8000` | `*.wpt.test`, `web-platform.test:99` |
+
+The first two scripts send every request to the proxy. The rules do that for
+the names that fixtures use and leave the rest refused.
+
+The native host gets the rules as `KS_FIXTURE_PROXY`. A
+[preload for tests](../test/wpt-proxy.mjs) applies the same ones to the Node host.
+`WPT_PAC` names the script for a manual run, and all tests of that run must
+declare it. Each batch starts new hosts and stops them, so no proxy outlives it.
+
+The summary records the names as `fixtureOrigins` on native and the script, its
+hash and the rules as `proxy` on both hosts. `report` rejects a receipt where
+either differs from the plan.
+
 ## Resumable bounded batches and scheduled CI
 
 [Issue #476](https://github.com/mewhhaha/goose-surf/issues/476) schedules
 resumable, bounded execution of all supported size-five primary shards
-(15,110 on each host) in the non-blocking
+(15,144 on each host) in the non-blocking
 [Scheduled WPT shards](../.github/workflows/wpt-shards-scheduled.yml)
 workflow without triggering on `pull_request` or enlarging the PR gate.
 
@@ -316,8 +364,8 @@ The workflow runs on `schedule` (every 6 hours) and `workflow_dispatch`
 with configurable `host`, `start_shard`, `shard_count`, `batch_index`,
 `feature_filter`, `time_budget`, and `resume_from_cache` inputs. It builds
 Goose Surf once so Node and native share one exact `ksEngineSha256`,
-verifies `MANIFEST.json` (`eafdc124...`) and the version-4 size-five plan
-(`543d6b3d...`), advances same-build checkpoints via `actions/cache` only
+verifies `MANIFEST.json` (`eafdc124...`) and the version-5 size-five plan
+(`52aa82d7...`), advances same-build checkpoints via `actions/cache` only
 on `runAttempt=1`, retains raw per-shard reports, logs, exit codes and
 build hashes in per-host `wpt-shards-raw-*` artifacts even on partial or
 errored runs, and publishes the merged unified current-tree ledger,

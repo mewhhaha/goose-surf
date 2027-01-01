@@ -301,7 +301,10 @@ invocations. The Node adapter only supports the four child settings.
 engine slots and the factory. The [Goose transport](../src/ks_http1.goose)
 connects only to loopback fixtures. To restrict it to specific origins, set
 `KS_FIXTURE_ORIGINS=http://127.0.0.1:8080,http://localhost:9000`.
-Use a comma-separated list of exact loopback origins.
+Use a comma-separated list of exact origins on loopback. A list can also have names
+under `.test` and `.localhost`, which stand for `127.0.0.1`, and
+`KS_FIXTURE_PROXY` can send some hosts to a listed proxy. See
+[names and proxies](loading-policy.md#names-and-proxies-for-fixtures).
 The transport checks redirects and worker requests and matches WebSockets
 against the corresponding HTTP origin. An HTTPS entry cannot authorize
 plain HTTP or WS. It takes effect only together with
