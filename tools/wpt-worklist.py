@@ -563,7 +563,11 @@ def write(args):
     if args.test262:
         receipts = [json.loads(path.read_bytes()) for path in args.test262]
         suite = Test262(receipts, args.wpt, spoken['test262'])
-        other('test262', {'commit': receipts[0]['build']['gitCommit'], 'sha256': [digest(path) for path in args.test262]},
+        # The same binaries may have run with the tools of a later commit.
+        ran, swept = ([(build.get('ksEngineSha256'), build.get('hostSha256')) for build in builds] for builds in (
+            [receipt['build'] for receipt in receipts], [totals['engines'][host]['build'] for host in HOSTS]))
+        other('test262', {'commit': (totals['engines']['node'] if ran == swept else receipts[0])['build']['gitCommit'],
+                          'tools': receipts[0]['build']['gitCommit'], 'sha256': [digest(path) for path in args.test262]},
               {url: suite.letters(url) for url in sorted(suite.rows['node'])})
         for url in sorted(suite.rows['node']):
             if groups[url] in 'ef':
@@ -701,7 +705,7 @@ assertion fails.
                [kind, n(surf['types'][kind].total()),
                 *(f"{n(about['types'][kind]['PASS'])} ({share(about['types'][kind]['PASS'], about['types'][kind].total())})"
                   for about in engines.values())] for kind in sorted(surf['types'])]),
-           """The other suites ran at other builds, with no run on Chromium.
+           """The other suites ran apart from the sweep, and not on Chromium. Those with the commit of the sweep had its binaries.
 """, table(['Suite', 'Surf', 'URLs', 'Node passes', 'Native passes'], [
                [about['suite'], f"`{about['commit'][:8]}`", n(about['urls']),
                 *(f"{n(about['outcomes'][host]['P'])} ({share(about['outcomes'][host]['P'], about['urls'])})" for host in HOSTS)]

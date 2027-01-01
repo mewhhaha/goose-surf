@@ -452,9 +452,9 @@
   {
    "id": "scrollbars",
    "where": "browser",
-   "title": "Scrollbars are not drawn",
-   "fix": "Draw classic scrollbars with scrollbar-color and scrollbar-width, at least in screenshots of tests.",
-   "url": "^/css/css-scrollbars/scrollbar-(?:color|width)"
+   "title": "Scrollbars take no room and are not drawn",
+   "fix": "Add classic scrollbars with scrollbar-color, scrollbar-width and scrollbar-gutter, next to the overlay ones.",
+   "url": "^/css/css-scrollbars/scrollbar-(?:color|width)|/scrollbar-gutter"
   },
   {
    "id": "updatefound",
