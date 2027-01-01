@@ -23,9 +23,10 @@ export function chromiumArgs(checkout, { pac, experimental } = {}) {
 
     // Only this certificate and the one for signed exchanges are let through, in workers too.
     '--ignore-certificate-errors-spki-list=' + pins.join(),
-    // Every name of WPT is this machine and no other name resolves.
+    // Every name of WPT is this machine and no other name resolves, apart from those that
+    // WebRTC makes up for the addresses of this machine.
     '--host-resolver-rules=' + ['MAP nonexistent.*.test ^NOTFOUND', 'MAP *.test 127.0.0.1', 'MAP *.test. 127.0.0.1',
-      'EXCLUDE localhost', 'EXCLUDE *.localhost', 'EXCLUDE 127.*', 'EXCLUDE [::1]', 'MAP * ^NOTFOUND'].join(', '),
+      'EXCLUDE localhost', 'EXCLUDE *.localhost', 'EXCLUDE 127.*', 'EXCLUDE [::1]', 'EXCLUDE *.local', 'MAP * ^NOTFOUND'].join(', '),
     ...(pac ? ['--proxy-pac-url=http://web-platform.test:8000' + pac] : []),
     '--ip-address-space-overrides=' + Object.entries(SPACES)
       .flatMap(([name, ports]) => ports.map(port => `127.0.0.1:${port}=${name.split('-')[1]}`)).join(),

@@ -157,6 +157,14 @@ class Worklist(unittest.TestCase):
         changed = json.loads((self.root / 'out/repeats.json').read_text())
         self.assertEqual(changed, {'/gone/': {'flaky.html': {'node': 'FP', 'native': 'FP'}}, '/ok/': {'a.html': {'native': 'PT'}}})
 
+    def test_a_fault_in_the_setup_of_chromium_can_be_corrected(self):
+        self.merged('second', {'chromium': {'/gone/flaky.html': 'F', '/css/old.html': 'P'}})
+        before, after = (self.write(*more)[1] for more in ((), ('--corrected', self.root / 'second')))
+        self.assertEqual(before['corrected'], {})
+        self.assertEqual(after['corrected'], {'/css/': {'old.html': TESTS['/css/old.html'][0][2] + 'P'}, '/gone/': {'flaky.html': 'PF'}})
+        self.assertEqual(after['engines']['node']['total'], before['engines']['node']['total'])
+        self.assertEqual(after['engines']['chromium']['ran'], before['engines']['chromium']['ran'])
+
     def test_the_files_say_what_came_of_each_url(self):
         causes, summary, text = self.write()
         with mock.patch.object(worklist, 'SWEEP', self.root / 'out'):
@@ -165,6 +173,7 @@ class Worklist(unittest.TestCase):
                              {url: seen.replace('-', 'T') for url, (seen, *_) in TESTS.items()})
             self.assertEqual(self.call('outcomes', self.root / 'inventory', '/names/a'), 'PFP /names/a.html?x\n')
             self.assertEqual(self.call('urls', 'flaky'), 'FFP /gone/flaky.html\n')
+            self.assertEqual(self.call('urls', 'flaky', '--json'), '["/gone/flaky.html"]\n')
         for name, digest in summary['sha256'].items():
             self.assertEqual(worklist.digest(self.root / 'out' / name), digest)
         self.assertIn(r'It expects \| a &lt;b>', text)

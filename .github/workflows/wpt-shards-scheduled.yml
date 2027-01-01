@@ -69,6 +69,7 @@ jobs:
       every: ${{ fromJson(inputs.sweep).every || '1' }}
       after: ${{ fromJson(inputs.sweep).after || '' }}
       repeat_of: ${{ fromJson(inputs.sweep).repeat_of || '' }}
+      only: ${{ fromJson(inputs.sweep).only && toJson(fromJson(inputs.sweep).only) || '' }}
   prepare:
     if: inputs.sweep == '' || inputs.sweep == null
     name: Build Surf and verify pinned WPT plan

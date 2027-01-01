@@ -481,6 +481,9 @@ gh workflow run wpt-sweep.yml --ref "$BRANCH" -f every=50 -f jobs=2
 gh workflow run wpt-sweep.yml --ref "$BRANCH" -f after=123
 # Repeat what did not pass somewhere, and one of twenty of the rest, with the same build.
 gh workflow run wpt-sweep.yml --ref "$BRANCH" -f repeat_of=123
+# Only the URLs of one cause in the worklist, to see what a fix gives.
+gh workflow run wpt-sweep.yml --ref "$BRANCH" -f jobs=1 \
+  -f only="$(python3 tools/wpt-worklist.py urls updatefound --json)"
 ```
 
 One job builds Surf and deals the shards out like cards, so that each batch has a
@@ -507,7 +510,8 @@ Chromium gets the setup that wptrunner gives Chrome at the pin. That is more tha
 sweep passes `--wpt-fixtures`, and [wpt-chromium.mjs](../test/wpt-chromium.mjs) has the
 whole list of switches, which every receipt repeats.
 
-- All names of WPT resolve to this machine, and no other name does.
+- All names of WPT resolve to this machine, and no other name does. The `.local` names
+  that WebRTC makes up are left alone.
 - The certificate of WPT's server is let through by its key, in HTTPS, WSS and HTTP/2.
 - Files with the `pac` flag get their proxy script. Surf has [its rules](#subdomains-and-proxies).
 - Devices, permissions, FedCM and the address spaces are the fakes that the tests expect.

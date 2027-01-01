@@ -403,6 +403,9 @@ class Causes:
         if only == {'native'} and self.again['named'].get(url, {}).get('actual') == 'PASS':
             return 'native-names', "Native shards run as localhost, without WPT's other names"
         for rule, place, text, source in self.rules:
+            # The run with the names knows better than a look at the source.
+            if rule['id'] == 'native-names' and url in self.again['named']:
+                continue
             if (place.search(url) and text.search(everything) and ('hosts' not in rule or only == {rule['hosts']})
                     and re.match(rule.get('outcomes', ''), letters(url, rows))
                     and ('source' not in rule or any(source.search(body) for _, body in self.sources.all(self.cases[url]['source'])))):
@@ -514,6 +517,10 @@ def write(args):
     for engine in ENGINES:
         late[engine] = sorted(url for url in totals['engines'][engine]['noResult'] if url in again[engine])
         rows[engine].update((url, again[engine].pop(url)) for url in late[engine])
+    fixed = load(*args.corrected)['chromium']
+    corrected = {url: rows['chromium'][url]['actual'][0] + row['actual'][0] for url, row in fixed.items()}
+    rows['chromium'].update(fixed)
+    again['chromium'] = {url: row for url, row in again['chromium'].items() if url not in fixed}
     causes, meant = Causes(args, cases, again), meant_to_fail(args.wpt)
     spoken = json.loads((ROOT / 'tools/wpt-causes.json').read_bytes())
     known = {rule['id']: rule for rule in reversed(spoken['rules'])}
@@ -640,7 +647,7 @@ def write(args):
                             'shardsLeft': len(about['shardsLeft']), 'repeats': repeated[engine]}
     summary = {'version': 1, 'manifestSha256': digest(args.inventory), 'plan': totals['plan'], 'engines': engines, 'others': others,
                'classes': classes, 'named': {'tried': len(named), 'passed': sum(value == 'P' for value in named.values())},
-               'reference': causes.reference.build, 'probe': causes.surf.build}
+               'corrected': nested(corrected), 'reference': causes.reference.build, 'probe': causes.surf.build}
     args.out.mkdir(parents=True, exist_ok=True)
     strings = {directory: [''.join(value[i] for value in names.values()) for i in range(3)]
                for directory, names in nested({url: letters(url, rows) for url in cases if url in surf}).items()}
@@ -705,6 +712,13 @@ assertion fails.
                [kind, n(surf['types'][kind].total()),
                 *(f"{n(about['types'][kind]['PASS'])} ({share(about['types'][kind]['PASS'], about['types'][kind].total())})"
                   for about in engines.values())] for kind in sorted(surf['types'])]),
+           *([f"""Without a change to the browser, {n(summary['named']['passed'])} of the {n(summary['named']['tried'])} URLs that only the native host fails pass when its shards
+get WPT's names, too. Native would then pass {n(engines['native']['total']['PASS'] + summary['named']['passed'])} ({share(engines['native']['total']['PASS'] + summary['named']['passed'], engines['native']['ran'])}).
+That second run does not count in the totals. Its URLs have the cause `native-names`.
+"""] if summary['named']['tried'] else []),
+           *([f"""A switch of the first run kept Chromium's peer connections from finding each other. Its results for
+{n(sum(map(len, summary['corrected'].values())))} URLs are from a second run without that fault. [summary.json](wpt-sweep/summary.json) has both.
+"""] if summary['corrected'] else []),
            """The other suites ran apart from the sweep, and not on Chromium. Those with the commit of the sweep had its binaries.
 """, table(['Suite', 'Surf', 'URLs', 'Node passes', 'Native passes'], [
                [about['suite'], f"`{about['commit'][:8]}`", n(about['urls']),
@@ -791,9 +805,8 @@ def urls(args):
     for line in (SWEEP / 'causes.json').read_text().split('\n'):
         entry = json.loads(line.rstrip(',')) if line.startswith('{') else {}
         if entry.get('id') == args.cause:
-            for directory, names in entry['urls'].items():
-                for name, seen in names.items():
-                    print(seen, directory + name)
+            found = {directory + name: seen for directory, names in entry['urls'].items() for name, seen in names.items()}
+            print(json.dumps([*found]) if args.json else '\n'.join(f'{seen} {url}' for url, seen in found.items()))
 
 
 def outcomes(args):
@@ -829,11 +842,14 @@ def main():
             sub.add_argument('--test262', type=Path, nargs=2, metavar=('NODE', 'NATIVE'), help='full Test262 receipts of one build')
             sub.add_argument('--receipts', type=Path, nargs='*', default=[], help='committed receipts of the other suites')
             sub.add_argument('--reasons', type=Path, nargs='*', default=[], help='tables of why those failed')
+            sub.add_argument('--corrected', type=Path, nargs='*', default=[],
+                             help='merged results that Chromium gave after a fault in its setup was found')
             sub.add_argument('--top', type=int, default=100)
             sub.add_argument('--out', type=Path, default=SWEEP)
             sub.add_argument('--document', type=Path, default=ROOT / 'docs/wpt-worklist.md')
     sub = actions.add_parser('urls', help='the URLs of a cause')
     sub.set_defaults(call=urls)
+    sub.add_argument('--json', action='store_true', help='as the sweep takes them')
     sub.add_argument('cause')
     sub = actions.add_parser('outcomes', help='what came of each URL on Node, native and Chromium')
     sub.set_defaults(call=outcomes)

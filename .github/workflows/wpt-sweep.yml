@@ -30,6 +30,10 @@ on:
         description: Space-separated runs to repeat the failures of, and a sample of the rest
         type: string
         default: ''
+      only:
+        description: JSON array of exact URLs to run instead of all, such as those of a cause
+        type: string
+        default: ''
   workflow_call:
     inputs: *inputs
 
@@ -134,12 +138,17 @@ jobs:
           EVERY: ${{ inputs.every }}
           AFTER: ${{ inputs.after }}
           REPEAT_OF: ${{ inputs.repeat_of }}
+          ONLY: ${{ inputs.only }}
         run: |
           set -euo pipefail
           echo "$WPT_MANIFEST_SHA256  out/MANIFEST.json" | sha256sum --check
           read -r -a after <<< "$AFTER"
           read -r -a again <<< "$REPEAT_OF"
           selection=all
+          if [ -n "$ONLY" ]; then
+            selection=out/selection.json
+            printf '%s\n' "$ONLY" > "$selection"
+          fi
           if [ "${#again[@]}" -gt 0 ]; then
             python3 -B tools/wpt-sweep.py merge out/MANIFEST.json all "${again[@]/#/$RUNNER_TEMP/earlier/}" --out out/first
             python3 -B tools/wpt-sweep.py again out/MANIFEST.json all out/first --engines "$ENGINES" --out out/selection.json
