@@ -1474,6 +1474,14 @@ fn contains_token(list: const u8[:], name: const u8[:]) -> bool {
     for item in split(list, ',') { if trim(item) == name { return true; } }
     return false;
 }
+// Only spaces and tabs around a header's value aren't part of it. trim() takes more.
+fn field_value(s: const u8[:]) -> const u8[:] {
+    var from = 0;
+    var end = s.len;
+    while from < end && contains(" \t", s[from]) { from += 1; }
+    while end > from && contains(" \t", s[end-1]) { end -= 1; }
+    return s[from..end];
+}
 fn valid_utf8_no_bom(s: const u8[:]) -> bool {
     if s.len >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF { return false; }
     return valid_utf8(s);
@@ -1514,7 +1522,7 @@ fn parse_head(c: Conn&, head: const u8[:], out_info: u8[>..]&, out_status: i64&)
         if i == 0 || row.len == 0 { continue; }
         let key, raw, found = split_once(row, ':');
         if !found || !token(key) { return false; }
-        let value = trim(raw);
+        let value = field_value(raw);
         header_pair(pairs, key, value);
         let name = lower(key);
         if name[..] == "connection" {
