@@ -4092,8 +4092,9 @@ fn obj_has_owner(cls: i64) -> bool { return cls == OC_PLAIN || cls == OC_PROXY |
 fn obj_new(es: Es&, proto: i64, cls: i64) -> i64 {
     return obj_new_owned(es, proto, cls, if es.realms.len > 1 && obj_has_owner(cls) { builtin_world(es) as i32 } else { -1 });
 }
-// The same for compiled code, which knows its realm: its calls have no frame for builtin_world() to read,
-// so that would name the realm of whoever called it. The collector keeps the named realm's page.
+// The same where the realm is known. Calls of compiled code have no frame for builtin_world() to read, so
+// that would name the realm of whoever called it, and so it would for what a constructor or a function's
+// own `prototype` begins as. The collector keeps the named realm's page.
 fn obj_new_in(es: Es&, r: i64, proto: i64, cls: i64) -> i64 {
     return obj_new_owned(es, proto, cls, if es.realms.len > 1 && obj_has_owner(cls) { r as i32 } else { -1 });
 }

@@ -8594,7 +8594,22 @@ fn jit_arr_species_ok(es: Es&, ap: i64, f_realm: i64, cur_is_pre: bool) -> bool 
     return sg >= 0 && es.objs[sg].cls == OC_NATIVE && es.objs[sg].a == 870;
 }
 
+// A built-in works in its own realm, also when compiled code of another one calls it: what it makes
+// has that realm's prototypes. native_call() says so for the interpreter.
 recursive fn jit_try_native_fast(
+    es: Es&, f: i64, nid: i64, recv_u: u64, a0_in: u64, a1_in: u64, arg_base: i64, argc: i64, cur_world: i64, is_pre: bool, in_trap: bool
+) -> u64, bool, bool {
+    if es.realms.len < 2 || nid >= 1400 { return jit_native_fast(es, f, nid, recv_u, a0_in, a1_in, arg_base, argc, cur_world, is_pre, in_trap); }
+    let old_r = es.builtin_realm;
+    let old_fp = es.builtin_fp;
+    es.builtin_realm = if child_builtin(es.objs[f]) { world_realm(pv_r(es.objs[f].pv)) } else { 0 };
+    es.builtin_fp = es.fp;
+    let u, handled, ok = jit_native_fast(es, f, nid, recv_u, a0_in, a1_in, arg_base, argc, cur_world, is_pre, in_trap);
+    es.builtin_fp = old_fp;
+    es.builtin_realm = old_r;
+    return u, handled, ok;
+}
+recursive fn jit_native_fast(
     es: Es&, f: i64, nid: i64, recv_u: u64, a0_in: u64, a1_in: u64, arg_base: i64, argc: i64, cur_world: i64, is_pre: bool, in_trap: bool
 ) -> u64, bool, bool {
     let a0_u = if argc >= 1 { if arg_base >= 0 { es.jit_regs[arg_base] } else { a0_in } } else { PV_UNDEF };
@@ -11890,7 +11905,7 @@ recursive fn jit_try_fast_construct(
         } else {
             intrinsic_in(es, world_realm(fn_world(es.objs[nto].pv)), P_OBJECT)
         };
-        let inst = obj_new_in(es, world_realm(cur_world), proto, OC_PLAIN);
+        let inst = obj_new_in(es, world_realm(fw), proto, OC_PLAIN);
         inst_u = pv_tag(VK_OBJ, inst as i32);
     }
     var c_outer = es.objs[f].b;
@@ -12389,7 +12404,7 @@ fn jit_serve_op(es: Es&, ctx: JCallCtx&, w: u64) -> bool {
         }
     } else if op == 101 { // a regular expression
         let meta = es.jit_consts[aux];
-        let ro, ok = regexp_create(es, ((meta as! u32) as! i32) as i64, (((meta >> 32) as! u32) as! i32) as i64);
+        let ro, ok = regexp_create_as(es, intrinsic_in(es, world_realm(ctx.world), P_REGEXP), ((meta as! u32) as! i32) as i64, (((meta >> 32) as! u32) as! i32) as i64);
         if !ok { return false; }
         es.jit_regs[ra] = pv_tag(VK_OBJ, ro as i32);
     } else if op == 117 { // the start of a loop over an array
@@ -15521,7 +15536,7 @@ recursive fn jit_exec(
                 let meta = es.jit_consts[aux];
                 let rsrc = ((meta as! u32) as! i32) as i64;
                 let rflags = (((meta >> 32) as! u32) as! i32) as i64;
-                let ro, ok = regexp_create(es, rsrc, rflags);
+                let ro, ok = regexp_create_as(es, intrinsic_in(es, world_realm(cur_world), P_REGEXP), rsrc, rflags);
                 if !ok {
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                     let _, _ = regexp_create(es, rsrc, rflags);

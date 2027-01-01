@@ -29,6 +29,15 @@ MINIFY = '''import shutil, sys
 if sys.argv[1:]: shutil.copyfile(*sys.argv[1:])
 else: shutil.copyfileobj(sys.stdin, sys.stdout)
 '''
+# A machine where neither liblz4 nor zstd is installed.
+NO_COMPRESSORS = '''import ctypes, shutil
+load, which = ctypes.CDLL, shutil.which
+def CDLL(name, *args, **options):
+    if name in ('liblz4.so.1', 'libzstd.so.1'): raise OSError(name)
+    return load(name, *args, **options)
+ctypes.CDLL = CDLL
+shutil.which = lambda name, *args, **options: None if name == 'zstd' else which(name, *args, **options)
+'''
 
 
 def recording(magic):
@@ -91,6 +100,14 @@ class BuildTest(unittest.TestCase):
                 self.record(web=recording(b'KSP7'), host=recording(b'KSH5'))
                 self.record(**{name: b''})
                 self.fails(name)
+
+    def test_no_compressors(self):
+        (self.dir / 'site').mkdir()
+        (self.dir / 'site/sitecustomize.py').write_text(NO_COMPRESSORS)
+        done, made = self.build(PYTHONPATH=str(self.dir / 'site'))
+        self.assertEqual((done.returncode, made), (0, set()), done.stdout)
+        self.assertEqual(done.stdout.count('Skipping the optional embedded program'), 2, done.stdout)
+        self.assertNotIn('Cannot record', done.stdout)
 
     def test_recorder_fails(self):
         self.record(1, web=recording(b'KSP7'))
