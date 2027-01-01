@@ -28,7 +28,24 @@ const axChildren = n => {
   return $.kids(n, false);
 };
 const axSvgTitle = n => axChildren(n).find(e => $.kind(e) === 1 && $.name(e) === 'title');
-const axExplicit = n => lc(axClean(axAttr(n, 'role')).split(' ')[0]);
+// The roles that an author can give. An abstract or unknown token is skipped.
+const axRoles = new Set(('alert alertdialog application article banner blockquote button caption cell checkbox code columnheader ' +
+  'combobox comment complementary contentinfo definition deletion dialog directory document emphasis feed figure form generic grid ' +
+  'gridcell group heading image img insertion link list listbox listitem log main mark marquee math menu menubar menuitem ' +
+  'menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio radiogroup region row ' +
+  'rowgroup rowheader scrollbar search searchbox sectionfooter sectionheader separator slider spinbutton status strong subscript ' +
+  'suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem ' +
+  'graphics-document graphics-object graphics-symbol doc-abstract doc-acknowledgments doc-afterword doc-appendix doc-backlink ' +
+  'doc-biblioentry doc-bibliography doc-biblioref doc-chapter doc-colophon doc-conclusion doc-cover doc-credit doc-credits ' +
+  'doc-dedication doc-endnote doc-endnotes doc-epigraph doc-epilogue doc-errata doc-example doc-footnote doc-foreword ' +
+  'doc-glossary doc-glossref doc-index doc-introduction doc-noteref doc-notice doc-pagebreak doc-pagefooter doc-pageheader ' +
+  'doc-pagelist doc-part doc-preface doc-prologue doc-pullquote doc-qna doc-subtitle doc-tip doc-toc').split(' '));
+const axExplicit = (n, usable) => {
+  const value = axAttr(n, 'role');
+  if (!value) return '';
+  for (const token of lc(axClean(value)).split(' ')) if (axRoles.has(token) && (!usable || usable(token))) return token;
+  return '';
+};
 const axControlRoles = /^(button|checkbox|listbox|menuitem|menuitemcheckbox|menuitemradio|radio|searchbox|switch|tab|textbox)$/;
 const axAtomic = /^(inline-block|inline-flex|inline-grid)$/;
 const axIsInline = (nm, role) =>
@@ -197,49 +214,103 @@ const axText = (n, ref = null, flags, exclude = null, visited = null) => {
   axCollect(n, out, flags, !!ref?.none, true);
   return axSpace(out.text);
 };
-const axTags = {html:'none', body:'none', main:'main', nav:'navigation', aside:'complementary',
-  header:'banner', footer:'contentinfo', article:'article', button:'button', textarea:'textbox',
-  ul:'list', ol:'list', li:'listitem', img:'image', label:'LabelText', p:'paragraph', iframe:'Iframe',
-  table:'table', tr:'row', td:'cell', th:'columnheader', option:'option', progress:'progressbar',
-  dialog:'dialog', summary:'button', fieldset:'group', hr:'separator', br:'LineBreak', search:'search'};
+// HTML-AAM's role of each element. Where ARIA has none, it is Chromium's own word.
+const axTags = {html:'none', body:'none', main:'main', nav:'navigation',
+  article:'article', button:'button', textarea:'textbox',
+  ul:'list', ol:'list', menu:'list', dir:'list', label:'LabelText', p:'paragraph', iframe:'Iframe',
+  table:'table', thead:'rowgroup', tbody:'rowgroup', tfoot:'rowgroup', tr:'row', caption:'caption',
+  option:'option', optgroup:'group', progress:'progressbar', meter:'meter', output:'status',
+  dialog:'dialog', details:'group', fieldset:'group', legend:'Legend', hr:'separator', br:'LineBreak', search:'search', form:'form',
+  abbr:'Abbr', address:'group', audio:'Audio', blockquote:'blockquote', canvas:'Canvas', code:'code', dd:'definition',
+  del:'deletion', dfn:'term', dl:'DescriptionList', dt:'term', em:'emphasis', embed:'EmbeddedObject', figcaption:'Figcaption',
+  figure:'figure', hgroup:'group', ins:'insertion', mark:'mark', ruby:'Ruby', s:'deletion', strong:'strong', sub:'subscript',
+  sup:'superscript', time:'time', video:'Video'};
+const axMath = {annotation:'Text', 'annotation-xml':'Row', maction:'Row', math:'Math', merror:'Row', mfrac:'Fraction',
+  mi:'Identifier', mmultiscripts:'Multiscripts', mn:'Number', mo:'Operator', mover:'Over', mpadded:'Row', mphantom:'Row',
+  mprescripts:'PrescriptDelimiter', mroot:'Root', mrow:'Row', ms:'StringLiteral', msqrt:'SquareRoot', mstyle:'Row', msub:'Sub',
+  msubsup:'SubSup', msup:'Sup', mtable:'Table', mtd:'TableCell', mtext:'Text', mtr:'TableRow', munder:'Under',
+  munderover:'UnderOver', none:'NoneScript', semantics:'Row'};
+const axInputs = {button:'button', submit:'button', reset:'button', image:'button', checkbox:'checkbox', radio:'radio',
+  range:'slider', number:'spinbutton', search:'searchbox', color:'ColorWell', date:'Date', 'datetime-local':'DateTime',
+  month:'DateTime', week:'DateTime', time:'InputTime'};
 const axFocusTags = {a:1, area:1, button:1, input:1, select:1, textarea:1, iframe:1, summary:1,
   option:1, details:1, dialog:1, audio:1, video:1, svg:1, geolocation:1, usermedia:1, install:1};
 const axMaybeFocusable = (n, tag) => Object.prototype.hasOwnProperty.call(axFocusTags, tag) ||
   $.attr(n, 'tabindex') !== null || $.attr(n, 'contenteditable') !== null;
+const axNamed = n => !!(axClean(axAttr(n, 'aria-label')) || axRefs(n, 'aria-labelledby') || axClean(axAttr(n, 'title')));
+// The nearest ancestor in the flat tree that is one of these elements or has one of these roles.
+const axWithin = (n, test) => {
+  for (let p = flatUp(n); p; p = flatUp(p)) if ($.kind(p) === 1 && test.test(axExplicit(p) || ($.ns(p) === 0 ? $.name(p) : ''))) return true;
+  return false;
+};
+const axSections = /^(article|aside|complementary|nav|navigation|section|region)$/;
+const axSectionsOrMain = /^(article|aside|complementary|main|nav|navigation|section|region)$/;
+// The first child of this name that shows: a fieldset's legend or a table's caption.
+const axPart = (n, name) => {
+  for (const c of axChildren(n)) if ($.kind(c) === 1 && $.ns(c) === 0 && $.name(c) === name && !axReference(c)?.hidden) return c;
+  return null;
+};
+// The elements whose role depends on more than their name.
+const axDepends = new Set('a area aside footer g h1 h2 h3 h4 h5 h6 header image img input li section select summary td th'.split(' '));
 const axOwnRole = (n, tag) => {
-  if (isPermissionTag(tag) && $.ns(n) === 0) return 'button';
-  if (tag === 'td') {
+  const ns = $.ns(n);
+  if (ns === 2) {
+    if (tag === 'a' && axAttr(n, 'href') !== null) return 'link';
+    return Object.prototype.hasOwnProperty.call(axMath, tag) ? 'MathML' + axMath[tag] : 'generic';
+  }
+  if (isPermissionTag(tag) && ns === 0) return 'button';
+  if (!axDepends.has(tag)) return Object.prototype.hasOwnProperty.call(axTags, tag) ? axTags[tag] : 'generic';
+  if (tag === 'td' || tag === 'th') {
+    let cell = 'cell';
     for (let p = n.parentElement; p; p = p.parentElement) {
-      const role = axAttr(p, 'role');
-      if (role === 'grid' || role === 'treegrid') return 'gridcell';
+      const role = axExplicit(p);
+      if (role === 'grid' || role === 'treegrid') { cell = 'gridcell'; break; }
+      if ($.name(p) === 'table' && (role === 'none' || role === 'presentation') && !axNeeded(p, 'table')) return 'generic';
       if ($.name(p) === 'table' || role === 'table') break;
     }
+    if (tag === 'td') return cell;
+    const scope = lc(axAttr(n, 'scope'));
+    if (scope === 'row' || scope === 'rowgroup') return 'rowheader';
+    // With no scope, a header among data cells is that row's.
+    return scope !== 'col' && scope !== 'colgroup' && $.kids($.parent(n), false).some(c => $.name(c) === 'td') ? 'rowheader' : 'columnheader';
   }
-  if ((tag === 'section' || tag === 'form') &&
-      (axClean(axAttr(n, 'aria-label')) || axRefs(n, 'aria-labelledby') || axClean(axAttr(n, 'title'))))
-    return tag === 'section' ? 'region' : 'form';
-  if (tag === 'g' && (axSvgTitle(n) || $.ns(n) === 1 && axAttr(n, 'aria-label') !== null)) return 'group';
-  if (tag === 'image' && $.ns(n) === 1) return 'image';
+  if (tag === 'li') {
+    const list = flatUp(n), role = list && $.kind(list) === 1 ? axExplicit(list) : '';
+    return role === 'none' || role === 'presentation' ? axNeeded(list, $.name(list)) ? 'listitem' : 'generic' : 'listitem';
+  }
+  if (tag === 'section') return axNamed(n) ? 'region' : 'generic';
+  if (tag === 'aside') return axWithin(n, axSections) && !axNamed(n) ? 'generic' : 'complementary';
+  if (tag === 'header') return axWithin(n, axSectionsOrMain) ? 'sectionheader' : 'banner';
+  if (tag === 'footer') return axWithin(n, axSectionsOrMain) ? 'sectionfooter' : 'contentinfo';
+  if (tag === 'summary') {
+    const details = $.parent(n);
+    return details && $.kind(details) === 1 && $.name(details) === 'details' &&
+      $.kids(details, false).find(c => $.kind(c) === 1 && $.name(c) === 'summary') === n ? 'button' : 'generic';
+  }
+  if (tag === 'g' && (axSvgTitle(n) || ns === 1 && axAttr(n, 'aria-label') !== null)) return 'group';
+  if (tag === 'image' && ns === 1) return 'image';
   if (/^h[1-6]$/.test(tag)) return 'heading';
-  if (tag === 'a' && (axAttr(n, 'href') !== null || $.ns(n) === 1 && axAttr(n, 'xlink:href') !== null)) return 'link';
+  if ((tag === 'a' || tag === 'area') && (axAttr(n, 'href') !== null || ns === 1 && axAttr(n, 'xlink:href') !== null)) return 'link';
   if (tag === 'select') {
     if (isList(n)) return 'listbox';
     return 'combobox';
   }
-  if (tag === 'img' && axAttr(n, 'alt') === '' && !axAttr(n, 'aria-label')) return 'none';
+  if (tag === 'img' && axAttr(n, 'alt') === '' && !axClean(axAttr(n, 'aria-label')) && !axRefs(n, 'aria-labelledby')) return 'none';
   if (tag === 'input') {
     const type = n.type;
-    if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button';
-    if (type === 'checkbox' || type === 'radio') return type;
-    if (type === 'range') return 'slider';
-    if (type === 'number') return 'spinbutton';
-    if (type === 'search') return 'searchbox';
-    return 'textbox';
+    if (/^(text|search|tel|url|email)$/.test(type) && n.list) return 'combobox';
+    return Object.prototype.hasOwnProperty.call(axInputs, type) ? axInputs[type] : 'textbox';
   }
-  return Object.prototype.hasOwnProperty.call(axTags, tag) ? axTags[tag] : 'generic';
+  return tag === 'img' ? 'image' : 'generic';
 };
+// An element that takes focus or has a global ARIA attribute can't be presentational.
+const axGlobal = new Set(('aria-atomic aria-braillelabel aria-brailleroledescription aria-busy aria-controls aria-current aria-describedby ' +
+  'aria-description aria-details aria-dropeffect aria-flowto aria-grabbed aria-keyshortcuts aria-label aria-labelledby aria-live ' +
+  'aria-owns aria-relevant aria-roledescription').split(' '));
+const axNeeded = (n, tag) => $.attrNames(n).some(name => axGlobal.has(name)) || axMaybeFocusable(n, tag) && focusable(n);
 const axRoleOf = (n, tag, inGroup) => {
-  const explicit = axExplicit(n);
+  const explicit = axAttr(n, 'role') && axExplicit(n, role => role === 'region' || role === 'form' ? axNamed(n) :
+    role === 'none' || role === 'presentation' ? !axNeeded(n, tag) : true);
   if (explicit) return {__proto__:null, presentation:'none', img:'image', directory:'list'}[explicit] || explicit;
   const own = axOwnRole(n, tag);
   // A focus group gives its element and its items a role if they have none.
@@ -251,6 +322,18 @@ const axRoleOf = (n, tag, inGroup) => {
   }
   return own;
 };
+// What labels an element by the rules of HTML.
+const axLabels = (n, tag, inLabel) => {
+  if (labelable(n) && (inLabel || $.attr(n, 'id') !== null || K.shadows || treeState.anyShadows)) {
+    const labels = labelsOf(n);
+    if (labels?.length) return [...labels];
+  }
+  const part = tag === 'fieldset' ? 'legend' : tag === 'table' ? 'caption' : '', named = part && $.ns(n) === 0 ? axPart(n, part) : null;
+  return named && [named];
+};
+// Without another name, these are called what they contain.
+const axContents = new Set(('button link heading checkbox radio option tab menuitem menuitemcheckbox menuitemradio switch cell gridcell ' +
+  'columnheader rowheader tooltip treeitem').split(' '));
 const axNameOf = (n, tag, role, inLabel, flags) => {
   const label = axRefs(n, 'aria-labelledby') || axSpace(axAttr(n, 'aria-label'));
   if (axClean(label)) return label;
@@ -261,46 +344,181 @@ const axNameOf = (n, tag, role, inLabel, flags) => {
     if (title) return axClean(axText(title, axReference(title)));
     if (tag === 'a' && axAttr(n, 'xlink:title')) return axClean(axAttr(n, 'xlink:title'));
   }
-  if (labelable(n) && (inLabel || $.attr(n, 'id') !== null || K.shadows || treeState.anyShadows)) {
-    const labels = labelsOf(n);
-    if (labels?.length) return axClean([...labels].map(e => axText(e, null, undefined, n)).join(' '));
+  const labels = axLabels(n, tag, inLabel);
+  if (labels) {
+    const text = axClean(labels.map(e => axText(e, null, undefined, n)).join(' '));
+    if (text || labelable(n)) return text;
   }
-  if (tag === 'img' || tag === 'input' && n.type === 'image') {
+  if (tag === 'img' || tag === 'area' || tag === 'input' && n.type === 'image') {
     const alt = axAttr(n, 'alt');
     if (alt !== null) return alt;
   }
-  if (tag === 'input' && role === 'button') return n.value;
-  if (/^(button|link|heading|checkbox|radio|option|tab|menuitem|switch|cell|gridcell|columnheader|rowheader)$/.test(role)) {
+  if (tag === 'optgroup' && axAttr(n, 'label')) return axAttr(n, 'label');
+  if (tag === 'input' && /^(button|submit|reset)$/.test(n.type)) {
+    const text = axAttr(n, 'value') ?? {__proto__:null, submit:'Submit', reset:'Reset'}[n.type];
+    if (text) return text;
+  }
+  if (axContents.has(role) || role === 'row' && tag !== 'tr') {
     const content = axText(n, null, flags);
     if (content) return content;
   }
-  return axAttr(n, 'title') || axAttr(n, 'placeholder') || '';
+  return axAttr(n, 'title') || axAttr(n, 'placeholder') || axAttr(n, 'aria-placeholder') || '';
+};
+// An area has no box. It shows as part of the image that uses its map.
+const axMapped = n => {
+  const map = $.closest(n, 'map'), name = map && $.attr(map, 'name');
+  const img = name && $.query($.root(n), 'img', true).find(i => $.attr(i, 'usemap') === '#' + name);
+  return !!img && !axReference(img)?.hidden;
 };
 const axValue = (type, value) => ({type, value});
-const axDescribe = (n, tag, role, node, focused) => {
-  const prop = (name, type, v) => node.properties.push({name, value:axValue(type, v)});
-  let description = axRefs(n, 'aria-describedby') || axAttr(n, 'aria-description');
+// What the author says in aria-* attributes, or by the element's internals. Most elements say nothing.
+const axSaid = n => {
+  let said = null;
+  for (const name of $.attrNames(n)) if (name.startsWith('aria-')) (said ??= {__proto__:null})[name] = $.attr(n, name);
+  const own = watchCustom() && n[ATTACHED_INTERNALS]?.[INTERNALS_TARGET].aria;
+  if (own) for (const name of Object.keys(own)) if (own[name] !== null && name !== 'role') (said ??= {__proto__:null})[name] ??= own[name];
+  return said;
+};
+const axNone = {__proto__:null};
+const axNumber = text => (axClean(text) === '' || Number.isNaN(+text) ? null : +text);
+// The bounds and value of a range. HTML's own come before the author's.
+const axRange = (n, tag, role, said) => {
+  if ($.ns(n) === 0) {
+    if (tag === 'meter') return {min:n.min, max:n.max, now:n.value};
+    if (tag === 'progress') return {min:0, max:n.max, now:$.attr(n, 'value') === null ? null : n.value};
+    if (tag === 'input' && (n.type === 'range' || n.type === 'number')) {
+      const range = n.type === 'range';
+      return {min:axNumber(n.min) ?? (range ? 0 : null), max:axNumber(n.max) ?? (range ? 100 : null), now:axNumber(n.value)};
+    }
+  }
+  const open = role === 'spinbutton';
+  const min = axNumber(said['aria-valuemin']) ?? (open ? null : 0), max = axNumber(said['aria-valuemax']) ?? (open ? null : 100);
+  const now = axNumber(said['aria-valuenow']) ?? (open ? 0 : role === 'progressbar' ? null : role === 'meter' ? min : (min + max) / 2);
+  return {min, max, now};
+};
+const axLists = new Set(['inline', 'list', 'both']), axPopups = new Set(['menu', 'listbox', 'tree', 'grid', 'dialog']);
+const axLying = {__proto__:null, scrollbar:'vertical', slider:'horizontal', separator:'horizontal', listbox:'vertical', menu:'vertical',
+  menubar:'horizontal', tablist:'horizontal', toolbar:'horizontal', tree:'vertical', treegrid:'', radiogroup:'', combobox:''};
+const axLive = {__proto__:null, alert:'assertive', log:'polite', status:'polite'};
+const axReferences = [['aria-activedescendant', 'activedescendant', 'idref'], ['aria-controls', 'controls', 'idrefList'],
+  ['aria-describedby', 'describedby', 'idrefList'], ['aria-details', 'details', 'idrefList'], ['aria-errormessage', 'errormessage', 'idrefList'],
+  ['aria-flowto', 'flowto', 'idrefList'], ['aria-labelledby', 'labelledby', 'nodeList'], ['aria-owns', 'owns', 'idrefList']];
+// HTML's own labels are a relation too.
+const axLabelled = axReferences.filter(r => r[1] === 'labelledby');
+// The elements that are valid or not.
+const axChecked = new Set(['input', 'select', 'textarea', 'button', 'output', 'fieldset']);
+// The roles that come with properties, and the elements that do whatever their role is. The others
+// have some only if their author says so.
+const axTelling = new Set(('alert alertdialog button checkbox columnheader combobox dialog grid gridcell heading link listbox log menu ' +
+  'menubar menuitemcheckbox menuitemradio meter option progressbar radio radiogroup rowheader scrollbar searchbox separator slider ' +
+  'spinbutton status switch tablist textbox toolbar tree treegrid treeitem ' +
+  'fieldset input output progress select summary table textarea').split(' '));
+// The properties that only the author's words or the element's role give, in the protocol's terms.
+const axProperties = (n, tag, role, said, prop, offset, inLabel) => {
+  const word = name => { const text = said['aria-' + name]; return text === undefined ? '' : lc(axClean(text)); };
+  const says = (name, text) => word(name) === text;
+  // Whether the author says anything, and whether the role has properties of its own.
+  const any = said !== axNone, telling = axTelling.has(role);
+  if (any && says('busy', 'true')) prop('busy', 'boolean', true);
+  const live = any && word('live') || axLive[role];
+  if (live === 'polite' || live === 'assertive') {
+    prop('live', 'token', live);
+    prop('atomic', 'boolean', said['aria-atomic'] === undefined ? role === 'alert' || role === 'status' : says('atomic', 'true'));
+    prop('relevant', 'tokenList', word('relevant') || 'additions text');
+  }
+  const native = axChecked.has(tag) && $.ns(n) === 0;
+  let invalid = any ? word('invalid') : '';
+  if (invalid) invalid = invalid === 'false' || invalid === 'undefined' ? 'false' : 'true';
+  else if (native) invalid = validates(n) && !isValid(n) ? 'true' : 'false';
+  if (invalid) prop('invalid', 'token', invalid);
+  if (said['aria-keyshortcuts'] && axClean(said['aria-keyshortcuts'])) prop('keyshortcuts', 'string', said['aria-keyshortcuts']);
+  if (said['aria-roledescription'] && axClean(said['aria-roledescription'])) prop('roledescription', 'string', said['aria-roledescription']);
+  if (isEditable(n) && !/^(Date|DateTime|InputTime)$/.test(role)) prop('editable', 'token', 'plaintext');
+  else if ($.attr(n, 'contenteditable') !== null && n.isContentEditable) prop('editable', 'token', 'richtext');
+  if (telling && /^(combobox|textbox|searchbox)$/.test(role)) {
+    if (axLists.has(word('autocomplete'))) prop('autocomplete', 'token', word('autocomplete'));
+    else if (tag === 'input' && n.list) prop('autocomplete', 'token', 'list');
+  }
+  const popup = any ? word('haspopup') : '';
+  if (popup === 'true' || axPopups.has(popup)) prop('hasPopup', 'token', popup === 'true' ? 'menu' : popup);
+  else if (role === 'combobox') prop('hasPopup', 'token', tag === 'select' ? 'menu' : 'listbox');
+  if (any && /^(comment|listitem|row|treeitem)$/.test(role) && axNumber(said['aria-level']) > 0) prop('level', 'integer', +said['aria-level']);
+  if (telling && /^(grid|listbox|tablist|tree|treegrid)$/.test(role))
+    prop('multiselectable', 'boolean', tag === 'select' ? !!n.multiple : says('multiselectable', 'true'));
+  if (axLying[role] !== undefined) {
+    const lying = word('orientation');
+    if (lying === 'horizontal' || lying === 'vertical') prop('orientation', 'token', lying);
+    else if (axLying[role] && lying !== 'undefined') prop('orientation', 'token', axLying[role]);
+  }
+  if (telling && /^(meter|progressbar|scrollbar|slider|spinbutton)$/.test(role) || role === 'separator' && $.attr(n, 'tabindex') !== null && focusable(n)) {
+    const {min, max, now} = axRange(n, tag, role, said);
+    if (min !== null) prop('valuemin', 'number', min);
+    if (max !== null) prop('valuemax', 'number', max);
+    if (axClean(said['aria-valuetext'])) prop('valuetext', 'string', said['aria-valuetext']);
+    prop('value', 'number', now);
+  }
+  if (any && role === 'button' && /^(true|false|mixed)$/.test(word('pressed'))) prop('pressed', 'tristate', word('pressed'));
+  if (any && /^(columnheader|gridcell|row|rowheader|tab|treeitem)$/.test(role) && /^(true|false)$/.test(word('selected')))
+    prop('selected', 'boolean', says('selected', 'true'));
+  if (role === 'dialog' || role === 'alertdialog') prop('modal', 'boolean', says('modal', 'true') || isDialog(n) && isModal(n));
+  for (const [key, name, type] of any ? axReferences : axLabelled) {
+    let targets = said[key] === undefined ? null : typeof said[key] === 'string' ? ariaTargets(n, key) : said[key];
+    // A message about an error is there only while there is one.
+    if (name === 'errormessage' && invalid !== 'true') targets = null;
+    if (name === 'labelledby' && !targets?.length) targets = axLabels(n, tag, inLabel);
+    if (!targets?.length) continue;
+    const nodes = targets.map(resolveRefFinal).filter(Boolean);
+    if (nodes.length) prop(name, type, type === 'nodeList' ? undefined : typeof said[key] === 'string' ? said[key] : '',
+      nodes.map(t => ({backendDOMNodeId:$.backendId(t) + offset, idref:$.attr(t, 'id') ?? undefined})));
+  }
+  if (role === 'link') {
+    const href = n.href;
+    if (href) prop('url', 'string', $.ns(n) === 1 ? resolved(axAttr(n, 'href') ?? axAttr(n, 'xlink:href'), n) ?? '' : String(href));
+  }
+};
+const axDescribe = (n, tag, role, node, focused, offset, inLabel, readonlyGrid) => {
+  const prop = (name, type, v, relatedNodes) => {
+    if (name === 'value') { if (v !== null) node.value = axValue(type, v); }
+    else node.properties.push({name, value:relatedNodes ? {type, value:v, relatedNodes} : axValue(type, v)});
+  };
+  const words = axSaid(n), said = words ?? axNone;
+  let description = words && (axRefs(n, 'aria-describedby') || axAttr(n, 'aria-description'));
   // A label can name a button input, leaving its value for the description.
   if (!description && tag === 'input' && /^(button|submit|reset)$/.test(n.type) &&
       (axClean(axAttr(n, 'aria-label')) || axRefs(n, 'aria-labelledby') || labelsOf(n)?.length))
     description = n.value;
   if (!description && node.name.value !== axAttr(n, 'title')) description = axAttr(n, 'title');
   if (description) node.description = axValue('computedString', description);
-  if (n.disabled || axAttr(n, 'aria-disabled') === 'true') prop('disabled', 'boolean', true);
+  if (n.disabled || said['aria-disabled'] === 'true') prop('disabled', 'boolean', true);
   else if (axMaybeFocusable(n, tag) && focusable(n)) prop('focusable', 'boolean', true);
   if (n === focused) prop('focused', 'boolean', true);
+  if (!words && !axTelling.has(role) && !axTelling.has(tag) && $.attr(n, 'contenteditable') === null && !(watchCustom() && labelable(n))) return;
   if (role === 'heading') prop('level', 'integer', +axAttr(n, 'aria-level') || +tag[1] || 2);
-  if (/^(checkbox|radio|switch|menuitemcheckbox|menuitemradio)$/.test(role))
-    prop('checked', 'tristate', n.indeterminate ? 'mixed' : axAttr(n, 'aria-checked') || String(!!n.checked));
+  if (/^(checkbox|radio|switch|menuitemcheckbox|menuitemradio)$/.test(role) || /^(option|treeitem)$/.test(role) && axAttr(n, 'aria-checked')) {
+    const own = tag === 'input' && /^(checkbox|radio)$/.test(n.type);
+    const state = own ? n.indeterminate ? 'mixed' : String(!!n.checked) : lc(axClean(axAttr(n, 'aria-checked')));
+    prop('checked', 'tristate', state === 'mixed' && !/^(radio|switch|menuitemradio)$/.test(role) ? state : String(state === 'true'));
+  }
   if (role === 'option') prop('selected', 'boolean', !!n.selected || axAttr(n, 'aria-selected') === 'true');
-  if (axAttr(n, 'aria-expanded') !== null) prop('expanded', 'booleanOrUndefined', axAttr(n, 'aria-expanded') === 'true');
-  if (/^(textbox|searchbox|combobox|slider|spinbutton)$/.test(role)) {
-    const v = axAttr(n, 'aria-valuetext') ?? axAttr(n, 'aria-valuenow') ?? n.value ?? '';
+  const expanded = said['aria-expanded'] === undefined ? '' : lc(axClean(said['aria-expanded']));
+  if (expanded === 'true' || expanded === 'false') prop('expanded', 'booleanOrUndefined', expanded === 'true');
+  else if (tag === 'select' && role === 'combobox') prop('expanded', 'booleanOrUndefined', selectOpen(n));
+  else if (tag === 'summary' && role === 'button') prop('expanded', 'booleanOrUndefined', opened($.parent(n)));
+  if (/^(textbox|searchbox|combobox)$/.test(role)) {
+    const v = axAttr(n, 'aria-valuetext') ?? axAttr(n, 'aria-valuenow') ?? n.value ?? (role === 'combobox' ? '' : $.text(n));
     node.value = axValue('string', n.type === 'password' ? '•'.repeat(v.length) : String(v));
+  }
+  if (/^(textbox|searchbox|combobox|slider|spinbutton)$/.test(role)) {
     prop('readonly', 'boolean', !!n.readOnly || axAttr(n, 'aria-readonly') === 'true');
     prop('required', 'boolean', !!n.required || axAttr(n, 'aria-required') === 'true');
     if (role === 'textbox') prop('multiline', 'boolean', tag === 'textarea' || axAttr(n, 'aria-multiline') === 'true');
+  } else {
+    const readonly = said['aria-readonly'];
+    // A cell with no word of its own follows its grid.
+    if (readonly === 'true' || readonlyGrid && !readonly && /^(gridcell|columnheader|rowheader)$/.test(role)) prop('readonly', 'boolean', true);
+    if (n.required || said['aria-required'] === 'true') prop('required', 'boolean', true);
   }
+  axProperties(n, tag, role, said, prop, offset, inLabel);
 };
 const readAccessibility = ({method, frameId, base, offset, target, depth, role, accessibleName, fetchRelatives, rootOnly}) => {
   const index = new Map(), queue = [document, null, 0];
@@ -316,7 +534,7 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
     if (kind === 1) {
       if (tag === 'head' || tag === 'script' || tag === 'style' || tag === 'template') continue;
       flags = axFlags(n);
-      if ((flags & 1) || axExcluded(n)) continue;
+      if ((flags & 1) && !(tag === 'area' && axMapped(n)) || axExcluded(n)) continue;
     }
     if (parent && rootOnly) {
       parent.childIds.push(base + '.' + ($.backendId(n) + offset));
@@ -325,13 +543,13 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
     const r = kind === 9 ? 'RootWebArea' : kind === 3 ? 'StaticText' : axRoleOf(n, tag, (anc & 1) !== 0);
     const id = $.backendId(n) + offset;
     const node = {nodeId: base + '.' + id, backendDOMNodeId:id, ignored:r === 'none',
-      role:axValue(kind === 1 ? 'role' : 'internalRole', r), childIds:[], properties:[]};
+      role:axValue(r > 'a' ? 'role' : 'internalRole', r), childIds:[], properties:[]};
     if (parent) { node.parentId = parent.nodeId; parent.childIds.push(node.nodeId); }
     else node.frameId = frameId;
     if (!node.ignored) {
       const name = kind === 9 ? document.title : kind === 3 ? $.data(n) : axNameOf(n, tag, r, (anc & 2) !== 0, flags);
       node.name = axValue('computedString', name);
-      if (kind === 1) axDescribe(n, tag, r, node, focused);
+      if (kind === 1) axDescribe(n, tag, r, node, focused, offset, (anc & 2) !== 0, (anc & 4) !== 0);
     }
     index.set(node.nodeId, node);
     if (kind !== 3) {
@@ -339,8 +557,13 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
       if (kind === 1) {
         if ((anc & 1) === 0 && $.attr(n, 'focusgroup') !== null) nextAnc |= 1;
         if ((anc & 2) === 0 && tag === 'label' && $.ns(n) === 0) nextAnc |= 2;
+        if (r === 'grid' || r === 'treegrid') nextAnc = axAttr(n, 'aria-readonly') === 'true' ? nextAnc | 4 : nextAnc & ~4;
       }
-      if (!hasShadows && !(kind === 1 && (tag === 'slot' || (isPermissionTag(tag) && $.ns(n) === 0)))) {
+      if (tag === 'details' && $.attr(n, 'open') === null && $.ns(n) === 0) {
+        // Closed, it shows only its summary.
+        const summary = $.kids(n, false).find(c => $.kind(c) === 1 && $.name(c) === 'summary');
+        if (summary) queue.push(summary, node, nextAnc);
+      } else if (!hasShadows && !(kind === 1 && (tag === 'slot' || (isPermissionTag(tag) && $.ns(n) === 0)))) {
         for (let c = $.first(n); c; c = $.next(c)) queue.push(c, node, nextAnc);
       } else {
         for (const child of axChildren(n)) queue.push(child, node, nextAnc);
@@ -382,7 +605,8 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
 if (K._prejit) K._prejit.push(
   G.getComputedStyle, axSpace, axClean, axInternal, axAttr, axExcluded, axFlags, axChildren, axGenerated,
   axExplicit, axAppend, axReference, axEmbedded, axCollect,
-  axSvgTitle, axIsInline, axText, axRefs, axMaybeFocusable, axOwnRole, axRoleOf, axNameOf, axValue, axDescribe, readAccessibility
+  axSvgTitle, axIsInline, axText, axRefs, axMaybeFocusable, axNamed, axOwnRole, axNeeded, axRoleOf, axLabels, axNameOf, axValue, axSaid, axProperties,
+  axDescribe, readAccessibility
 );
 
 // Keep serialized values for inspected nodes only. Snapshot queries do

@@ -13,6 +13,8 @@ export class Tab {
   frames = new Map();
   dialog = null;
   input = new InputState();
+  // Whether its page runs, and whether it has gone.
+  started = false;
   closed = false;
   // Whether it still shows the empty document that the driver opened it with.
   initial = false;
@@ -34,6 +36,7 @@ export class Tab {
     ]);
     await this.session.bidi?.prepare(this);
     await this.send('Runtime.runIfWaitingForDebugger');
+    this.started = true;
   }
   get main() { return [...this.frames.values()].find(f => !f.parent); }
   #tree({ frame, childFrames }) {

@@ -45,8 +45,10 @@ on:
       - 'tools/chromium-oracle-cache.py'
       - 'tools/webdriver.mjs'
       - 'tools/webdriver/**'
+      - 'tools/atspi/**'
       - 'tools/wpt-product/**'
       - 'tools/*wpt-wdspec.py'
+      - 'tools/*wpt-aamtest.py'
       - 'tools/probe-browser-aot.sh'
       - 'test/retained.mjs'
       - 'test-engine-gc.py'
@@ -119,6 +121,8 @@ jobs:
           python3 -B test/table-order.py
           python3 tools/chromium-oracle-cache.py --self-test
           python3 -B tools/test-wpt-wdspec.py
+          python3 -B tools/test-wpt-aamtest.py
+          node test/atspi-protocol.mjs
       - &deps
         name: Install browser build dependencies
         run: |
@@ -146,6 +150,12 @@ jobs:
           KS_HOST= timeout 60s node test/deep-values.mjs
           KS_HOST=out/ks-serve timeout 60s node test/deep-values.mjs
           python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
+      - &accessibility_bus
+        name: Read both hosts over a private accessibility bus
+        run: |
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus gir1.2-atspi-2.0 python3-gi
+          KS_HOST= timeout 120s /usr/bin/python3 -B test/atspi-provider.py
+          KS_HOST=out/ks-serve timeout 120s /usr/bin/python3 -B test/atspi-provider.py
       - &gc
         name: Exercise engine collection and weak references
         run: timeout 120s python3 test-engine-gc.py
@@ -3739,6 +3749,7 @@ jobs:
       - *upstream
       - *runner_deps
       - *select_tests
+      - *accessibility_bus
       - *gc
       - *queue_operations
       - *structured_clones
