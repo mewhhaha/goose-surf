@@ -127,6 +127,47 @@ KS_HOST=out/ks-serve node test/native-sites.mjs
 The review that is [still pending](isolation-review-packet.md) has not covered
 this either.
 
+## HTTP/2 for fixtures
+
+Both hosts speak HTTP/1.1. A fixture that needs HTTP/2 can be listed for it.
+
+```sh
+KS_FIXTURE_ORIGINS=https://localhost:8446 KS_FIXTURE_CA=./ca.pem \
+KS_FIXTURE_H2=https://localhost:8446 \
+  tools/limited-browser --port 0
+```
+
+`KS_FIXTURE_H2` holds exact HTTPS origins separated by commas. For those the host
+offers `h2` and `http/1.1` in the TLS handshake (ALPN) and uses the one that the server
+picks. It makes no offer to any other origin and never uses HTTP/2 without TLS or
+through a proxy. The setting opens no new destination.
+
+| Host | What each entry must be | Otherwise |
+| --- | --- | --- |
+| Native | In `KS_FIXTURE_ORIGINS`, with `KS_FIXTURE_CA` set | The host does not start |
+| Node | On loopback or under `.test` or `.localhost` | The host does not start |
+
+The Node host also refuses the connection if such a name leads to another machine.
+On native, the certificate checks are the same as for any HTTPS fixture. WebSockets use
+HTTP/2 when the server allows it ([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441)).
+On the Node host they need a release that can do so. Node 24.22 and 26 can. With 24.12
+such a socket fails.
+There is no server push, and interim responses such as 103 are skipped.
+A `Host` or `Connection` header that a DevTools client sets has no effect there.
+
+The [native client](../src/ks_http2.goose) closes the connection on any frame or
+header that breaks [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113) or
+[RFC 7541](https://www.rfc-editor.org/rfc/rfc7541) in a way that it checks for. Node's library is more
+lenient in three of the [tested cases](../test/http2.mjs). It ignores a pushed stream
+and header fields with a line break.
+
+```sh
+KS_HOST=out/ks-serve node test/http2.mjs
+node test/http2.mjs
+```
+
+The pending [review](isolation-review-packet.md) has not covered this either.
+
 ## Local HTML files
 
 Serve the fixture directory over loopback HTTP. For example, run

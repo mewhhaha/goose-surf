@@ -71,6 +71,8 @@ def check(root, backend):
     run('node', 'test/native-limits.mjs', cwd=root, env=env, timeout=120)
     run('node', 'test/native-https.mjs', cwd=root, env=env, timeout=120)
     run('node', 'test/native-sites.mjs', cwd=root, env=env, timeout=120)
+    for host in ('', 'out/ks-serve'):
+        run('node', 'test/http2.mjs', cwd=root, env={**env, 'KS_HOST': host}, timeout=120)
     run('node', 'test/worker-lifetime.mjs', cwd=root, env=env, timeout=120)
 
 

@@ -96,17 +96,24 @@ python3 tools/wpt-shards.py run out/MANIFEST.json all out/shards --size 5 --rece
 python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --receipts out/results
 ```
 
-The current version-5 size-five plan has SHA-256
-`52aa82d7efa7f86dd49f3e5f9647c0cb91f3b82c8b9d2b8b477ff98ac8b3a289`.
+The current version-6 size-five plan has SHA-256
+`3bc22b2bfd8553a0eaa217bcc0812f090a755c67e78aafe5d68d3761abdc8b21`.
 The digest includes the runner, scorecard and [site list](../test/wpt-sites.json)
-hashes. Each host has 15,144 shards covering the same 71,657 candidates, with
+hashes. Each host has 15,350 shards covering the same 72,479 candidates, with
 zero gaps and zero duplicate variants across its shards and deferrals.
 
-Version 5 schedules the 92 URLs that need a subdomain or a proxy
+Version 6 takes the protocol of a test from its [manifest flags](#protocols) and
+schedules 822 of the 823 URLs that version 5 had deferred as `other protocol or
+routing` ([#485](https://github.com/mewhhaha/goose-surf/issues/485)). They are 538
+for HTTPS, mostly service workers, and 284 for HTTP/2. The WebSocket test for
+HTTP/3 stays deferred as `HTTP/3 unavailable`. Receipts also have to show the
+protocol, the worker and the sockets that each page really had.
+
+Version 5 (`52aa82d7…`) had 15,144 shards covering 71,657 candidates. It was the
+first to schedule the 92 URLs that need a subdomain or a proxy
 ([#486](https://github.com/mewhhaha/goose-surf/issues/486)). They are 89 with a
 `pac` file and three with the `www` flag, and have 34 shards of their own on each
 host. A shard has one site and one proxy file, given as `subdomain` and `pac`.
-Other shards keep their membership, but later ones have new numbers.
 
 Version 4 (`543d6b3d…`) had 15,110 shards covering 71,565 candidates and
 deferred those 92 as `subdomain or proxy setup unavailable`. It was the first to
@@ -117,8 +124,7 @@ counted in #480 (6,925 testharness, 287 reftest and 43 crashtest) and three
 testharness files that the version-2 plan had deferred for their crash-like
 names. Since then both hosts have the same shards with the same numbers. Only
 historical #203 replay uses the frozen deferrals and version-2 plan
-(`767d3a0d…`). The 6 service-worker HTTPS variants stay deferred under protocol
-routing for `#485`.
+(`767d3a0d…`).
 
 Use `runner` instead of `all` for the four-type denominator, or give a JSON
 array file of exact root-relative URLs for a smaller experiment. Keep the
@@ -145,14 +151,15 @@ each shard's authoritative v9 manifest type alongside
 the runner's server lock, patches and [loading policy](loading-policy.md).
 The Node host uses `host/ks-serve.mjs` and `web-platform.test`. Native uses
 `KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1` with `localhost` and
-`127.0.0.1`. For `.https.` files it adds `WPT_NATIVE_HTTPS=1`, described
-[below](#https-on-the-native-host). Shards with a subdomain or a proxy
-have [their own settings](#subdomains-and-proxies). Routes the runner cannot select remain
+`127.0.0.1`. For HTTPS it adds `WPT_NATIVE_HTTPS=1`, described
+[below](#https-on-the-native-host). Shards with a subdomain, a proxy, HTTP/2 or a
+service worker have [their own settings](#subdomains-and-proxies). HTTP/3 remains
 deferred, as do JS shell tests and `print-reftest` PDF
 comparisons (handled separately by `test/print-wpt.mjs`). Nested reference
 chains are traversed directly and rejected as `ERROR` when cyclic or
 incomplete, retaining per-link comparison evidence. A harness with no
-assertions reports `ERROR`. Crashtests wait for document and font readiness,
+assertions reports `ERROR`. Reftests and their references wait for web fonts
+before the screenshot, as in wptrunner. Crashtests wait for document and font readiness,
 two animation frames and removal of `test-wait` and `reftest-wait`.
 A `-print` crashtest must also enter print media, render two frames,
 produce a PDF, return to screen media and render two more frames.
@@ -171,6 +178,43 @@ A reference can recur on separate branches. Revisiting an ancestor on the
 current branch is a cycle.
 A suite exit of 1 can be a recorded test failure. A setup or evidence
 failure produces a nonzero tool exit and leaves affected URLs unrun.
+
+## Protocols
+
+WPT's manifest gives each URL its flags. They are the parts between dots in the
+file name and the `wpt_flags` of the query. The runner and the planner pick the server by
+them with wptrunner's own rule, and nothing else in a URL counts.
+
+| Flag | Server | Port |
+| --- | --- | ---: |
+| `websocket-h3` | HTTP/3, which neither host has | none |
+| `h2` | HTTP/2 | 8446 |
+| `https`, `serviceworker` or `serviceworker-module` | HTTPS | 8443 |
+| none of these | HTTP | 8000 |
+
+Both versions of the rule, in [`test/wpt-sites.mjs`](../test/wpt-sites.mjs) and the
+planner, give the same answer as the pin's `server_protocol` for all 133,634 URLs.
+
+The HTTP/2 server runs only for a selection that needs it. The hosts may use HTTP/2
+on port 8446 of the names in the table [below](#subdomains-and-proxies) and nowhere
+else, through [`KS_FIXTURE_H2`](loading-policy.md#http2-for-fixtures). The summary
+records those origins as `http2Origins`.
+
+A URL says what should happen. [`test/wpt-transport.mjs`](../test/wpt-transport.mjs)
+records what did, from the browser's own CDP events, as `transport` in each result.
+
+| Field | Content |
+| --- | --- |
+| `document` | The origin and protocol that the test's document came by, or `null` |
+| `workers` | The type and script of each worker that started |
+| `sockets` | The origin and status of each WebSocket handshake, 200 on HTTP/2 and 101 otherwise |
+
+`report` and the ledger reject a passed or failed row without this record, and any row whose
+origin or protocol differs from the manifest. A test for a worker global must have
+started a worker of that type with its wrapper's script.
+
+Native runs without a certificate, such as the curated selection, leave out HTTP/2
+and service worker files along with the other HTTPS ones.
 
 ## HTTPS on the native host
 
@@ -201,7 +245,10 @@ stay as recorded.
   tests use one. Only the shards [below](#subdomains-and-proxies) list names.
 - `localhost` and `127.0.0.1` count as trustworthy over plain HTTP. A test that
   expects `http:` content to be blocked as mixed content can see it load.
-- HTTP/2, HTTP/3 and WebTransport servers do not run.
+- HTTP/3 and WebTransport servers do not run.
+- The pin's HTTP/2 server never sends `WINDOW_UPDATE`, so it takes 65,535 bytes per
+  connection. WebSocket tests that send more stall. Chromium passes some of them
+  alone because it compresses what it sends, which neither host does.
 
 Node keeps using `web-platform.test` and its existing certificate settings.
 
@@ -212,7 +259,7 @@ Three files have the `www` flag in their name, and wptrunner loads those from
 metadata. [`test/wpt-sites.json`](../test/wpt-sites.json) has the names and
 proxies for both.
 
-For these shards the native host runs with `WPT_NATIVE_NAMES=1` in place of
+For these shards, and those for HTTP/2 and service workers, the native host runs with `WPT_NATIVE_NAMES=1` in place of
 `WPT_LOOPBACK_SITES` and `WPT_NATIVE_HTTPS`. It then loads tests from
 `web-platform.test`, as Node does. The runner lists the six ports of the [table
 above](#https-on-the-native-host) for each of 12 names and signs a
@@ -366,8 +413,8 @@ The workflow runs on `schedule` (every 6 hours) and `workflow_dispatch`
 with configurable `host`, `start_shard`, `shard_count`, `batch_index`,
 `feature_filter`, `time_budget`, and `resume_from_cache` inputs. It builds
 Goose Surf once so Node and native share one exact `ksEngineSha256`,
-verifies `MANIFEST.json` (`eafdc124...`) and the version-5 size-five plan
-(`52aa82d7...`), advances same-build checkpoints via `actions/cache` only
+verifies `MANIFEST.json` (`eafdc124...`) and the version-6 size-five plan
+(`3bc22b2b...`), advances same-build checkpoints via `actions/cache` only
 on `runAttempt=1`, retains raw per-shard reports, logs, exit codes and
 build hashes in per-host `wpt-shards-raw-*` artifacts even on partial or
 errored runs, and publishes the merged unified current-tree ledger,

@@ -3,6 +3,7 @@ import tls from 'node:tls';
 import http from 'node:http';
 import https from 'node:https';
 import { decodedBody } from './content-decoding.mjs';
+import { http2Request, mayUseHttp2 } from './http2.mjs';
 
 const trimOWS = s => s.replace(/^[\t ]+|[\t ]+$/g, '');
 
@@ -30,6 +31,7 @@ function emptyBody() {
   };
 }
 
+const bodiless = (method, status) => method === 'HEAD' || [101, 204, 205, 304].includes(status);
 const needsRaw = list => list.some(([, v]) => /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v));
 const rawRetryable = (e, method) => {
   // A response parser error can happen after the server committed a write.
@@ -39,6 +41,13 @@ const rawRetryable = (e, method) => {
 
 export async function transportFetch(url, options) {
   const u = new URL(url);
+  const answer = mayUseHttp2(u) ? await http2Request(u, options) : null;
+  if (answer) {
+    const { status, raw, wire, source } = answer, headers = makeHeaders(raw), noBody = bodiless(options.method, status);
+    if (noBody) source.cancel();
+    return { status, statusText: '', headers, wire, ok: status >= 200 && status < 300,
+      body: noBody ? emptyBody() : decodedBody(source, headers.get('content-encoding')) };
+  }
   if (u.hostname.endsWith('.') || needsRaw(options.headers)) return rawFetch(url, options);
   try { return await pooledFetch(u, options); }
   catch (e) {
@@ -111,7 +120,7 @@ function pooledFetch(u, { method, headers, body, signal, fresh }) {
         },
         cancel() { res.destroy(); },
       };
-      const noBody = method === 'HEAD' || [101, 204, 205, 304].includes(status);
+      const noBody = bodiless(method, status);
       // A server that sends a body all the same would spoil the next exchange.
       if (method === 'HEAD') req.shouldKeepAlive = false;
       if (noBody) res.resume();

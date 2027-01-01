@@ -3,6 +3,7 @@ namespace ks_http1;
 
 import ks_linux;
 import ks_tls;
+import ks_http2;
 import ks_codecs_bridge;
 import std;
 import binary;
@@ -297,6 +298,27 @@ fn set_allowed_origins(env_val: const u8[:]) -> bool {
     return true;
 }
 
+// KS_FIXTURE_H2 names the listed HTTPS origins that may pick HTTP/2. Like
+// set_allowed_origins, with both other settings before it.
+var choosers: Origin[>..] = [];
+fn set_choosers(env_val: const u8[:]) -> bool {
+    for group in split(env_val, ',') {
+        if trim(group).len == 0 { return false; }
+        for entry in words(group) {
+            var a = Origin {};
+            var host: u8[>..] = [];
+            var path: u8[>..] = [];
+            if !parse_url(entry, false, true, a, host, path) || !a.secure || !permitted(a) { return false; }
+            choosers.push(a);
+        }
+    }
+    return true;
+}
+fn may_choose(origin: Origin) -> bool {
+    for a in choosers { if same(a, origin) { return true; } }
+    return false;
+}
+
 // KS_FIXTURE_PROXY names hosts that are asked for through a proxy. The proxy is
 // at a listed origin, so the host still connects to nothing outside the list.
 struct Rule { name: Span, below: bool, port: i64, proxy: Origin }
@@ -355,6 +377,8 @@ struct Socket {
     origin: Origin = Origin {}, ctx_hash: u64 = 0, context: Buf = Buf {},
     // For HTTPS and WSS: the session of ks_tls, and what came of its next record.
     tls: i64 = -1, sealed: Buf = Buf {},
+    // For HTTP/2: the session of ks_http2, and the start of its next frame.
+    h2: i64 = -1, framed: Buf = Buf {},
 }
 struct Idle { sock: Socket, expires: i64 }
 struct Bucket {
@@ -371,7 +395,9 @@ struct Conn {
     deadline: i64 = 0, reused: bool = false, keep: bool = false,
     bucket: i64 = -1, next_wait: i64 = -1,
     output: Buf = Buf {}, sent: i64 = 0, input: Buf = Buf {}, scanned: i64 = 0,
-    request: Buf = Buf {},
+    // On HTTP/2 this keeps what the server has no room for yet, after the part
+    // that it was given. A socket's frames come here too.
+    request: Buf = Buf {}, given: i64 = 0, asked: bool = false, length: i64 = -1,
     // The server that a proxy is to connect to, until it has, and whether that speaks TLS.
     tunnel: Buf = Buf {}, sealed_within: bool = false,
     request_headers: Buf = Buf {}, head_only: bool = false, interim: i64 = 0,
@@ -660,6 +686,8 @@ fn unsecure(s: Socket&, error: i64, midway: bool) {
         s.tls = -1;
     }
     release(s.sealed);
+    if s.h2 >= 0 { ks_http2::stop(s.h2); s.h2 = -1; }
+    release(s.framed);
 }
 fn disconnect(s: Socket&, ws: bool) {
     if s.fd >= 0 {
@@ -717,15 +745,18 @@ fn fail(c: Conn&, error: const u8[:]) {
     else if !c.peer_closed { post(12, c.id, "{\"code\":1006,\"reason\":\"\",\"wasClean\":false}"); }
     retire(c);
 }
+// Whether another request can follow on the connection.
+fn can_follow(c: const Conn&) -> bool {
+    if c.input.len > 0 || (c.sock.tls >= 0 && (c.sock.sealed.len > 0 || ks_tls::closed(c.sock.tls))) { return false; }
+    if c.sock.h2 >= 0 { return ks_http2::idle(c.sock.h2) && c.sock.framed.len == 0 && c.output.len == 0; }
+    return c.keep && !c.eof_mode && !c.chunked && c.left == 0;
+}
 fn complete(c: Conn&, final_data: bool) {
     if !final_data {
         if c.framing == 0 { post(15, c.id, str(c.wire)); }
         else { post(15, c.id, str(c.wire, " ", c.framing)); }
     }
-    if c.keep && !c.eof_mode && !c.chunked && c.left == 0 && c.input.len == 0 &&
-       (c.sock.tls < 0 || (c.sock.sealed.len == 0 && !ks_tls::closed(c.sock.tls))) &&
-       (c.sock.watch == ks_linux::EPOLLIN || quiet(c.sock.fd)) &&
-       watch(c.sock, ks_linux::EPOLLIN, false) {
+    if can_follow(c) && (c.sock.watch == ks_linux::EPOLLIN || quiet(c.sock.fd)) && watch(c.sock, ks_linux::EPOLLIN, false) {
         if idle.len == MAX_IDLE { discard_oldest(); }
         let exp = ks_linux::monotonic_ms() + IDLE_MS;
         let idx = idle.len;
@@ -736,7 +767,10 @@ fn complete(c: Conn&, final_data: bool) {
     }
     retire(c);
 }
-fn interest(c: Conn&, mask: i64) {
+fn interest(c: Conn&, events: i64) {
+    var mask = events;
+    // HTTP/2 writes while it reads.
+    if mask != 0 && c.sock.h2 >= 0 && c.output.len > c.sent { mask |= ks_linux::EPOLLOUT; }
     if !watch(c.sock, mask, c.ws) { fail(c, "ECONNRESET"); }
 }
 fn refresh(c: Conn&) {
@@ -758,11 +792,11 @@ fn seal(c: Conn&, from: i64) -> bool {
 const HERE4: u8[4] = [127, 0, 0, 1];
 const HERE6: u8[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 // Starts TLS with a host. The certificate has to be for that name or address.
-fn begin_tls(c: Conn&, host: const u8[:]) {
+fn begin_tls(c: Conn&, host: const u8[:], choice: bool) {
     var hello: u8[>..] = [];
-    if host == "127.0.0.1" { c.sock.tls = ks_tls::start(HERE4[..], true, hello); }
-    else if host == "[::1]" { c.sock.tls = ks_tls::start(HERE6[..], true, hello); }
-    else { c.sock.tls = ks_tls::start(host, false, hello); }
+    if host == "127.0.0.1" { c.sock.tls = ks_tls::start(HERE4[..], true, choice, hello); }
+    else if host == "[::1]" { c.sock.tls = ks_tls::start(HERE6[..], true, choice, hello); }
+    else { c.sock.tls = ks_tls::start(host, false, choice, hello); }
     if c.sock.tls < 0 { fail(c, "ERR_SSL_CLIENT"); return; }
     add(c.output, hello[..]);
     c.state = SECURING;
@@ -773,10 +807,42 @@ fn connected(c: Conn&) {
     if !c.sock.origin.secure && c.tunnel.len == 0 { c.state = WRITING; return; }
     c.request = c.output;
     c.output = Buf {};
-    if c.sock.origin.secure { begin_tls(c, host_of(c.sock.origin)); } else { proceed(c); }
+    if c.sock.origin.secure { begin_tls(c, host_of(c.sock.origin), c.tunnel.len == 0 && may_choose(c.sock.origin)); } else { proceed(c); }
+}
+// Gives an HTTP/2 connection what it can send now of the request and of a socket's
+// frames. Those wait until the server has said that it takes them.
+fn pump(c: Conn&) -> bool {
+    let h2 = c.sock.h2;
+    var out: u8[>..] = [];
+    ks_http2::greet(h2, out);
+    if !c.asked && (!c.ws || ks_http2::settled(h2)) {
+        if c.ws && !ks_http2::takes_sockets(h2) { return false; }
+        let text = bytes(c.request);
+        let end = find(text, "\r\n\r\n") + 4;
+        let origin = c.sock.origin;
+        var authority: u8[>..] = [];
+        authority.append(host_of(origin));
+        if origin.port != usual_port(origin) { authority.push(':'); format(authority, origin.port); }
+        ks_http2::request(h2, authority[..], text[..end - 2], c.ws, !c.ws && end == text.len, out);
+        c.asked = true;
+        c.given = end;
+    }
+    if c.asked && c.given < c.request.len { c.given += ks_http2::send(h2, bytes(c.request)[c.given..], !c.ws, out); }
+    if c.request.len > 0 && c.given == c.request.len { release(c.request); c.given = 0; }
+    if out.len == 0 { return true; }
+    let from = c.output.len;
+    if !fits(c.output, out.len) { return false; }
+    add(c.output, out[..]);
+    return seal(c, from);
 }
 // Nothing else has to come before this: the request, or the one for a tunnel.
 fn proceed(c: Conn&) {
+    if c.sock.h2 >= 0 {
+        // The answer can come before all of the request is out.
+        c.state = HEAD;
+        if !pump(c) { fail(c, ""); }
+        return;
+    }
     let from = c.output.len;
     c.state = WRITING;
     var data: u8[>..] = [];
@@ -803,7 +869,7 @@ fn tunnel(c: Conn&) {
        number(said[9..12], 10) / 100 != 2 { fail(c, "ERR_TUNNEL"); return; }
     release(c.input);
     let host, _, _ = split_once(bytes(c.tunnel), ':');
-    if c.sealed_within { begin_tls(c, host); }
+    if c.sealed_within { begin_tls(c, host, false); }
     release(c.tunnel);
     if !c.sealed_within { proceed(c); }
     if c.state != DEAD { flush(c); }
@@ -831,7 +897,11 @@ fn secure(c: Conn&) {
     if used < 0 { insecure(c, used); return; }
     consume(c.sock.sealed, used);
     if !ks_tls::ready(c.sock.tls) { return; }
-    if plain.len > 0 { insecure(c, ks_tls::BROKEN); return; }
+    if ks_tls::picked_http2(c.sock.tls) {
+        c.sock.h2 = ks_http2::start();
+        if !fits(c.sock.framed, plain.len) { fail(c, ""); return; }
+        add(c.sock.framed, plain[..]);
+    } else if plain.len > 0 { insecure(c, ks_tls::BROKEN); return; }
     if !fits(c.output, reply.len) { fail(c, ""); return; }
     add(c.output, reply[..]);
     proceed(c);
@@ -843,7 +913,7 @@ fn flush(c: Conn&) {
         let n = ks_linux::send_nosig(c.sock.fd, bytes(c.output)[c.sent..]);
         if n == ks_linux::EAGAIN {
             var mask = ks_linux::EPOLLOUT;
-            if c.state >= OPEN && !c.peer_closed { mask |= ks_linux::EPOLLIN; }
+            if (c.state >= OPEN || c.sock.h2 >= 0) && !c.peer_closed { mask |= ks_linux::EPOLLIN; }
             interest(c, mask);
             return;
         }
@@ -910,13 +980,21 @@ fn start(idx: i64) {
             let s = idle[i].sock;
             if s.ctx_hash != chash || !same(s.origin, orig) || bytes(s.context) != bytes(active[idx].sock.context) { continue; }
             if idle[i].expires <= now || !quiet(s.fd) { discard(i); continue; }
+            if s.h2 >= 0 && !ks_http2::has_room(s.h2, active[idx].output.len) { continue; }
             release(active[idx].sock.context);
             active[idx].sock = s;
             idle_remove(i);
             fd_set_active(s.fd, idx);
             active[idx].reused = true;
-            if !seal(active[idx], 0) { fail(active[idx], ""); return; }
-            active[idx].state = WRITING;
+            if s.h2 >= 0 {
+                active[idx].request = active[idx].output;
+                active[idx].output = Buf {};
+                proceed(active[idx]);
+                if active[idx].state == DEAD { return; }
+            } else {
+                if !seal(active[idx], 0) { fail(active[idx], ""); return; }
+                active[idx].state = WRITING;
+            }
             flush(active[idx]);
             return;
         }
@@ -1406,8 +1484,10 @@ fn parse_head(c: Conn&, head: const u8[:], out_info: u8[>..]&, out_status: i64&)
     if lines.len == 0 { return false; }
     let status_line = trim_end(lines[0]);
     let http10 = starts_with(status_line, "HTTP/1.0 ");
-    if !http10 && !starts_with(status_line, "HTTP/1.1 ") { return false; }
-    let status_text = trim_start(status_line[9..]);
+    // This one only comes from ks_http2.
+    let h2 = c.sock.h2 >= 0;
+    if !http10 && !starts_with(status_line, if h2 { "HTTP/2 " } else { "HTTP/1.1 " }) { return false; }
+    let status_text = trim_start(status_line[if h2 { 7 } else { 9 }..]);
     if status_text.len < 3 || (status_text.len > 3 && !contains(" \t", status_text[3])) { return false; }
     let status = number(status_text[..3], 10);
     if status < 100 { return false; }
@@ -1482,9 +1562,11 @@ fn parse_head(c: Conn&, head: const u8[:], out_info: u8[>..]&, out_status: i64&)
     }
     pairs.push(']');
     if c.ws {
-        if status != 101 || http10 || !accepted || !upgrade || !connection { return false; }
+        if h2 { if status / 100 != 2 { return false; } }
+        else if status != 101 || http10 || !accepted || !upgrade || !connection { return false; }
         var info = str("{\"protocol\":");
         json::format_string(info, protocol);
+        if h2 { info.append(str(",\"status\":", status)); }
         info.append(",\"headers\":"); info.append(pairs[..]); info.push('}');
         post(9, c.id, info[..]);
         c.state = OPEN;
@@ -1499,6 +1581,8 @@ fn parse_head(c: Conn&, head: const u8[:], out_info: u8[>..]&, out_status: i64&)
             c.left = number(length, 10);
             if c.left < 0 { return false; }
         } else { c.eof_mode = true; }
+        // The stream has an end of its own, which has to be in the right place.
+        if h2 { c.length = if has_length { c.left } else { -1 }; c.left = 0; c.eof_mode = true; }
     }
     c.keep = keep;
     out_status = status;
@@ -1510,7 +1594,7 @@ fn parse_head(c: Conn&, head: const u8[:], out_info: u8[>..]&, out_status: i64&)
         out_info.append(",\"requestHeaders\":"); out_info.append(bytes(c.request_headers));
     }
     out_info.append(",\"protocol\":");
-    if http10 { out_info.append("\"http/1.0\""); } else { out_info.append("\"http/1.1\""); }
+    out_info.append(if h2 { "\"h2\"" } else if http10 { "\"http/1.0\"" } else { "\"http/1.1\"" });
     out_info.append(",\"remoteIPAddress\":");
     if c.sock.v6 { out_info.append("\"::1\""); } else { out_info.append("\"127.0.0.1\""); }
     out_info.append(str(",\"remotePort\":", c.sock.origin.port, ",\"connectionId\":", c.sock.serial,
@@ -1526,9 +1610,8 @@ fn parse_head(c: Conn&, head: const u8[:], out_info: u8[>..]&, out_status: i64&)
 var scratch: u8[65536] = [0; 65536];
 // Reads records until one has something for the page. What is left of the last
 // one waits in `sealed`, so a whole record never does.
-fn receive_sealed(c: Conn&) -> i64 {
+fn receive_sealed(c: Conn&, plain: u8[>..]&) -> i64 {
     if ks_tls::closed(c.sock.tls) { return 0; }
-    var plain: u8[>..] = [];
     var reply: u8[>..] = [];
     // Records without any data can't keep the host here for long.
     for _ in 64 {
@@ -1541,8 +1624,6 @@ fn receive_sealed(c: Conn&) -> i64 {
         if used < 0 { return ks_linux::ECONNRESET; }
         consume(c.sock.sealed, used);
         if plain.len > 0 {
-            if !fits(c.input, plain.len) { return ks_linux::ENOBUFS; }
-            add(c.input, plain[..]);
             if c.state < OPEN { refresh(c); }
             return plain.len;
         }
@@ -1550,8 +1631,62 @@ fn receive_sealed(c: Conn&) -> i64 {
     }
     return ks_linux::EAGAIN;
 }
+// Sends what it can and goes on reading, unlike flush.
+fn send_along(c: Conn&) -> bool {
+    while c.sent < c.output.len {
+        let n = ks_linux::send_nosig(c.sock.fd, bytes(c.output)[c.sent..]);
+        if n == ks_linux::EAGAIN { return watch(c.sock, ks_linux::EPOLLIN | ks_linux::EPOLLOUT, c.ws); }
+        if n <= 0 { return false; }
+        c.sent += n;
+    }
+    release(c.output);
+    c.sent = 0;
+    return c.sock.watch & ks_linux::EPOLLOUT == 0 || watch(c.sock, ks_linux::EPOLLIN, c.ws);
+}
+// Reads what belongs to the newest stream. Only the end of that is an end: a
+// connection that closes before it is broken.
+fn receive_stream(c: Conn&) -> i64 {
+    let h2 = c.sock.h2;
+    // Ends with what it has read: no event would tell of that again.
+    for turn in 65 {
+        var text: u8[>..] = [];
+        var reply: u8[>..] = [];
+        let used = ks_http2::receive(h2, bytes(c.sock.framed), text, reply);
+        if used < 0 { return ks_linux::ECONNRESET; }
+        consume(c.sock.framed, used);
+        if reply.len > 0 {
+            let from = c.output.len;
+            if !fits(c.output, reply.len) { return ks_linux::ENOBUFS; }
+            add(c.output, reply[..]);
+            if !seal(c, from) { return ks_linux::ENOBUFS; }
+        }
+        if !pump(c) || !send_along(c) { return ks_linux::ECONNRESET; }
+        if text.len > 0 {
+            if !fits(c.input, text.len) { return ks_linux::ENOBUFS; }
+            add(c.input, text[..]);
+            return text.len;
+        }
+        if c.asked && ks_http2::ended(h2) { return 0; }
+        if turn == 64 { break; }
+        var plain: u8[>..] = [];
+        let n = receive_sealed(c, plain);
+        if n <= 0 { return if n == 0 { ks_linux::ECONNRESET } else { n }; }
+        if !fits(c.sock.framed, n) { return ks_linux::ENOBUFS; }
+        add(c.sock.framed, plain[..]);
+    }
+    return ks_linux::EAGAIN;
+}
 fn receive(c: Conn&) -> i64 {
-    if c.sock.tls >= 0 { return receive_sealed(c); }
+    if c.sock.h2 >= 0 { return receive_stream(c); }
+    if c.sock.tls >= 0 {
+        var plain: u8[>..] = [];
+        let n = receive_sealed(c, plain);
+        if n > 0 {
+            if !fits(c.input, n) { return ks_linux::ENOBUFS; }
+            add(c.input, plain[..]);
+        }
+        return n;
+    }
     if !fits(c.input, scratch.len) { return ks_linux::ENOBUFS; }
     let n = ks_linux::recv(c.sock.fd, scratch[..]);
     if n > 0 {
@@ -1762,11 +1897,12 @@ fn pull(c: Conn&) {
         consume(c.input, c.offset);
         c.offset = 0;
         var n = ks_linux::EAGAIN;
-        if reads < max_reads { n = receive(c); reads += 1; }
+        // A stream that has ended leaves nothing on the connection to wait for.
+        if reads < max_reads || (c.sock.h2 >= 0 && ks_http2::ended(c.sock.h2)) { n = receive(c); reads += 1; }
         if n > 0 { continue; }
         if part.len > 0 { pause_body(c, part[..]); return; }
         if n == ks_linux::EAGAIN { interest(c, ks_linux::EPOLLIN); return; }
-        if n == 0 && c.eof_mode { break; }
+        if n == 0 && c.eof_mode && (c.length < 0 || c.length == c.wire) { break; }
         fail(c, "ECONNRESET");
         return;
     }
@@ -1902,6 +2038,8 @@ fn valid_utf8(s: const u8[:]) -> bool {
     }
     return true;
 }
+// Stands for a closing frame that has no code. It never is in one.
+const NO_CODE = 1005;
 fn close_code(code: i64) -> bool {
     return (code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006) ||
            (code >= 3000 && code <= 4999);
@@ -1909,21 +2047,32 @@ fn close_code(code: i64) -> bool {
 fn framed_size(c: const Conn&, n: i64) -> i64 {
     return if c.sock.tls < 0 { n + 14 } else { ks_tls::sealed_size(n + 14) };
 }
+fn has_room(c: const Conn&, n: i64) -> bool {
+    return fits(if c.sock.h2 < 0 { c.output } else { c.request }, framed_size(c, n));
+}
+fn masked(b: Buf&, prefix: const u8[:], data: const u8[:], mask: u8[4]) {
+    add(b, prefix);
+    let at = b.len;
+    add(b, data);
+    for i in data.len { pool[b.start + at + i] ^= mask[i & 3]; }
+}
 fn frame(c: Conn&, opcode: u8, data: const u8[:]) -> bool {
     var mask: u8[4] = [0; 4];
-    if data.len > MAX_BODY || !fits(c.output, framed_size(c, data.len)) || ks_linux::getrandom(mask[..]) != 4 { return false; }
-    let from = c.output.len - c.sent;
+    if data.len > MAX_BODY || !has_room(c, data.len) || ks_linux::getrandom(mask[..]) != 4 { return false; }
     var prefix: u8[>..] = [];
     prefix.push(128 | opcode);
     if data.len < 126 { prefix.push(128 | (data.len as! u8)); }
     else if data.len <= 65535 { prefix.push(254); binary::write_u16be(prefix, data.len as! u16); }
     else { prefix.push(255); binary::write_u64be(prefix, data.len as! u64); }
     prefix.append(mask[..]);
+    if c.sock.h2 >= 0 {
+        if c.given > 0 { consume(c.request, c.given); c.given = 0; }
+        masked(c.request, prefix[..], data, mask);
+        return pump(c);
+    }
+    let from = c.output.len - c.sent;
     if c.sent > 0 { consume(c.output, c.sent); c.sent = 0; }
-    add(c.output, prefix[..]);
-    let at = c.output.len;
-    add(c.output, data);
-    for i in data.len { pool[c.output.start + at + i] ^= mask[i & 3]; }
+    masked(c.output, prefix[..], data, mask);
     return seal(c, from);
 }
 fn ws_send(id: i64, binary: bool, data: const u8[:]) -> i64 {
@@ -1931,7 +2080,7 @@ fn ws_send(id: i64, binary: bool, data: const u8[:]) -> i64 {
     if i < 0 { return -1; }
     if active[i].state != OPEN { return 0; }
     // The other end reads too slowly, and there's no room to keep more for it.
-    if !fits(active[i].output, framed_size(active[i], data.len)) {
+    if !has_room(active[i], data.len) {
         fail(active[i], "");
         schedule();
         return -1;
@@ -1949,10 +2098,12 @@ fn ws_close(id: i64, code: i64, reason: const u8[:]) -> i64 {
     if active[i].state == CLOSING { return 0; }
     if active[i].state < OPEN { fail(active[i], ""); }
     else {
-        if !close_code(code) || reason.len > 123 || !valid_utf8(reason) { return -1; }
         var buf: u8[>..] = [];
-        binary::write_u16be(buf, code as! u16);
-        buf.append(reason);
+        if code != NO_CODE {
+            if !close_code(code) || reason.len > 123 || !valid_utf8(reason) { return -1; }
+            binary::write_u16be(buf, code as! u16);
+            buf.append(reason);
+        }
         if !frame(active[i], 8, buf[..]) { return -1; }
         active[i].state = CLOSING;
         refresh(active[i]);
@@ -1963,7 +2114,7 @@ fn ws_close(id: i64, code: i64, reason: const u8[:]) -> i64 {
 }
 fn peer_close(c: Conn&, data: const u8[:]) -> bool {
     if data.len == 1 { return false; }
-    var code = 1006;
+    var code = NO_CODE;
     var reason: const u8[:] = "";
     if data.len >= 2 {
         code = binary::u16be(data, 0) as i64;
@@ -1973,7 +2124,7 @@ fn peer_close(c: Conn&, data: const u8[:]) -> bool {
     if c.state == OPEN && !frame(c, 8, data) { return false; }
     var info = str("{\"code\":", code, ",\"reason\":");
     json::format_string(info, reason);
-    info.append(",\"wasClean\":"); json::format_bool(info, code != 1006); info.push('}');
+    info.append(",\"wasClean\":true}");
     post(12, c.id, info[..]);
     c.state = CLOSING;
     c.peer_closed = true;
@@ -2039,6 +2190,8 @@ fn ws_ready(idx: i64, events: i64) {
         if n <= 0 && n != ks_linux::EAGAIN { fail(active[idx], ""); return; }
     }
     if !active[idx].peer_closed && !frames(active[idx]) { fail(active[idx], ""); return; }
+    // Nothing else tells of the end of a stream that came with the last frame.
+    if !active[idx].peer_closed && active[idx].sock.h2 >= 0 && ks_http2::ended(active[idx].sock.h2) { fail(active[idx], ""); return; }
     if active[idx].output.len > 0 || active[idx].peer_closed { flush(active[idx]); }
 }
 fn ws_handle_fd(fd: i64, events: i64) {

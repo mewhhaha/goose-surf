@@ -19,10 +19,15 @@ HOSTS = {
     'node': {'KS_HOST': '', 'WPT_LOOPBACK_SITES': '0', 'WPT_NATIVE_HTTPS': '0', 'WPT_NATIVE_NAMES': '0', 'origin': 'web-platform.test'},
     'native': {'KS_HOST': 'out/ks-serve', 'WPT_LOOPBACK_SITES': '1', 'WPT_NATIVE_HTTPS': '1', 'WPT_NATIVE_NAMES': '0', 'origin': 'localhost'},
 }
-# What the native host has instead where a test needs a subdomain or a proxy.
+# What the native host has instead where a test needs a subdomain, a proxy, HTTP/2
+# or a service worker.
 NAMED = {'WPT_LOOPBACK_SITES': '0', 'WPT_NATIVE_HTTPS': '0', 'WPT_NATIVE_NAMES': '1', 'origin': 'web-platform.test'}
 # WPT's names, and its proxy scripts (PAC) as the rules they were read as.
 SITES = json.loads((ROOT / 'test/wpt-sites.json').read_bytes())
+
+
+# The ports of test/wpt-suite.mjs for the protocols that have a server there.
+PORTS = {'http': 8000, 'https': 8443, 'h2': 8446}
 
 
 def origins(names):
@@ -36,11 +41,22 @@ def origins(names):
 FIXTURE_ORIGINS = origins(('localhost', '127.0.0.1'))
 
 
-def shard_setup(host, shard):
-    """The settings and the page host for a shard."""
-    if host == 'native' and (shard.get('subdomain') or shard.get('pac')):
+def named(item):
+    """Whether a shard or a case runs under WPT's own names on both hosts."""
+    return bool(item.get('subdomain') or item.get('pac') or item['protocol'] == 'h2'
+                or item['global'].startswith('serviceworker'))
+
+
+def shard_setup(host, item):
+    """The settings and the page host for a shard or a case."""
+    if host == 'native' and named(item):
         return {**HOSTS[host], **NAMED}
     return HOSTS[host]
+
+
+def http2_origins(shard):
+    """Where a summary must say that its host could use HTTP/2, or None without."""
+    return [f'https://{name}:{PORTS["h2"]}' for name in SITES['names']] if shard['protocol'] == 'h2' else None
 
 
 def reviewed_proxy(pac):
@@ -51,10 +67,10 @@ def reviewed_proxy(pac):
 
 def native_origins(shard):
     """What a native summary must record as the list its host had, or None without one."""
-    if shard.get('subdomain') or shard.get('pac'):
+    if named(shard):
         listed = origins(SITES['names'])
         proxy = SITES['pac'][shard['pac']]['proxy'] if shard.get('pac') else listed[0]
-        return listed if proxy in listed else listed + [proxy]
+        return listed + ([] if proxy in listed else [proxy]) + (http2_origins(shard) or [])
     return FIXTURE_ORIGINS if shard['protocol'] == 'https' else None
 
 
@@ -94,6 +110,17 @@ def leaves(tree, path=''):
 
 def name_flags(url):
     return set(urlsplit(url).path.split('/')[-1].split('.')[1:-1])
+
+
+def protocol_of(url):
+    # The rule of WPT's manifest and runner (URLManifestItem in tools/manifest/item.py
+    # and server_protocol in wpttest.py), as test/wpt-sites.mjs has it too.
+    flags = name_flags(url) | set(parse_qs(urlsplit(url).query).get('wpt_flags', []))
+    if 'websocket-h3' in flags:
+        return 'websocket-h3-https'
+    if 'h2' in flags:
+        return 'h2'
+    return 'https' if flags & {'https', 'serviceworker', 'serviceworker-module'} else 'http'
 
 
 def global_for(source, url):
@@ -177,17 +204,8 @@ def load_cases(inventory, selection, pin):
                     feature = '/'.join(directories[:4])
                 flags = name_flags(url)
                 flags.update(parse_qs(parts.query).get('wpt_flags', []))
-                protocol = 'http'
-                if 'websocket-h3' in flags:
-                    protocol = 'websocket-h3-https'
-                elif 'h2' in flags:
-                    protocol = 'h2'
-                elif 'h3' in flags:
-                    protocol = 'h3'
-                elif flags & {'https', 'serviceworker', 'serviceworker-module'}:
-                    protocol = 'https'
                 cases[url] = {'type': kind, 'url': url, 'source': source, 'feature': feature,
-                              'global': global_for(source, url), 'protocol': protocol,
+                              'global': global_for(source, url), 'protocol': protocol_of(url),
                               'subdomain': 'www' in flags, 'metadata': variant[1:]}
         counts[kind] = (sources, entries, entries)  # Duplicate URLs already rejected.
     if wanted is None:
@@ -226,7 +244,8 @@ def is_print_crashtest(url):
     return '-' in stem and stem.rsplit('-', 1)[1].split('.', 1)[0].lower() == 'print'
 
 
-def defer(case, host, *, defer_nested=False, defer_routing=False, defer_https=False, defer_sites=False):
+def defer(case, host, *, defer_nested=False, defer_routing=False, defer_https=False, defer_sites=False,
+          defer_protocols=False):
     kind, url = case['type'], case['url']
     if kind == 'print-reftest':
         return 'print comparison unavailable'
@@ -249,37 +268,37 @@ def defer(case, host, *, defer_nested=False, defer_routing=False, defer_https=Fa
             return 'crashtest routing mismatch'
         if url.startswith('/css/printing/') or re.search(r'-print(?:-ref)?(?:\.tentative)?\.html$', url):
             return 'print media routing'
-    # Match the actual routing decision in test/wpt-suite.mjs. Never rewrite a URL.
-    route = 'http'
-    if '.https.' in url:
-        route = 'https'
-    if case['protocol'] != route:
+    if defer_protocols and case['protocol'] != ('https' if '.https.' in url else 'http'):
+        # Before version 6 the name alone chose between the servers for HTTP/1.1.
         return 'other protocol or routing'
-    if defer_https and route == 'https' and host == 'native':
+    if case['protocol'] not in PORTS:
+        return 'HTTP/3 unavailable'
+    if defer_https and case['protocol'] == 'https' and host == 'native':
         # Plans before version 4 had no certificate the native host could verify.
         return 'native HTTPS unavailable'
     return None
 
 
 def generate(inventory, selection, size, *, historical_setup=None, defer_nested=False, defer_routing=False,
-             defer_https=False, defer_sites=False):
+             defer_https=False, defer_sites=False, defer_protocols=False):
     config = setup()
     if historical_setup is not None:
         config = {**config, **historical_setup}
         del config['sitesSha256'], config['namedSites']
     cases, baseline, dependencies = load_cases(inventory, selection, config['wpt'])
     files = {}
-    version = 2 if (historical_setup is not None or defer_nested or defer_routing or defer_https or defer_sites) else 5
+    version = 2 if (historical_setup is not None or defer_nested or defer_routing or defer_https or defer_sites
+                    or defer_protocols) else 6
     plan = {'version': version, 'setup': config, 'size': size, 'baseline': baseline,
             'coverageSha256': digest(encode(cases)), 'cases': cases, 'hosts': {}}
-    if dependencies and version == 5:
+    if dependencies and version == 6:
         plan['referenceDependencies'] = dependencies
     for host in HOSTS:
         groups = defaultdict(list)
         deferred = {}
         for case in cases:
             reason = defer(case, host, defer_nested=defer_nested, defer_routing=defer_routing, defer_https=defer_https,
-                           defer_sites=defer_sites)
+                           defer_sites=defer_sites, defer_protocols=defer_protocols)
             if reason:
                 deferred[case['url']] = reason
             else:
@@ -548,13 +567,7 @@ def check_reftest(url, result, refs, host):
     check(all(not c.get('cycle') and not c.get('error') and 'actual' not in c for c in links),
           f'{url}: incomplete or cyclic link')
     check(all(c['depth'] <= 32 for c in links), f'{url}: reference depth overflow')
-    scheme = 'http'
-    port = 8000
-    if '.https.' in url:
-        scheme, port = 'https', 8443
-    if 'www' in name_flags(url):
-        host = 'www.' + host
-    origin = f'{scheme}://{host}:{port}'
+    origin = page_origin(url, protocol_of(url), host)
     remaining = iter(links)
 
     def visit(source, ancestors):
@@ -586,6 +599,42 @@ def check_reftest(url, result, refs, host):
     check(passed == (actual == 'PASS'), f'{url}: conflicting reftest verdict')
 
 
+def page_origin(url, protocol, host):
+    www = 'www.' if 'www' in name_flags(url) else ''
+    return f"{'http' if protocol == 'http' else 'https'}://{www}{host}:{PORTS[protocol]}"
+
+
+# What starts the workers of WPT's wrappers, as tools/serve/serve.py writes them.
+WORKERS = {'dedicatedworker': ('worker', '.worker.js'), 'dedicatedworker-module': ('worker', '.worker-module.js'),
+           'sharedworker': ('shared_worker', '.worker.js'), 'sharedworker-module': ('shared_worker', '.worker-module.js'),
+           'serviceworker': ('service_worker', '.worker.js'), 'serviceworker-module': ('service_worker', '.worker-module.js')}
+
+
+def check_transport(url, result, item, host):
+    """Compare what test/wpt-transport.mjs saw with the protocol and global of the manifest."""
+    seen = result.get('transport')
+    scored = result['actual'] in ('PASS', 'FAIL')
+    if seen is None and not scored:
+        return
+    check(isinstance(seen, dict) and seen.keys() == {'document', 'workers', 'sockets'}
+          and all(isinstance(seen[k], list) and all(isinstance(row, list) and len(row) == 2 for row in seen[k])
+                  for k in ('workers', 'sockets')), f'{url}: missing transport evidence')
+    origin = page_origin(url, item['protocol'], shard_setup(host, item)['origin'])
+    expected = dict(origin=origin, protocol='h2' if item['protocol'] == 'h2' else 'http/1.1')
+    # Without a result there may be no page either, but never another one.
+    check(seen['document'] == expected or (seen['document'] is None and not scored),
+          f"{url}: wrong transport {seen['document']}")
+    for place, status in seen['sockets']:
+        check(status == (200 if urlsplit(place).port == PORTS['h2'] else 101), f'{url}: wrong socket transport {place}')
+    if scored and item['global'] in WORKERS:
+        kind, ending = WORKERS[item['global']]
+        parts = urlsplit(url)
+        # NAME.any.GLOBAL.html runs NAME.any.worker.js, and NAME.worker.html its own script.
+        stem = re.sub(r'\.[\w-]+\.html$', '', parts.path, flags=re.ASCII)
+        script = origin + stem + ending + ('?' + parts.query if parts.query else '')
+        check([kind, script] in seen['workers'], f"{url}: no {item['global']} ran {script}")
+
+
 def check_crashtest(url, result):
     actual = result.get('actual')
     reason = str(result.get('reason') or '')
@@ -602,12 +651,18 @@ def check_crashtest(url, result):
         check(bool(reason.strip()), f'{url}: missing crashtest {actual.lower()} reason')
 
 
-def check_shard_result(url, result, kind, refs, host):
+def plan_items(plan):
+    """Each case as a shard of its own, for check_shard_result."""
+    return {c['url']: {**c, 'pac': c['metadata'][-1].get('pac')} for c in plan['cases']}
+
+
+def check_shard_result(url, result, item, refs, host):
     """Keep compact reports subject to the same routing checks as raw shard receipts."""
+    kind = item['type']
     check(result.get('manifestType', kind) == kind, f'{url}: mismatched manifestType')
+    check_transport(url, result, item, host)
     if kind == 'reftest':
-        # Only testharness files can declare a proxy.
-        check_reftest(url, result, refs, shard_setup(host, {'subdomain': 'www' in name_flags(url)})['origin'])
+        check_reftest(url, result, refs, shard_setup(host, item)['origin'])
         evidence = result.get('reftest')
         if evidence is not None:
             check(evidence.get('media') == '', f'{url}: missing or non-screen media')
@@ -647,7 +702,8 @@ def reconcile(dest, host, shard, urls, config, build, refs):
           and summary['freshContext'] is False and not summary.get('serialWorkers')
           and summary.get('testType') == shard['type']
           and summary['wptHost'] == shard_setup(host, shard)['origin'] and summary['build'] == build
-          and encode(summary.get('proxy')) == encode(reviewed_proxy(shard['pac']) if shard.get('pac') else None),
+          and encode(summary.get('proxy')) == encode(reviewed_proxy(shard['pac']) if shard.get('pac') else None)
+          and summary.get('http2Origins') == http2_origins(shard),
           'wrong setup, build or first attempt')
     if host == 'native':
         limits = summary['nativeLimitations']
@@ -703,7 +759,8 @@ def reconcile(dest, host, shard, urls, config, build, refs):
             check((actual == 'PASS') == (set(outcomes) == {'PASS'}),
                   f'{url}: conflicting harness verdict')
         check((row.get('counts') or {}) == (result.get('counts') or {}), f'{url}: conflicting aggregate counts')
-        check_shard_result(url, result, shard['type'], refs, host)
+        check(encode(result.get('transport')) == encode(row.get('transport')), f'{url}: conflicting transport evidence')
+        check_shard_result(url, result, shard, refs, host)
     expected = dict(byOutcome=dict(counts), total=len(urls), expected=counts['PASS'],
                     unexpectedFail=len(urls) - counts['PASS'], unexpectedPass=0)
     check(encode(dict(counts)) == encode(summary['actual'])
@@ -805,7 +862,7 @@ def validate_report_data(data, plan, files, index, run_attempt=1):
     check(isinstance(hosts_data, dict) and set(hosts_data) == set(HOSTS), 'invalid shard hosts')
     remaining = set(names)
     refs = reference_index(plan)
-    kinds = {c['url']: c['type'] for c in plan['cases']}
+    items = plan_items(plan)
     results_by_host = {}
     for host in HOSTS:
         entry = plan['hosts'][host]
@@ -823,7 +880,7 @@ def validate_report_data(data, plan, files, index, run_attempt=1):
         check((host in builds) == bool(selected), f'unattributed shard build: {host}')
         for url, row in results.items():
             check_no_retry_row(row, url, run_attempt)
-            check_shard_result(url, row, kinds[url], refs, host)
+            check_shard_result(url, row, items[url], refs, host)
             check(row.get('url', url) == url and row.get('host', host) == host
                   and row.get('hostMode', host) == host, f'{url}: mismatched host or url')
             check(row.get('actual') in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP')

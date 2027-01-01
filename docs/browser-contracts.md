@@ -221,7 +221,9 @@ pins revision `ed5a113c628a2fe255aad1861b2b6e6c230b1817`.
 The twelve timed-out window URLs have no declared window variant.
 The [26 worker variants](worker-script-checks.tsv) overlap one of the
 19 original runnable URLs. Run the 40 named-host cases and the four
-service worker cases on trustworthy loopback separately. The gate checks
+service worker cases on trustworthy loopback separately. WPT serves the latter over
+HTTPS, so the script runs them on native from `localhost` with a
+[certificate that it verifies](wpt-shards.md#https-on-the-native-host). The gate checks
 1,430 and 14 assertions respectively per browser. Each text MIME file
 retains ten shared failures with header values outside the byte range
 and four additional Goose failures with embedded line breaks. The HTTP

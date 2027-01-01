@@ -236,6 +236,15 @@ class Provider(unittest.TestCase):
         self.assertTrue(Atspi.Component.scroll_to(far, Atspi.ScrollType.ANYWHERE))
         self.assertIn('showing', states(far))
 
+    def test_a_place_that_has_no_number_on_the_bus(self):
+        self.driver.run("far.style.left = '1e10px'; far.style.width = '1e10px'")
+        try:
+            Atspi.Component.get_extents(self.node('far'), Atspi.CoordType.WINDOW)
+        except GLib.Error:
+            pass
+        # Whatever it says of that, it goes on.
+        self.assertEqual(self.node('press').get_name(), 'Press')
+
     def test_tables_and_selection(self):
         table, cells = self.node('table'), Atspi.TableCell
         grid = [[Atspi.Table.get_accessible_at(table, row, column).get_name() for column in range(4)] for row in range(3)]
