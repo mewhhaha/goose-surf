@@ -440,7 +440,7 @@ export class Browser {
       if (place && !sandboxFlags && frame.engine &&
           (frame.origin !== 'null' || (!frame.cspSandboxed && frame.allows('popups-to-escape-sandbox')) ||
            (/^about:blank(?:#|$)/.test(url) && !frame.opaque && /^about:blank(?:#|$)/.test(frame.url))))
-        opening.popup = {place, engine:frame.engine.owner ?? frame.engine, origin:frame.origin, site:frame.site, url:isBlank(url) ? url : 'about:blank'};
+        opening.popup = {place, engine:frame.engine.owner ?? frame.engine, origin:frame.origin, site:frame.site, secure:frame.secure, url:isBlank(url) ? url : 'about:blank'};
       // Its first window is as big as the one that opened it, and so are the next.
       const {width, height} = page.metrics;
       if (opening.popup && !size && width) opening.metrics = {width, height};

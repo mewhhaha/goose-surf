@@ -235,8 +235,8 @@ The separate template sample has no new measurement in this follow-up.
   before it can register a listener. With the same origin the registration
   and callback both run. The two BroadcastChannel multi-global tests also
   require cross-origin document sharing. Keep separate engines for separate
-  origins. The native WPT host additionally lacks the subdomain routing of
-  the Node test server.
+  origins. The native WPT host additionally lacked the subdomain routing of
+  the Node test server. With it, [the results are the same](wpt-495.md).
 * **#78** Worker blocking, a local asynchronous notification and its
   settlement have a separate control in `workerAtomics`. Cross-worker
   notification needs shared storage. The wire serializer rejects a
