@@ -111,7 +111,7 @@ const keptFrom = (policy, origin, url) => {
   return site(origin) !== site(url) || (from.protocol !== 'https:' && url.startsWith('https:'));
 };
 // Header names as browsers write them.
-const CASES = new Map(['Accept', 'Accept-Encoding', 'Accept-Language', 'Authorization', 'Cache-Control', 'Content-Type', 'Cookie', 'Origin', 'Pragma', 'Referer', 'Sec-Fetch-Dest', 'Sec-Fetch-Mode', 'Sec-Fetch-Site', 'Sec-Fetch-User', 'User-Agent'].map(n => [n.toLowerCase(), n]));
+const CASES = new Map(['Accept', 'Accept-Encoding', 'Accept-Language', 'Authorization', 'Cache-Control', 'Content-Type', 'Cookie', 'Origin', 'Pragma', 'Referer', 'Sec-Fetch-Dest', 'Sec-Fetch-Mode', 'Sec-Fetch-Site', 'Sec-Fetch-User', 'Sec-GPC', 'User-Agent'].map(n => [n.toLowerCase(), n]));
 // The last policy a Referrer-Policy header names that is one.
 export const referrerPolicyOf = header => header.split(',').map(t => t.trim().toLowerCase()).findLast(t => VALID_RP.has(t)) ?? '';
 const VALID_RP = new Set(['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url']);
@@ -672,20 +672,20 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
   const fu = frame.url;
   const siteUrl = fu.charCodeAt(0) === 97 && fu.startsWith('about:') ? frame.site : fu;
   const rp = frame.referrerPolicy;
-  const ua = page.userAgent, language = page.emulation.acceptLanguage;
+  const ua = page.userAgent, language = page.emulation.acceptLanguage, { gpc } = page;
   const d = dest || '';
   if (frame._fastLastProf !== undefined &&
       frame._fastReqOrig === origin &&
       frame._fastReqSite === siteUrl &&
       frame._fastReqRp === rp &&
-      frame._fastReqUa === ua && frame._fastReqLanguage === language &&
+      frame._fastReqUa === ua && frame._fastReqLanguage === language && frame._fastReqGpc === gpc &&
       frame._fastLastKind === kind &&
       frame._fastLastMode === mode &&
       frame._fastLastDest === d) {
     return frame._fastLastProf;
   }
   let cache = frame._fastReqCache;
-  if (!cache || frame._fastReqSite !== siteUrl || frame._fastReqRp !== rp || frame._fastReqUa !== ua || frame._fastReqLanguage !== language || frame._fastReqOrig !== origin) {
+  if (!cache || frame._fastReqSite !== siteUrl || frame._fastReqRp !== rp || frame._fastReqUa !== ua || frame._fastReqLanguage !== language || frame._fastReqGpc !== gpc || frame._fastReqOrig !== origin) {
     let ref = null;
     if (siteUrl && (siteUrl.startsWith('http://') || siteUrl.startsWith('https://'))) {
       ref = refererFor(rp, siteUrl, { origin, protocol: oInfo.isHttps ? 'https:' : 'http:' });
@@ -696,6 +696,7 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
     frame._fastReqRp = rp;
     frame._fastReqUa = ua;
     frame._fastReqLanguage = language;
+    frame._fastReqGpc = gpc;
     frame._fastReqOrig = origin;
     frame._fastReqRef = ref;
   }
@@ -729,6 +730,12 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
       const sfdJ = JSON.stringify(sfd), sfmJ = JSON.stringify(sfm);
       jsonTail = ',"sec-fetch-dest":' + sfdJ + ',"sec-fetch-mode":' + sfmJ + ',"sec-fetch-site":"same-origin"}';
       wireSecOnly = ',"Sec-Fetch-Dest":' + sfdJ + ',"Sec-Fetch-Mode":' + sfmJ + ',"Sec-Fetch-Site":"same-origin"';
+    }
+    if (gpc) {
+      secPairs.unshift(['sec-gpc', '1']);
+      secOut.unshift(['Sec-GPC', '1']);
+      jsonTail = ',"sec-gpc":"1"' + jsonTail;
+      wireSecOnly = ',"Sec-GPC":"1"' + wireSecOnly;
     }
     const acceptJ = JSON.stringify(acceptVal), uaJ = JSON.stringify(ua), languageJ = JSON.stringify(language);
     const jsonHead = '{"accept":' + acceptJ + ',"accept-language":' + languageJ + ',"user-agent":' + uaJ;
@@ -1924,7 +1931,7 @@ export class PageNetwork {
       return Promise.reject(e);
     }
   }
-  async _loadSlow(frame, id, type, startedMs, control, fastResumed, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker, initiator, worker }) {
+  async _loadSlow(frame, id, type, startedMs, control, fastResumed, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker, initiator, worker, gpc = this._page.gpc }) {
     const page = this._page;
     const started = startedMs / 1000;
     const quietSW = !!(frame.serviceWorker || bypassWorkers), detailed = this.detailed && !quietSW;
@@ -2086,6 +2093,7 @@ export class PageNetwork {
           else if (h.has('authorization')) given = null;
           if (cookie) h.set('cookie', cookie);
           if (required) h.set('sec-required-csp', required);
+          if (gpc && isHttp) h.set('sec-gpc', '1');
           request = { url: hop, method, headers: [...h], body };
         }
         // A canvas draw may use an already available face synchronously.
@@ -2128,6 +2136,7 @@ export class PageNetwork {
               'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'cors',
               'sec-fetch-site': !origin || origin === 'null' ? 'cross-site' : preflightTarget.origin === origin ? 'same-origin' : sameSiteOrigin(origin, preflightTarget) ? 'same-site' : 'cross-site',
             } : {}),
+            ...(gpc ? { 'sec-gpc': '1' } : {}),
             'user-agent': page.userAgent,
           });
           let ok;

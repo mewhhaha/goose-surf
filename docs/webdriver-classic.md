@@ -56,8 +56,10 @@ The server has every endpoint of the
 [WebDriver standard](https://w3c.github.io/webdriver/#endpoints): sessions,
 timeouts, navigation, windows, frames, elements, shadow roots, scripts, cookies,
 actions, prompts, screenshots and print, plus
-[Set Permission](https://w3c.github.io/permissions/#automation). Commands of
-other standards give `unknown command`.
+[Set Permission](https://w3c.github.io/permissions/#automation) and
+[Global Privacy Control](https://w3c.github.io/gpc/#automation), which is off
+until a client [sets it](../CDP.md#navigation-print-and-input-details). Commands
+of other standards give `unknown command`.
 
 A window handle is the DevTools target ID. `webSocketUrl: true` gives the
 address of the session's [BiDi WebSocket](webdriver-bidi.md#connect). Windows are

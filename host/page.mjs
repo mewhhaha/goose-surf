@@ -172,6 +172,7 @@ export class Page {
   #cast = null;
   #castSequence = 0;
   #cacheOverrides = new Set();
+  gpc = false; // the browser's setting as it was when the document began to load
   #chooser = false;
   #closed = false;
 

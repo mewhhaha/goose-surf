@@ -26,7 +26,7 @@ export class PageSocket {
     if (page.browser.blockRequest?.(url,'WebSocket')) { this.#fail('net::ERR_BLOCKED_BY_CLIENT'); return; }
     if (network.unreachable(href)) { this.#fail('net::ERR_FAILED'); return; }
     const cookie = jar.header(href, /^https?:/.test(frame.site) ? frame.site : null);
-    const headers = { ...network.extraHeaders, Origin: frame.origin, 'User-Agent': page.userAgent, ...(cookie ? { Cookie: cookie } : {}) };
+    const headers = { ...network.extraHeaders, Origin: frame.origin, 'User-Agent': page.userAgent, ...(cookie ? { Cookie: cookie } : {}), ...(page.gpc ? { 'Sec-GPC': '1' } : {}) };
     this.#emit('WillSendHandshakeRequest', { timestamp: now(), wallTime: Date.now() / 1000, request: { headers } });
     let ws;
     try { ws = new WebSocket(url, { protocols, headers }); } catch (e) { this.#fail(e.message); return; }

@@ -39,8 +39,24 @@ const pages = {
     for (const type of ['touchstart', 'touchend']) addEventListener(type, e => seen.push([type, e.target.id, e.changedTouches.length, e.touches.length]));
     const pens = [];
     addEventListener('pointerdown', e => pens.push([e.pointerType, e.tiltX, e.tiltY, e.altitudeAngle, e.azimuthAngle]));</script>`,
+  '/privacy': '<!doctype html><title>Privacy</title><link rel=stylesheet href="/privacy.css"><iframe src="/privacy-frame"></iframe><img src="/privacy.png"><script src="/privacy.js"></script>',
 };
-const server = createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }).end(pages[req.url] ?? ''); });
+const scripts = {
+  '/privacy.js': 'document.title = navigator.globalPrivacyControl',
+  '/privacy-worker.js': "fetch('/privacy-by-worker').then(() => postMessage(navigator.globalPrivacyControl))",
+  '/privacy-service.js': `onfetch = e => { if (e.request.url.endsWith('/privacy-service')) e.respondWith(fetch('/privacy-by-service').then(() => new Response(navigator.globalPrivacyControl))); };
+    oninstall = () => skipWaiting(); onactivate = e => e.waitUntil(clients.claim());`,
+};
+// What was asked for, each with its Sec-GPC fields.
+const asked = [];
+const note = req => asked.push([`${req.method} ${req.url}`, ...req.rawHeaders.flatMap((name, i, all) => i % 2 || name.toLowerCase() !== 'sec-gpc' ? [] : [`${name.toLowerCase()}: ${all[i + 1]}`])]);
+const server = createServer((req, res) => {
+  note(req);
+  if (req.url === '/privacy-to') return res.writeHead(302, { location: '/privacy' }).end();
+  const shared = req.url === '/privacy-shared' && { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'x-own', 'access-control-max-age': '0' };
+  res.writeHead(200, { 'content-type': scripts[req.url] ? 'text/javascript' : 'text/html', ...shared }).end(pages[req.url] ?? scripts[req.url] ?? '');
+});
+server.on('upgrade', (req, socket) => { note(req); socket.destroy(); });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const origin = `http://127.0.0.1:${server.address().port}`, native = process.env.KS_HOST;
@@ -208,6 +224,67 @@ try {
   const pens = await page.evaluate('pens');
   assert.equal(pens.length, 3);
   near(pens, [['touch', -15, 30, 1, 2], ['touch', 20, 0, Math.PI / 2 - 20 * Math.PI / 180, 0], ['pen', 72, 39, 0.3, 0.25]]);
+
+  // ---------------------------- Global Privacy Control, https://w3c.github.io/gpc/
+  const privacy = gpc => cdp.send('Browser.setGlobalPrivacyControl', { gpc });
+  assert.deepEqual(await cdp.send('Browser.getGlobalPrivacyControl'), { gpc: false }, 'it is off by default');
+  for (const value of [undefined, null, 1, 'true', {}]) await assert.rejects(privacy(value), e => e.code === -32602, `${value}`);
+  const own = 'navigator.globalPrivacyControl', ask = path => page.evaluate(`fetch('${path}').then(() => ${own})`);
+  const loads = ['/privacy-to', '/privacy', '/privacy.css', '/privacy-frame', '/privacy.png', '/privacy.js'].map(path => 'GET ' + path).sort();
+  const visit = async (path, signal) => {
+    asked.length = 0;
+    await page.go(path);
+    assert.deepEqual(asked.splice(0).sort(), loads.map(load => [load, ...signal]));
+    assert.deepEqual(await page.evaluate(`[${own}, document.title, frames[0].${own}]`), [!!signal.length, `${!!signal.length}`, !!signal.length]);
+  };
+  const ways = [
+    ['GET /privacy-a', "fetch('/privacy-a')"], ['POST /privacy-b', "fetch('/privacy-b', { method: 'POST', body: 'x' })"],
+    ['GET /privacy-worker.js', "new Promise(done => { new Worker('/privacy-worker.js').onmessage = e => done(e.data); }).then(it => { if (it !== navigator.globalPrivacyControl) throw Error('the worker sees ' + it); })"],
+    ['GET /privacy-by-worker'], ['OPTIONS /privacy-shared', `fetch('${other}/privacy-shared', { headers: { 'x-own': '1' } })`], ['GET /privacy-shared'],
+    ['GET /privacy-socket', "new Promise(done => { new WebSocket(location.origin.replace('http', 'ws') + '/privacy-socket').onclose = done; })"],
+  ];
+  const everyWay = async signal => {
+    asked.length = 0;
+    for (const [, run] of ways) if (run) await page.evaluate(`${run}.then(() => {})`);
+    assert.deepEqual(asked.splice(0).sort(), ways.map(([name]) => [name, ...signal]).sort());
+  };
+  const on = ['sec-gpc: 1'];
+  await visit('/privacy-to', []);
+  assert.deepEqual(await page.evaluate(`(({ get, set, enumerable, configurable }) => { let error; try { get.call({}); } catch (e) { error = e.name; } return [typeof get, typeof set, enumerable, configurable, error]; })(Object.getOwnPropertyDescriptor(Navigator.prototype, 'globalPrivacyControl'))`),
+    ['function', 'undefined', true, true, 'TypeError']);
+  await page.evaluate("navigator.serviceWorker.register('/privacy-service.js').then(() => navigator.serviceWorker.ready).then(() => {})");
+  const byService = () => page.evaluate("fetch('/privacy-service').then(r => r.text())");
+  assert.equal(await byService(), 'false');
+  await everyWay([]);
+  // A page keeps what it began with, and the next one has the new setting.
+  assert.deepEqual(await privacy(true), { gpc: true });
+  assert.deepEqual(await cdp.send('Browser.getGlobalPrivacyControl'), { gpc: true });
+  assert.deepEqual([await page.evaluate(own), await ask('/privacy-c'), asked.splice(0)], [false, false, [['GET /privacy-c']]]);
+  await visit('/privacy-to', on);
+  await everyWay(on);
+  assert.deepEqual([await byService(), asked.splice(0)], ['true', [['GET /privacy-by-service', ...on]]]);
+  await page.evaluate('navigator.serviceWorker.getRegistration().then(it => it.unregister()).then(() => {})');
+  await visit('/privacy-to', on);
+  // There is one field, whatever else the client sends, and its events have it.
+  await page.send('Network.enable');
+  events.length = 0;
+  await ask('/privacy-d');
+  const { requestId, request } = (await heard('Network.requestWillBeSent', it => it.request.url.endsWith('/privacy-d'))).params;
+  assert.equal(request.headers['sec-gpc'], '1');
+  assert.equal((await heard('Network.requestWillBeSentExtraInfo', it => it.requestId === requestId)).params.headers['Sec-GPC'], '1');
+  await page.send('Network.setExtraHTTPHeaders', { headers: { 'Sec-GPC': '0' } });
+  asked.length = 0;
+  await ask('/privacy-e');
+  await page.send('Network.setExtraHTTPHeaders', { headers: {} });
+  await page.send('Network.disable');
+  assert.deepEqual(asked.splice(0), [['GET /privacy-e', ...on]]);
+  assert.deepEqual(await privacy(false), { gpc: false });
+  assert.equal(await ask('/privacy-f'), true);
+  // Another tab goes by the setting, and not by the page that opens it.
+  await page.evaluate("new Promise(done => { const w = open('/privacy-tab'); const wait = () => w.location.pathname === '/privacy-tab' && w.document.readyState === 'complete' ? done() : setTimeout(wait, 10); wait(); }).then(() => {})");
+  assert.deepEqual(asked.splice(0), [['GET /privacy-f', ...on], ['GET /privacy-tab']]);
+  await visit('/privacy-to', []);
+  await everyWay([]);
   await page.close();
   console.log(`automation contracts: passed on the ${native ? 'native' : 'Node'} host`);
 } finally {

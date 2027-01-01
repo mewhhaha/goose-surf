@@ -148,6 +148,13 @@ try {
   await no('unknown error', 500, 'POST', `${path}/url`, { url: `https://127.0.0.1:${secure}/` });
   if (native) assert.equal(handshakes, 0);
 
+  // --------------------------------------------------- Global Privacy Control
+  assert.deepEqual(await get('/privacy'), { gpc: false });
+  for (const gpc of [undefined, null, 1, 'true', [], {}]) await no('invalid argument', 400, 'POST', `${path}/privacy`, { gpc });
+  assert.deepEqual([await post('/privacy', { gpc: true }), await get('/privacy')], [{ gpc: true }, { gpc: true }]);
+  await go('/next');
+  assert.equal(await script('return navigator.globalPrivacyControl'), true);
+
   // ---------------------------------------------------- documents and elements
   await go('/form');
   assert.deepEqual([await get('/url'), await get('/title')], [`${origin}/form`, 'Form']);
@@ -283,7 +290,9 @@ try {
   assert.equal((await ok('GET', '/status')).ready, true);
   await start({ unhandledPromptBehavior: 'ignore' });
   assert.equal(await get('/url'), 'about:blank');
+  assert.deepEqual(await get('/privacy'), { gpc: false }, 'a session kept the setting of another');
   await go('/next');
+  assert.equal(await script('return navigator.globalPrivacyControl'), false);
   assert.deepEqual(await get('/cookie'), [], 'a session kept the cookies of another');
   assert.deepEqual(await remove('/window'), []);
   await no('invalid session id', 404, 'GET', `${path}/url`);
