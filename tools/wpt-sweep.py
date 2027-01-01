@@ -176,6 +176,9 @@ def check_reference(dest, shard, urls, config, version, refs):
                  'wrong setup or first attempt')
     shards.check(results.keys() == set(urls) and Counter(r['test'] for r in raw['results']) == Counter(urls),
                  'incomplete or duplicate coverage')
+    # A page of Chromium does not tell of its shared and service workers, only the results do.
+    if shard['global'].startswith(('shared', 'service')):
+        shard = {**shard, 'global': 'window'}
     for url, result in results.items():
         shards.check_shard_result(url, result, shard, refs, 'node')
     return results, summary
