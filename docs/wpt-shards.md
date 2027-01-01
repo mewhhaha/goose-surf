@@ -26,7 +26,8 @@ a reference, and the one reporting a cache hit varied by run.
 
 Both hosts returned `click` where navigation test `007.html` expected `href`.
 Native timed out on `004.html`. Its frame constructs a `www.` subdomain,
-outside native loopback routing, so cross-origin behavior remains unverified.
+outside native loopback routing, so this run left cross-origin behavior unverified.
+It [has that name](#tests-that-need-names) since version 7.
 The Node HTTPS fixture never cleared `test-wait`. These timeouts record
 attempts without establishing a browser defect.
 
