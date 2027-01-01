@@ -30,7 +30,7 @@ which may begin with `*.`.
 | Host | How it is confined |
 | --- | --- |
 | Node | [`loopback.mjs`](../tools/webdriver/loopback.mjs) is preloaded. Designated names resolve to `127.0.0.1`, no other name resolves, and no socket connects to another host or port. |
-| Native | The origins become `KS_FIXTURE_ORIGINS`, and the host enforces its own [loading policy](loading-policy.md). The tool gives it loopback names only, and HTTPS only with `--certificates`. |
+| Native | The origins become `KS_FIXTURE_ORIGINS`, and the host enforces its own [loading policy](loading-policy.md). Names of the `test` domain have to be exact, so an origin with `*.` stops the tool. HTTPS needs `--certificates`. |
 
 This confines the driver's own browser. The preload guards test fixtures and is
 no sandbox. The tool adds no permission to the released
@@ -92,13 +92,11 @@ nothing and reads no expectations. `receipt.json` has one row per URL for
 `tools/wpt-ledger.py --wdspec`, next to the wptrunner report and logs.
 `--include URL-PREFIX` runs fewer URLs and writes no receipt.
 
-On the Node host the test documents come from `https://web-platform.test`,
-checked against the pinned WPT certificates. The tool gives the native host only
-loopback names, so for it the runner sets WPT's `browser_host` to `localhost`
-and its other host to `127.0.0.1`. It makes an authority and a certificate for
-those names for that run alone. No URL is left out on either host. A test that
-names `web-platform.test` itself, or uses a subdomain of the other host, cannot
-pass that way.
+On both hosts the test documents come from `https://web-platform.test`, checked
+against the pinned WPT certificates. The native host gets each of the 62 names
+of WPT's servers as an exact
+[fixture name](loading-policy.md#names-and-proxies-for-fixtures). No URL is left
+out on either host.
 
 ### Results
 

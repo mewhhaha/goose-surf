@@ -53,6 +53,7 @@ def product():
 
 CONFIG = SimpleNamespace(
     ssl_config=dict(ca_cert_path='/run/ca.pem'), browser_host='web-platform.test', alternate_hosts={'alt': 'not-web-platform.test'},
+    domains_set={'web-platform.test', 'www.web-platform.test', 'not-web-platform.test', 'www.www1.not-web-platform.test'},
     ports={'http': [9000, 9001], 'http-local': [9002], 'https': [9004], 'ws': [9008], 'wss': [9009], 'h2': [9010], 'dns': [9013]})
 
 
@@ -69,19 +70,6 @@ class Inventory(unittest.TestCase):
         self.assertEqual(wdspec.inventory(manifest, 'classic'), {
             CLASSIC: None, LONG: 'long', '/webdriver/tests/classic/variants/v.py?a': None, '/webdriver/tests/classic/variants/v.py?b': None,
             wdspec.INFRASTRUCTURE: None})
-
-    def test_each_host_has_certificates_for_its_own_names(self):
-        pinned = wdspec.certificates('node', Path('/wpt'), None)
-        self.assertEqual([str(p) for p in pinned], [f'/wpt/tools/certs/{n}' for n in ('cacert.pem', 'web-platform.test.key', 'web-platform.test.pem')])
-        seen = set()
-        for _ in range(2):
-            with TemporaryDirectory() as folder:
-                authority, key, certificate = wdspec.certificates('native', Path('/wpt'), folder)
-                seen.add(authority.read_text())
-                self.assertIn('PRIVATE KEY', key.read_text())
-                self.assertEqual(key.stat().st_mode & 0o777, 0o600)
-                self.assertIn('CERTIFICATE', certificate.read_text())
-        self.assertEqual(len(seen), 2)
 
     def test_ports_stay_in_the_range_that_was_given(self):
         ports = wdspec.ports(9100)
@@ -162,12 +150,10 @@ class Product(unittest.TestCase):
         self.assertIn('https://*.not-web-platform.test:9004', node)
         self.assertIn('http://127.0.0.1:9002', node)
         self.assertFalse([o for o in node if ':9010' in o or ':9013' in o])
-        # The native host only has loopback's own names.
-        self.assertEqual({o.split('/')[2].split(':')[0] for o in self.module.origins(CONFIG, True)}, {'127.0.0.1'})
-        local = SimpleNamespace(**{**vars(CONFIG), **wdspec.LOOPBACK})
-        for native in (False, True):
-            self.assertEqual({o.split('/')[2].split(':')[0] for o in self.module.origins(local, native)}, {'127.0.0.1', 'localhost'})
-        self.assertIn('https://localhost:9004', self.module.origins(local, True))
+        # The native host has every name of the servers, each in full.
+        native = self.module.origins(CONFIG, True)
+        self.assertEqual(len(native), 6 * 5)
+        self.assertEqual({o.split('/')[2].split(':')[0] for o in native}, {'127.0.0.1', *CONFIG.domains_set})
 
     def test_the_command_checks_certificates(self):
         for host in ('node', 'native'):

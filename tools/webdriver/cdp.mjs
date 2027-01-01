@@ -65,7 +65,7 @@ export class CdpError extends Error {
 const LOOPBACK = /^(127(?:\.\d{1,3}){3}|\[::1\]|localhost)$/;
 
 // Every origin a fixture server may have. A name other than loopback's must
-// belong to the reserved `test` domain and only works in the Node host.
+// belong to the reserved `test` domain. Both hosts connect it to 127.0.0.1.
 export const fixtureOrigins = list => list.map(text => {
   const m = /^(https?|wss?):\/\/((?:\*\.)?[a-z0-9.-]+|\[::1\]):(\d{1,5})$/i.exec(text);
   const host = m?.[2].toLowerCase();
@@ -82,9 +82,10 @@ export async function launchHost({ native = false, program, engine, assets, orig
     // The native host enforces the origins itself, and has them in full. A
     // WebSocket's is that of the server it begins with. HTTPS needs the
     // authority as well, which only the driver's own option names.
-    env.KS_FIXTURE_ORIGINS = [...new Set(origins.filter(o => LOOPBACK.test(o.host)).map(o => `${o.scheme.replace('ws', 'http')}://${o.host}:${o.port}`))].join(',');
+    const wide = origins.find(o => o.host.startsWith('*.'));
+    if (wide) throw new Error(`the native host takes exact names only: ${wide.host}`);
+    env.KS_FIXTURE_ORIGINS = [...new Set(origins.map(o => `${o.scheme.replace('ws', 'http')}://${o.host}:${o.port}`))].join(',');
     if (certificates) env.KS_FIXTURE_CA = resolve(certificates);
-    if (!env.KS_FIXTURE_ORIGINS) throw new Error('the native host needs a fixture origin on loopback');
     program ??= `${root}out/ks-serve`;
   } else {
     env.KS_WEBDRIVER_ORIGINS = JSON.stringify(origins);

@@ -115,7 +115,9 @@ const upgrade = scheme => (req, socket, head) => {
 };
 const plain = createPlain(answer('http')).on('upgrade', upgrade('ws'));
 const port = await listen(plain);
-const secure = createSecure(ca.issue({ dns: ['site.test', 'www.site.test', 'deep.wpt'], ips: [] }), answer('https')).on('upgrade', upgrade('wss'));
+// The longest name there can be.
+const longest = Array(4).fill('a'.repeat(60)).join('.') + '.site.test';
+const secure = createSecure(ca.issue({ dns: ['site.test', 'www.site.test', 'deep.wpt', longest], ips: [] }), answer('https')).on('upgrade', upgrade('wss'));
 const securePort = await listen(secure);
 
 // A proxy like the one of the WPT server: it answers a plain request itself, whatever
@@ -145,12 +147,13 @@ const secureRelay = behave(createSecure(ca.issue({ dns: ['localhost'] }), (req, 
 }));
 const via = `http://127.0.0.1:${await listen(relay)}`, viaSecure = `https://localhost:${await listen(secureRelay)}`;
 const top = `http://site.test:${port}`, www = `http://www.site.test:${port}`;
-const secureTop = `https://site.test:${securePort}`, secureWww = `https://www.site.test:${securePort}`;
+const secureTop = `https://site.test:${securePort}`, secureWww = `https://www.site.test:${securePort}`, secureLongest = `https://${longest}:${securePort}`;
 
 const checks = {
   async names() {
-    const { page, close } = await launch([top, www, `http://a.localhost:${port}`, secureTop, secureWww], { ca: authority });
-    for (const own of [www, top, `http://a.localhost:${port}`, secureTop, secureWww]) {
+    const origins = [www, top, `http://a.localhost:${port}`, `http://${longest}:${port}`, secureTop, secureWww, secureLongest];
+    const { page, close } = await launch(origins, { ca: authority });
+    for (const own of origins) {
       heard();
       assert.equal(await visit(page, own + '/app'), 200, own);
       assert.deepEqual(await page.evaluate(() => [location.origin, document.domain, isSecureContext]),
@@ -313,7 +316,7 @@ const checks = {
   async settings() {
     const origins = { 'a public name': 'http://example.com', 'a public name below a listed one': 'http://site.test.example.com', 'a made-up domain': 'http://name.wpt',
       'a wildcard': 'http://*.site.test', 'an empty label': 'http://a..test', 'a dot at the end': 'http://site.test.', 'a dot at the start': 'http://.test',
-      'a dash at the start': 'http://-a.test', 'a user': 'http://user@site.test', 'other letters': 'http://é.test', 'a name too long': `http://${'a'.repeat(60)}.test`,
+      'a dash at the start': 'http://-a.test', 'a user': 'http://user@site.test', 'other letters': 'http://é.test', 'a label too long': `http://${'a'.repeat(64)}.test`, 'a name too long': `http://a${longest}`,
       'no port': 'http://site.test:', 'a port out of range': 'http://site.test:65536', 'a path': 'http://site.test/app', 'another scheme': 'ftp://site.test' };
     for (const [name, value] of Object.entries(origins)) {
       const run = spawnSync(program, ['--port', '0'], { env: environment([www, value]), timeout: 5000, encoding: 'utf8' });

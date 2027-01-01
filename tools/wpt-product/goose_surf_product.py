@@ -16,7 +16,6 @@ from wptrunner.products import Product
 
 DRIVER = Path(__file__).resolve().parent.parent / 'webdriver.mjs'
 SCHEMES = ('http', 'https', 'ws', 'wss')
-LOOPBACK = ('localhost', '127.0.0.1')
 
 
 def check_args(**kwargs):
@@ -30,11 +29,11 @@ def origins(config, native):
     ports = [(scheme.split('-')[0], port) for scheme, listed in config.ports.items()
              if scheme.split('-')[0] in SCHEMES for port in listed]
     hosts = {'127.0.0.1'}
-    for domain in (config.browser_host, *config.alternate_hosts.values()):
-        if domain in LOOPBACK:
-            hosts.add(domain)
-        elif not native:
-            # The native host resolves no other names.
+    if native:
+        # The native host takes exact names only.
+        hosts |= config.domains_set
+    else:
+        for domain in (config.browser_host, *config.alternate_hosts.values()):
             hosts |= {domain, f'*.{domain}'}
     return sorted({f'{scheme}://{host}:{port}' for scheme, port in ports for host in hosts})
 
@@ -78,7 +77,6 @@ class GooseSurfBrowser(WebDriverBrowser):
         command = [self.webdriver_binary, '--port', str(self.port), *self.webdriver_args]
         for origin in origins(self.config, 'native' in self.webdriver_args):
             command += ['--fixture-origin', origin]
-        # The authority of the servers' own certificate, whichever it is.
         return command + ['--certificates', str(self.config.ssl_config['ca_cert_path'])]
 
 

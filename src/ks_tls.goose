@@ -12,7 +12,8 @@ import ks_sha;
 import ks_asym_crypto;
 
 const MAX_PLAIN: i64 = 16384;
-const MAX_NAME: i64 = 64;
+// The longest name that RFC 1035 allows, without its last dot.
+const MAX_NAME: i64 = 253;
 
 // Why a connection ended. ks_http1 tells them apart for the page's errors.
 const BROKEN: i64 = -1;
@@ -325,7 +326,7 @@ const READY: i64 = 5;
 
 struct Session {
     used: bool = false, step: i64 = HELLO, closed: bool = false, owes_update: bool = false,
-    name: u8[64] = [0; 64], name_len: i64 = 0, address: bool = false,
+    name: u8[MAX_NAME] = [0; MAX_NAME], name_len: i64 = 0, address: bool = false,
     own: u8[32] = [0; 32], master: u8[32] = [0; 32],
     receiving: Keys = Keys {}, sending: Keys = Keys {}, log: Log = Log {},
     key: u8[600] = [0; 600], key_len: i64 = 0,

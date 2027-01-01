@@ -226,7 +226,7 @@ fn made_up(name: const u8[:], proxied: bool) -> bool {
     if name.len > ks_tls::MAX_NAME { return false; }
     var reserved = false;
     for label in split(name, '.') {
-        if label.len == 0 || label[0] == '-' || label[label.len-1] == '-' { return false; }
+        if label.len == 0 || label.len > 63 || label[0] == '-' || label[label.len-1] == '-' { return false; }
         for ch in label { if !ascii::is_alnum(ch) && ch != '-' && ch != '_' { return false; } }
         reserved = label == "test" || label == "localhost" || (proxied && label == "wpt");
     }
