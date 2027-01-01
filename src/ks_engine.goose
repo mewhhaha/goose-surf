@@ -316,6 +316,7 @@ fn heap_report(es: Es&, id: i64, details: bool, reset: bool) {
         out(es, ",\"realmSlots\":"); out_int(es, es.realms.len);
         out(es, ",\"liveRealms\":"); out_int(es, es.realms.len - es.free_realms.len);
         out(es, ",\"collections\":"); out_int(es, es.collections);
+        out(es, ",\"scriptSteps\":"); out_int(es, es.jit_steps);
         out(es, ",\"internedTextBytes\":"); out_int(es, interned);
         out(es, ",\"bytecodeBytes\":"); out_int(es, es.code.len * 2 + es.wide_code.len * 4);
         out(es, ",\"textBytes\":"); out_int(es, text);

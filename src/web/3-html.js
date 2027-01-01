@@ -309,7 +309,7 @@ const documentHost = () => {
 const sameDomain = other => K.domainRecord?.domain === other.domainRecord?.domain;
 const currentDoc = () => G.document;
 const namedChild = (d, t) => { checkDocumentReceiver(d); const h = nextElement($.first(d)); if (!h || $.name(h) !== 'html' || $.ns(h) !== 0) return null; for (let c = $.first(h); c; c = $.next(c)) if ($.kind(c) === 1 && $.ns(c) === 0 && ($.name(c) === t || (t === 'body' && $.name(c) === 'frameset'))) return c; return null; };
-const plainDoc = d => (d === G.document ? !K.mainXML : !isXML(d));
+const plainDoc = d => (d === K.document ? !K.mainXML : !isXML(d));
 const makeElement = (d, n, o, parsed = false) => {
   const explicit = o && typeof o === 'object' ? o.customElementRegistry : undefined;
   const is = o && typeof o === 'object' && o.is !== undefined ? str(o.is) : null;
@@ -385,7 +385,7 @@ const makeProcessingInstruction = (doc, target, data) => {
   return pi;
 };
 const checkDocumentReceiver = d => {
-  if (!$.isNode(d) || $.kind(d) !== 9) throw new TypeError('Illegal invocation');
+  if (d !== K.document && (!$.isNode(d) || $.kind(d) !== 9)) throw new TypeError('Illegal invocation');
 };
 const documentRealm = d => { checkDocumentReceiver(d); return peerRealm(d); };
 // Instances from same-origin frames may be passed to borrowed methods.
@@ -463,7 +463,7 @@ class Document extends Node {
     const w = documentRealm(this); if (w) return w.Document.prototype.createElement.apply(this, arguments);
     if (n === undefined) needCount(1, $.argumentCount(), "'createElement' on 'Document'");
     n = str(n);
-    if (o === undefined && this === G.document && !K.mainXML) {
+    if (o === undefined && this === K.document && !K.mainXML) {
       const element = $.tryElement(n);
       if (element) return element;
     }
