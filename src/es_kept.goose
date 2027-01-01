@@ -13,7 +13,9 @@
 //   SEED_STOCK    a built-in, unchanged
 //   SEED_GLOBAL   a window or the global object of a worker. Pages write to it
 //                 all the time, so only the built-ins that they replace there
-//                 are noted, in an object that holds nothing else.
+//                 are noted, in an object that holds nothing else. What pages
+//                 make or replace on it has the flag PF_PAGE: isolated worlds
+//                 inherit from the window, but don't see that.
 //   SEED_KEPT     a built-in with a copy
 // and from 0 on one whose properties still wait in seed_objs. Compiled code
 // (es_jit.c) reads objects from -1 down itself, writes only what plain_write
@@ -30,6 +32,12 @@ const SEED_KEPT: i64 = 0x7FFFFFFF;
 fn prelude_runs(es: const Es&) -> bool {
     return es.fp > 0 && es.page_view != es.fp && clean_side(es, es.frames[es.fp - 1].tmpl);
 }
+// Does code of a page run, or a built-in function that it called?
+fn page_runs(es: const Es&) -> bool {
+    return es.fp > 0 && !es.loading_prelude && !es.gc_host && !clean_side(es, es.frames[es.fp - 1].tmpl);
+}
+// Does code of an isolated world run?
+fn world_runs(es: const Es&) -> bool { return es.fp > 0 && world_off(es.frames[es.fp - 1].world) != 0; }
 // The prelude does not see what scripts declare with let, const or class. An
 // isolated world sees its own declarations, which have a key of their own.
 fn sees_lex(es: const Es&, world: i64) -> bool { return world_off(world) != 0 || !prelude_runs(es); }
@@ -71,6 +79,25 @@ fn kept_global(es: Es&, global: i64, name: i64) -> i64 {
     let copy = kept_copy(es, global);
     return if copy >= 0 && own_prop(es, copy, name) >= 0 { copy } else { -1 };
 }
+// Would a page make a global, if `o` got the property `key` now? add_prop marks
+// what code of the page adds itself, page_made what the prelude added for it.
+fn page_makes(es: Es&, o: i64, key: i64) -> bool {
+    return es.objs[o].seed_idx == SEED_GLOBAL as i32 && page_runs(es) && own_prop(es, o, key) < 0;
+}
+fn page_made(es: Es&, o: i64, key: i64) {
+    let p = own_prop(es, o, key);
+    if p >= 0 { es.props[p].flags = es.props[p].flags | (PF_PAGE as u8); }
+}
+// The built-in `key` that a page replaced in object `o`, or -1.
+fn kept_prop(es: Es&, o: i64, key: i64) -> i64 {
+    let copy = if es.kept_any { kept_copy(es, o) } else { -1 };
+    return if copy >= 0 { own_prop(es, copy, key) } else { -1 };
+}
+// Whether an isolated world finds global `name` in the page's window.
+fn world_shares(es: Es&, global: i64, name: i64) -> bool {
+    let p = own_prop(es, global, name);
+    return p >= 0 && (es.props[p].flags & PF_PAGE) == 0;
+}
 fn stock_kind(es: const Es&, o: i64) -> i64 {
     let s: i64 = es.objs[o].seed_idx;
     return if s < 0 || s == SEED_KEPT { s } else { es.seed_objs[s].seed_idx as i64 };
@@ -108,7 +135,14 @@ fn kept_before_write(es: Es&, o: i64, key: i64) -> i64 {
     if kind == SEED_GLOBAL {
         let copy = if es.kept_any { kept_copy(es, o) } else { -1 };
         let noted = if copy >= 0 { own_prop(es, copy, key) } else { -1 };
-        if own_code { if noted >= 0 { remove_prop(es, copy, noted); } return -1; }
+        if own_code {
+            if noted >= 0 {
+                remove_prop(es, copy, noted);
+                let p = own_prop(es, o, key);
+                if p >= 0 { es.props[p].flags = es.props[p].flags & ~(PF_PAGE as u8); }
+            }
+            return -1;
+        }
         if noted < 0 { keep_global(es, o, copy, key); }
         return -1;
     }
@@ -127,14 +161,14 @@ fn kept_before_write(es: Es&, o: i64, key: i64) -> i64 {
 }
 fn keep_global(es: Es&, global: i64, held: i64, key: i64) {
     let p = own_prop(es, global, key);
-    if p < 0 { return; }
+    // What the page put there itself is no concern of the prelude.
+    if p < 0 || (es.props[p].flags & PF_PAGE) != 0 { return; }
     let pr = es.props[p];
     var f: i64 = -1;
     if (pr.flags & PF_ACCESSOR) != 0 {
         let pair = es.accessors[prop_access(pr)];
         f = if pair.getter >= 0 { pair.getter } else { pair.setter };
     } else if pv_k(pr.v) == VK_OBJ { f = pv_r(pr.v); }
-    // What the page put there itself is no concern of the prelude.
     if f < 0 || es.objs[f].seed_idx == -1 { return; }
     var copy = held;
     if copy < 0 {
@@ -142,6 +176,7 @@ fn keep_global(es: Es&, global: i64, held: i64, key: i64) {
         kept_hold(es, global, copy);
     }
     kept_add(es, copy, p);
+    es.props[p].flags = es.props[p].flags | (PF_PAGE as u8);
     es.proto_ver += 1;
 }
 

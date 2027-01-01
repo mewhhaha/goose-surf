@@ -184,6 +184,31 @@ try {
   for (const n of [1, 20000]) assert.equal(await aside(`often(${n})`), `${n}number3`);
   assert.equal(await aside('[new globalThis.Map([[1, 2]]).size, typeof globalThis.Set].join()'), '1,function');
 
+  // The globals of the page aren't there for it, however the page made them or
+  // it asks, and what the page did to built-ins doesn't show.
+  await page.evaluate(`window.set = 1; var declared = 2; implied = 3; function called() {}
+    Object.defineProperty(window, 'defined', { get: () => 4, set() { implied = 'set'; }, configurable: true, enumerable: true }); Object.assign(window, { copied: 5 });
+    window.atob = () => 'mine'; Object.defineProperty(window, 'btoa', { value: () => 'mine' }); document.body.id = 'named'; 0`);
+  const names = ['set', 'declared', 'implied', 'called', 'defined', 'copied'], asks = `n => [typeof window[n], n in window, Reflect.has(window, n), typeof Reflect.get(window, n)].join()`;
+  const later = (await page.send('Page.createIsolatedWorld', { frameId: main, worldName: 'later' })).executionContextId;
+  for (const contextId of [executionContextId, later]) {
+    const there = expression => page.evaluate(expression, { contextId });
+    for (const name of names) {
+      assert.equal(await there(`(${asks})('${name}') + typeof ${name} + typeof window.${name}`), 'undefined,false,false,undefinedundefinedundefined', name);
+      // Often enough to be compiled.
+      assert.equal(await there(`globalThis.asks_${name} = n => { let found = 0; for (let i = 0; i < n; i++) if (window.${name} !== undefined || '${name}' in window || typeof ${name} !== 'undefined' || window[['${name}'][0]] !== undefined) found++; return found; }; asks_${name}(20000)`), 0, name);
+      assert.equal(await there(`try { ${name} } catch (e) { e.name }`), 'ReferenceError');
+    }
+    assert.equal(await there(`{ const found = []; for (const n in window) if (${JSON.stringify(names)}.includes(n)) found.push(n); found.join() }`), '');
+    assert.equal(await there('[atob(btoa("a")), window.atob(window.btoa("b")), named === document.body].join()'), 'a,b,true');
+    // It can use the same names.
+    assert.equal(await there('window.defined = 6; implied = 7; declared = 8; [defined, window.implied, declared, delete window.implied, typeof implied].join()'), '6,7,8,true,undefined');
+  }
+  assert.equal(await page.evaluate('[set, declared, implied, typeof called, defined, copied, atob("YQ==")].join()'), '1,2,3,function,4,5,mine');
+  // A binding for all worlds is no global of the page's.
+  await page.send('Runtime.addBinding', { name: 'bound' });
+  assert.equal(await aside('typeof bound'), 'function');
+
   // ------------------- a page that the user keeps goes on with what it asked for
   const stays = await open();
   await stays.go('/stay');

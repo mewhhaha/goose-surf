@@ -237,9 +237,10 @@ try {
   const { nodes: [{ sharedId, value: node }] } = await ok('browsingContext.locateNodes', { context, locator: { type: 'css', value: '#here' } });
   assert.deepEqual([node.localName, node.attributes, node.childNodeCount], ['p', { id: 'here', class: 'a' }, 1]);
   assert.equal((await ok('script.callFunction', { functionDeclaration: 'node => node.textContent', target: { context }, arguments: [{ sharedId }], awaitPromise: false })).result.value, 'one');
-  // What a sandbox makes stays in it. (That it sees what the page put on the
-  // window is a gap that WPT records.)
+  // What a sandbox makes stays in it, and what the page makes stays out of it.
   const apartFrom = { target: { context, sandbox: 'apart' } };
+  await run('window.theirs = 3');
+  assert.equal(await run('typeof theirs + typeof window.theirs', apartFrom), 'undefinedundefined');
   await run('const own = 1; window.mine = 2;', apartFrom);
   assert.equal(await run('`${own} ${mine} ${document.title}`', apartFrom), '1 2 One');
   assert.equal(await run('`${typeof own} ${typeof mine}`'), 'undefined undefined');

@@ -1090,7 +1090,7 @@ recursive fn apply_descriptor_inner(es: Es&, o: i64, key: i64, d: Val[6]) -> boo
         }
         proto_touch(es, o);
         set_access(es, p, gf, sf);
-        es.props[p].flags = ((flags | PF_ACCESSOR) & ~PF_WRITE) as u8;
+        es.props[p].flags = ((flags | PF_ACCESSOR | (old.flags & PF_PAGE)) & ~PF_WRITE) as u8;
         return true, true;
     }
     var v = if has_value { d[2] } else { v_undef() };
@@ -1113,6 +1113,7 @@ recursive fn apply_descriptor_inner(es: Es&, o: i64, key: i64, d: Val[6]) -> boo
     let p = own(es, o, key);
     if p >= 0 {
         proto_touch(es, o);
+        flags = flags | (es.props[p].flags & PF_PAGE);
         if (es.props[p].flags & PF_ACCESSOR) != 0 && !has_value && !has_w {
             // a generic descriptor keeps the accessor, changing only its flags
             es.props[p].flags = ((flags | PF_ACCESSOR) & ~PF_WRITE) as u8;

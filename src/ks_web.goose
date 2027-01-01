@@ -1294,8 +1294,13 @@ fn world_install(es: Es&, r: i64, off: i64) {
     }
     var p = es.objs[g].first;
     while p >= 0 {
-        let pr = es.props[p];
+        var pr = es.props[p];
         p = pr.next;
+        if (pr.flags & PF_PAGE) != 0 {
+            let was = kept_prop(es, g, pr.key);
+            if was < 0 { continue; }
+            pr = es.props[was];
+        }
         if key_is_sym(pr.key) || (pr.flags & PF_ACCESSOR) != 0 || pv_k(pr.v) != VK_OBJ { continue; }
         let pr_obj: i64 = pv_r(pr.v);
         let cls = es.objs[pr_obj].cls;

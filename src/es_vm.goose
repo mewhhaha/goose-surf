@@ -776,6 +776,12 @@ fn own(es: Es&, o: i64, key: i64) -> i64 {
     if es.objs[o].cls == OC_FUNC && !fn_mat(es.objs[o].pv) { materialize(es, o); }
     return own_prop(es, o, key);
 }
+// The same, for a reader who may be in an isolated world. What a page made on
+// its window doesn't exist there.
+fn own_seen(es: Es&, o: i64, key: i64) -> i64 {
+    let p = own(es, o, key);
+    return if p >= 0 && (es.props[p].flags & PF_PAGE) != 0 && world_runs(es) { kept_prop(es, o, key) } else { p };
+}
 
 // A world's key in Es.global_lex.
 fn lex_key(world: i64, name: i64) -> i64 { return (world << 40) + name; }
@@ -833,7 +839,7 @@ recursive fn get_from(es: Es&, obj: i64, key: i64, receiver: Val) -> Val, bool {
             let hv, handled, ok = node_named(es, o, key);
             if handled { return hv, ok; }
         }
-        let p = own(es, o, key);
+        let p = own_seen(es, o, key);
         if p >= 0 {
             let pr = es.props[p];
             if (pr.flags & PF_ACCESSOR) != 0 {
@@ -1167,7 +1173,13 @@ recursive fn set_on(es: Es&, obj: i64, key: i64, v: Val, receiver: Val) -> bool 
     var depth = 0;
     while o >= 0 {
         if es.kept_any && o != obj { o = kept_view(es, o); }
-        if o != obj && es.objs[o].cls == OC_PROXY { return proxy_set(es, o, key, v, receiver); }
+        if o != obj && es.objs[o].cls == OC_PROXY {
+            // A window inherits from one for its named elements.
+            let made = receiver.k == VK_OBJ && page_makes(es, receiver.r, key);
+            let ok = proxy_set(es, o, key, v, receiver);
+            if made { page_made(es, receiver.r, key); }
+            return ok;
+        }
         if es.objs[o].cls == OC_STRING && string_own_index(es, o, key) { es.set_failed = true; return true; }
         if o != obj && has_elements(es, o) && !key_is_sym(key) {
             let idx = str_index(es, key);
@@ -1176,7 +1188,7 @@ recursive fn set_on(es: Es&, obj: i64, key: i64, v: Val, receiver: Val) -> bool 
                 break;
             }
         }
-        let p = own(es, o, key);
+        let p = if o == obj { own(es, o, key) } else { own_seen(es, o, key) };
         if p >= 0 {
             let pr = es.props[p];
             if (pr.flags & PF_ACCESSOR) != 0 {
@@ -1350,7 +1362,7 @@ recursive fn has_own(es: Es&, o: i64, key: i64) -> bool {
         let _v, h, _ok = node_named(es, o, key);
         if h { return true; }
     }
-    return own(es, o, key) >= 0;
+    return own_seen(es, o, key) >= 0;
 }
 
 recursive fn delete_prop(es: Es&, obj: i64, key: i64) -> bool {
@@ -1589,7 +1601,7 @@ recursive fn own_enumerable(es: Es&, obj: i64, key: i64) -> bool {
         let e, ok2 = get(es, d, A_ENUMERABLE);
         return ok2 && truthy(es, e);
     }
-    let p = own(es, obj, key);
+    let p = own_seen(es, obj, key);
     if p < 0 { return false; }
     return (es.props[p].flags & PF_ENUM) != 0;
 }
@@ -4255,7 +4267,8 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
         OP_DEL_VAR => {
             let name = code_operand(es, pc);
             pc += 1;
-            let r = delete_prop(es, realm_global(es, es.frames[fi].world), name);
+            let world = es.frames[fi].world;
+            let r = delete_prop(es, if world_off(world) != 0 { world_iso(es, world) } else { realm_global(es, world) }, name);
             push(es, v_bool(r));
         },
         OP_THIS_GLOBAL => { push(es, v_obj(realm_this(es, es.frames[fi].world))); },
@@ -4580,7 +4593,7 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
         if for_call { push(es, v_undef()); }
         return true;
     }
-    let p = own_prop(es, global, name);
+    let p = if world_off(world) == 0 { own_prop(es, global, name) } else { own_seen(es, global, name) };
     if p >= 0 && (es.props[p].flags & PF_ACCESSOR) == 0 {
         let u = es.props[p].v;
         if world_off(world) == 0 { global_ic_fill(es, at, world, global, name, 2, p); }
@@ -6326,7 +6339,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let lk = lex_key(world, name);
                 let gl = es.global_lex.get(lk);
                 let alone = world_iso(es, world);
-                if world_off(world) != 0 && !es.global_lex.contains(lk) && (mode == 2 || own_prop(es, alone, name) >= 0 || own_prop(es, global, name) < 0) {
+                if world_off(world) != 0 && !es.global_lex.contains(lk) && (mode == 2 || own_prop(es, alone, name) >= 0 || !world_shares(es, global, name)) {
                     let wp = own_prop(es, alone, name);
                     if wp >= 0 && (es.props[wp].flags & PF_ACCESSOR) != 0 {
                         es.frames[fi].pc = pc;

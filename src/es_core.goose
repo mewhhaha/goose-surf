@@ -170,6 +170,7 @@ const PF_WRITE: i64 = 2;
 const PF_CONF: i64 = 4;
 const PF_ACCESSOR: i64 = 8;
 const PF_DELETED: i64 = 16;
+const PF_PAGE: i64 = 32; // a page made it on its window, see es_kept.goose
 const PF_DEFAULT: i64 = 7;
 const PF_HIDDEN: i64 = 6; // writable + configurable, not enumerable
 
@@ -4942,6 +4943,7 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
         mark_proto(es, o);
         let p = own_prop(es, o, key);
         if p >= 0 {
+            if (es.props[p].flags & PF_PAGE) != 0 { return -2; }
             es.proto_ic[at] = ProtoCache { ver: lookup_ver(es), proto: start_proto as i32, holder: o as i32, key: key as i32, prop: p as i32 };
             return p;
         }
@@ -4969,8 +4971,9 @@ fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
     }
     return cached_proto_walk(es, at, start_proto, key);
 }
-fn add_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) -> i64 {
+fn add_prop(es: Es&, obj: i64, key: i64, v: Val, flags_in: i64) -> i64 {
     proto_touch(es, obj);
+    let flags = if es.objs[obj].seed_idx == SEED_GLOBAL as i32 && page_runs(es) { flags_in | PF_PAGE } else { flags_in };
     var id: i32 = 0;
     let last = es.objs[obj].last;
     if es.jit_live_props >= 0 && es.jit_live_props < es.props.len {
@@ -5069,7 +5072,7 @@ fn put_own_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
         proto_touch(es, obj);
         clear_access(es, p);
         es.props[p].v = val_pack(v);
-        es.props[p].flags = flags as u8;
+        es.props[p].flags = (flags | (es.props[p].flags & PF_PAGE)) as u8;
         return;
     }
     add_prop(es, obj, key, v, flags);
@@ -5113,7 +5116,7 @@ fn put_own_accessor(es: Es&, obj: i64, key: i64, getter: i64, setter: i64, flags
         if s < 0 { s = es.accessors[old_a].setter; }
     }
     set_access(es, p, g, s);
-    es.props[p].flags = ((flags | PF_ACCESSOR) & ~PF_WRITE) as u8;
+    es.props[p].flags = ((flags | PF_ACCESSOR | (old.flags & PF_PAGE)) & ~PF_WRITE) as u8;
 }
 fn put_named(es: Es&, obj: i64, name: const u8[:], v: Val) {
     put_prop(es, obj, atom(es, name), v, PF_HIDDEN);
