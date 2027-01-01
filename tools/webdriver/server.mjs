@@ -1,5 +1,8 @@
-// The HTTP side of WebDriver Classic, on loopback only.
+// The HTTP side of WebDriver Classic and the WebSockets of WebDriver BiDi, on
+// loopback only.
 import { createServer } from 'node:http';
+import { WebSocketConnection } from '../../host/websocket.mjs';
+import { Connection } from './bidi/connection.mjs';
 import { match } from './capabilities.mjs';
 import { CdpError } from './cdp.mjs';
 import commands from './commands.mjs';
@@ -28,23 +31,37 @@ const parse = text => {
 
 export class Driver {
   sessions = new Map();
+  connections = new Set();
   constructor(host, browser, { log } = {}) { this.host = host; this.browser = browser; this.log = log; }
 
-  async create(body) {
-    const capabilities = match(body, this.browser);
+  // A client gets a WebSocket of BiDi when it asks for one here, or when it
+  // begins its session through one.
+  async create(body, bidi = false) {
+    const { capabilities, asked } = match(body, this.browser);
     if (this.sessions.size || this.starting) throw new WebDriverError('session not created', 'a session is already active');
     this.starting = true;
     try {
-      const cdp = await this.host.open(), session = await Session.create(cdp, capabilities, it => this.sessions.delete(it.id));
+      const cdp = await this.host.open(), ended = it => this.sessions.delete(it.id);
+      const session = await Session.create(cdp, capabilities, ended, bidi || asked.webSocketUrl ? asked.unhandledPromptBehavior ?? {} : undefined);
+      if (session.bidi) capabilities.webSocketUrl = `ws://127.0.0.1:${this.server.address().port}/session/${session.id}`;
       this.sessions.set(session.id, session);
       return { sessionId: session.id, capabilities };
     } catch (error) { throw new WebDriverError('session not created', error.message); } finally { this.starting = false; }
   }
+  async join(connection, { capabilities }) {
+    if (connection.bidi) throw new WebDriverError('session not created', 'the connection has a session');
+    const session = await this.create({ capabilities }, true);
+    connection.join(this.session(session.sessionId).bidi);
+    return session;
+  }
+  status() {
+    const ready = !this.sessions.size && !this.starting;
+    return { ready, message: ready ? 'ready' : 'a session is active' };
+  }
   async handle(method, path, text) {
     if (path === '/status') {
       if (method !== 'GET') throw new WebDriverError('unknown method', `${method} ${path}`);
-      const ready = !this.sessions.size && !this.starting;
-      return { ready, message: ready ? 'ready' : 'a session is active' };
+      return this.status();
     }
     if (path === '/session') {
       if (method !== 'POST') throw new WebDriverError('unknown method', `${method} ${path}`);
@@ -84,6 +101,7 @@ export class Driver {
 
   listen(port = 0) {
     this.server = createServer((request, response) => { this.#respond(request, response); });
+    this.server.on('upgrade', (request, socket, head) => this.#upgrade(request, socket, head));
     return new Promise((resolve, reject) => {
       this.server.once('error', reject);
       this.server.listen(port, '127.0.0.1', () => resolve(this.server.address().port));
@@ -104,6 +122,20 @@ export class Driver {
     response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', 'content-length': text.length });
     response.end(text);
   }
+  // A connection is to a session that is there, or to none yet.
+  #upgrade(request, socket, head) {
+    let bidi = null;
+    socket.on('error', () => {});
+    try {
+      this.#admit(request);
+      const [, id] = /^\/session(?:\/([^/?]+))?$/.exec(request.url) ?? [undefined, ''];
+      if (id !== undefined) bidi = this.sessions.get(id)?.bidi ?? null;
+      if (id !== undefined && !bidi || request.headers['sec-websocket-version'] !== '13' || !request.headers['sec-websocket-key']) throw new WebDriverError('invalid session id', 'no such WebSocket');
+    } catch { socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return; }
+    const connection = new Connection(new WebSocketConnection(request, socket, head), this, bidi);
+    this.connections.add(connection);
+    socket.on('close', () => this.connections.delete(connection));
+  }
   // Only a local program may drive the browser. A web page sends an Origin
   // or, with a GET for an image, says that it is one in Sec-Fetch-Site. One
   // that had a name rebound to this machine sends another Host.
@@ -114,6 +146,7 @@ export class Driver {
   }
   async close() {
     for (const session of [...this.sessions.values()]) session.end();
+    for (const connection of [...this.connections]) connection.close();
     this.server?.close();
     this.server?.closeAllConnections();
     await this.host.close();

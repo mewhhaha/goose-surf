@@ -179,6 +179,7 @@ K.visibility = state => {
     K.hidden = hidden;
     K.visibilityEntry(K.now());
     fireSimple(document, 'visibilitychange', true);
+    if (!hidden) K.screenTurned();
   }
   if (K.tabBlurred !== blurred) tabFocus(blurred);
   // Synchronous about:blank children may have no host frame yet.
@@ -223,7 +224,7 @@ K.frameRemote = key => {
   $.wipe(f.win);
   f.win = windowFor(`frame:${key}`, f.el.src, f.win);
 };
-K.askFrames = () => { for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) f[INNER].askBeforeUnload(); };
+K.askFrames = wants => { for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) wants = f[INNER].askBeforeUnload() || wants; return wants; };
 // Tells this document and those in its frames that they go away. They stay after
 // all with `dropped`, when yet another navigation came in between.
 K.tellLeave = (dropped = false) => {
@@ -855,7 +856,14 @@ const forHost = {
   endDrag: K.endDrag,
   viewportZoom: K.viewportZoom,
   // A controller changed what the page is to believe: K.emulated, see host/emulation.mjs.
-  emulate(settings) { const before = K.emulated; K.emulated = settings; for (const changed of K.emulationWatchers) changed(settings, before); },
+  emulate(settings) {
+    const before = K.emulated;
+    K.emulated = settings;
+    // A document that starts gets these two by themselves.
+    if (settings.userAgent !== before.userAgent && settings.userAgent) K.userAgent = settings.userAgent;
+    if (settings.touch !== before.touch && settings.touch !== undefined) K.touchPoints = settings.touch;
+    for (const changed of K.emulationWatchers) changed(settings, before);
+  },
   mediaChanged() { K.mediaTurned?.(); K.scheduleMediaCheck?.(); },
   clearImageCache: K.clearImageCache,
   images(print) {
@@ -926,6 +934,7 @@ const forHost = {
   },
   outerWindow,
   beforeUnload: () => !K.left && K.beforeUnload(),
+  mayLeave: () => K.left || K.mayLeave(),
   controlsToKeep: () => K.left || !K.loadComplete ? undefined : K.controlsToKeep(),
   frameAt({ x, y }) {
     const n = K.hitTest(x, y), key = K.frameKey(n);

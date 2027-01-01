@@ -17,11 +17,14 @@ import { DebugSupport } from './engine.mjs';
 // Advertise the headless shell so clients can install their default fonts.
 export const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36';
 const MIME = { '.txt': 'text/plain', '.html': 'text/html', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.pdf': 'application/pdf', '.csv': 'text/csv', '.svg': 'image/svg+xml' };
+// A client may choose a file that isn't there. The page gets its name, and
+// nothing to read.
+const gone = error => { if (error.code !== 'ENOENT') throw error; return ''; };
 async function inputFiles(paths, directory) {
   const files = [];
   const add = async (path, relative) => {
-    files.push({name:basename(path), type:MIME[extname(path).toLowerCase()] ?? '',
-      path:relative, bytes:await readFile(path, 'latin1')});
+    files.push({name:basename(path), type:MIME[extname(path).toLowerCase()] ?? '', from:path,
+      path:relative, bytes:await readFile(path, 'latin1').catch(gone)});
   };
   if (directory && paths.length) {
     if (paths.length !== 1) throw Error('Expected one input directory');
@@ -132,7 +135,9 @@ export class Page {
   get #media() {
     let last = {};
     for (const v of this.#mediaOverrides.values()) last = v;
-    return last;
+    // Media queries ask for the screen too.
+    const { width: screenWidth = 0, height: screenHeight = 0 } = this.emulation.screen ?? {};
+    return { ...last, screenWidth, screenHeight };
   }
   async #applyMedia() {
     if (this.#closed) return;
@@ -197,10 +202,11 @@ export class Page {
   // Every focus-emulating client keeps the document visible. Chromium
   // applies the most recent focus setting to the whole page, however.
   get hidden() { return this.background && !this.#focusClients.size; }
-  get tabBlurred() { return this.background && !this.#emulatedFocus; }
-  setBackground(background) {
+  get tabBlurred() { return (this.background || this.browser.oneFocus && !this.tabs.focused) && !this.#emulatedFocus; }
+  setBackground(background) { this.changeSight(() => { this.background = background; }); }
+  changeSight(change) {
     const hidden = this.hidden, blurred = this.tabBlurred;
-    this.background = background;
+    change();
     if (hidden !== this.hidden || blurred !== this.tabBlurred) this.#visibility(false);
   }
   #emulateFocus(session, enabled) {
@@ -347,11 +353,38 @@ export class Page {
     return frame.call(method, p);
   }
   #runtimeCall(sessionId,frame,method,p) {
+    if (p.serializationOptions?.serialization === 'deep') return this.#deepCall(sessionId, frame, method, p);
     if (!this.#paused.size && !this.#formatters.size) return frame.call(method, p);
     const state = this.#formatters.get(sessionId), base = frame.base;
     const request = this.#callMaybePaused(frame, method, p);
     if (!state) return request;
     return this.#preview(request, state, frame, base, method, p);
+  }
+  // A page can't tell which frame a node or window in a deep value belongs to
+  // for the client, so say it here.
+  async #deepCall(sessionId, frame, method, p) {
+    const { serializationOptions, ...rest } = p, { serialization, ...options } = serializationOptions;
+    const { maxDepth, additionalParameters: more = {} } = options;
+    if (maxDepth !== undefined && !Number.isInteger(maxDepth) || more.maxNodeDepth !== undefined && !Number.isInteger(more.maxNodeDepth) ||
+        more.includeShadowTree !== undefined && !['none', 'open', 'all'].includes(more.includeShadowTree))
+      throw new Error('Invalid serialization options');
+    const state = this.#formatters.get(sessionId), base = frame.base;
+    const request = this.#paused.size || this.#formatters.size ? this.#callMaybePaused(frame, method, p) : frame.call(method, p);
+    const result = await (state ? this.#preview(request, state, frame, base, method, rest) : request);
+    for (const object of [result.result, result.exceptionDetails?.exception]) this.#placeDeep(frame, object?.deepSerializedValue);
+    return result;
+  }
+  #placeDeep(frame, deep) {
+    const { type, value } = deep ?? {};
+    if (value === null || typeof value !== 'object') return;
+    if (type === 'window') deep.value = { context: (value.self ? frame : value.window ? frame.windowAt(value.window) : this.frame(value.frame))?.id ?? '' };
+    else if (type === 'node') {
+      const { frame: home, ...rest } = value, owner = home !== undefined && this.frame(home) || frame;
+      deep.value = { ...rest, backendNodeId: rest.backendNodeId + owner.number * NODE_STEP, frameId: owner.id, loaderId: owner.loaderId };
+      for (const child of rest.children ?? []) this.#placeDeep(frame, child);
+      this.#placeDeep(frame, rest.shadowRoot);
+    } else if (type === 'object' || type === 'map') for (const [key, item] of value) { if (typeof key !== 'string') this.#placeDeep(frame, key); this.#placeDeep(frame, item); }
+    else if (Array.isArray(value)) for (const item of value) this.#placeDeep(frame, item);
   }
   #preview(request, state, frame, base, method, p) {
     return request.then(async result => {
@@ -368,7 +401,7 @@ export class Page {
     let found = '';
     for (const [id, domains] of this.sessions) {
       if (domains.has('Network')) {
-        if (found || this.browser.isWrapped(id)) { this._netState = null; return; }
+        if (found || this.browser.isWrapped(id) || this.network.detailed) { this._netState = null; return; }
         found = id;
       }
     }
@@ -398,7 +431,7 @@ export class Page {
     }
   }
   infoChanged() { if (this.browser.hasDiscover && this.main && this.browser.page(this.id)) this.browser.emit('Target.targetInfoChanged', { targetInfo: this.info }); }
-  cookiesChanged(from) { for (const f of this.main.tree()) if (f !== from && !f.opaque && /^https?:/.test(f.site)) f.engine?.fetched(-1, { cookies: this.context.cookies.forScript(f.site) }); }
+  cookiesChanged(from) { for (const f of this.main.tree()) if (f !== from && !f.opaque && /^https?:/.test(f.site)) f.engine?.fetched(-1, { cookies: this.context.cookies.forScript(f.site, () => this.context.storageSite(this)) }); }
   // ------------------------------------------------------------ frames
   adopt(frame) { this.#frames.set(this.#nextFrame, frame); return this.#nextFrame++; }
   frameByNumber(n) { return this.#frames.get(n); }
@@ -1069,6 +1102,7 @@ export class Page {
     if (!this.#chooser) return;
     const at = frame.number * NODE_STEP;
     this.emit('Page', 'Page.fileChooserOpened', { frameId: frame.id, ...params, backendNodeId: params.backendNodeId + at });
+    if (this.#chooser === 'cancel') this.#call(frame, 'DOM.setFileInputFiles', { backendNodeId: params.backendNodeId + at, data: null }).catch(() => {});
   }
 
   // ----------------------------------------------------------- dialogs
@@ -1077,8 +1111,10 @@ export class Page {
     this.#dialog = { ...m, frame };
     let seen = false;
     for (const [id, domains] of this.sessions) if (domains.has('Page')) { seen = true; this.browser.send({ method: 'Page.javascriptDialogOpening', params, sessionId: id }); }
-    if (!seen) this.#closeDialog(false, '');
+    // With nobody to ask, a page can't keep its place.
+    if (!seen) this.#closeDialog(m.dialog === 'beforeunload', '');
   }
+  get asksToStay() { return this.#dialog?.dialog === 'beforeunload'; }
   #closeDialog(accept, text) {
     if (!this.#dialog) throw new Error('No dialog is showing');
     const { frame } = this.#dialog;
@@ -1125,8 +1161,10 @@ export class Page {
     this.#setMetrics(this.windowMetrics).catch(() => {});
   }
   async #setMetrics(p, override = true) {
+    const { screen } = this.emulation;
+    await this.emulation.setScreen(override ? p : {});
     this.metrics = override ? p : {};
-    await this.emulation.setScreen(this.metrics);
+    if (JSON.stringify(screen) !== JSON.stringify(this.emulation.screen)) await this.#applyMedia();
     if (this.main.engine?.isLazy && !this.#visual) {
       this.main.engine.updateLazy(c => { c.metrics = this.metrics; });
       return {};
@@ -1430,10 +1468,12 @@ export class Page {
   // Print descendants at their parent's print-media content-box size.
   // Assign resource names in postorder so forms can refer to their children
   // without rewriting streams or sending siblings' data to another frame.
-  async #printPDF(p) {
+  // Prints the page, or a frame of it by itself.
+  async #printPDF({ frameId, ...p }) {
+    const root = frameId ? this.#frameById(frameId) : this.main;
     const assets = [], alpha = new Set();
     const render = async (frame, paper) => {
-      const child = frame !== this.main;
+      const child = frame !== root;
       await frame.imagesLoaded(paper);
       if (!child && !frame.children.size) return frame.call('Page.printToPDF', paper);
       const placements = [];
@@ -1456,7 +1496,7 @@ export class Page {
       for (const a of result.alpha) alpha.add(a);
       return assets.length - 1;
     };
-    return render(this.main, p);
+    return render(root, p);
   }
 
   // Shows each frame's document in the frame element that holds it.
@@ -1713,7 +1753,7 @@ export class Page {
       if (f?.engine) f.call('Host.revokeGc', grant.binding).catch(() => {});
     }
   }
-  detached(sessionId) { this.revokeGc(null, sessionId); this.syncNetState(); this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.#jsCoverage.stop(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableBodies(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
+  detached(sessionId) { this.revokeGc(null, sessionId); this.network.disableBodies(sessionId); this.syncNetState(); this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.#jsCoverage.stop(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
   resetScene() { this.#scenes?.navigation(); }
   detachScene(owner) { this.#scenes?.stop(owner); }
   sceneCommand(method,p,owner) {
@@ -1923,6 +1963,7 @@ export class Page {
       if (domain === 'WebMCP') this.#dropTools(sessionId);
       if (domain === 'Network') {
         this.network.disableBodies(sessionId);
+        this.syncNetState();
         await this.cacheOverride(sessionId,false);
       }
       if (domain === 'DOM') {
@@ -2360,10 +2401,10 @@ export class Page {
           return { frameId: frame.id };
         }
         // Going to where a document already is loads it again in its own place.
-        const result = await frame.navigate(p.url, { browserInitiated: true, replace: to === frame.url, referer: p.referrer || undefined, committed: loaderId => reply({ frameId: frame.id, loaderId }) });
+        const result = await frame.navigate(p.url, { browserInitiated: true, asks: true, replace: to === frame.url, referer: p.referrer || undefined, committed: loaderId => reply({ frameId: frame.id, loaderId }) });
         return { frameId: frame.id, ...result };
       }
-      case 'Page.reload': this.main.reload(!!p.ignoreCache); return {};
+      case 'Page.reload': this.main.reload(!!p.ignoreCache, false, true); return {};
       case 'Page.stopLoading': await this.main.stopLoading(); return {};
       case 'Page.getNavigationHistory':
         if (this.main.titleDirty && !this.main.engine?.isLazy && !this.main.opening) await this.main.refreshTitle();
@@ -2376,7 +2417,7 @@ export class Page {
       }
       case 'Page.resetNavigationHistory': this.tabHistory.reset(); return {};
       case 'Page.handleJavaScriptDialog': this.#closeDialog(p.accept, p.promptText ?? this.#dialog?.defaultPrompt ?? ''); return {};
-      case 'Page.setInterceptFileChooserDialog': this.#chooser = p.enabled; return {};
+      case 'Page.setInterceptFileChooserDialog': this.#chooser = p.enabled && p.cancel ? 'cancel' : p.enabled; return {};
       case 'Page.setFontFamilies':
         if (!p.fontFamilies || typeof p.fontFamilies !== 'object' || Array.isArray(p.fontFamilies))
           throw new Error('Expected fontFamilies');
@@ -2385,7 +2426,12 @@ export class Page {
         await this.#applyFonts();
         return {};
       case 'Page.setBypassCSP': this.bypassCSP = p.enabled; return {};
-      case 'Page.close': if (this.main.hearsLeave()) await this.main.tellLeave(); this.browser.closePage(this); return {};
+      case 'Page.close': {
+        const close = async () => { if (this.main.hearsLeave()) await this.main.tellLeave(); this.browser.closePage(this); };
+        // The answer to the page's question can come from the same client.
+        if (this.main.mayStay()) this.main.letsGo().then(goes => goes && close()).catch(() => {}); else await close();
+        return {};
+      }
       case 'Host.print': throw new Error('Internal print command');
       case 'Page.printToPDF': {
         const result = await this.#printPDF(p);
@@ -2415,8 +2461,8 @@ export class Page {
         this.#mediaOverrides.set(sessionId, p);
         await this.#applyMedia();
         return {};
-      case 'Emulation.setTouchEmulationEnabled': this.touch = p.enabled ? (p.maxTouchPoints || 1) : +(process.env.KS_TOUCH ?? 0); return {};
-      case 'Emulation.setUserAgentOverride': case 'Network.setUserAgentOverride': this.userAgent = p.userAgent || USER_AGENT; return this.emulation.setAcceptLanguage(p.acceptLanguage);
+      case 'Emulation.setTouchEmulationEnabled': this.touch = p.enabled ? (p.maxTouchPoints || 1) : +(process.env.KS_TOUCH ?? 0); return this.emulation.setTouch(this.touch);
+      case 'Emulation.setUserAgentOverride': case 'Network.setUserAgentOverride': this.userAgent = p.userAgent || USER_AGENT; return this.emulation.setUserAgent(this.userAgent, p.acceptLanguage);
       case 'Network.setBypassServiceWorker':
         if (typeof p.bypass !== 'boolean') throw new Error('bypass must be a boolean');
         if (p.bypass) this.network.bypass.add(sessionId);
@@ -2428,7 +2474,7 @@ export class Page {
       case 'Network.emulateNetworkConditions': this.#setOffline(!!p.offline); return {};
       case 'Network.emulateNetworkConditionsByRule': this.#setOffline(!!p.offline); return {};
       case 'Network.getResponseBody': return this.network.body(sessionId, p.requestId);
-      case 'Network.getCookies': return { cookies: this.context.cookies.list(p.urls ?? [this.url]) };
+      case 'Network.getCookies': return { cookies: this.context.cookies.list(p.urls ?? [this.url], () => this.context.storageSite(this)) };
       case 'Network.getAllCookies': return { cookies: this.context.cookies.list() };
       case 'Network.setCookie': { const success = this.context.cookies.setParam(p); this.browser.cookiesChanged(this.context); return { success }; }
       case 'Network.setCookies': return this.browser.setCookies(this.context, p.cookies);
@@ -2437,6 +2483,8 @@ export class Page {
       case 'Fetch.enable': this.network.enableFetch(sessionId,p); domains.add('Fetch'); return {};
       case 'Fetch.continueWithAuth': return this.network.continueWithAuth(sessionId,p);
       case 'Fetch.continueRequest': return this.network.continueRequest(sessionId,p);
+      case 'Fetch.continueResponse': return this.network.continueResponse(sessionId,p);
+      case 'Fetch.getResponseBody': return this.network.stoppedBody(sessionId,p);
       case 'Fetch.fulfillRequest': return this.network.fulfillRequest(sessionId,p);
       case 'Fetch.failRequest': return this.network.failRequest(sessionId,p);
       case 'DOM.setFileInputFiles': {

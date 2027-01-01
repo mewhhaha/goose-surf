@@ -5,13 +5,14 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import { crc32, deflateSync, inflateSync } from 'node:zlib';
 import { InputState, Player } from './actions.mjs';
 import { timeouts } from './capabilities.mjs';
 import { CdpError } from './cdp.mjs';
 import { WebDriverError, invalid } from './errors.mjs';
 import { NULL_KEY, graphemes, isModifier, needsShift } from './keys.mjs';
+import { printing, repack } from './pictures.mjs';
 import { SCREEN } from './session.mjs';
+import { become, rect } from './windows.mjs';
 
 const ELEMENT = 'element-6066-11e4-a52e-4f735466cecf', SHADOW = 'shadow-6066-11e4-a52e-4f735466cecf';
 const WINDOW = 'window-fcc6-11e5-b4f8-330a88ab9d7f', FRAME = 'frame-075b-4da1-b6ba-e579c2d3230a';
@@ -99,20 +100,6 @@ command('DELETE', 'window', { top: true }, async session => {
   if (!left.length) session.end();
   return left;
 });
-const show = (tab, name) => tab.race(tab.run(tab.main, `function () { return this.${name}(); }`, [], { awaitPromise: true, userGesture: true }));
-const rect = ({ rect: { x, y, width, height } }) => ({ x, y, width, height });
-// A window is minimized, normal, maximized or fullscreen, and says so to its page.
-const become = async (session, state, size) => {
-  const { tab } = session;
-  if (tab.state === 'fullscreen' && state !== 'fullscreen') await show(tab, 'windowed');
-  if (tab.state === 'normal') tab.restored = { ...tab.rect };
-  if ((tab.state === 'minimized') !== (state === 'minimized')) {
-    const { windowId } = await tab.send('Browser.getWindowForTarget', { targetId: tab.id });
-    await tab.send('Browser.setWindowBounds', { windowId, bounds: { windowState: state === 'minimized' ? 'minimized' : 'normal' } });
-  }
-  await session.resize(tab, size ?? tab.restored);
-  tab.state = state;
-};
 command('GET', 'window/rect', { top: true }, session => rect(session.tab));
 command('POST', 'window/rect', { top: true, prompts: 'late' }, async (session, body) => {
   const size = {};
@@ -126,15 +113,14 @@ command('POST', 'window/rect', { top: true, prompts: 'late' }, async (session, b
   session.tab;
   await session.prompts();
   for (const name of ['width', 'height']) if (size[name] !== undefined) size[name] = Math.min(SCREEN[name], Math.max(100, size[name]));
-  await become(session, 'normal');
+  await become(session.tab, 'normal');
   await session.resize(session.tab, size);
   return rect(session.tab);
 });
-command('POST', 'window/maximize', { top: true }, async session => { await become(session, 'maximized', { x: 0, y: 0, ...SCREEN }); return rect(session.tab); });
-command('POST', 'window/minimize', { top: true }, async session => { await become(session, 'minimized'); return rect(session.tab); });
+command('POST', 'window/maximize', { top: true }, async session => { await become(session.tab, 'maximized'); return rect(session.tab); });
+command('POST', 'window/minimize', { top: true }, async session => { await become(session.tab, 'minimized'); return rect(session.tab); });
 command('POST', 'window/fullscreen', { top: true }, async session => {
-  await become(session, 'fullscreen', { x: 0, y: 0, ...SCREEN });
-  await show(session.tab, 'fullscreen');
+  await become(session.tab, 'fullscreen');
   return rect(session.tab);
 });
 
@@ -454,26 +440,6 @@ command('POST', 'alert/text', { top: true, prompts: false }, (session, body) => 
 });
 
 // ------------------------------------------------------------------ pictures
-// The browser packs the same pixels in several ways, and a client may tell
-// two pictures apart by their bytes: pack each of them in one way.
-const repack = data => {
-  const png = Buffer.from(data, 'base64'), out = [png.subarray(0, 8)], pixels = [];
-  const chunk = (type, body) => {
-    const part = Buffer.alloc(12 + body.length);
-    part.writeUInt32BE(body.length);
-    part.write(type, 4, 'latin1');
-    body.copy(part, 8);
-    part.writeUInt32BE(crc32(part.subarray(4, 8 + body.length)), 8 + body.length);
-    out.push(part);
-  };
-  for (let at = 8; at < png.length;) {
-    const length = png.readUInt32BE(at), type = png.toString('latin1', at + 4, at + 8), body = png.subarray(at + 8, at + 8 + length);
-    if (type === 'IDAT') pixels.push(body);
-    else { if (type === 'IEND') chunk('IDAT', deflateSync(inflateSync(Buffer.concat(pixels)))); chunk(type, body); }
-    at += 12 + length;
-  }
-  return Buffer.concat(out).toString('base64');
-};
 const picture = async (session, clip) => {
   try {
     const { data } = await session.tab.send('Page.captureScreenshot', { format: 'png', ...clip && { clip: { ...clip, scale: 1 } } });
@@ -488,35 +454,8 @@ command('GET', 'element/:id/screenshot', {}, async (session, body, { id }) => {
   const offset = await tab.offset(frame);
   return picture(session, { x: box.x + offset.x, y: box.y + offset.y, width: box.width, height: box.height });
 });
-const CM = 1 / 2.54;
-const measure = (value, name, fallback, least = 0) => {
-  if (value === undefined || value === null) return fallback;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < least) throw invalid(`${name} is not a number in its range`);
-  return value;
-};
-const pageRanges = list => list.map(range => {
-  if (Number.isInteger(range) && range >= 0) return String(range);
-  const m = typeof range === 'string' && /^\s*(\d*)\s*(-?)\s*(\d*)\s*$/.exec(range);
-  if (!m || !m[1] && !m[3] || !m[2] && m[3] || m[1] && m[3] && Number(m[1]) > Number(m[3])) throw invalid(`${JSON.stringify(range)} is not a range of pages`);
-  return `${m[1]}${m[2]}${m[3]}`;
-}).join(',');
 command('POST', 'print', { top: true, prompts: 'late' }, async (session, body) => {
-  const { orientation = 'portrait', scale, background = false, page = {}, margin = {}, shrinkToFit = true, pageRanges: ranges = [] } = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== null));
-  if (!['portrait', 'landscape'].includes(orientation)) throw invalid('orientation is not portrait or landscape');
-  if (scale !== undefined && !(typeof scale === 'number' && scale >= 0.1 && scale <= 2)) throw invalid('scale is not from 0.1 to 2');
-  if (typeof background !== 'boolean') throw invalid('background is not a boolean');
-  if (!isObject(page) || !isObject(margin)) throw invalid('page or margin is not an object');
-  if (typeof shrinkToFit !== 'boolean') throw invalid('shrinkToFit is not a boolean');
-  if (!Array.isArray(ranges)) throw invalid('pageRanges is not a list');
-  const least = 2.54 / 72, near = 1e-9;
-  const params = {
-    landscape: orientation === 'landscape', scale: scale ?? 1, printBackground: background, preferCSSPageSize: !shrinkToFit && page.width === undefined && page.height === undefined,
-    paperWidth: measure(page.width, 'the width', 21.59, least - near) * CM, paperHeight: measure(page.height, 'the height', 27.94, least - near) * CM,
-    marginTop: measure(margin.top, 'the top margin', 1) * CM, marginBottom: measure(margin.bottom, 'the bottom margin', 1) * CM,
-    marginLeft: measure(margin.left, 'the left margin', 1) * CM, marginRight: measure(margin.right, 'the right margin', 1) * CM,
-    pageRanges: pageRanges(ranges),
-  };
-  const { tab } = session;
+  const params = printing(body), { tab } = session;
   await session.prompts();
   try { return (await tab.send('Page.printToPDF', params)).data; } catch (error) { throw new WebDriverError('unsupported operation', error.message); }
 });

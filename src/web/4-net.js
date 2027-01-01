@@ -1072,7 +1072,7 @@ const postBytes = (kind, o, name) => {
   else $.post(kind, JSON.stringify(o));
 };
 const tracedFetchCb = (wrapped, trace) => r => queueTask(() => wrapped(r), trace);
-const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? tracedFetchCb(wrapped, trace) : wrapped); postBytes('fetch', { id, ...o, initiator: undefined, veiled: undefined }, 'body'); return id; };
+const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? tracedFetchCb(wrapped, trace) : wrapped); postBytes('fetch', { id, ...o, initiator: K.tellsLocal ? K.initiatorOf(by, o) : undefined, veiled: undefined }, 'body'); return id; };
 // Asks the host something, for a promise. `part` is a buffer whose bytes go along, where they start and how many.
 K.hostAsk = (what, o, part = []) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => { if (r.bytes) r.answer.value = Object.setPrototypeOf(r.bytes, G.ArrayBuffer.prototype); res(r.answer); }); $.post('ask', JSON.stringify({ id, what, ...o }), ...part); });
 const cancelLoad = id => { if (id && inflight.delete(id) | follows.delete(id)) $.post('cancel', JSON.stringify({ id })); };
@@ -1135,6 +1135,8 @@ const loadURL = (o, cb) => {
     if (!id) { id = hostFetch(o, cb); if (follow) follows.set(id, follow); }
     return id;
   }
+  // A debugger may want to hear of what no request was made for.
+  if (K.tellsLocal) $.post('localLoad', JSON.stringify({ kind: o.kind, url: o.url, method: o.method, initiator: K.initiatorOf(o.kind, o) }));
   const wasmModule = o.kind === 'module' && (o.dest === undefined || o.dest === 'script') && mimeOf({ list: lowerHeaders(r.headers || []) })?.essence === 'application/wasm';
   if (r.body !== undefined && (o.kind === 'script' || o.kind === 'stylesheet' || (o.kind === 'module' && !wasmModule))) r.body = unbom(r.body);
   return queueLoadResult(cb, r);

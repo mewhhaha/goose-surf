@@ -7,7 +7,7 @@ import { SharedMemory } from './shared-memory.mjs';
 import { Worker, SharedWorkers, workerWish } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
-import { ancestorsRefuse, frameOptionsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld } from './policy.mjs';
+import { ancestorsRefuse, frameOptionsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld, embedderPolicyOf } from './policy.mjs';
 import { Sockets } from './socket.mjs';
 import { basename } from 'node:path';
 import { bytesOf, isBlank, newId, now, safeDecode } from './common.mjs';
@@ -71,7 +71,9 @@ export class Frame {
   _networkIdle = false;
   _navigation = 0;
   #pendingNavigation = null;
+  #coming = 0; // the navigation that has neither a document yet nor failed
   #stops = 0;
+  #asked = 0; // how often a client's navigation asked the document whether it may leave
   rewritten = false; // document.open() took the place of the empty document it starts with
   _idleTimer = null;
   _idleDue = 0;
@@ -97,6 +99,7 @@ export class Frame {
   serviceWorker = undefined;
   controller = undefined;
   crossOriginIsolated = false;
+  embedderPolicy = ''; // what it asks of the frames in it, or nothing
   sharedMemory = null;
   closedSharedWorkers = null;
   allowAttr = undefined;
@@ -127,6 +130,7 @@ export class Frame {
   toolsAllowed = undefined;
   watchSwap = undefined;
   watchLeave = false;
+  watchStay = false;
   windowName = undefined;
   _fastReqCache = null;
   _fastReqSite = '';
@@ -447,6 +451,25 @@ export class Frame {
     }
     await Promise.all(tasks);
   }
+  // Would this document or one in it ask the user to stay?
+  mayStay() { return this.watchStay || [...this.children.values()].some(c => c.mayStay()); }
+  // Whether they let a client put another document here. One that is busy with
+  // anything but that question has no say.
+  async letsGo(nested = false) {
+    if (this._closed || !this.mayStay()) return true;
+    if (this.engine && !this.engine.isLazy && (!nested || this.#localRoot || !(this.engine instanceof Seat))) {
+      const said = this.hook('mayLeave').catch(() => true), late = Symbol('late');
+      for (;;) {
+        let timer;
+        const answer = await Promise.race([said, new Promise(done => { timer = setTimeout(done, 1000, late); })]);
+        clearTimeout(timer);
+        if (answer === false) return false;
+        if (answer !== late || !this.page.asksToStay) break;
+      }
+    }
+    for (const c of [...this.children.values()]) if (!await c.letsGo(true)) return false;
+    return true;
+  }
   async unloadTree(nested = false) {
     if (this._closed) return;
     const tasks = [];
@@ -459,20 +482,21 @@ export class Frame {
     }
     if (tasks.length) await Promise.all(tasks);
   }
+  // The frame that goes is told of before those in it.
   #detachSubtree(child) {
+    this.page.emit('Page', 'Page.frameDetached', { frameId: child.id, reason: 'remove' });
     for (const d of [...child.children.values()]) this.#detachSubtree(d);
     child.detach();
     this.page.abandon(child);
     this.page.dropContexts(child);
-    this.page.emit('Page', 'Page.frameDetached', { frameId: child.id, reason: 'remove' });
   }
   #remove(child, reason) {
     this.children.delete(child.key);
     this.setChildSight(child.key, false);
+    const told = reason !== 'page closed';
+    if (told) this.page.emit('Page', 'Page.frameDetached', { frameId: child.id, reason: 'remove' });
     child.close(reason);
-    if (reason === 'page closed') return;
-    this.page.dropContexts(child);
-    this.page.emit('Page', 'Page.frameDetached', { frameId: child.id, reason: 'remove' });
+    if (told) this.page.dropContexts(child);
   }
 
   // ------------------------------------------------------------ events
@@ -520,7 +544,8 @@ export class Frame {
     if (name === 'load') {
       this._imageResponse = null;
       if (!this._initialBlank) this.#making = false;
-      this._stopped();
+      // A frame that is on its way elsewhere goes on loading.
+      if (!this.#coming || this.#coming !== this._navigation) this._stopped();
       // The first main document is the target's implicit about:blank. Its
       // delayed load can race a client attaching to the newly opened tab.
       if (!this._initialBlank && (!this.main || this._doc > 1)) this.page.accessibilityLoaded(this);
@@ -533,6 +558,7 @@ export class Frame {
     }
   }
   _stopped() {
+    this.#coming = 0;
     if (this._closed || this._detached) return;
     this.page.emit('Page', 'Page.frameStoppedLoading', { frameId: this.id });
   }
@@ -592,6 +618,7 @@ export class Frame {
     switch (type) {
       case 'fetch': this._fetch(data); break;
       case 'cancel': this._streams.get(data.id)?.abort(); break;
+      case 'localLoad': page.network.tellLocal(this, data).catch(() => {}); break;
       case 'ask': this._ask(data); break;
       case 'axNodes': page.accessibilityChanged(this,data); break;
       case 'ariaNotify': page.ariaNotified(this,data); break;
@@ -621,10 +648,12 @@ export class Frame {
       case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
       case 'watchSwap': this.watchSwap = true; break;
       case 'watchLeave': this.watchLeave = true; break;
+      case 'watchStay': this.watchStay = true; break;
       case 'swapped': this.#swapped?.(data.text); break;
       case 'windowName': this.windowName = data.name; break;
       case 'referrerPolicy': this.referrerPolicy = data.policy; break;
       case 'replaceInitial': this.rewritten = true; if (this.history[this.at]) this.history[this.at].initial = false; break;
+      case 'documentOpened': page.emit('Page', 'Page.documentOpened', { frame: { ...this.describe(), url: this.#ownAddress(data.url) ? data.url : this.url } }); break;
       case 'focus': page.focusFrame(this); break;
       case 'tabOn': page.tabOn(this, data); break;
       case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
@@ -862,6 +891,7 @@ export class Frame {
       case 'top-opener': return this.page.openerFrame;
     }
   }
+  windowAt(to) { return this.#windowAt(to); }
   #nameOf(other) {
     if (other === this.parent) return 'parent';
     if (other.parent === this) return `frame:${other.key}`;
@@ -1150,11 +1180,26 @@ export class Frame {
   }
   // Loads a URL into the frame. Resolves once it commits (or turns out not
   // to) with {loaderId} and perhaps {errorText}; `committed` runs just before.
-  async navigate(url, { timed = false, browserInitiated = false, initiator = null, form = false, object = false, method = 'GET', body = null, contentType, replace = false, source = null, policy: askedPolicy = '', referer, history = null, cache = 'default', gesture = false, committed = () => {} } = {}) {
+  async navigate(url, { timed = false, browserInitiated = false, asks = false, initiator = null, form = false, object = false, method = 'GET', body = null, contentType, replace = false, source = null, policy: askedPolicy = '', referer, history = null, cache = 'default', gesture = false, committed = () => {} } = {}) {
     if (!URL.canParse(url)) throw Object.assign(new Error('Cannot navigate to invalid URL'), { code: -32000 });
     const { page } = this;
+    const loaderId = newId(), announce = () => {
+      page.emit('Page', 'Page.frameStartedNavigating', { frameId: this.id, url, loaderId, navigationType: history ? 'historyDifferentDocument' : 'differentDocument' });
+      page.emit('Page', 'Page.frameStartedLoading', { frameId: this.id });
+    };
+    // Nothing has begun until the document lets go. If it stays, its requests go on.
+    const asking = asks && this.mayStay();
+    if (asking) {
+      const turn = ++this.#asked, before = this._navigation;
+      announce();
+      const goes = await this.letsGo();
+      if (turn !== this.#asked || before !== this._navigation || this._closed || this._detached) return {loaderId,errorText:'net::ERR_ABORTED'};
+      if (!goes) {
+        page.emit('Page', 'Page.frameStoppedLoading', { frameId: this.id });
+        return {loaderId,errorText:'net::ERR_ABORTED'};
+      }
+    }
     const n = ++this._navigation;
-    const loaderId = newId();
     if (this.#reserveOuter && !this.#outerPlace) {
       this.#outerPlace = await this.#reserveOuter;
       if (n !== this._navigation || this._closed || this._detached) return {loaderId,errorText:'net::ERR_ABORTED'};
@@ -1167,9 +1212,9 @@ export class Frame {
     if (history !== null && !source) referer ??= this.history[history]?.referrer || undefined;
     const start = performance.now();
     this.#swapped?.('');
+    this.#coming = n;
     page.network.cancel(this);
-    page.emit('Page', 'Page.frameStartedNavigating', { frameId: this.id, url, loaderId, navigationType: history ? 'historyDifferentDocument' : 'differentDocument' });
-    page.emit('Page', 'Page.frameStartedLoading', { frameId: this.id });
+    if (!asking) announce();
     const stop = (errorText, message = '') => {
       // An embed shows the error page, an object what is inside it.
       if (object && object !== 'embed') {
@@ -1179,7 +1224,7 @@ export class Frame {
       else { this._stopped(); if (this.parent) this.parent.engine?.fetched(-1, { frameLoaded: this.key }); }
       return { loaderId, errorText };
     };
-    let crossed = false, imageResponse, html = '', status = 200, endpoints = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, originAgentCluster;
+    let crossed = false, imageResponse, html = '', status = 200, endpoints = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, embedderPolicy = '', originAgentCluster;
     const u = new URL(url);
     if (this.repeatsAncestor(u.href)) return this.#skipEmbedding(loaderId);
     let toldLeave = false; // once for this navigation
@@ -1207,7 +1252,7 @@ export class Frame {
       const ready = performance.now();
       this.#pendingNavigation = null;
       committed(loaderId);
-      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, times:times && {...times, begun:start}, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, originAgentCluster, gesture, status, endpoints, required });
+      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, times:times && {...times, begun:start}, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, embedderPolicy, originAgentCluster, gesture, status, endpoints, required });
       this._navigationStart = start;
       this.navigationPhases = {responseMs:ready - start, commitMs:performance.now() - ready};
     };
@@ -1278,9 +1323,14 @@ export class Frame {
         lang = header('content-language')[0] || '';
         permPolicy = header('permissions-policy');
         const coop = (header('cross-origin-opener-policy').pop() || '').split(';')[0].trim().toLowerCase();
-        const coep = (header('cross-origin-embedder-policy').pop() || '').split(';')[0].trim().toLowerCase();
         const secure = /^(https|file):|^http:\/\/(localhost|127\.|\[::1\]|[^/:]*\.localhost[:/])/.test(final);
-        crossOriginIsolated = secure && (this.main ? coop === 'same-origin' : !!this.parent?.crossOriginIsolated) && (coep === 'require-corp' || coep === 'credentialless');
+        embedderPolicy = secure ? embedderPolicyOf(header('cross-origin-embedder-policy')) : '';
+        // https://html.spec.whatwg.org/#check-a-navigation-response's-adherence-to-its-embedder-policy
+        if (!this.main && this.parent.embedderPolicy && !embedderPolicy && /^https?:/.test(r.url)) {
+          if (report) this.parent.console('error', `Refused to display '${new URL(r.url).origin}' in a frame. The embedder has a Cross-Origin-Embedder-Policy, and the frame has none.`);
+          return false;
+        }
+        crossOriginIsolated = secure && (this.main ? coop === 'same-origin' : !!this.parent?.crossOriginIsolated) && !!embedderPolicy;
         originAgentCluster = secure && (crossOriginIsolated || header('origin-agent-cluster').join().trim() !== '?0');
         mime = r.mime || 'text/html';
         return true;
@@ -1491,7 +1541,8 @@ export class Frame {
     return engine === this.engine && text || null;
   }
   // Replaces the document.
-  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], times, streaming = false, crossed = false, crossOriginIsolated = false, originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null }) {
+  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], times, streaming = false, crossed = false, crossOriginIsolated = false, embedderPolicy = '', originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null }) {
+    this.#coming = 0;
     this.policies = csp;
     this.required = required;
     this.framePolicy = this.formPolicy = this.objectPolicy = false;
@@ -1518,7 +1569,7 @@ export class Frame {
     if (left && !wasInitial && this.engine && !this.engine.isLazy)
       this.hook('controlsToKeep').then(controls => { if (controls) left.scroll = {...left.scroll, controls}; }).catch(() => {});
     // The window of a first empty document stays, with its listeners.
-    if (!wasInitial) this.watchLeave = false;
+    if (!wasInitial) this.watchLeave = this.watchStay = false;
     this.navigationPhases = this.memoryBaseline = null;
     page.dropDialog(this);
     page.clearTools(this);
@@ -1550,6 +1601,8 @@ export class Frame {
     this.title = '';
     this.titleDirty = false;
     this.crossOriginIsolated = crossOriginIsolated;
+    // A document without a response has the policy of the one that made it.
+    this.embedderPolicy = /^https?:/.test(url) ? embedderPolicy : this.parent?.embedderPolicy ?? '';
     // a frame's first document is in whatever sandbox its element says
     this.sandbox = sandbox;
     this.domain = null;
@@ -1622,7 +1675,7 @@ export class Frame {
         ...(page.debugMask !== undefined ? { debugMask: page.debugMask } : {}),
         ...(page.asyncDepth ? { asyncDepth: page.asyncDepth } : {}),
         ...(page.violationLimits ? { violationLimits: page.violationLimits } : {}),
-        hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, crossOriginIsolated: !!this.crossOriginIsolated, fullscreenAllowed: !!this.fullscreenAllowed,
+        hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: !!this.crossOriginIsolated, fullscreenAllowed: !!this.fullscreenAllowed,
         type: mime, charset, originAgentCluster, mediaCluster: this.mediaCluster,
         blockHiddenPlayback: this.blockHiddenPlayback,
         referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, emulated: page.emulation.for(this.origin), touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
@@ -1631,7 +1684,7 @@ export class Frame {
         initialWindow:!this.rewritten && (this.main ? wasInitial && this._doc === 2 : this._doc === 1) && !this.object && this.engine instanceof Seat &&
           this.origin !== 'null' && this.origin === (this.main ? page.popup?.origin : this.parent.origin),
         tabHistory:true, histLen:page.tabHistory.steps.length, histIndex:page.tabHistory.at, session,
-        sandbox: this.sandbox, cookies: this.opaque ? [] : page.context.cookies.forScript(this.site),
+        sandbox: this.sandbox, cookies: this.opaque ? [] : page.context.cookies.forScript(this.site, () => page.context.storageSite(page)),
         hostIDB: !this.opaque && this.origin !== 'null',
         localStorage: this.opaque ? [] : [...(page.context.localStorage.get(this.origin) ?? [])],
         sessionStorage: this.opaque ? [] : [...(page.sessionStorage.get(this.origin) ?? [])],
@@ -1654,10 +1707,15 @@ export class Frame {
     const { origin } = new URL(url), own = /^https?:/.test(this.site) ? new URL(this.site).origin : this.origin;
     return origin === own && (origin !== 'null' || url.startsWith('blob:'));
   }
+  // `how`: 0 replaces the entry, 1 adds one and 2 goes to another. Above that
+  // is what did it: nothing for the History interface or a traversal, 4 for a
+  // navigation to a fragment and 8 for one that the page intercepted.
   #sameDocument(url, how, delta, position) {
     if (this._closed || this._detached) return;
     if (typeof url !== 'string' || url.split('#')[0] !== this.url.split('#')[0] && (/^about:/.test(url) || !this.#ownAddress(url))) return;
     this.url = url;
+    const navigationType = how & 4 ? 'fragment' : how & 8 || how === 2 ? 'other' : 'historyApi';
+    how &= 3;
     const referrer = this.history[this.at]?.referrer;
     if (how === 1) {
       const id = this.page.nextEntry();
@@ -1676,12 +1734,12 @@ export class Frame {
         if (tab.steps[position]) tab.at = position;
       }
     }
-    this.page.emit('Page', 'Page.navigatedWithinDocument', { frameId: this.id, url, navigationType: how === 2 ? 'other' : 'historyApi' });
+    this.page.emit('Page', 'Page.navigatedWithinDocument', { frameId: this.id, url, navigationType });
     if (this.main) this.page.infoChanged();
   }
   // A document that reloads itself asks for itself. Otherwise the request is
   // the same as before.
-  reload(ignoreCache = false, itself = false) { return this.navigate(this.url, { history: this.at, cache: ignoreCache ? 'reload' : 'no-cache', ...(itself ? this.askedBy({}) : {}) }).catch(() => {}); }
+  reload(ignoreCache = false, itself = false, asks = false) { return this.navigate(this.url, { asks, history: this.at, cache: ignoreCache ? 'reload' : 'no-cache', ...(itself ? this.askedBy({}) : {}) }).catch(() => {}); }
   shows(entry) { return entry.doc === this._doc; }
   async traverse(at, request, position) {
     const entry = this.history[at];
@@ -1711,10 +1769,10 @@ export class Frame {
     if (!this.allows('downloads')) return;
     if (!bytes) {
       const r = await this.page.network.load(this, { kind: 'document', url });
-      if (r.error) return;
-      bytes = r.bytes;
-      name ||= /filename="?([^";]+)/i.exec(r.disposition)?.[1];
+      // An error is not the file that was asked for.
+      bytes = r.error || r.status >= 400 ? null : r.bytes;
+      name ||= /filename="?([^";]+)/i.exec(r.disposition ?? '')?.[1];
     }
-    await this.page.browser.download(this.page, url, name || safeDecode(basename(new URL(url).pathname)) || 'download', bytes);
+    await this.page.browser.download(this, url, name || safeDecode(basename(new URL(url).pathname)) || 'download', bytes);
   }
 }

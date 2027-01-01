@@ -27,7 +27,7 @@ export class CdpConnection {
     if (this.#closed) return Promise.reject(new CdpError('the browser has gone', 'closed'));
     const id = this.#next++;
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject, method });
+      this.#pending.set(id, { resolve, reject, method, sessionId });
       this.#socket.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
     });
   }
@@ -35,6 +35,11 @@ export class CdpConnection {
   #receive(message) {
     if (message.id === undefined) {
       for (const listener of [...this.#listeners]) listener(message);
+      // What a page was still to answer, it never will.
+      if (message.method === 'Target.detachedFromTarget') for (const [id, { sessionId, reject, method }] of this.#pending) if (sessionId === message.params.sessionId) {
+        this.#pending.delete(id);
+        reject(new CdpError('the page has gone', 'closed', method));
+      }
       return;
     }
     const waiting = this.#pending.get(message.id);
@@ -74,8 +79,11 @@ export async function launchHost({ native = false, program, engine, assets, orig
   for (const name of ['NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'KS_FIXTURE_ORIGINS', 'KS_FIXTURE_CA', 'KS_WEBDRIVER_ORIGINS']) delete env[name];
   const args = [];
   if (native) {
-    // The native host enforces the origins itself, and has them in full.
-    env.KS_FIXTURE_ORIGINS = origins.filter(o => LOOPBACK.test(o.host) && /^http/.test(o.scheme)).map(o => `${o.scheme}://${o.host}:${o.port}`).join(',');
+    // The native host enforces the origins itself, and has them in full. A
+    // WebSocket's is that of the server it begins with. HTTPS needs the
+    // authority as well, which only the driver's own option names.
+    env.KS_FIXTURE_ORIGINS = [...new Set(origins.filter(o => LOOPBACK.test(o.host)).map(o => `${o.scheme.replace('ws', 'http')}://${o.host}:${o.port}`))].join(',');
+    if (certificates) env.KS_FIXTURE_CA = resolve(certificates);
     if (!env.KS_FIXTURE_ORIGINS) throw new Error('the native host needs a fixture origin on loopback');
     program ??= `${root}out/ks-serve`;
   } else {

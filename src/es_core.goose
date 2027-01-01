@@ -1051,7 +1051,7 @@ struct PrintSheet {
 struct PrintSettings {
     width: f64 = 0.0, height: f64 = 0.0, scale: f64 = 1.0, prefer: bool = false,
     left: f64 = 0.0, right: f64 = 0.0, top: f64 = 0.0, bottom: f64 = 0.0,
-    safe_inset: f64 = 0.0,
+    safe_inset: f64 = 0.0, shrink: bool = false,
     first_left: bool = false, invalid: bool = false, changed: bool = false,
 }
 // Information carried from break selection into the next layout pass.
@@ -2023,6 +2023,9 @@ root struct Es {
     forced_colors: bool = false,
     reduced_transparency: bool = false,
     inverted_colors: bool = false,
+    media_said: i64[>..] = [], // what a client says of other media features: name, value
+    screen_w: f64 = 0.0,       // the screen, where it isn't as large as the viewport
+    screen_h: f64 = 0.0,
     doc_sx: f64 = 0.0,
     // placing boxes: the scrollers along each axis, and sticky positioning
     stx: i64 = -1,
@@ -2702,7 +2705,9 @@ struct WFrame { pc: i64 = 0, base: i64 = 0, inst: i64 = 0, code: i64 = 0 }
 struct WCtl { op: i64 = 0, ps: i64 = 0, pn: i64 = 0, rs: i64 = 0, rn: i64 = 0, h: i64 = 0, sh: i64 = 0, dead: bool = false, patch: i64 = -1, alt: i64 = -1, pc: i64 = 0, trail: i64 = 0, clauses: i64 = 0, nclauses: i64 = 0 }
 
 // A CDP call waiting for a promise.
-struct Await { id: i64, by_value: bool, group: i64, world: i64 = 0, preview: bool = false }
+struct Await { id: i64, by_value: bool, group: i64, world: i64 = 0, preview: bool = false, deep: Deep = Deep {} }
+// What a call wants to know of a value besides its type, see deep_of.
+struct Deep { on: bool = false, depth: i64 = -1, node_depth: i64 = 0, shadow: i64 = 0 }
 
 // Well-known atoms and prototypes are registered into this table.
 var P_OBJECT: i64 = -1;

@@ -3143,7 +3143,11 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             path.append(if op == 10 { "/editing.js" } else { "/scene_host.wasm" });
         }
         var raw: u8[>..] = [];
-        if !ks_linux::read_file_raw(path[..], raw) { return -1; }
+        if !ks_linux::read_file_raw(path[..], raw) {
+            // -4: a file that was chosen isn't there at all.
+            let _, _, there = ks_linux::lstat_info(path[..]);
+            return if op == 11 && !there { -4 } else { -1 };
+        }
         if op == 10 {
             set_current_bytes(raw[..]);
         } else {
