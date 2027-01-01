@@ -238,6 +238,34 @@
    "url": "^/fetch/metadata/"
   },
   {
+   "id": "cache-bytes",
+   "where": "browser",
+   "title": "A response from the network comes out of a Cache as the numbers of its bytes",
+   "fix": "Turn the stored bytes into a body again in Cache.match(), on both hosts. text() gives \"97,32,115\" for \"a s\".",
+   "says": "\"97,32,115"
+  },
+  {
+   "id": "websocketstream",
+   "where": "browser",
+   "title": "No WebSocketStream",
+   "fix": "Add it.",
+   "url": "^/websockets/stream/"
+  },
+  {
+   "id": "canvas-glyph-runs",
+   "where": "browser",
+   "title": "Canvas text has no glyph runs or clusters",
+   "fix": "Add fillGlyphRun(), strokeGlyphRun() and the clusters of TextMetrics (tentative).",
+   "url": "^/html/canvas/.*/text/2d\\.text\\..*(?:GlyphRun|Cluster)"
+  },
+  {
+   "id": "canvas-filter",
+   "where": "browser",
+   "title": "No CanvasFilter objects",
+   "fix": "Add CanvasFilter and take lists of filters.",
+   "url": "canvasFilterObject"
+  },
+  {
    "id": "canvas-layers",
    "where": "browser",
    "title": "No canvas layers",
