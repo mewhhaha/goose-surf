@@ -448,6 +448,7 @@ export class Frame {
   // requests can still go out as theirs. One that is busy isn't waited for.
   async tellLeave(dropped = false, nested = false) {
     if (this._closed) return;
+    this.#toldLeave = !dropped;
     const tasks = [...this.children.values()].map(c => c.tellLeave(dropped, true));
     if (this.engine && !this.engine.isLazy && (!nested || this.#localRoot || !(this.engine instanceof Seat))) {
       let timer;
@@ -458,6 +459,11 @@ export class Frame {
     }
     await Promise.all(tasks);
   }
+  // From then until the next document is here, this one can't send the frame
+  // elsewhere or keep what comes out. It may have asked before it heard. What
+  // stays (`by`, such as a page around this one) still can.
+  #toldLeave = false;
+  #ignores(by = this) { return this.#toldLeave && by.#toldLeave; }
   // Would this document or one in it ask the user to stay?
   mayStay() { return this.watchStay || [...this.children.values()].some(c => c.mayStay()); }
   // Whether they let a client put another document here. One that is busy with
@@ -661,7 +667,7 @@ export class Frame {
       case 'cancelDocument':
         if (data.loaderId === this.loaderId) page.network.cancelDocument(this, data.loaderId);
         break;
-      case 'stop': this.stop(data.loading, data.local); break;
+      case 'stop': if (!data.own || !this.#ignores(this.askedBy(data).initiator)) this.stop(data.loading, data.local); break;
       case 'navigate': this.#scripted(data.url, data); break;
       case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
       case 'watchSwap': this.watchSwap = true; break;
@@ -685,6 +691,7 @@ export class Frame {
     const { page } = this;
     switch (type) {
       case 'reload': {
+        if (this.#ignores(this.askedBy(data).initiator)) break;
         const stops = this.#stops;
         page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: 'reload', url: this.url, disposition: 'currentTab' });
         this.#soon(() => { if (stops === this.#stops) this.reload(false, true); });
@@ -698,6 +705,7 @@ export class Frame {
       }
       case 'history': {
         const {tabHistory} = page;
+        if (this.#ignores(this.askedBy(data).initiator)) break;
         if (!data.request) {
           tabHistory.ask(data.delta);
           this.#soon(() => { tabHistory.go(null,this); });
@@ -962,6 +970,7 @@ export class Frame {
     const other = this.#windowAt(to);
     if (!other || other.closed) return;
     if (type === 'navigate' && !this.#mayNavigate(other, !!data.userActivation)) return;
+    if ((type === 'navigate' || type === 'reload') && other.#ignores(this)) return;
     if (type === 'navigate') this.#soon(async () => {
       if (other.closed || (data.method !== 'POST' && other.#fragment(data.url, data.replace))) return;
       // Remote Location writes bypass the target's local setter. Give
@@ -1144,10 +1153,11 @@ export class Frame {
     // browser navigation unless the user initiates a new navigation.
     if (!o.user && !o.method && this.#pendingNavigation?.browserInitiated &&
         this.#pendingNavigation.id === this._navigation) return ended();
-    this.page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: o.reason || (o.method === 'POST' ? 'formSubmissionPost' : 'scriptInitiated'), url, disposition: 'currentTab' });
     const asked = this.askedBy(o), stops = this.#stops;
+    if (this.#ignores(asked.initiator)) return ended();
+    this.page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: o.reason || (o.method === 'POST' ? 'formSubmissionPost' : 'scriptInitiated'), url, disposition: 'currentTab' });
     this.#soon(() => {
-      if (stops !== this.#stops) return ended();
+      if (stops !== this.#stops || this.#ignores(asked.initiator)) return ended();
       this.navigate(url, { method: o.method, body: o.body, contentType: o.contentType, replace: o.replace, form: o.form, ...asked }).then(ended, ended);
     });
   }
@@ -1580,6 +1590,7 @@ export class Frame {
     // still fail after they are taken, so they are only for that navigation.
     const handover = this.#handover?.navigation === this._navigation ? this.#handover : null, transition = handover?.taken ?? null;
     this.#handover = null;
+    this.#toldLeave = false;
     if (this.watchSwap && this.engine && !keep) {
       this.watchSwap = false;
       this.hook('pageSwap', this.#swapData(url, crossed, sandbox, replace, history)).catch(() => {});

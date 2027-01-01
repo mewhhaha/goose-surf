@@ -450,12 +450,12 @@ exposeEnum('postMessage', function postMessage(message, options = undefined) {
 });
 const dialog = (kind, m, d) => { K.inputHeld?.(); const from = K.now(), v = $.dialog(kind, m, d); K.paused?.(K.now() - from); return v; };
 // A document that goes away can't hold up the next one.
-const mayAsk = () => K.may('modals') && !K.leaving;
+const mayAsk = () => K.may('modals') && !going();
 exposeEnum('alert', function alert(m = undefined) { checkWindow(this); if (mayAsk()) dialog('alert', m === undefined ? '' : str(m), ''); });
 exposeEnum('confirm', function confirm(m = undefined) { checkWindow(this); return mayAsk() && dialog('confirm', m === undefined ? '' : str(m), '') !== null; });
 exposeEnum('prompt', function prompt(m = undefined, d = undefined) { checkWindow(this); return mayAsk() ? dialog('prompt', m === undefined ? '' : str(m), d === undefined ? '' : str(d)) : null; });
 exposeEnum('print', function print() { checkGlobal(this); });
-exposeEnum('stop', function stop() { checkGlobal(this); K.stopLoading(); });
+exposeEnum('stop', function stop() { checkGlobal(this); if (!going()) K.stopLoading(true); });
 exposeEnum('focus', function focus() { checkGlobal(this); K.focusWindow(); });
 exposeEnum('blur', function blur() { checkGlobal(this); });
 K.closeTop = () => {
@@ -764,7 +764,7 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
   let holder = K;
   if (!K.sandbox) while (holder && (holder.left || !holder.frameNamed(t))) holder = holder.frameParent;
   if (holder?.frameNamed(t, url, sent, by, user, entries)) return holder.frameWindow(holder.frameNamed(t));
-  if (!K.may('popups')) return null;
+  if (!K.may('popups') || going()) return null;
   // A new named window has no document to cancel an earlier form for it.
   if (t && lc(t) !== '_blank' && !url.startsWith('javascript:')) plannedForms.delete(t);
   // Features with a size ask for a window apart, of that size.
@@ -1127,7 +1127,7 @@ K.prepareFrame = (url, replace) => {
   return !K.navigate || K.navigate({url,type:replace ? 'replace' : 'push',frameRequest:true});
 };
 const loadDocument = (url, o) => {
-  if (K.leaving || !K.beforeUnload()) return;
+  if (going() || !K.beforeUnload()) return;
   // The host may not have assigned a context to an initial empty
   // document yet. Send its navigation through the embedding frame.
   if (K.initialBlank && K.frameParent) {
@@ -1255,6 +1255,7 @@ const restorePosition = last => {
   }
 };
 const sameDoc = (url, state, push) => {
+  if (going()) return;
   if (K.navigate) return K.navigate({url, type:push ? 'push' : 'replace', classic:true, state});
   writeHistory(url,state,push);
 };
@@ -1304,11 +1305,18 @@ K.dropURL = (navigating = true) => {
   if (navigating) navigationSerial++;
   if (plannedForm) { const drop = plannedForm; plannedForm = null; drop(); }
 };
-// A document that is told that it goes away (K.leaving) can't choose what follows
-// it: no navigation, no script URL and no new text. What is gone (K.left) can be
-// written again, as nothing shows it.
+// A document that is told that it goes away can't choose what follows it, stop
+// that, or add to the history: not while it hears of it, and not in a task that
+// runs before the next one is there. A document that stays can still send this
+// one elsewhere. What is gone (K.left) can be written again, as nothing shows it.
+const going = K.going = () => {
+  if (K.left || !K.leaving && !K.toldLeave) return false;
+  if (K.leaving || !K.realms) return true;
+  const by = keeperOf($.incumbent(K.invokeListener));
+  return !by || by === K || !!by.toldLeave;
+};
 K.runURL = (url, initial = false) => {
-  if (K.leaving) return;
+  if (going()) return;
   K.abortNavigation?.();
   if (initial) { initialScript = true; loadGeneration++; }
   // Take the whole list when the task starts. stop(), open() and a new
@@ -1320,7 +1328,7 @@ K.runURL = (url, initial = false) => {
     if (queuedScripts !== batch) return;
     queuedScripts = null;
     for (const item of batch) {
-      if (K.left || runScriptURL(item.url, item.initial)) break;
+      if (K.left || K.toldLeave || runScriptURL(item.url, item.initial)) break;
     }
   });
 };
@@ -1429,7 +1437,7 @@ const updateFragmentTarget = (href, restore = false) => {
   return { n, id, range };
 };
 const hashTo = (href, replace, source = null, user = false, explicit = false) => {
-  if (K.leaving) return;
+  if (going()) return;
   replace = replace || href === K.url || K.initialBlank || (!source && !explicit && !K.loadComplete);
   if (K.navigate) return K.navigate({url:href, type:replace ? 'replace' : 'push', fragment:true, source, user});
   changeFragment(href, replace);
@@ -1446,14 +1454,14 @@ const changeFragment = (href, replace) => {
 };
 let ancestorList = null;
 const reloadDocument = () => {
-  if (K.leaving) return;
+  if (going()) return;
   if (K.initialBlank && K.frameParent) {
     if (!K.frameParent.lazyFrame(K.framePlace))
       K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true});
     return;
   }
   K.dropURL();
-  $.post('reload', '{}');
+  $.post('reload', JSON.stringify({...askedBy()}));
 };
 class Location {
   constructor() { illegal(); }
@@ -1583,12 +1591,13 @@ class History {
   // History.go takes a Web IDL long, not an arbitrary JavaScript value.
   go(n = 0) {
     n |= 0;
+    if (going()) return;
     if (n === 0) { location.reload(); return; }
     if (!K.tabHistory && hist[histAt+n]) {
       // A standalone engine has no coordinator for the tab. It can
       // still traverse its own document's local stack.
       setTimeout(() => K.traverse(n,{position:histAt+n}),0);
-    } else { K.lookForSwap(); $.post('history', JSON.stringify({delta:n})); }
+    } else { K.lookForSwap(); $.post('history', JSON.stringify({delta:n, ...askedBy()})); }
   }
   back() { this.go(-1); }
   forward() { this.go(1); }
@@ -2830,7 +2839,8 @@ const stopParsing = () => {
   K.parsed = K.loadedSoon = true;
   setReady('complete');
 };
-K.stopLoading = () => {
+// `own` is the page's stop(), not a client's.
+K.stopLoading = (own = false) => {
   K.navigating = false;
   if (K.initialBlank) K.frameParent?.stopInitialFrame(K.framePlace, false);
   K.dropURL(false);
@@ -2843,7 +2853,7 @@ K.stopLoading = () => {
   // Release a same-process parent's load delay before stop() returns.
   // An asynchronous host reply could instead release a replacement frame.
   const local = loading && !finish && K.localLoad && !!K.frameParent;
-  $.post('stop', JSON.stringify({ loading: loading && !finish, local }));
+  $.post('stop', JSON.stringify({ loading: loading && !finish, local, ...(own && {own, ...askedBy()}) }));
   if (finish) { K.loadedSoon = true; finishLoad(); }
   else if (loading) {
     stopParsing();
@@ -3360,7 +3370,7 @@ const clearDocumentListeners = (d, keepWindow = false) => {
 K.open = (d, keepWindow = false) => {
   // Its frame may be loading another document into its place.
   const comingInstead = d === document && K.initialBlank && K.frameParent?.stopInitialFrame(K.framePlace);
-  if (d === document && K.initialBlank && !parser.constructing && !unloading && (!K.leaving || K.left)) {
+  if (d === document && K.initialBlank && !parser.constructing && !unloading && !going()) {
     // What is written into it makes a document of its own.
     K.initialBlank = false;
     $.post('replaceInitial', '{}');
@@ -3369,7 +3379,7 @@ K.open = (d, keepWindow = false) => {
   // What scripts wrote so far goes when one of them opens the document again.
   const again = parser.scripted && parser.on && !parser.busy && !parser.closed;
   const replacing = d === document && (again || parser.between && !parser.level || parser.network && !parser.busy);
-  if (d === document && (unloading || K.leaving && !K.left || parser.aborted || (parser.on && !replacing) || parser.level)) return;
+  if (d === document && (unloading || going() || parser.aborted || (parser.on && !replacing) || parser.level)) return;
   if (replacing && parser.network) {
     $.post('cancelDocument', JSON.stringify({loaderId:parser.network}));
   }
@@ -3417,7 +3427,7 @@ K.write = (d, h) => {
     }
     if (!d[WRITTEN] && !h) return;
     hide(d, WRITTEN, d[WRITTEN] + h); for (const c of $.kids(d, false)) removeNode(c); $.parse(d, null, d[WRITTEN]); if (ONLY_DOCTYPE.test(d[WRITTEN])) for (const c of $.kids(d, false)) if ($.kind(c) === 1) removeNode(c); if (docInfo(d)?.shadows) declareShadows(d); K.openParsed(); for (const s of $.query(d, 'script', true)) $.setState(s, $.state(s) | 16); K.showChoices(d); hide(d, WROTE, $.html(d, false, false)); return; }
-  if (parser.aborted || K.quiet || K.leaving && !K.left) return; // scripts that load on their own write nothing
+  if (parser.aborted || K.quiet || going()) return; // scripts that load on their own write nothing
   if (parser.level) { parseWritten(h); return; }
   if (!parser.on || parser.between || (parser.network && !parser.busy)) K.open(d);
   // A line end can be split between two calls.

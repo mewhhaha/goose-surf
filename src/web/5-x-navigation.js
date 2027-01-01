@@ -269,7 +269,7 @@
     }
   };
   const checkActive = () => {
-    if (K.left || K.leaving || unloading) fail('InvalidStateError','The document is no longer active');
+    if (K.left || K.going() || unloading) fail('InvalidStateError','The document is no longer active');
   };
   const start = job => {
     if (job.observer) checkActive();
