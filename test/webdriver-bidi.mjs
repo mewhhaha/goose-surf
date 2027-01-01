@@ -53,13 +53,14 @@ const serve = async (req, res) => {
   res.writeHead(pages[pathname] ? 200 : 404, { 'content-type': 'text/html' }).end(pages[pathname] ?? '');
 };
 const fixture = createServer(serve), origin = `http://127.0.0.1:${await listen(fixture)}`;
+const abroad = origin.replace('127.0.0.1', 'localhost');
 const authority = fixtureAuthority(), { cert, key } = authority.issue();
 const secure = createSecure({ cert, key }, serve), safe = `https://127.0.0.1:${await listen(secure)}`;
 writeFileSync(join(folder, 'ca.pem'), authority.pem);
 
 // ------------------------------------------------------------------ the driver
 const start = async (certificates, environment = {}) => {
-  const child = spawn(process.execPath, [tool, ...hostArgs, '--fixture-origin', origin, '--fixture-origin', safe, ...certificates ? ['--certificates', certificates] : []],
+  const child = spawn(process.execPath, [tool, ...hostArgs, ...[origin, abroad, safe].flatMap(it => ['--fixture-origin', it]), ...certificates ? ['--certificates', certificates] : []],
     { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...environment } });
   const ended = once(child, 'exit');
   const port = await new Promise((resolve, reject) => {
@@ -356,6 +357,33 @@ try {
   assert.equal(await run('document.cookie'), 'a=1');
   await ok('storage.deleteCookies', { filter: { name: 'a' } });
   assert.equal(await run('document.cookie'), '');
+  // A frame of another site has the cookies that other sites may have, and an
+  // origin has its own and those that were kept for its pages.
+  const secret = { secure: true, sameSite: 'none' };
+  for (const [name, domain, rest] of [['lax', 'localhost', {}], ['none', 'localhost', secret], ['page', '127.0.0.1', {}]]) await ok('storage.setCookie', { cookie: { name, value: text('1'), domain, ...rest } });
+  await ok('storage.setCookie', { cookie: { name: 'kept', value: text('1'), domain: 'localhost', ...secret }, partition: { type: 'storageKey', sourceOrigin: origin } });
+  await ok('storage.setCookie', { cookie: { name: 'away', value: text('1'), domain: 'localhost', ...secret }, partition: { type: 'storageKey', sourceOrigin: 'http://away.test' } });
+  await go('/framed');
+  await run(`new Promise(done => { const f = document.createElement('iframe'); f.onload = done; f.src = '${abroad}/two'; document.body.append(f); })`, { awaitPromise: true });
+  const [{ children: [near, far] }] = (await ok('browsingContext.getTree', { root: context })).contexts;
+  const names = async partition => (await ok('storage.getCookies', { partition })).cookies.map(c => c.name).sort().join();
+  const inFrame = frame => names({ type: 'context', context: frame.context }), ofOrigin = sourceOrigin => names({ type: 'storageKey', sourceOrigin });
+  assert.deepEqual([far.url, await inFrame(far), await inFrame(near), await names({ type: 'context', context })], [`${abroad}/two`, 'kept,none', 'kept,lax,none,page', 'kept,lax,none,page']);
+  assert.deepEqual([await ofOrigin(origin), await ofOrigin(abroad), await ofOrigin('http://away.test')], ['kept,page', 'lax,none', 'away']);
+  await ok('storage.deleteCookies', { partition: { type: 'storageKey', sourceOrigin: origin } });
+  assert.equal(await names({ type: 'storageKey' }), 'away,lax,none');
+  await ok('storage.deleteCookies');
+  // So does it have to ask for its storage.
+  const mayStore = async frame => (await ok('script.evaluate', { expression: "navigator.permissions.query({ name: 'storage-access' }).then(s => s.state)", target: { context: frame.context }, awaitPromise: true })).result.value;
+  const states = async () => [await mayStore({ context }), await mayStore(near), await mayStore(far)];
+  const allow = (state, rest) => ok('permissions.setPermission', { descriptor: { name: 'storage-access' }, state, origin, ...rest });
+  assert.deepEqual(await states(), ['granted', 'prompt', 'prompt']);
+  await allow('granted', { embeddedOrigin: abroad });
+  assert.deepEqual(await states(), ['granted', 'prompt', 'granted']);
+  await allow('denied', { embeddedOrigin: abroad });
+  assert.deepEqual(await states(), ['granted', 'prompt', 'prompt'], 'a page is told that it was refused');
+  await allow('prompt');
+  assert.deepEqual(await states(), ['prompt', 'prompt', 'prompt']);
   await no('invalid argument', 'browser.removeUserContext', { userContext: 'default' });
   await no('unsupported operation', 'browser.createUserContext', { acceptInsecureCerts: true });
   await no('unsupported operation', 'browser.createUserContext', { proxy: { proxyType: 'manual', httpProxy: '127.0.0.1:1' } });
