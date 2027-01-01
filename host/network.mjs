@@ -20,6 +20,16 @@ const ACCEPT = {
 };
 // Methods that a cookie with SameSite=Lax goes along with, from another site.
 const SAFE = /^(?:GET|HEAD|OPTIONS|TRACE)$/i;
+// The headers that a client adds to requests. Like Chrome, this refuses what is
+// no header at once. Later on no request could be made with it.
+export const clientHeaders = headers => {
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (!/^[!#$%&'*+\-.^_`|~\w]+$/.test(name)) throw new Error('Invalid header name');
+    if (typeof value !== 'string') throw new Error('Invalid header value, string expected');
+    if (/[\0\r\n]|[^\0-\xff]/.test(value)) throw new Error('Invalid header value');
+  }
+  return headers;
+};
 // Headers a page may not set.
 const FORBIDDEN = /^(accept-charset|accept-encoding|access-control-request-.*|connection|content-length|cookie2?|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via|proxy-.*|sec-.*)$/i;
 

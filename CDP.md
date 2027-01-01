@@ -166,8 +166,9 @@ too.
 
 A page's policies can forbid `eval`. Like Chrome, Surf lets a client's code use
 it until the command returns. `Kitesurf.setClientEvals` with `enabled: true`, sent
-before the first page opens, lets that code use it later as well. The page's own
-code stays under its policies.
+before the first page opens, lets that code call `eval(...)` later as well. The
+page's own code stays under its policies, and so do `Function` and `eval` under
+any other name, because a page can have a client's code call those for it.
 
 A shared worker or service worker is a target for a client whose
 `Target.setAutoAttach` at the browser names `shared_worker` or `service_worker`

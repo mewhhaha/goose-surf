@@ -8,7 +8,7 @@ import { JsCoverage } from './coverage-js.mjs';
 import { SceneRecorder } from './scene.mjs';
 import { Frame } from './frame.mjs';
 import { TabHistory } from './history.mjs';
-import { PageNetwork } from './network.mjs';
+import { PageNetwork, clientHeaders } from './network.mjs';
 import { scriptHash } from './encoding.mjs';
 import { newId } from './common.mjs';
 import { Emulation } from './emulation.mjs';
@@ -2496,7 +2496,7 @@ export class Page {
         else this.network.bypass.delete(sessionId);
         return {};
       case 'Network.setCacheDisabled': await this.cacheOverride(sessionId, p.cacheDisabled); return {};
-      case 'Network.setExtraHTTPHeaders': this.network.extraHeaders = p.headers; return {};
+      case 'Network.setExtraHTTPHeaders': this.network.extraHeaders = clientHeaders(p.headers); return {};
       case 'Network.setBlockedURLs': this.network.blocked = p.urls ?? []; return {};
       case 'Network.emulateNetworkConditions': this.#setOffline(!!p.offline); return {};
       case 'Network.emulateNetworkConditionsByRule': this.#setOffline(!!p.offline); return {};

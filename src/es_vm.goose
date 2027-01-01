@@ -176,11 +176,11 @@ fn client_code(es: const Es&, t: i64) -> bool {
     let i = src_index_at(es, es.tmpls[t].src_start as i64);
     return i >= 0 && es.srcs[i].client;
 }
-// Have the page's policies a say in the strings that function `t` runs as code
-// of realm `r`? (-1: no function runs.)
-fn eval_guarded(es: const Es&, r: i64, t: i64) -> bool {
-    return es.realms[r].eval_guard && !es.eval_free && !(t >= 0 && (is_prelude(es, t) || client_code(es, t)));
-}
+// Have the page's policies a say in the strings that run as code of realm `r`?
+// Only a direct eval is known to be its caller's. Anything else may have got
+// here by way of a function that the page bound or handed on, whoever called
+// that, so neither a client's code nor a built-in's makes a difference to it.
+fn eval_guarded(es: const Es&, r: i64) -> bool { return es.realms[r].eval_guard && !es.eval_free; }
 fn host_at(es: const Es&, pos: i64) -> i64 {
     let idx = src_index_at(es, pos);
     if idx < 0 { return 0; }
@@ -3682,7 +3682,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 } else {
                     var a0 = es.stack[argbase];
                     let own = world_realm(es.frames[fi].world);
-                    if eval_guarded(es, own, es.frames[fi].tmpl) {
+                    if eval_guarded(es, own) && !client_code(es, es.frames[fi].tmpl) {
                         let code, may = host_eval(es, own, a0, v_undef());
                         ok = may;
                         a0 = code;

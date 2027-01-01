@@ -36,7 +36,23 @@ const pages = {
   '/sheets': '<!doctype html><style>p { break-after: page }</style><p>1</p><p>2</p><p>3</p>',
   '/file': '<!doctype html><input type=file multiple style="position:absolute;left:0;top:0;width:200px;height:50px"><script>const seen = []; for (const type of ["change", "cancel"]) document.querySelector("input").addEventListener(type, e => seen.push(type))</script>',
   '/shared.js': 'onconnect = e => { e.ports[0].postMessage("ready"); }', '/service.js': 'onmessage = e => e.source.postMessage([navigator.userAgent, navigator.language])',
-  '/strict': '<!doctype html><script>globalThis.later = async () => { await new Promise(done => setTimeout(done)); return eval("2 + 1"); }</script>',
+  '/strict': `<!doctype html><script>globalThis.later = async () => { await new Promise(done => setTimeout(done)); return eval("2 + 1"); };
+    // Ways to have others call eval for the page.
+    const sets = name => 'ran.push("' + name + '")';
+    globalThis.ran = [];
+    globalThis.lent = eval.bind(null, sets("bound"));
+    Object.defineProperty(globalThis, "got", { get: eval.bind(null, sets("getter")) });
+    Object.defineProperty(globalThis, "put", { set: eval });
+    globalThis.proxied = new Proxy(function() {}, { apply: eval.bind(null, sets("proxy")) });
+    globalThis.made = Function.bind(null, sets("Function"));
+    addEventListener("lent", eval.bind(null, sets("listener")));
+    dispatchEvent(new Event("lent"));
+    queueMicrotask(eval.bind(null, sets("microtask")));
+    requestAnimationFrame(eval.bind(null, sets("frame")));
+    Promise.resolve(sets("then")).then(eval);
+    new URLSearchParams([["a", sets("each")]]).forEach(eval);
+    new ReadableStream({ start(c) { c.enqueue(sets("size")); } }, { size: eval, highWaterMark: 9 });
+  </script>`,
   '/late.js': 'setTimeout(() => { throw new Error("late"); })',
 };
 const headers = {
@@ -138,7 +154,9 @@ try {
   // ----------------- strings that a client's code runs where the page may not
   {
     const wait = 'await new Promise(done => setTimeout(done));', refused = code => `(async () => { try { return await (${code}); } catch (e) { return e.name; } })()`;
-    const own = `(async () => { ${wait} return eval('eval("2 + 1")') + new Function('return eval("2 + 1")')() + (0, eval)('2 + 1'); })()`;
+    const own = `(async () => { ${wait} return eval('eval("2 + 1")'); })()`;
+    // Only a direct eval is surely the client's own.
+    const others = `(async () => { ${wait} for (const run of [() => (0, eval)('ran.push(1)'), () => new Function('ran.push(2)')(), () => lent(), () => got, () => { put = 'ran.push(3)'; }, () => proxied(), () => made()()]) try { run(); } catch (e) { if (e.name !== 'EvalError') throw e; } return ran.join(); })()`;
     for (const enabled of [false, true]) {
       const client = await connect();
       await client.cdp.send('Kitesurf.setClientEvals', { enabled });
@@ -147,7 +165,9 @@ try {
       await page.go('/strict');
       assert.equal(await page.evaluate('eval("2 + 1")'), 3);
       assert.deepEqual([await page.evaluate(refused(own)), await page.evaluate(refused('mine()')), await page.evaluate(refused('later()'))],
-        enabled ? [9, 3, 'EvalError'] : ['EvalError', 'EvalError', 'EvalError']);
+        enabled ? [3, 3, 'EvalError'] : ['EvalError', 'EvalError', 'EvalError']);
+      await page.evaluate('new Promise(done => requestAnimationFrame(() => setTimeout(done)))');
+      assert.equal(await page.evaluate(others), '', 'others called eval for the page');
       await assert.rejects(client.cdp.send('Kitesurf.setClientEvals', { enabled }), /open already/);
       await page.close();
       client.cdp.close();
@@ -423,6 +443,12 @@ try {
     await run();
     assert.deepEqual(seen.map(it => [it.headers.host, it.headers.connection]), [['192.0.2.1:81', 'x-nothing']]);
   }
+  // What is no header is refused like in Chrome, and what was set stays.
+  for (const [header, problem] of [[{ a: 'b\r\nc: d' }, 'value'], [{ a: 'b\nc' }, 'value'], [{ a: '\0' }, 'value'], [{ a: 1 }, 'value, string expected'], [{ 'a b': '1' }, 'name'], [{ 'a\r\nb': '1' }, 'name'], [{ '': '1' }, 'name']])
+    await assert.rejects(page.send('Network.setExtraHTTPHeaders', { headers: header }), e => e.message.includes(`Invalid header ${problem}`), JSON.stringify(header));
+  seen.length = 0;
+  assert.equal(await page.evaluate(asPage), 200);
+  assert.deepEqual([seen[0].headers.host, seen[0].headers.a], ['192.0.2.1:81', undefined]);
   await page.send('Network.setExtraHTTPHeaders', { headers: { 'x-other': '1' } });
   seen.length = 0;
   assert.equal(await page.evaluate(asPage), 200);
