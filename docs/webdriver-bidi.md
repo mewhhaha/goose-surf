@@ -56,14 +56,21 @@ that are there already. `speculation` has no events here, because nothing is
 prefetched.
 
 - **Sandboxes** are isolated worlds. What a sandbox declares or puts on its
-  window stays in it. It does see what the page's own scripts put on theirs,
-  which the standard rules out.
+  window stays in it, and it sees nothing that the page's scripts put on theirs.
+- **Policies.** A client's code may use `eval` where the page's policy forbids
+  it to the page.
+- **Preload scripts** run in a frame or window before its opener can see it.
 - **Prompts.** A page asks to be left only if its user has touched it.
   `browser.createUserContext` can set other handlers than the session's.
 - **Focus.** One window of a user context has the focus, the one last activated.
 - **Network.** Requests, preflights and `data:` and `blob:` loads have events.
-  The native host sends its own `Host` and `Connection` headers, whatever a
-  client sets.
+  A client can set any header of a request, `Host` and `Connection` included.
+  The request goes to the address in its URL all the same.
+- **Downloads.** If a link opens a window for a file, the events name the page
+  with the link. The window stays open and empty.
+- **Cookies.** The partition of a frame from another site has the cookies with
+  `SameSite=None` and those kept for the page's site. That of a `sourceOrigin`
+  has the origin's own and those kept for its site.
 - **Pictures** in PNG, JPEG or WebP have at most 32,767 pixels a side and 268 million
   in all.
 

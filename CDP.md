@@ -107,7 +107,8 @@ history has one entry. The [checks](test/automation-contracts.mjs) run on both h
 
 `Page.printToPDF` with a `frameId` prints that frame by itself. With
 `shrinkToFit: true` it prints a page that is wider than the paper smaller, by half at
-most. Both are additions to the protocol.
+most, and with the margins of `body` on both sides. Both are additions to the
+protocol.
 
 `Page.navigatedWithinDocument` tells `fragment`, `historyApi` and `other` apart.
 `Page.documentOpened` comes when a script opens a loaded document again. A frame
@@ -132,6 +133,15 @@ As in headless Chrome, every window has the focus.
 `Kitesurf.setWindowFocus` with `exclusive: true`, sent before the first page
 opens, gives it to one window of each browser context: the last one activated.
 
+`Network.setExtraHTTPHeaders` can set `Host` and `Connection` on both hosts. They
+change what requests say, not where they go: the address, the
+[policy](docs/loading-policy.md) and the certificate are those of the URL. A page
+can set neither.
+
+`document.execCommand('copy')` and `'cut'` need a user who has just done
+something, such as an input event or `Runtime.evaluate` with `userGesture`. A
+frame has `storage-access` only if it is granted, and is not told of a refusal.
+
 ## Values and contexts
 
 `Runtime.evaluate` and `Runtime.callFunctionOn` take `serializationOptions` with
@@ -144,7 +154,20 @@ both hosts.
 
 Console events and exceptions name the execution context that they came from,
 also when that is an isolated world. What a world declares with `let`, `const` or
-`class` stays in that world.
+`class` stays in that world. A world sees the window's own built-ins, but
+nothing that the page's scripts put on the window or replaced there.
+
+Scripts of `Page.addScriptToEvaluateOnNewDocument` and the bindings are there
+before the page can use the first document of a frame that it makes. With
+`popups: true`, an addition to the protocol, that also holds for windows that the
+page opens. Such a window then starts with the script. If its client waits for it
+with `waitForDebuggerOnStart`, it keeps only the scripts that the client gives it
+too.
+
+A page's policies can forbid `eval`. Like Chrome, Surf lets a client's code use
+it until the command returns. `Kitesurf.setClientEvals` with `enabled: true`, sent
+before the first page opens, lets that code use it later as well. The page's own
+code stays under its policies.
 
 A shared worker or service worker is a target for a client whose
 `Target.setAutoAttach` at the browser names `shared_worker` or `service_worker`
