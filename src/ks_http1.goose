@@ -819,7 +819,11 @@ fn pump(c: Conn&) -> bool {
         if c.ws && !ks_http2::takes_sockets(h2) { return false; }
         let text = bytes(c.request);
         let end = find(text, "\r\n\r\n") + 4;
-        ks_http2::request(h2, text[..end - 2], c.ws, !c.ws && end == text.len, out);
+        let origin = c.sock.origin;
+        var authority: u8[>..] = [];
+        authority.append(host_of(origin));
+        if origin.port != usual_port(origin) { authority.push(':'); format(authority, origin.port); }
+        ks_http2::request(h2, authority[..], text[..end - 2], c.ws, !c.ws && end == text.len, out);
         c.asked = true;
         c.given = end;
     }

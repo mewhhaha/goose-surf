@@ -300,8 +300,9 @@ fn lower(s: const u8[:]) -> u8[>..] {
     return tmp;
 }
 // Starts a stream with the head of a request as ks_http1 writes it for HTTP/1:
-// a line, the host, and the other fields. `last` tells that no body follows.
-fn request(i: i64, text: const u8[:], socket: bool, last: bool, out: u8[>..]&) {
+// a line, the host, and the other fields. That host can be what a DevTools client
+// wants, but `authority` is the server's. `last` tells that no body follows.
+fn request(i: i64, authority: const u8[:], text: const u8[:], socket: bool, last: bool, out: u8[>..]&) {
     let s .= sessions[i];
     s.stream += 2;
     s.headed = false; s.ended = false; s.given = last;
@@ -309,8 +310,7 @@ fn request(i: i64, text: const u8[:], socket: bool, last: bool, out: u8[>..]&) {
     let line, rest, _ = split_once(text, "\r\n");
     let method, more, _ = split_once(line, ' ');
     let path, _, _ = split_once(more, ' ');
-    let host, fields, _ = split_once(rest, "\r\n");
-    let _, authority, _ = split_once(host, ' ');
+    let _, fields, _ = split_once(rest, "\r\n");
     var coded: u8[>..] = [];
     write_field(coded, ":method", if socket { "CONNECT" } else { method });
     if socket { write_field(coded, ":protocol", "websocket"); }

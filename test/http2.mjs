@@ -132,6 +132,12 @@ const checks = {
     assert.deepEqual([...new Set(protocols.values())], ['h2'], JSON.stringify([...protocols]));
     const [, sent] = seen.findLast(([path]) => path === '/ok');
     assert.deepEqual([sent[':authority'], sent[':scheme'], sent.cookie, sent.host, sent.connection], [here.slice(8), 'https', 'a=1; b=2', undefined, undefined]);
+    // What a client says of Host and Connection has no place here.
+    await cdp.send('Network.setExtraHTTPHeaders', { headers: { Host: 'other.test', Connection: 'close', 'X-More': 'yes' } });
+    assert.equal(await text(page, '/ok'), 'GET ');
+    await cdp.send('Network.setExtraHTTPHeaders', { headers: {} });
+    const [, told] = seen.findLast(([path]) => path === '/ok');
+    assert.deepEqual([told[':authority'], told['x-more'], told.host, told.connection], [here.slice(8), 'yes', undefined, undefined]);
     // One after the other, requests share a connection.
     const before = app.connections;
     await page.evaluate(async () => { for (let i = 0; i < 10; i++) await (await fetch('/ok')).text(); });

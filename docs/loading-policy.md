@@ -151,6 +151,7 @@ The Node host also refuses the connection if such a name leads to another machin
 On native, the certificate checks are the same as for any HTTPS fixture. WebSockets use
 HTTP/2 when the server allows it ([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441)).
 There is no server push, and interim responses such as 103 are skipped.
+A `Host` or `Connection` header that a DevTools client sets has no effect there.
 
 The [native client](../src/ks_http2.goose) closes the connection on any frame or
 header that breaks [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113) or
