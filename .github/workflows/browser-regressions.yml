@@ -1974,7 +1974,7 @@ jobs:
           lanes=(gridLaneReversal gridLaneOpenings gridLaneDistances)
           checks+=(variablePresentationStroke fractionalScrollExtents canvasTextDirection canvasMetrics variableRestyles numericStages cssomValues displayModes displayReferences)
           checks+=(touchScroll pinch smoothScrolling scrollSnap scrollEndInLocalFrame scrollEndWheelInExternalFrame)
-          checks+=(scrollResnap scrollDispatch scrollWheelRetarget scrollViewport scrollGestures scrollPinch iframeChildScrollAndGutter)
+          checks+=(scrollResnap scrollShrunk scrollDispatch scrollWheelRetarget scrollViewport scrollGestures scrollPinch iframeChildScrollAndGutter)
           checks+=(emphasisMarks)
           for host in node native chromium; do
             export KS_HOST=

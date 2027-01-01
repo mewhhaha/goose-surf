@@ -1001,8 +1001,8 @@ K.frame = () => {
   if (K.lastMouse) K.rehit();
   if (K.anchoring) {
     const updates = $.scrollUpdates();
-    if (!updates) K.anchoring = false;
-    else if (updates !== true) for (const n of updates) scrollNotice(n);
+    if (updates && updates !== true) for (const n of updates) scrollNotice(n);
+    if (!K.followScrolls() && !updates) K.anchoring = false;
   }
   K.fixFocus();
 };

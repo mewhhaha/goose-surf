@@ -49,6 +49,36 @@ export async function scrollResnap({page}) {
   }
 }
 
+// Content that goes for a while takes the scroll position with it, on both axes
+// and in both writing directions, also when nothing asks for a frame.
+export async function scrollShrunk({page}) {
+  for (const mode of ['horizontal-tb', 'vertical-lr']) for (const [x, y] of [[146, 0], [0, 200], [146, 200]])
+    for (const whole of [true, false]) for (const name of ['page', 'box']) {
+      await page.setContent(`<!doctype html><style>html {writing-mode:${mode}} body {margin:0} #box {width:100px;height:100px;overflow:auto} .big {width:3000px;height:3000px}</style>
+        <body>${name === 'box' ? '<div id="box"><div class="big"></div></div>' : '<div class="big"></div>'}`);
+      const told = await page.evaluate(async ([x, y, whole, name]) => {
+        const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const scroller = name === 'box' ? document.getElementById('box') : document.scrollingElement;
+        const big = document.querySelector('.big'), parent = big.parentNode, trace = [];
+        scroller.scrollTo(x, y);
+        await wait(100);
+        for (const type of ['scroll', 'scrollend'])
+          (name === 'box' ? scroller : document).addEventListener(type, () => trace.push([type, scroller.scrollLeft, scroller.scrollTop]));
+        if (whole) big.remove();
+        else big.style.width = big.style.height = (name === 'box' ? 120 : Math.max(innerWidth, innerHeight) + 20) + 'px';
+        await wait(100);
+        // No position is read before the content is back: that would lay the page out.
+        if (whole) parent.append(big); else big.style.width = big.style.height = '';
+        return {at:[scroller.scrollLeft, scroller.scrollTop], view:[scroller.clientWidth, scroller.clientHeight], trace};
+      }, [x, y, whole, name]);
+      const side = name === 'box' ? 120 : Math.max(...told.view) + 20;
+      const left = whole ? [0, 0] : [Math.min(x, side - told.view[0]), Math.min(y, side - told.view[1])];
+      const what = `${mode} ${name} at ${x},${y} ${whole ? 'without' : 'with less'} content`;
+      assert.deepEqual(told.at, left, what);
+      assert.deepEqual(told.trace, left[0] === x && left[1] === y ? [] : [['scroll', ...left], ['scrollend', ...left]], what);
+    }
+}
+
 export async function scrollDispatch({page, context}) {
   await page.setContent(`<!doctype html><style>
     body {margin:0} #box {width:200px;height:200px;overflow:auto}
