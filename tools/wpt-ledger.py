@@ -1105,7 +1105,9 @@ class Evidence:
         require(response['status'] == 200 and type(response['status']) is int
                 and response.get('blob', self.details[card['url']]) == self.details[card['url']],
                 'manual response mismatch')
-        for url, checks, frames in manual_wpt.CASES.values():
+        planned = [*manual_wpt.CASES.values(), *((case['url'], case['checks'], case.get('frames', ['view']))
+                                                 for batch in manual_wpt.BATCHES.values() for case in batch.values())]
+        for url, checks, frames in planned:
             if card['url'] == url:
                 require(card['checks'] == list(checks) and card['frames'] == list(frames),
                         'manual review card changed')
@@ -1114,7 +1116,7 @@ class Evidence:
             files.add('attempt.json')
         if record['execution'] == 'executed':
             if card['kind'] == 'manual':
-                require(set(card['frames']) == {'before', 'after'} and 'catVisibleBefore' in card['checks'],
+                require({'before', 'after'} <= set(card['frames']) and ('steps' in card or 'catVisibleBefore' in card['checks']),
                         'invalid manual capture card')
             files.update(name + '.png' for name in card['frames'])
         if record['state'] == 'reviewed':

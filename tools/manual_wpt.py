@@ -1,6 +1,7 @@
-"""Inventory manual and visual WPT and audit two review cards without judging pixels."""
+"""Inventory manual and visual WPT and audit review cards without judging pixels."""
 import argparse
-from hashlib import sha256
+from hashlib import sha1, sha256
+from html import unescape
 import json
 from pathlib import Path
 import re
@@ -23,6 +24,11 @@ CASES = {
     'color': (COLOR, ('greenText', 'greenBulletOnLeft'), ('view',)),
     'local': (LOCAL, ('catVisibleBefore', 'catScrolledOut'), ('before', 'after')),
 }
+# Cards to review together. A check is the sentence that the reviewer confirms or
+# not. Each frame has the input that comes before its picture, and `target` is
+# the element whose state shows that the input arrived.
+BATCHES = json.loads((ROOT / 'tools/manual-wpt-batches.json').read_bytes())
+MIMES = {'.xht': 'application/xhtml+xml', '.html': 'text/html', '.htm': 'text/html', '.css': 'text/css', '.png': 'image/png', '.ttf': 'font/ttf'}
 
 
 def require(ok, why):
@@ -88,7 +94,12 @@ def entries(items):
     return rows
 
 
-def inventory(wpt, manifest, rows=None):
+def instruction(data):
+    # A card quotes the first paragraph of its test, without markup.
+    return ' '.join(unescape(re.sub(r'<[^>]+>', '', re.search(r'<p>(.*?)</p>', data.decode(), re.S)[1])).split())
+
+
+def inventory(wpt, manifest, rows=None, batch=None):
     baseline = json.loads((ROOT / 'tools/wpt-shards-baseline.json').read_bytes())
     pin = json.loads((ROOT / 'test/scorecard-manifest.json').read_bytes())['revisions']['wpt']
     head = subprocess.check_output(['git', '-C', wpt, 'rev-parse', 'HEAD'], text=True).strip()
@@ -99,25 +110,43 @@ def inventory(wpt, manifest, rows=None):
     items = data['items']
     if rows is not None:
         rows.update(entries(items))
+    planned = FILES
+    if batch:
+        planned = {}
+        for case in BATCHES[batch].values():
+            planned[case['url']] = ('manual' if 'frames' in case else 'visual', MIMES[Path(case['url']).suffix], None)
+            planned.update({url: ('support', MIMES[Path(url).suffix], None) for url in case.get('resources', ())})
     files, criteria = {}, {}
-    for url, (kind, mime, expected) in FILES.items():
+    for url, (kind, mime, expected) in planned.items():
         leaf = items[kind]
         for part in url[1:].split('/'):
             leaf = leaf[part]
         data = (wpt / url[1:]).read_bytes()
-        blob = subprocess.check_output(['git', '-C', wpt, 'rev-parse', 'HEAD:' + url[1:]], text=True).strip()
-        require(blob == leaf[0] and digest(data) == expected, 'changed fixture ' + url)
-        files[url] = dict(sha256=expected, blob=leaf[0], mime=mime, status=200)
+        # The pinned manifest names the Git blob of every file.
+        blob = sha1(b'blob %d\0' % len(data) + data).hexdigest()
+        require(blob == leaf[0] and digest(data) == (expected or digest(data)), 'changed fixture ' + url)
+        files[url] = dict(sha256=digest(data), blob=leaf[0], mime=mime, status=200)
         if kind != 'support':
             require(leaf[1:] == [[None, {}]], 'unexpected WPT variant')
-            criteria[url] = ' '.join(re.search(r'<p>(.*?)</p>', data.decode(), re.S)[1].split())
+            criteria[url] = instruction(data)
     return pin, baseline['manifestSha256'], files, criteria
 
 
-def cards(wpt, manifest, surf=ROOT, rows=None):
-    source = surf_source(surf)
-    pin, manifest_sha, files, criteria = inventory(wpt, manifest, rows)
+def cards(wpt, manifest, surf=ROOT, rows=None, batch=None, source=None):
+    source = source or surf_source(surf)
+    pin, manifest_sha, files, criteria = inventory(wpt, manifest, rows, batch)
     result = {}
+    if batch:
+        for host in HOSTS:
+            for name, case in BATCHES[batch].items():
+                url, frames = case['url'], case.get('frames', {'view': []})
+                result[host + '-' + name] = dict(
+                    host=host, surf=source, wpt=pin, manifestSha256=manifest_sha, url=url,
+                    kind='manual' if 'frames' in case else 'visual', criterion=criteria[url],
+                    checks=case['checks'], frames=list(frames),
+                    **dict(target=case['target'], steps=frames) if 'frames' in case else {},
+                    expectedResponses={u: files[u] for u in (url, *case.get('resources', ()))})
+        return result
     for host in HOSTS:
         for name, (url, checks, frames) in CASES.items():
             urls = [url, CAT] if url == LOCAL else [url]
@@ -183,15 +212,24 @@ def audit(card, folder, surf=ROOT, *, expected_build=None):
     require(attempt['responses'] == card['expectedResponses'], 'missing or changed resource')
     frames = attempt['captures']
     fields(frames, card['frames'])
-    manual = card['kind'] == 'manual'
+    steps = card.get('steps')
+    manual = card['kind'] == 'manual' and not steps
+    before = None
     for name in card['frames']:
         f = frames[name]
-        fields(f, ['sha256', 'viewport', 'windowScroll'] + (['target', 'scrollTop'] if manual else []))
+        fields(f, ['sha256', 'viewport', 'windowScroll'] + (['target', 'scrollTop'] if manual else ['state'] if steps else []))
         image = (folder / (name + '.png')).read_bytes()
         require(digest(image) == f['sha256'], 'changed PNG')
         sizes = png_size(image)
-        require(min(sizes) > 0 and sizes == f['viewport'] and f['windowScroll'] == [0, 0] and
+        require(min(sizes) > 0 and sizes == f['viewport'] and (f['windowScroll'] == [0, 0] or bool(before)) and
                 all(type(n) is int for n in f['viewport'] + f['windowScroll']), 'viewport')
+        if steps:
+            # Input without any effect on its target shows nothing about the test.
+            fields(f['state'], ['hover', 'active', 'focus', 'scroll'])
+            require(all(type(f['state'][k]) is bool for k in ('hover', 'active', 'focus')), 'state')
+            require(f['viewport'] == (before or f)['viewport'] and (f['state'], f['windowScroll']) !=
+                    (before and (before['state'], before['windowScroll'])), 'no effect of the input is recorded')
+            before = f
         if manual:
             require(f['target'] == '#test-container' and type(f['scrollTop']) is int, 'scroll target')
     if manual:
@@ -254,14 +292,28 @@ def summarize(rows, reports):
                 total=len(rows), denominators=TOTALS, totals=totals, kinds=kinds, rows=inventory)
 
 
-def report(wpt, manifest, receipts, surf=ROOT, summary=False):
+def recorded(receipts):
+    """The build and source that every attempt of a directory names."""
+    attempts = [json.loads(path.read_bytes(), object_pairs_hook=unique) for path in sorted(receipts.glob('*/attempt.json'))]
+    sources = [attempt['card']['surf'] for attempt in attempts]
+    require(sources and all(source == sources[0] for source in sources), 'attempts of more than one source')
+    builds = {}
+    for attempt in attempts:
+        if 'producer' in attempt:
+            build = builds.setdefault(attempt['card']['host'], attempt['producer'])
+            require(build == attempt['producer'], 'attempts of more than one build')
+    return sources[0], builds
+
+
+def report(wpt, manifest, receipts, surf=ROOT, summary=False, batch=None, archived=False):
     rows = None
     if summary:
         rows = {}
-    expected = cards(wpt, manifest, surf, rows)
+    source, builds = recorded(receipts) if archived else (None, {})
+    expected = cards(wpt, manifest, surf, rows, batch, source)
     if receipts.exists():
         require(all(f.name in expected for f in receipts.iterdir()), 'unknown receipt')
-    reports = {key: audit(card, receipts / key, surf) for key, card in expected.items()}
+    reports = {key: audit(card, receipts / key, surf, expected_build=builds.get(card['host'])) for key, card in expected.items()}
     if summary:
         return summarize(rows, reports)
     return reports
@@ -273,9 +325,11 @@ if __name__ == '__main__':
         parser.add_argument(name, type=Path)
     parser.add_argument('--surf', type=Path, default=ROOT, help='clean Surf source and build checkout')
     parser.add_argument('--summary', action='store_true', help='include all manual and visual URLs')
+    parser.add_argument('--batch', choices=BATCHES, help='the cards of this batch in place of the two pilots')
+    parser.add_argument('--archived', action='store_true', help='take the source and build that the attempts name, with no checkout of them')
     args = parser.parse_args()
     try:
-        data = report(args.wpt, args.manifest, args.receipts, args.surf, args.summary)
+        data = report(args.wpt, args.manifest, args.receipts, args.surf, args.summary, args.batch, args.archived)
     except (OSError, KeyError, ValueError, TypeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     print(json.dumps(data, indent=2))

@@ -2,19 +2,21 @@
 
 The [#209](https://github.com/mewhhaha/goose-surf/issues/209) inventory covers
 **2,714 visual and 3,047 manual URLs**. Each URL has separate Node and native
-records. The runner captures two pinned fixtures per host. Only a human
-review can supply a verdict. Neither the runner nor the inventory writes to
-the automated scorecard.
+records. The runner captures two pinned fixtures per host, and
+[batches](#review-a-batch) of more. Only a human review can supply a verdict.
+Neither the runner nor the inventory writes to the automated scorecard.
 
 | Host | URLs | No result | Blocked | Manual required | Human reviews |
 |---|---:|---:|---:|---:|---:|
-| Node | 5,761 | 5,759 | 0 | 2 | 0 |
-| Native | 5,761 | 5,759 | 0 | 2 | 0 |
+| Node | 5,761 | 5,735 | 0 | 26 | 0 |
+| Native | 5,761 | 5,735 | 0 | 26 | 0 |
 
-All four [pilot attempts](manual-wpt-evidence/) have
+Of the 26, 2 are the pilot and 24 are batch 1. Every attempt has
 `"status": "manual-required"` and `"verdict": null`. There are no human
 verdicts and no automated passes. The PNGs are full 800 × 600 viewports
-at device scale 1. The window stayed at [0, 0]. The blue-bordered box
+at device scale 1.
+
+In the [pilot attempts](manual-wpt-evidence/), the window stayed at [0, 0]. The blue-bordered box
 moved from scrollTop 0 to 120 CSS pixels on both hosts.
 
 | Host | XHTML color | Local background before | Local background after |
@@ -23,6 +25,82 @@ moved from scrollTop 0 to 120 CSS pixels on both hosts.
 | Native | [View](manual-wpt-evidence/native-color/view.png) | [Before](manual-wpt-evidence/native-local/before.png) | [After](manual-wpt-evidence/native-local/after.png) |
 
 Screenshots and instructions derive from the pinned WPT fixtures. See the [WPT license](manual-wpt-LICENSE.md).
+
+## Review a batch
+
+A batch is a set of captured cards to decide in one sitting. Each card shows what the
+test asks, the pictures, and one sentence to confirm for each thing to check. The
+decision is yours: nothing in this repository can make it for you, and a card that
+nobody decided stays pending.
+
+| Batch | Visual | Manual | Cards | Attempts | Decided |
+|---|---:|---:|---:|---|---:|
+| `batch-1` | 12 | 12 | [24 cards](manual-wpt-batch-1.md) | [Node and native](manual-wpt-batch-1/) | 0 |
+
+To review, you need a checkout and Python, and no build:
+
+```sh
+python3 -B -S tools/review-manual-wpt.py docs/manual-wpt-batch-1
+```
+
+1. Open the address that it prints, and type your name at the top. It is published with
+   each decision.
+2. For each card, compare the pictures with each sentence and answer **Yes** or **No**.
+   For a No, say what you see instead.
+3. Press **Record PASS** or **Record FAIL**. PASS needs Yes for every sentence. The card
+   then closes and the next one shows.
+4. Leave a card that you can't judge from its pictures. It stays pending.
+5. Press Ctrl+C in the terminal when you are done, and commit the new `review.json` files.
+
+The decision is saved as `review.json` next to the attempt, with the SHA-256 of
+`attempt.json`, which has the SHA-256 of each picture. When Node and native gave exactly
+the same pictures, one decision is saved for both hosts. If they differ, each host has its
+own card. The note for a Yes only says that you confirmed the sentence. To change a
+decision, delete its `review.json` files and review the card again. The page is served to
+this computer only.
+
+Then check the decisions. This needs `$WPT_SRC` and the manifest as
+[below](#reproduce-the-pilot), but not the build that made the pictures:
+
+```sh
+python3 -B -S tools/manual_wpt.py "$WPT_SRC" out/MANIFEST.json docs/manual-wpt-batch-1 \
+  --batch batch-1 --archived --summary >out/batch-1-summary.json
+jq .totals out/batch-1-summary.json
+```
+
+`--archived` takes the source and build from the attempts. Without it, the attempts must
+be from the selected checkout and its build.
+
+### Capture or add a batch
+
+[`manual-wpt-batches.json`](../tools/manual-wpt-batches.json) has the cards of each batch:
+the URL, the local resources that it loads, and the `checks`. A manual card also has its
+`target` and, for each picture, the input before it: `hover`, `press`, `release`, `wheel` or
+`key`. The runner sends that input through the browser's own input route and never with a
+script in the page. Each picture is recorded with the state of the target (hovered,
+active, focused, scroll position), and an attempt where the input changed nothing is
+refused. Choose tests whose first paragraph says what a picture can show. Tests that need
+sound, motion, a printer, or another device can't be decided from these cards.
+
+Batch 1 was captured with these commands, after the same preparation as the pilot. The
+checkout has to stay clean until both hosts are done, so the pictures go to `out/` first:
+
+```sh
+KS_HOST= node tools/run-manual-wpt.mjs out/MANIFEST.json out/batch-1 batch-1
+KS_HOST=out/ks-serve node tools/run-manual-wpt.mjs out/MANIFEST.json out/batch-1 batch-1
+cp -r out/batch-1 docs/manual-wpt-batch-1
+python3 -B -S tools/review-manual-wpt.py docs/manual-wpt-batch-1 --sheet docs/manual-wpt-batch-1.md
+```
+
+They ran once per host at
+[`8517a4a1`](https://github.com/mewhhaha/goose-surf/commit/8517a4a13e01f9316743c00163364f40a34728fc)
+(tree `8a0c3c0c62342408240fd87302ae19ac503c9097`), and every input reached its target. All
+74 pictures take 0.8 MB, and each is the same file on both hosts. The engine was
+`1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2`, the Node entry
+`d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081` and the native host
+`dda74e3d7cc3882d26a67f43b7b9d9d9ba381735840f32889128cc254043f695`.
+[`test-review-manual-wpt.py`](../tools/test-review-manual-wpt.py) checks the review page with
+made-up cards and answers.
 
 ## Reproduce the pilot
 
@@ -69,8 +147,8 @@ The default command emits four cards with any audited results. With
 `source`, manifest `kind` and `hosts.node` and `hosts.native` records.
 Each host has a state of `no-result`, `blocked`, `manual-required` or
 `reviewed`. Only reviewed records contribute to `humanVerdicts.PASS` or
-`humanVerdicts.FAIL`. The two defined cards per host are the only
-auditable pilot cases. Every other URL remains `no-result`. Unknown
+`humanVerdicts.FAIL`. Without `--batch`, the two defined cards per host are the only
+auditable cases. Every other URL remains `no-result`. Unknown
 directories, inconsistent producer records and ambiguous JSON keys stop
 the audit.
 
@@ -99,7 +177,7 @@ is unavailable, record the blocker and leave the verdict empty.
 ## One directory per host and case
 
 Use `node-color`, `node-local`, `native-color` and `native-local` under a fresh
-root for each attempt. Retain the originals. Before execution, all four cards
+root for each attempt. For a batch, the tools do all of this. Retain the originals. Before execution, all four cards
 start at **no-result** with a null verdict. The synthetic tests use only files
 already in this repository and contribute no execution records.
 
@@ -164,7 +242,8 @@ git worktree add --detach out/manual-producer 3a6fc343dcdcb39cc084de1e0094431545
 ```
 
 Keep the published receipts intact. For a human review, copy the receipt
-directory to a new location and add the review there.
+directory to a new location and add the review there. The
+[review page](#review-a-batch) works on such a copy too.
 
 ```sh
 python3 -B -S tools/manual_wpt.py "$WPT_SRC" out/MANIFEST.json docs/manual-wpt-evidence \

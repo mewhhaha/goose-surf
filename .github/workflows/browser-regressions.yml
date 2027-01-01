@@ -49,6 +49,7 @@ on:
       - 'tools/wpt-product/**'
       - 'tools/*wpt-wdspec.py'
       - 'tools/*wpt-aamtest.py'
+      - 'tools/*manual*wpt*'
       - 'tools/probe-browser-aot.sh'
       - 'test/retained.mjs'
       - 'test-engine-gc.py'
@@ -122,6 +123,8 @@ jobs:
           python3 tools/chromium-oracle-cache.py --self-test
           python3 -B tools/test-wpt-wdspec.py
           python3 -B tools/test-wpt-aamtest.py
+          python3 -B tools/test-manual-wpt.py
+          python3 -B tools/test-review-manual-wpt.py
           node test/atspi-protocol.mjs
       - &deps
         name: Install browser build dependencies

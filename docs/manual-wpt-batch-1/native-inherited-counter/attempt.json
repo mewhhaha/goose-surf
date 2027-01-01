@@ -1,0 +1,59 @@
+{
+  "card": {
+    "host": "native",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/CSS2/lists/counter-reset-054.xht",
+    "kind": "visual",
+    "criterion": "Test passes if the numbers '5 5' appear below in the same order.",
+    "checks": [
+      "The numbers 5 5 appear below the instruction, in that order."
+    ],
+    "frames": [
+      "view"
+    ],
+    "expectedResponses": {
+      "/css/CSS2/lists/counter-reset-054.xht": {
+        "sha256": "6f9f14eb53336a8534f9b727462c65de862d7109f6a75c6f033a96bf2b40c691",
+        "blob": "269f0fcb8fc2f2bdaa2c647cc686a278b6528fc0",
+        "mime": "application/xhtml+xml",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "native",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "dda74e3d7cc3882d26a67f43b7b9d9d9ba381735840f32889128cc254043f695",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/CSS2/lists/counter-reset-054.xht": {
+      "status": 200,
+      "mime": "application/xhtml+xml",
+      "sha256": "6f9f14eb53336a8534f9b727462c65de862d7109f6a75c6f033a96bf2b40c691",
+      "blob": "269f0fcb8fc2f2bdaa2c647cc686a278b6528fc0"
+    }
+  },
+  "captures": {
+    "view": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "sha256": "baf5185479b89fa2344b88bb15603d885ce95b647339f83496f0662dec30a74c"
+    }
+  }
+}

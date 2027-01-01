@@ -940,6 +940,7 @@ class ScheduledResumableShards(unittest.TestCase):
             'tools/wpt-non-automatic.py',
             'tools/print-ledger.py',
             'tools/manual_wpt.py',
+            'tools/manual-wpt-batches.json',
             'tools/aam_wpt.py',
             'test/scorecard-manifest.json',
             'test/wpt-suite.mjs',

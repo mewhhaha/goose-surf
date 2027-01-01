@@ -1,0 +1,62 @@
+{
+  "card": {
+    "host": "native",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/css-borders/border-color-shorthand-missing-left.htm",
+    "kind": "visual",
+    "criterion": "Test passes if there is a white square, left border is black, bottom border is blue, right border is black, top border is yellow.",
+    "checks": [
+      "There is a white square.",
+      "Its left and right borders are black.",
+      "Its bottom border is blue.",
+      "Its top border is yellow."
+    ],
+    "frames": [
+      "view"
+    ],
+    "expectedResponses": {
+      "/css/css-borders/border-color-shorthand-missing-left.htm": {
+        "sha256": "ee0eccd8665d63a9440c375a6f108ae3dc4ca11bd28c454a8c355bce74dddde5",
+        "blob": "12b7c7f3dfa83fe1da1cf4eaa4353c6ee13bbb77",
+        "mime": "text/html",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "native",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "dda74e3d7cc3882d26a67f43b7b9d9d9ba381735840f32889128cc254043f695",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/css-borders/border-color-shorthand-missing-left.htm": {
+      "status": 200,
+      "mime": "text/html",
+      "sha256": "ee0eccd8665d63a9440c375a6f108ae3dc4ca11bd28c454a8c355bce74dddde5",
+      "blob": "12b7c7f3dfa83fe1da1cf4eaa4353c6ee13bbb77"
+    }
+  },
+  "captures": {
+    "view": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "sha256": "7463a87e2d8b5077ae2b492d2592ac766355ae3c8223dfed4f5750e2307b4542"
+    }
+  }
+}
