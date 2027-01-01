@@ -188,7 +188,7 @@ recursive fn page_error(es: Es&, e: Val) {
     es.out.resize(es.out.len - 1);
     out(es, ",\"executionContextId\":");
     let off = if world_realm(es.world) == es.realm { world_off(es.world) } else { 0 };
-    out_int(es, es.realms[es.realm].ctx + off);
+    out_int(es, context_id(es, es.realm) + off);
     out(es, "}}");
     event_close(es);
 }
@@ -271,7 +271,7 @@ recursive fn console_call(es: Es&, id: i64, ab: i64, argc: i64) {
         }
         out_remote_preview(es, value, group);
     }
-    out(es, "],\"executionContextId\":"); out_int(es, realm_ctx(es) + world_off(es.world));
+    out(es, "],\"executionContextId\":"); out_int(es, context_id(es, world_realm(es.world)) + world_off(es.world));
     out(es, ",\"timestamp\":"); out_num(es, host_now_ms(es));
     out(es, ",\"stackTrace\":{\"callFrames\":[");
     es.ubuf.clear();
@@ -515,6 +515,7 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             return v_undef(), true;
         },
         2411 => { return v_int(brand_of(es, a0)), true; },
+        2412 => { start_early(es, slot_realm(es, a0.n as! i64), arg(es, ab, argc, 1)); return v_undef(), true; },
         2168 => {
             // A controlled GC binding installed only via CDP Kitesurf.setGcBinding.
             if es.objs[f].d > 0 { gc_force_sync(es); }
@@ -537,6 +538,7 @@ fn page_natives(es: Es&, o: i64) {
     web_fn(es, o, "inspectedValue", 1601);
     web_fn(es, o, "previewRemote", 1602);
     web_fn(es, o, "brandOf", 2411);
+    web_fn(es, o, "startWith", 2412);
 }
 // Who made an object: 1 for a proxy of a page and 2 for one of the prelude,
 // 4 if the prelude keeps something in it, 0 otherwise.
@@ -1494,6 +1496,23 @@ fn parse_raw_prefix_len(b: const u8[:]) -> i64 {
 // ----------------------------------------------------------- remote objects
 // The context of the realm that a CDP call is about.
 fn realm_ctx(es: const Es&) -> i64 { return es.realms[world_realm(es.world)].ctx; }
+// What events call a realm's own context. Scripts can use the first document of
+// a frame or window before the host gives it a number. Until then it is the
+// last place below zero, and the host finds the right one, see EARLY in
+// frame.mjs. Its handles start from zero, and get their numbers with it.
+fn context_id(es: const Es&, r: i64) -> i64 { let ctx = es.realms[r].ctx; return if ctx == 0 { -256 } else { ctx }; }
+fn number_realm(es: Es&, r: i64, ctx: i64) {
+    let fresh = es.realms[r].ctx == 0;
+    es.realms[r].ctx = ctx;
+    if !fresh { return; }
+    for i in es.handles.len {
+        let id = es.handles[i].id;
+        if world_realm(es.handles[i].world) != r || id >= 16777216 || !es.handle_slots.contains(id) { continue; }
+        es.handle_slots.remove(id);
+        es.handles[i].id = id + ctx * 16777216;
+        es.handle_slots.insert(es.handles[i].id, i);
+    }
+}
 // The host routes by the high bits. Keep the low 24 bits independent of
 // the storage slot so a collection can move handles without changing IDs.
 fn handle_new(es: Es&, v: Val, group: i64) -> i64 {
@@ -2053,7 +2072,9 @@ fn compile_str_from(es: Es&, start: i64, end: i64, before: i64, after: i64, uniq
     es.compile_world = es.world;
     let file = es.srcs.len;
     es.cov_quiet = es.debug_script == 0;
+    es.src_client = es.client_evals;
     let t = if unique || es.debug_script > 0 { compile_source(es, start, end, false) } else { compile_repeated(es, start, end) };
+    es.src_client = false;
     es.cov_quiet = false;
     if es.srcs.len > file {
         es.srcs[file].script_id = es.debug_script;
@@ -3004,6 +3025,7 @@ recursive fn cdp_call(es: Es&, id: i64, m: i64, p: Val) {
     }
     if str_eq_ascii(es, m, "Host.revokeGc") { revoke_gc(es, p); reply_empty(es, id); return; }
     if str_eq_ascii(es, m, "Runtime.addBinding") { add_binding(es, p); reply_empty(es, id); return; }
+    if str_eq_ascii(es, m, "Host.setStarts") { keep_starts(es, es.realm, p); reply_empty(es, id); return; }
     if str_eq_ascii(es, m, "Runtime.awaitPromise") {
         let source = handle_index(es, param_str(es, p, "promiseObjectId"));
         if source < 0 { reply_error(es, id, "Could not find promise with given id"); return; }
@@ -3207,10 +3229,74 @@ recursive fn add_binding(es: Es&, binding: Val) {
     es.objs[f].b = k;
     if offset > 0 { ensure_world(es, es.realm, offset); }
     let r = es.realms[es.realm];
-    es.objs[f].c = r.ctx + offset;
+    es.objs[f].c = context_id(es, es.realm) + offset;
     if is_gc { es.objs[f].d = param_num(es, binding, "token", 0.0) as! i64; }
     let target = if offset > 0 { world_iso(es, world_make(es.realm, offset)) } else { r.global };
     put_prop(es, target, k, v_obj(f), PF_DEFAULT);
+}
+// What a client has every new document start with, in the order of a browser:
+// { bindings, scripts, worldScripts }. `early` is for one that a script of
+// another document made and may use at once: that script goes on running.
+recursive fn run_starts(es: Es&, starts: Val, early: bool) {
+    let r = es.realm;
+    let b = param(es, starts, "bindings");
+    if b.k == VK_OBJ { for i in es.objs[b.r].el_len { add_binding(es, el_get(es, b.r, i)); } }
+    es.world = world_make(r, 0);
+    let list = param(es, starts, "scripts");
+    if list.k == VK_OBJ {
+        for i in es.objs[list.r].el_len {
+            let v = el_get(es, list.r, i);
+            if v.k != VK_STR { continue; }
+            let _v, ok = eval_str(es, v.r, "", "");
+            if !ok { let e = es.exc; host_report(es, e); }
+            if !early { run_microtasks(es); }
+        }
+    }
+    let ws = param(es, starts, "worldScripts");
+    if ws.k == VK_OBJ {
+        for i in es.objs[ws.r].el_len {
+            let item = el_get(es, ws.r, i);
+            let off = if item.k == VK_OBJ { param_num(es, item, "world", 1.0) as! i64 } else { 1 };
+            let src = if item.k == VK_OBJ { param_str(es, item, "source") } else if item.k == VK_STR { item.r } else { -1 };
+            if off <= 0 || off >= 256 || src < 0 { continue; }
+            ensure_world(es, r, off);
+            es.world = world_make(r, off);
+            let _v, ok = eval_str(es, src, "", "");
+            if !ok { let e = es.exc; page_error(es, e); }
+        }
+    }
+    es.world = world_make(r, 0);
+}
+// Documents that this one makes at once start with the same.
+fn keep_starts(es: Es&, r: i64, given: Val) {
+    let hooks = es.realms[r].hooks;
+    if hooks < 0 { return; }
+    let o = plain_obj(es);
+    var any = false;
+    for name in ["bindings", "scripts", "worldScripts", "popup"] {
+        let v = param(es, given, name);
+        if v.k != VK_OBJ { continue; }
+        if es.objs[v.r].cls != OC_ARRAY || es.objs[v.r].el_len > 0 { any = true; }
+        put_named(es, o, name, v);
+    }
+    put_named(es, hooks, "starts", if any { v_obj(o) } else { v_undef() });
+}
+recursive fn start_early(es: Es&, r: i64, starts: Val) {
+    if r < 0 || starts.k != VK_OBJ || es.realms[r].started || es.realms[r].gone { return; }
+    es.realms[r].started = true;
+    let was = es.realm;
+    let world = es.world;
+    let old_r = es.builtin_realm;
+    let old_fp = es.builtin_fp;
+    es.realm = r;
+    es.builtin_realm = r;
+    es.builtin_fp = es.fp;
+    keep_starts(es, r, starts);
+    run_starts(es, starts, true);
+    es.realm = was;
+    es.world = world;
+    es.builtin_realm = old_r;
+    es.builtin_fp = old_fp;
 }
 recursive fn set_viewport(es: Es&, p: Val) {
     let w = param_num(es, p, "width", 0.0);

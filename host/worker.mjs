@@ -80,7 +80,7 @@ export class Worker {
     this.#engine.onexit = () => this.close();
     this.#engine.commit({
       url, html: '', ctx: CONTEXT, opts: { mediaCluster: this.mediaCluster, hostIDB: !!this.#origin && this.#origin !== 'null', offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: this.crossOriginIsolated, worker: { name, shared:!!shared, service:service?.registration }, userAgent: page.userAgent, emulated: page.emulation.for(this.#origin), origin: this.#origin },
-      metrics: {}, media: {}, fontFamilies: page.fontFamilies, bindings: [], scripts: [], worldScripts: [],
+      metrics: {}, media: {}, fontFamilies: page.fontFamilies, clientEvals: page.browser.clientEvals, bindings: [], scripts: [], worldScripts: [],
     });
     page.browser.registerWorker(this);
     if (!service && !shared) {

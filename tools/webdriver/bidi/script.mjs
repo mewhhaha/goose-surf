@@ -281,7 +281,7 @@ export class ScriptModule {
   }
   async #install(preload, tab) {
     tab.preloads.set(preload, null);
-    const { identifier } = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: this.#source(preload), runImmediately: !!tab.held, ...preload.sandbox && { worldName: preload.sandbox } });
+    const { identifier } = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: this.#source(preload), runImmediately: !!tab.held, popups: !preload.tabs, ...preload.sandbox && { worldName: preload.sandbox } });
     if (tab.preloads.has(preload)) tab.preloads.set(preload, identifier);
     else await tab.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   }

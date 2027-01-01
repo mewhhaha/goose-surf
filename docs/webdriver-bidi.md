@@ -56,14 +56,21 @@ that are there already. `speculation` has no events here, because nothing is
 prefetched.
 
 - **Sandboxes** are isolated worlds. What a sandbox declares or puts on its
-  window stays in it. It does see what the page's own scripts put on theirs,
-  which the standard rules out.
+  window stays in it, and it sees nothing that the page's scripts put on theirs.
+- **Policies.** A client's code may call `eval(...)` where the page's policy
+  forbids it to the page.
+- **Preload scripts** run in a frame or window before its opener can see it.
 - **Prompts.** A page asks to be left only if its user has touched it.
   `browser.createUserContext` can set other handlers than the session's.
 - **Focus.** One window of a user context has the focus, the one last activated.
 - **Network.** Requests, preflights and `data:` and `blob:` loads have events.
-  The native host sends its own `Host` and `Connection` headers, whatever a
-  client sets.
+  A client can set any header of a request, `Host` and `Connection` included.
+  The request goes to the address in its URL all the same.
+- **Downloads.** If a link opens a window for a file, the events name the page
+  with the link. The window stays open and empty.
+- **Cookies.** The partition of a frame from another site has the cookies with
+  `SameSite=None` and those kept for the page's site. That of a `sourceOrigin`
+  has the origin's own and those kept for its site.
 - **Pictures** in PNG, JPEG or WebP have at most 32,767 pixels a side and 268 million
   in all.
 
@@ -95,45 +102,34 @@ python3 tools/wpt-wdspec.py out/MANIFEST.json out/bidi-native --wpt out/wpt \
 
 ### Results
 
-[Build `c13095db`](https://github.com/mewhhaha/goose-surf/commit/c13095db9e83f6a36b5ebedf94322fa03ad9b376)
-ran all 438 URLs once per host, and none was left out or timed out. Two stock
-wptrunner processes per host had half of them each. The
-[ledger](wpt-ledger.md#webdriver-bidi-first-attempts-488) has the receipts.
+[Build `c8828206`](https://github.com/mewhhaha/goose-surf/commit/c88282066d9d5587d183a82b8ab235d9f300a245)
+ran all 438 URLs once per host, and none was left out or timed out. Both hosts
+had the same outcome for every URL and every test. The
+[ledger](wpt-ledger.md#webdriver-bidi-after-its-differences-were-fixed-488) has
+the receipts.
 
 | Host | Pass | Fail | Setup error | Tests passed |
 | --- | ---: | ---: | ---: | ---: |
-| Node | 367 | 59 | 12 | 6,176 of 6,632 |
-| Native | 366 | 60 | 12 | 6,170 of 6,632 |
+| Node | 380 | 46 | 12 | 6,198 of 6,632 |
+| Native | 380 | 46 | 12 | 6,198 of 6,632 |
 
 A URL passes only if all its tests do. The
-[72 URLs that did not pass](wpt-488.tsv) have a reason each:
+[58 URLs that did not pass](wpt-488.tsv) have a reason each:
 
 | Reason | URLs |
 | --- | ---: |
 | The [command is unsupported](#commands-and-events): Bluetooth (21), screencasts (5), extensions, client hints, classic scrollbars, mobile text layout and viewport `<meta>` (4 each) | 46 |
 | The [loading policy](webdriver-classic.md#what-pages-can-reach) refuses it: `file:` URLs (2), `acceptInsecureCerts`, a proxy | 4 |
 | Pages lack the feature: speculation, WebTransport, `window.gc`, `showOpenFilePicker` | 4 |
-| Surf differs from the standard | 14 |
 | The test counts on something its page does not do, or on a password dialog | 4 |
-
-The 14 differences are open work:
-
-| Files | What happens |
-| --- | --- |
-| `script/*/sandbox.py` (3) | A sandbox sees what the page's scripts put on the window. |
-| `script/*/csp_tentative.py` (2) | The page's policy refuses `eval` in a client's code once that code has waited. |
-| `script/*/user_activation.py` (2) | `execCommand("copy")` works without a user activation. |
-| `script/add_preload_script/execution_order_tentative.py` | The opener of a window or frame sees its empty document before the preload script ran there. |
-| `browsing_context/download_*/` (2) | The download of a `target=_blank` link is reported in the window that opens for it. The test expects it in the page with the link. |
-| `browsing_context/print/shrink_to_fit.py` | The end of the last block takes a second page. |
-| `external/permissions/set_permission/set_permission.py` | A cross-origin frame has `storage-access` without asking. |
-| `integration/cookies_with_network_events.py` | Cookies are not kept apart by top-level site. |
-| `network/set_extra_headers/headers_name_standard_tentative.py` | Native only. The host sends its own `Host` and `Connection` headers. |
 
 In the last group, the three `network/*/*_cached.py` files count one event for a
 stylesheet that their page names three times, and two of them also count a
 request for a module in a `<script>` that is never closed.
 `network/continue_with_auth/action.py` expects a password dialog to stay open.
+
+The [first recorded build](wpt-ledger.md#webdriver-bidi-first-attempts-488) had 14
+more URLs that failed because Surf differed from the standard. All of them pass now.
 
 ### Both protocols in one session
 

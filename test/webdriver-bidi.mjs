@@ -53,13 +53,14 @@ const serve = async (req, res) => {
   res.writeHead(pages[pathname] ? 200 : 404, { 'content-type': 'text/html' }).end(pages[pathname] ?? '');
 };
 const fixture = createServer(serve), origin = `http://127.0.0.1:${await listen(fixture)}`;
+const abroad = origin.replace('127.0.0.1', 'localhost');
 const authority = fixtureAuthority(), { cert, key } = authority.issue();
 const secure = createSecure({ cert, key }, serve), safe = `https://127.0.0.1:${await listen(secure)}`;
 writeFileSync(join(folder, 'ca.pem'), authority.pem);
 
 // ------------------------------------------------------------------ the driver
 const start = async (certificates, environment = {}) => {
-  const child = spawn(process.execPath, [tool, ...hostArgs, '--fixture-origin', origin, '--fixture-origin', safe, ...certificates ? ['--certificates', certificates] : []],
+  const child = spawn(process.execPath, [tool, ...hostArgs, ...[origin, abroad, safe].flatMap(it => ['--fixture-origin', it]), ...certificates ? ['--certificates', certificates] : []],
     { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...environment } });
   const ended = once(child, 'exit');
   const port = await new Promise((resolve, reject) => {
@@ -309,9 +310,10 @@ try {
   const { nodes: [{ sharedId, value: node }] } = await ok('browsingContext.locateNodes', { context, locator: { type: 'css', value: '#here' } });
   assert.deepEqual([node.localName, node.attributes, node.childNodeCount], ['p', { id: 'here', class: 'a' }, 1]);
   assert.equal((await ok('script.callFunction', { functionDeclaration: 'node => node.textContent', target: { context }, arguments: [{ sharedId }], awaitPromise: false })).result.value, 'one');
-  // What a sandbox makes stays in it. (That it sees what the page put on the
-  // window is a gap that WPT records.)
+  // What a sandbox makes stays in it, and what the page makes stays out of it.
   const apartFrom = { target: { context, sandbox: 'apart' } };
+  await run('window.theirs = 3');
+  assert.equal(await run('typeof theirs + typeof window.theirs', apartFrom), 'undefinedundefined');
   await run('const own = 1; window.mine = 2;', apartFrom);
   assert.equal(await run('`${own} ${mine} ${document.title}`', apartFrom), '1 2 One');
   assert.equal(await run('`${typeof own} ${typeof mine}`'), 'undefined undefined');
@@ -328,6 +330,9 @@ try {
   await client.heard('log.entryAdded', e => e.type === 'javascript');
   assert.deepEqual(client.take('log.entryAdded').map(e => [e.type, e.level, e.text, e.method, e.args?.length, e.source.context]),
     [['console', 'warn', 'early Object(1)', 'warn', 2, context], ['javascript', 'error', 'RangeError: late', undefined, undefined, context]]);
+  // A script finds it in the documents that it makes at once.
+  client.events.length = 0;
+  assert.equal(await run('{ const f = document.createElement("iframe"), w = open("about:blank"); document.body.append(f); const found = [f.contentWindow.before, w.before].join(); f.remove(); w.close(); found }', { userActivation: true }), 'complete,complete');
   await ok('script.removePreloadScript', { script });
   await no('no such script', 'script.removePreloadScript', { script });
   await ok('session.unsubscribe', { subscriptions: [logs] });
@@ -424,6 +429,33 @@ try {
   assert.equal(await run('document.cookie'), 'a=1');
   await ok('storage.deleteCookies', { filter: { name: 'a' } });
   assert.equal(await run('document.cookie'), '');
+  // A frame of another site has the cookies that other sites may have, and an
+  // origin has its own and those that were kept for its pages.
+  const secret = { secure: true, sameSite: 'none' };
+  for (const [name, domain, rest] of [['lax', 'localhost', {}], ['none', 'localhost', secret], ['page', '127.0.0.1', {}]]) await ok('storage.setCookie', { cookie: { name, value: text('1'), domain, ...rest } });
+  await ok('storage.setCookie', { cookie: { name: 'kept', value: text('1'), domain: 'localhost', ...secret }, partition: { type: 'storageKey', sourceOrigin: origin } });
+  await ok('storage.setCookie', { cookie: { name: 'away', value: text('1'), domain: 'localhost', ...secret }, partition: { type: 'storageKey', sourceOrigin: 'http://away.test' } });
+  await go('/framed');
+  await run(`new Promise(done => { const f = document.createElement('iframe'); f.onload = done; f.src = '${abroad}/two'; document.body.append(f); })`, { awaitPromise: true });
+  const [{ children: [near, far] }] = (await ok('browsingContext.getTree', { root: context })).contexts;
+  const names = async partition => (await ok('storage.getCookies', { partition })).cookies.map(c => c.name).sort().join();
+  const inFrame = frame => names({ type: 'context', context: frame.context }), ofOrigin = sourceOrigin => names({ type: 'storageKey', sourceOrigin });
+  assert.deepEqual([far.url, await inFrame(far), await inFrame(near), await names({ type: 'context', context })], [`${abroad}/two`, 'kept,none', 'kept,lax,none,page', 'kept,lax,none,page']);
+  assert.deepEqual([await ofOrigin(origin), await ofOrigin(abroad), await ofOrigin('http://away.test')], ['kept,page', 'lax,none', 'away']);
+  await ok('storage.deleteCookies', { partition: { type: 'storageKey', sourceOrigin: origin } });
+  assert.equal(await names({ type: 'storageKey' }), 'away,lax,none');
+  await ok('storage.deleteCookies');
+  // So does it have to ask for its storage.
+  const mayStore = async frame => (await ok('script.evaluate', { expression: "navigator.permissions.query({ name: 'storage-access' }).then(s => s.state)", target: { context: frame.context }, awaitPromise: true })).result.value;
+  const states = async () => [await mayStore({ context }), await mayStore(near), await mayStore(far)];
+  const allow = (state, rest) => ok('permissions.setPermission', { descriptor: { name: 'storage-access' }, state, origin, ...rest });
+  assert.deepEqual(await states(), ['granted', 'prompt', 'prompt']);
+  await allow('granted', { embeddedOrigin: abroad });
+  assert.deepEqual(await states(), ['granted', 'prompt', 'granted']);
+  await allow('denied', { embeddedOrigin: abroad });
+  assert.deepEqual(await states(), ['granted', 'prompt', 'prompt'], 'a page is told that it was refused');
+  await allow('prompt');
+  assert.deepEqual(await states(), ['prompt', 'prompt', 'prompt']);
   await no('invalid argument', 'browser.removeUserContext', { userContext: 'default' });
   await no('unsupported operation', 'browser.createUserContext', { acceptInsecureCerts: true });
   await no('unsupported operation', 'browser.createUserContext', { proxy: { proxyType: 'manual', httpProxy: '127.0.0.1:1' } });
@@ -453,6 +485,14 @@ try {
   assert.deepEqual([saved.status, saved.context, readFileSync(saved.filepath, 'utf8')], ['complete', context, 'saved']);
   client.events.length = 0;
   await ok('browser.setDownloadBehavior', { downloadBehavior: { type: 'denied' } });
+  // A window that opens only for a file is no place to look for it.
+  const { subscription: starts } = await ok('session.subscribe', { events: ['browsingContext.navigationStarted'], contexts: [context] });
+  await run('{ const a = document.body.appendChild(document.createElement("a")); a.href = "/file"; a.target = "_blank"; a.click(); a.remove(); }', { userActivation: true });
+  const filed = await client.heard('browsingContext.downloadWillBegin'), [began] = client.take('browsingContext.navigationStarted');
+  assert.deepEqual([filed.context, filed.navigation, filed.url, (await client.heard('browsingContext.downloadEnd')).context], [context, began.navigation, began.url, context]);
+  await ok('session.unsubscribe', { subscriptions: [starts] });
+  for (const { context: id } of (await ok('browsingContext.getTree', {})).contexts) if (id !== context) await ok('browsingContext.close', { context: id });
+  client.events.length = 0;
   await run('document.querySelector("a").click()');
   assert.equal((await client.heard('browsingContext.downloadEnd')).status, 'canceled');
   await ok('input.performActions', { context, actions: [{ type: 'pointer', id: 'mouse', actions: [{ type: 'pointerMove', x: 10, y: 10 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });

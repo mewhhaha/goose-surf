@@ -506,15 +506,17 @@ fn header(req: u8[>..]&, pairs: u8[>..]&, key: const u8[:], val: const u8[:]) {
     req.append(key); req.append(": "); req.append(val); req.append("\r\n");
     header_pair(pairs, key, val);
 }
-fn user_header(r: json::Reader&, key: const u8[:], ws: bool, req: u8[>..]&, pairs: u8[>..]&, enc: bool&) {
+fn header_value(r: json::Reader&, raw: u8[>..]&) {
     var tmp: u8[>..] = [];
-    let value = json::read_string(r, tmp);
-    if !token(key) { json::fail(r, "bad header name"); return; }
-    var raw: u8[>..] = [];
-    each_utf8(value) { cp =>
+    each_utf8(json::read_string(r, tmp)) { cp =>
         if (cp < 32 && cp != 9) || cp == 127 || cp > 255 { json::fail(r, "bad header value"); }
         else { raw.push(cp as! u8); }
     }
+}
+fn user_header(r: json::Reader&, key: const u8[:], ws: bool, req: u8[>..]&, pairs: u8[>..]&, enc: bool&) {
+    var raw: u8[>..] = [];
+    header_value(r, raw);
+    if !token(key) { json::fail(r, "bad header name"); return; }
     let name = lower(key);
     if name[..] == "host" || name[..] == "connection" || name[..] == "content-length" ||
        name[..] == "transfer-encoding" { return; }
@@ -541,6 +543,17 @@ fn read_headers(r: json::Reader&, ws: bool, req: u8[>..]&, pairs: u8[>..]&, enc:
     }
 }
 
+// What a DevTools client has every request say for Host and Connection. These
+// are never among the headers of a page. They change only what the request
+// says: where it goes, and the certificate there, are up to its URL.
+fn read_client_fields(r: json::Reader&, host: u8[>..]&, has_host: bool&, connection: u8[>..]&, has_connection: bool&) {
+    json::each_member(r) { name =>
+        if name == "host" && !has_host { header_value(r, host); has_host = true; }
+        else if name == "connection" && !has_connection { header_value(r, connection); has_connection = true; }
+        else { json::fail(r, "not a field of the client"); json::skip(r); }
+    }
+}
+
 fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bool {
     var r = json::reader(data);
     var method: u8[>..] = [];
@@ -550,6 +563,9 @@ fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bo
     var fields: u8[>..] = [];
     var extra = str("[");
     var enc = false;
+    var host: u8[>..] = [];
+    var connection: u8[>..] = [];
+    var has_host = false; var has_connection = false;
     json::each_member(r) { key =>
         var tmp: u8[>..] = [];
         if key == "id" {
@@ -561,6 +577,8 @@ fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bo
             context.append(json::read_string(r, tmp));
         } else if key == "headers" && json::peek(r) != 'n' {
             read_headers(r, c.ws, fields, extra, enc);
+        } else if key == "client" && !c.ws && json::peek(r) == '{' {
+            read_client_fields(r, host, has_host, connection, has_connection);
         } else if key == "protocols" && c.ws && json::peek(r) != 'n' {
             json::each_element(r) {
                 let name = json::read_string(r, tmp);
@@ -598,7 +616,9 @@ fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bo
     if rule >= 0 && c.tunnel.len == 0 { req.append("http://"); req.append(authority[..]); }
     req.append(target[..]); req.append(" HTTP/1.1\r\n");
     var pairs = str("[");
-    header(req, pairs, "Host", authority[..]);
+    if !has_host { host.append(authority[..]); }
+    header(req, pairs, "Host", host[..]);
+    if has_connection { header(req, pairs, "Connection", connection[..]); }
     req.append(fields[..]);
     if extra.len > 1 { pairs.push(','); pairs.append(extra[1..]); }
     if c.ws {

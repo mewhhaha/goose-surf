@@ -20,6 +20,16 @@ const ACCEPT = {
 };
 // Methods that a cookie with SameSite=Lax goes along with, from another site.
 const SAFE = /^(?:GET|HEAD|OPTIONS|TRACE)$/i;
+// The headers that a client adds to requests. Like Chrome, this refuses what is
+// no header at once. Later on no request could be made with it.
+export const clientHeaders = headers => {
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (!/^[!#$%&'*+\-.^_`|~\w]+$/.test(name)) throw new Error('Invalid header name');
+    if (typeof value !== 'string') throw new Error('Invalid header value, string expected');
+    if (/[\0\r\n]|[^\0-\xff]/.test(value)) throw new Error('Invalid header value');
+  }
+  return headers;
+};
 // Headers a page may not set.
 const FORBIDDEN = /^(accept-charset|accept-encoding|access-control-request-.*|connection|content-length|cookie2?|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via|proxy-.*|sec-.*)$/i;
 
@@ -2321,6 +2331,10 @@ export class PageNetwork {
           let r;
           const destination = request.url === hop ? bare : request.url;
           let outbound = fastOutbound && !overrideHeaders && !revalidated ? fastOutbound : request.headers.map(([k, v]) => [cased(k, overrideHeaders), v]);
+          // The native host sends its own Host and Connection, unless the client
+          // has set them for all requests. Pages can't.
+          const client = extraKeys.length === 0 ? undefined : Object.fromEntries(outbound.map(([k, v]) => [k.toLowerCase(), v])
+            .filter(([k]) => (k === 'host' || k === 'connection') && extraKeys.some(x => x.toLowerCase() === k)));
           let contextId = page.context.id, fresh = false, givenRealm = null;
           const offered = new Set([given]);
           for (;;) {
@@ -2334,6 +2348,7 @@ export class PageNetwork {
                 r = await transportFetch(destination, {
                   contextId, fresh, bodySourceNull,
                   method: request.method, headers: outbound, signal: control.signal,
+                  client,
                   body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body ?? undefined,
                 });
               } catch (e) { forget(); return failed(e, true); }
