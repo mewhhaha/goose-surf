@@ -74,6 +74,7 @@ def boundary_checks(root):
         ('native-limits.mjs', 'Native whole-browser budget enforced with no tabs'),
         ('native-https.mjs', 'ok settings'),
         ('native-sites.mjs', 'ok settings'),
+        ('http2.mjs', 'ok frames'),
     ):
         log = output('node', ROOT / 'test' / name, cwd=root, timeout=120)
         print(log)

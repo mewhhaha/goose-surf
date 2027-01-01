@@ -11,6 +11,7 @@ export async function checkReferences(dir, upstream) {
   const file = join(dir, 'wpt-exec.mjs');
   for (const name of ['wpt-exec.mjs','wpt-ref-cache.mjs','wpt-shared.mjs'])
     copyFileSync(join(upstream,'scripts',name), join(dir,name));
+  symlinkSync(join(ROOT,'test/wpt-transport.mjs'), join(dir,'wpt-transport.mjs'));
   symlinkSync(resolve(upstream,'node_modules'), join(dir,'node_modules'));
   execFileSync('git',['apply','--no-index',join(ROOT,'test/wpt-exec.patch')],{cwd:dir});
 
@@ -446,6 +447,39 @@ export async function checkReferences(dir, upstream) {
       assert.equal(shots,1,'all references must use one test image');
       count++;
     }
+  }
+
+  // Neither the test nor its reference is shot before its web fonts are there.
+  {
+    const before = globalThis.document, always = Promise.resolve();
+    let run = 0;
+    const shoot = async (lateReference, never, wait = 5000) => {
+      // References are kept by their URL.
+      const location = new URL(`http://localhost/fonts-${++run}/test.html`), reference = new URL('match.html', location);
+      const late = (lateReference ? reference : location).pathname;
+      let at = location.pathname, loaded = true;
+      const early = [], open = () => {
+        const mine = at, slow = mine === late;
+        loaded = !slow;
+        const ready = never && slow ? new Promise(() => {}) : slow ? new Promise(done => setTimeout(done, 60)).then(() => { loaded ||= at === mine; }) : always;
+        globalThis.document = { readyState:'complete', fonts:{ready}, documentElement:{getBoundingClientRect() {}, classList:{contains:()=>false}} };
+      };
+      open();
+      const page = {
+        url:()=>location.href,
+        evaluate:async (fn, ...args)=>typeof fn === 'string' ? 0 : args.length ? fn(...args) : false,
+        async goto(href) { at = new URL(href).pathname; open(); return {status:()=>200}; },
+        async screenshot() { if (!loaded) early.push(at); return images[0]; },
+      };
+      const result = await runReftest(page, {rel:'match', href:reference.href, origin:location.origin, pathname:location.pathname, testPath:location.pathname}, wait, Date.now()+wait);
+      return [result.actual, early, /fonts did not load/.test(result.reason)];
+    };
+    try {
+      for (const late of [false, true]) {
+        assert.deepEqual(await shoot(late, false), ['PASS', [], false]);
+        assert.deepEqual(await shoot(late, true, 300), ['TIMEOUT', [], true]);
+      }
+    } finally { globalThis.document = before; }
   }
   console.log('WPT reference combinations checked',count,'plus missing and fuzzy reference controls');
 

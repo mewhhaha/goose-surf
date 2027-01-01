@@ -9,6 +9,7 @@ on:
       - 'test/wpt-suite.mjs'
       - 'test/wpt-sites.json'
       - 'test/wpt-sites.mjs'
+      - 'test/wpt-transport.mjs'
       - 'test/manifest.mjs'
       - 'test/scorecard-manifest.json'
       - 'tools/chromium-oracle-cache.py'
@@ -48,6 +49,7 @@ on:
       - 'tools/wpt-product/**'
       - 'tools/*wpt-wdspec.py'
       - 'tools/*wpt-aamtest.py'
+      - 'tools/*manual*wpt*'
       - 'tools/probe-browser-aot.sh'
       - 'test/retained.mjs'
       - 'test-engine-gc.py'
@@ -121,6 +123,8 @@ jobs:
           python3 tools/chromium-oracle-cache.py --self-test
           python3 -B tools/test-wpt-wdspec.py
           python3 -B tools/test-wpt-aamtest.py
+          python3 -B tools/test-manual-wpt.py
+          python3 -B tools/test-review-manual-wpt.py
           node test/atspi-protocol.mjs
       - &deps
         name: Install browser build dependencies
@@ -1551,7 +1555,7 @@ jobs:
             dpkg-query -W | LC_ALL=C sort
             fc-list : file | LC_ALL=C sort -u
             sha256sum "$CHROMIUM" examples/package-lock.json out/pr-wpt/chromium-tests.json \
-              test/wpt-suite.mjs test/wpt-sites.json test/wpt-sites.mjs test/manifest.mjs test/scorecard-manifest.json tools/chromium-oracle-cache.py
+              test/wpt-suite.mjs test/wpt-sites.json test/wpt-sites.mjs test/wpt-transport.mjs test/manifest.mjs test/scorecard-manifest.json tools/chromium-oracle-cache.py
           } | sha256sum | cut -d' ' -f1)"
           echo "key=surf-chromium-oracle-v1-$key" >> "$GITHUB_OUTPUT"
       - &oracle_cache

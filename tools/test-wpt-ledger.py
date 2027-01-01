@@ -27,6 +27,11 @@ def row(url=URLS[0], status='pass', host='node', attempt=1, runAttempt=1):
     return dict(url=url, host=host, status=status, attempt=attempt, runAttempt=runAttempt)
 
 
+def seen(origin):
+    # What test/wpt-transport.mjs records for a page.
+    return dict(document=dict(origin=origin, protocol='http/1.1'), workers=[], sockets=[])
+
+
 def summary(**changes):
     data = dict(suite='wpt', build=make_build('node'),
                 manifest=dict(ok=True, issues=[]), once=True, retries=0, total=1, actual={'PASS': 1},
@@ -498,14 +503,15 @@ class UnifiedAllNineTypes(unittest.TestCase):
         builds = {}
         for host in ('node', 'native'):
             entry = plan['hosts'][host]
+            transport = seen('http://' + plan['setup']['hosts'][host]['origin'] + ':8000')
             host_res = {}
             for shard in entry['shards']:
                 urls = json.loads((self.root / 'plan' / shard['tests']).read_bytes())
                 if any(u in results_by_host.get(host, {}) for u in urls):
                     chosen_shards.append(shard['tests'])
                     for u in urls:
-                        host_res[u] = results_by_host[host].get(
-                            u, {'actual': 'PASS', 'theirs': 'PASS', 'reason': None, 'pass': 1, 'failed': []})
+                        host_res[u] = {**results_by_host[host].get(
+                            u, {'actual': 'PASS', 'theirs': 'PASS', 'reason': None, 'pass': 1, 'failed': []}), 'transport': transport}
             if host_res:
                 builds[host] = make_build(host)
             modes_map = {}
@@ -1343,6 +1349,7 @@ class UnifiedAllNineTypes(unittest.TestCase):
             ('/dom/conflict.html', {'actual': 'PASS'}, 'harness assertions'),
             ('/css/css-display/ref-ok.html', {'media': 'print'}, 'non-screen media'),
             ('/css/css-display/no-crash.html', {'reason': 'crashtest: navigation failed HTTP 503'}, 'missing crashtest'),
+            ('/css/css-display/no-crash.html', {'transport': seen('https://web-platform.test:8443')}, 'wrong transport'),
         ]:
             rows = json.loads(json.dumps(report['hosts']['node']['results']))
             if 'media' in change:
@@ -1371,7 +1378,8 @@ class UnifiedAllNineTypes(unittest.TestCase):
                        if p_url in json.loads(files[s['tests']]))
 
         def make_report(actual, reason):
-            row = {'actual': actual, 'theirs': 'UNLISTED', 'reason': reason, 'pass': 0, 'failed': []}
+            row = {'actual': actual, 'theirs': 'UNLISTED', 'reason': reason, 'pass': 0, 'failed': [],
+                   'transport': seen('http://web-platform.test:8000')}
             res = {'node': {p_url: row}, 'native': {}}
             run = dict(planSha256=sha256(files['plan.json']).hexdigest(),
                        shards=[p_shard], builds={'node': make_build('node')})

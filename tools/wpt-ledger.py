@@ -838,6 +838,7 @@ class Evidence:
         for case in plan['cases']:
             modes[case['type'], case['global'], case['protocol']].append(case)
         primary = [c for c in plan['cases'] if c['type'] in shards['RUNNER']]
+        items = shards['plan_items'](plan)
         remaining = set(shard_names)
         for host in HOSTS:
             entry = plan['hosts'][host]
@@ -867,7 +868,7 @@ class Evidence:
                 actual = res['actual']
                 require(actual in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP'),
                         f'unknown shard status: {actual}')
-                shards['check_shard_result'](url, res, self.cases[url]['type'], self.references, host)
+                shards['check_shard_result'](url, res, items[url], self.references, host)
                 self.add(url, host, snapshot['runAttempt'], 1, SURF[actual])
         require(not remaining, f'unknown shard names: {sorted(remaining)}')
 

@@ -88,7 +88,11 @@ def run(group, directory):
         command = ['node', 'test/wpt-suite.mjs']
         if host == 'chromium':
             command.append('--chromium')
-        done = subprocess.run(command, cwd=ROOT, env=env)
+        settings = env
+        if group == 'loopback' and host == 'native':
+            # Service workers run over HTTPS, and this host checks the certificate.
+            settings = {**env, 'WPT_HOST': 'localhost', 'WPT_LOOPBACK_SITES': '1', 'WPT_NATIVE_HTTPS': '1'}
+        done = subprocess.run(command, cwd=ROOT, env=settings)
         # The suite exits 1 for comparison misses as well as incomplete runs.
         # Preserve measured failures, but never classify an incomplete run.
         if done.returncode not in (0, 1):
