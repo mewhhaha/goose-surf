@@ -512,6 +512,9 @@ export class Frame {
     child.close(reason);
     if (told) this.page.dropContexts(child);
   }
+  // The page crashed, and the documents in it are gone with it. Clients drop
+  // its frames when they hear of that, so they hear nothing more about them.
+  crashed() { for (const c of [...this.children.values()]) this.#remove(c, 'page closed'); }
 
   // ------------------------------------------------------------ events
   _event(m) {
@@ -599,10 +602,11 @@ export class Frame {
     if (this._closed || this._detached || this.opening) return;
     for (const name of this._lifecycle) this.page.browser.send({ method: 'Page.lifecycleEvent', params: { frameId: this.id, loaderId: this.loaderId, name, timestamp: now() }, sessionId });
   }
-  // networkIdle follows half a second without requests after load.
+  // networkIdle follows half a second without requests after load, unless the
+  // page crashed by then.
   networkChanged() {
     if (!this._loaded || this._networkIdle) return;
-    if (this._closed || this._detached || this.opening || this.page.network.busy(this)) {
+    if (this._closed || this._detached || !this.engine || this.opening || this.page.network.busy(this)) {
       this._idleDue = 0;
       return;
     }
@@ -614,7 +618,7 @@ export class Frame {
     if (cb === null) {
       cb = this._idleCb = () => {
         this._idleTimer = null;
-        if (this._closed || this._detached || this.opening || this._idleDue === 0 || this.page.network.busy(this)) return;
+        if (this._closed || this._detached || !this.engine || this.opening || this._idleDue === 0 || this.page.network.busy(this)) return;
         const rem = this._idleDue - Date.now();
         if (rem > 0) { this._armIdleTimer(rem); return; }
         this._mark('networkAlmostIdle');
