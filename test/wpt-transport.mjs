@@ -6,8 +6,6 @@ const LIMIT = 32;
 const bare = url => new URL(url).href.replace(/#.*$/, '');
 // The others can hold a whole script.
 const named = url => /^https?:/.test(url) ? url : url.slice(0, url.indexOf(':') + 1);
-// Chromium tells of a socket before it refuses an address such as ws://a%20b/.
-const originOf = url => URL.parse(url)?.origin ?? url;
 const FILTER = ['shared_worker', 'service_worker'].map(type => ({ type }));
 
 // Only a session of the browser itself that asks for them by name hears of these
@@ -34,7 +32,7 @@ export async function observeTransport(page, url) {
       if (type !== 'Document' || document || bare(response.url) !== bare(url)) return;
       document = { origin: new URL(response.url).origin, protocol: response.protocol };
     }],
-    [client, 'Network.webSocketCreated', ({ requestId, url }) => opened.set(requestId, originOf(url))],
+    [client, 'Network.webSocketCreated', ({ requestId, url }) => opened.set(requestId, new URL(url).origin)],
     // HTTP/2 answers with 200 where HTTP/1.1 switches protocols with 101. A socket of
     // the page before, which the runner used this one for, can still be on its way.
     [client, 'Network.webSocketHandshakeResponseReceived', ({ requestId, response }) => {

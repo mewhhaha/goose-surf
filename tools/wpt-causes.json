@@ -242,7 +242,7 @@
    "where": "browser",
    "title": "A response from the network comes out of a Cache as the numbers of its bytes",
    "fix": "Turn the stored bytes into a body again in Cache.match(), on both hosts. text() gives \"97,32,115\" for \"a s\".",
-   "says": "\"97,32,115"
+   "says": "got \"\\d{2,3}(?:,\\d{1,3}){4}"
   },
   {
    "id": "websocketstream",
@@ -410,7 +410,7 @@
    "id": "about-blank-origin",
    "where": "browser",
    "title": "about:blank gets the wrong origin when another document navigates to it",
-   "fix": "Give it the origin of the document that navigates, popups and sandboxed frames too.",
+   "fix": "Give it the origin of the document that navigates, popups and sandboxed frames too. It decides who may reach whom, so do it with the review of #95.",
    "url": "^/html/browsers/origin/inheritance/"
   },
   {
@@ -562,6 +562,71 @@
    "title": "Storage of third-party frames is not partitioned by the top site",
    "fix": "Key localStorage, sessionStorage, IndexedDB, blob URLs, channels and workers by the top-level site, too.",
    "url": "^/(?!cookies|service-workers).*partition(?:ed|ing)"
+  },
+  {
+   "id": "connection-allowlist",
+   "where": "browser",
+   "title": "No Connection-Allowlist",
+   "fix": "Read the header and refuse what it does not name: fetches, frames, links, workers and sockets (tentative).",
+   "url": "^/connection-allowlist/"
+  },
+  {
+   "id": "clearkey",
+   "where": "browser",
+   "title": "No Clear Key for MP4 and encrypted playback",
+   "fix": "Accept org.w3.clearkey for cenc and cbcs in MP4, and decrypt with its keys.",
+   "url": "^/encrypted-media/",
+   "says": "Unsupported keySystem|NotSupportedError"
+  },
+  {
+   "id": "static-routes",
+   "where": "browser",
+   "title": "The static routes of a service worker are not followed",
+   "fix": "Apply addRoutes() by condition and source before the fetch event.",
+   "url": "/service-worker/(?:tentative/)?(?:static-router|add-routes)"
+  },
+  {
+   "id": "navigation-preload",
+   "where": "browser",
+   "title": "No navigation preload",
+   "fix": "Send the request of a navigation at once, with Service-Worker-Navigation-Preload, and give it to preloadResponse.",
+   "url": "/service-worker/navigation-(?:preload/|headers)"
+  },
+  {
+   "id": "canvas-taint-sw",
+   "where": "browser",
+   "title": "Images and video from a service worker taint the canvas, or do not load",
+   "fix": "Take the taint from the response that the worker gives, by its type.",
+   "url": "/service-worker/fetch-(?:canvas|audio)-taint"
+  },
+  {
+   "id": "import-scripts-errors",
+   "where": "browser",
+   "title": "Errors of cross-origin importScripts() say too little or too much",
+   "fix": "Mute them: a NetworkError in the worker and no details of the script.",
+   "url": "/importScripts/report-error"
+  },
+  {
+   "id": "download-origin",
+   "where": "browser",
+   "title": "A download sends Origin: null",
+   "fix": "Send the origin that the referrer policy gives to <a download>.",
+   "url": "/downloading-resources/header-origin"
+  },
+  {
+   "id": "drag-interactive",
+   "where": "browser",
+   "title": "Form controls in a draggable element start a drag",
+   "fix": "Do not start one from text controls, editable content and lists.",
+   "url": "^/html/editing/dnd/interactiveelements/"
+  },
+  {
+   "id": "document-domain",
+   "where": "browser",
+   "title": "Pages that set document.domain alike still cannot reach each other",
+   "fix": "Decide this with the review of #95. It loosens a check between windows, so do not do it for the tests alone.",
+   "url": "same-?origin-?domain|document[._-]domain",
+   "says": "Blocked a frame with origin|SecurityError"
   }
  ],
  "titles": {
