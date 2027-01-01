@@ -256,12 +256,16 @@ try {
         'keys': () => Object.keys(plain), 'call from a built-in': i => [i].map(x => ({x}))[0],
       };
       window.kept = []; window.marks = [];
-      for (const [name, make] of Object.entries(makers)) for (const times of [1, 4000]) {
-        const frame = document.body.appendChild(document.createElement('iframe'));
-        const call = frame.contentWindow.eval('(make, times) => { let last; for (let i = 0; i < times; i++) last = make(i); return last; }');
-        kept.push(call(make, times));
-        marks.push([name + ' x' + times, new WeakRef(frame.contentWindow.mark = {})]);
-        frame.remove();
+      for (const [name, make] of Object.entries(makers)) for (const hot of [false, true]) {
+        for (let i = 0; hot && i < 20000; i++) make(i);
+        for (const times of [1, 4000]) {
+          const what = `${name}${hot ? ', compiled' : ''}, ${times} times`, frame = document.body.appendChild(document.createElement('iframe'));
+          // Each caller is a text of its own: one that has called them all calls in a slower way.
+          const call = frame.contentWindow.eval(`(make, times) => { let last; for (let i = 0; i < times; i++) last = make(i); return last; } // ${what}`);
+          kept.push(call(make, times));
+          marks.push([what, new WeakRef(frame.contentWindow.mark = {})]);
+          frame.remove();
+        }
       }
       return marks.length;
     });
