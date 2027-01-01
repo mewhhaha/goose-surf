@@ -1,7 +1,8 @@
 // What a controller makes pages believe: where they are, their language, their time zone,
-// their screen and how it is turned, their user agent and touch points, and what the user has
-// allowed. Documents and workers get it all as one plain object, when they start
-// (opts.emulated) and at each change (the hook 'emulate'). The platform reads it as K.emulated.
+// their screen and how it is turned, their user agent and touch points, what the user has
+// allowed and whether the user wants Global Privacy Control. Documents and workers get it all
+// as one plain object, when they start (opts.emulated) and at each change (the hook 'emulate').
+// The platform reads it as K.emulated.
 
 import { answer } from './encoding.mjs';
 
@@ -50,8 +51,8 @@ export class Emulation {
   constructor(page) { this.#page = page; }
   get acceptLanguage() { return this.#values.acceptLanguage || 'en-US,en;q=0.9'; }
   for(origin) {
-    const permissions = this.#page.context.permissions.for(origin);
-    return permissions ? { ...this.#values, permissions } : this.#values;
+    const permissions = this.#page.context.permissions.for(origin), { gpc } = this.#page;
+    return permissions || gpc ? { ...this.#values, ...permissions && { permissions }, ...gpc && { gpc } } : this.#values;
   }
   // Takes a command and returns its answer, or undefined if it's none of these.
   async handle(method, p) {
@@ -108,7 +109,11 @@ export class Emulation {
       else if (f.base) told.push(f.hook('emulate', this.for(f.origin)));
       for (const w of f.workers.values()) for (const n of w.allWorkers()) told.push(n.emulate(this.for(n.origin)));
     }
-    const { context } = this.#page;
+    await Promise.all([...told.map(t => t.catch(() => {})), this.tellKept()]);
+  }
+  // Tells the workers that outlive a document of the page.
+  async tellKept() {
+    const { context } = this.#page, told = [];
     for (const kept of [context.shared, context.services]) for (const w of kept?.workersOf(this.#page) ?? []) for (const n of w.allWorkers()) told.push(n.emulate(this.for(n.origin)));
     await Promise.all(told.map(t => t.catch(() => {})));
   }

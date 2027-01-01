@@ -10,7 +10,7 @@ import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mj
 import { ancestorsRefuse, frameOptionsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld, embedderPolicyOf } from './policy.mjs';
 import { Sockets } from './socket.mjs';
 import { basename } from 'node:path';
-import { bytesOf, isBlank, newId, now, safeDecode } from './common.mjs';
+import { bytesOf, isBlank, newId, now, safeDecode, trustworthy } from './common.mjs';
 
 const CONTEXT_STEP = 1000;
 const EARLY = 256, HANDLES = 2 ** 24; // see context_id in ks_page.goose
@@ -138,6 +138,7 @@ export class Frame {
   _fastReqRp = '';
   _fastReqUa = '';
   _fastReqLanguage = '';
+  _fastReqGpc = false;
   _fastReqOrig = '';
   _fastReqRef = null;
   _fastLastProf = undefined;
@@ -171,6 +172,12 @@ export class Frame {
     return u.charCodeAt(0) === 97 && u.startsWith('about:') ? (this.parent?.site ?? this.page.popup?.site ?? u) : u;
   }
   allows(what) { return !this.sandbox || this.sandbox.includes('allow-' + what); }
+  // https://html.spec.whatwg.org/#secure-context
+  // Every document around this one counts too, and an empty one is as secure as its maker.
+  get secure() {
+    if (/^about:/.test(this.url)) return (this.parent ?? this.page.popup)?.secure ?? true;
+    return trustworthy(this.url) && (!this.parent || this.parent.secure);
+  }
   // Is its document of an origin of its own?
   get opaque() { return !!(this.sandbox && !this.sandbox.includes('allow-same-origin')); }
   _originSite = '';
@@ -442,6 +449,7 @@ export class Frame {
   // requests can still go out as theirs. One that is busy isn't waited for.
   async tellLeave(dropped = false, nested = false) {
     if (this._closed) return;
+    this.#toldLeave = !dropped;
     const tasks = [...this.children.values()].map(c => c.tellLeave(dropped, true));
     if (this.engine && !this.engine.isLazy && (!nested || this.#localRoot || !(this.engine instanceof Seat))) {
       let timer;
@@ -452,6 +460,11 @@ export class Frame {
     }
     await Promise.all(tasks);
   }
+  // From then until the next document is here, this one can't send the frame
+  // elsewhere or keep what comes out. It may have asked before it heard. What
+  // stays (`by`, such as a page around this one) still can.
+  #toldLeave = false;
+  #ignores(by = this) { return this.#toldLeave && by.#toldLeave; }
   // Would this document or one in it ask the user to stay?
   mayStay() { return this.watchStay || [...this.children.values()].some(c => c.mayStay()); }
   // Whether they let a client put another document here. One that is busy with
@@ -655,7 +668,7 @@ export class Frame {
       case 'cancelDocument':
         if (data.loaderId === this.loaderId) page.network.cancelDocument(this, data.loaderId);
         break;
-      case 'stop': this.stop(data.loading, data.local); break;
+      case 'stop': if (!data.own || !this.#ignores(this.askedBy(data).initiator)) this.stop(data.loading, data.local); break;
       case 'navigate': this.#scripted(data.url, data); break;
       case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
       case 'watchSwap': this.watchSwap = true; break;
@@ -679,6 +692,7 @@ export class Frame {
     const { page } = this;
     switch (type) {
       case 'reload': {
+        if (this.#ignores(this.askedBy(data).initiator)) break;
         const stops = this.#stops;
         page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: 'reload', url: this.url, disposition: 'currentTab' });
         this.#soon(() => { if (stops === this.#stops) this.reload(false, true); });
@@ -692,6 +706,7 @@ export class Frame {
       }
       case 'history': {
         const {tabHistory} = page;
+        if (this.#ignores(this.askedBy(data).initiator)) break;
         if (!data.request) {
           tabHistory.ask(data.delta);
           this.#soon(() => { tabHistory.go(null,this); });
@@ -956,6 +971,7 @@ export class Frame {
     const other = this.#windowAt(to);
     if (!other || other.closed) return;
     if (type === 'navigate' && !this.#mayNavigate(other, !!data.userActivation)) return;
+    if ((type === 'navigate' || type === 'reload') && other.#ignores(this)) return;
     if (type === 'navigate') this.#soon(async () => {
       if (other.closed || (data.method !== 'POST' && other.#fragment(data.url, data.replace))) return;
       // Remote Location writes bypass the target's local setter. Give
@@ -1138,10 +1154,11 @@ export class Frame {
     // browser navigation unless the user initiates a new navigation.
     if (!o.user && !o.method && this.#pendingNavigation?.browserInitiated &&
         this.#pendingNavigation.id === this._navigation) return ended();
-    this.page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: o.reason || (o.method === 'POST' ? 'formSubmissionPost' : 'scriptInitiated'), url, disposition: 'currentTab' });
     const asked = this.askedBy(o), stops = this.#stops;
+    if (this.#ignores(asked.initiator)) return ended();
+    this.page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: o.reason || (o.method === 'POST' ? 'formSubmissionPost' : 'scriptInitiated'), url, disposition: 'currentTab' });
     this.#soon(() => {
-      if (stops !== this.#stops) return ended();
+      if (stops !== this.#stops || this.#ignores(asked.initiator)) return ended();
       this.navigate(url, { method: o.method, body: o.body, contentType: o.contentType, replace: o.replace, form: o.form, ...asked }).then(ended, ended);
     });
   }
@@ -1222,7 +1239,7 @@ export class Frame {
     }
     if (this._closed || this._detached) return {loaderId,errorText:'net::ERR_ABORTED'};
     if (history !== null && !source) referer ??= this.history[history]?.referrer || undefined;
-    const start = performance.now();
+    const start = performance.now(), gpc = this.main ? page.browser.gpc : page.gpc;
     this.#swapped?.('');
     this.#coming = n;
     page.network.cancel(this);
@@ -1244,11 +1261,14 @@ export class Frame {
     const swap = async () => {
       const swapped = this.watchSwap;
       const taken = swapped ? await this.#swap({url:final, crossed, csp, replace, history, smooth:!browserInitiated || history !== null}) : null;
+      let leaving, left;
       if (n === this._navigation && !this._closed) {
         toldLeave = true;
+        leaving = performance.now();
         await this.tellLeave();
+        left = performance.now();
       }
-      if (n === this._navigation && !this._closed) { this.#handover = {navigation:n, taken}; return true; }
+      if (n === this._navigation && !this._closed) { this.#handover = {navigation:n, taken, told:[leaving, left]}; return true; }
       // The document stays, or yet another takes its place.
       if (!this._closed && this.engine) {
         if (swapped) {
@@ -1264,7 +1284,7 @@ export class Frame {
       const ready = performance.now();
       this.#pendingNavigation = null;
       committed(loaderId);
-      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, times:times && {...times, begun:start}, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, embedderPolicy, originAgentCluster, gesture, status, endpoints, required });
+      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, times:times && {...times, begun:start}, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, embedderPolicy, originAgentCluster, gesture, status, endpoints, required, gpc });
       this._navigationStart = start;
       this.navigationPhases = {responseMs:ready - start, commitMs:performance.now() - ready};
     };
@@ -1335,7 +1355,7 @@ export class Frame {
         lang = header('content-language')[0] || '';
         permPolicy = header('permissions-policy');
         const coop = (header('cross-origin-opener-policy').pop() || '').split(';')[0].trim().toLowerCase();
-        const secure = /^(https|file):|^http:\/\/(localhost|127\.|\[::1\]|[^/:]*\.localhost[:/])/.test(final);
+        const secure = trustworthy(final) && (this.main || this.parent.secure);
         embedderPolicy = secure ? embedderPolicyOf(header('cross-origin-embedder-policy')) : '';
         // https://html.spec.whatwg.org/#check-a-navigation-response's-adherence-to-its-embedder-policy
         if (!this.main && this.parent.embedderPolicy && !embedderPolicy && /^https?:/.test(r.url)) {
@@ -1426,7 +1446,7 @@ export class Frame {
       this.#pendingNavigation = {id:n, browserInitiated};
       const r = await page.network.load(this, { kind:'document', url, method, headers, body: body && bytesOf(body),
         navigation: history === null ? '' : history === this.at && !this.#restored ? 'reload' : 'history',
-        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, progress:object || framing || formed ? undefined : progress });
+        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, gpc, progress:object || framing || formed ? undefined : progress });
       const saved = !object && !r.error && !displayable(r); // a download isn't the frame's
       if (timed && !saved && n === this._navigation && !this._closed) this.parent?.engine?.fetched(-1, {frameTimed:[this.key, r.timed ?? null]});
       if (swapping) await swapping;
@@ -1553,7 +1573,7 @@ export class Frame {
     return engine === this.engine && text || null;
   }
   // Replaces the document.
-  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], times, streaming = false, crossed = false, crossOriginIsolated = false, embedderPolicy = '', originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null }) {
+  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], times, streaming = false, crossed = false, crossOriginIsolated = false, embedderPolicy = '', originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null, gpc = this.page.browser.gpc }) {
     this.#coming = 0;
     this.policies = csp;
     this.required = required;
@@ -1569,8 +1589,9 @@ export class Frame {
     const sandbox = this.#sandboxWith(csp);
     // Its pictures go to the next document of the same origin. A response may
     // still fail after they are taken, so they are only for that navigation.
-    const transition = this.#handover?.navigation === this._navigation ? this.#handover.taken : null;
+    const handover = this.#handover?.navigation === this._navigation ? this.#handover : null, transition = handover?.taken ?? null;
     this.#handover = null;
+    this.#toldLeave = false;
     if (this.watchSwap && this.engine && !keep) {
       this.watchSwap = false;
       this.hook('pageSwap', this.#swapData(url, crossed, sandbox, replace, history)).catch(() => {});
@@ -1585,9 +1606,10 @@ export class Frame {
     this.navigationPhases = this.memoryBaseline = null;
     page.dropDialog(this);
     page.clearTools(this);
-    const leaving = performance.now();
+    let leaving = performance.now();
     this.#leave('navigated', streaming ? loaderId : undefined);
-    const leftAt = performance.now();
+    let leftAt = performance.now();
+    if (handover) [leaving, leftAt] = handover.told;
     // Window proxies belong to the document, but a popup can still
     // post back to its opener after the opener navigates. Keep those
     // routes separate from the new document's positive window numbers.
@@ -1660,6 +1682,7 @@ export class Frame {
       page.network.committed(loaderId);
       page.emit('Runtime', 'Runtime.executionContextsCleared', {});
       page.emit('DOM', 'DOM.documentUpdated', {});
+      if (page.gpc !== gpc) { page.gpc = gpc; page.emulation.tellKept(); }
     }
     page.emit('Page', 'Page.frameNavigated', { frame: this.describe(), type: 'Navigation' });
     page.announceContexts(this);
@@ -1688,7 +1711,7 @@ export class Frame {
         ...(page.debugMask !== undefined ? { debugMask: page.debugMask } : {}),
         ...(page.asyncDepth ? { asyncDepth: page.asyncDepth } : {}),
         ...(page.violationLimits ? { violationLimits: page.violationLimits } : {}),
-        hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: !!this.crossOriginIsolated, fullscreenAllowed: !!this.fullscreenAllowed,
+        hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: !!this.crossOriginIsolated, secure: this.secure, fullscreenAllowed: !!this.fullscreenAllowed,
         type: mime, charset, originAgentCluster, mediaCluster: this.mediaCluster,
         blockHiddenPlayback: this.blockHiddenPlayback,
         referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, emulated: page.emulation.for(this.origin), touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,

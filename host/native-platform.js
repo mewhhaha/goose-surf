@@ -4,6 +4,8 @@ const setImmediate = fn => setTimeout(fn, 0);
 const now = () => performance.now() / 1000;
 const safeDecode = s => { try { return decodeURIComponent(s); } catch { return s; } };
 const isBlank = url => /^about:blank(?:[?#]|$)/.test(url);
+const trustworthy = url =>
+  /^(?:https|file|data|blob|about):|^http:\/\/(?:(?:[^/:]+\.)?localhost\.?|127(?:\.\d+){3}|\[::1\])(?:[:/]|$)/.test(url.replace(/^blob:(?=http)/, ''));
 const bytesOf = text => {
   if (text instanceof Buffer) return text;
   if (typeof text !== 'string') throw TypeError('Bytes must be text');

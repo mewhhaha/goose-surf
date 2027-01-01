@@ -1,0 +1,24 @@
+url	node	node_passed	native	native_passed	tests	kind	reason
+/webdriver/tests/classic/element_click/interactability.py	fail	14	fail	14	15	test	The test expects an input clipped by overflow: hidden to be out of reach, but scrolling it into view scrolls that box. Chromium does the same
+/webdriver/tests/classic/element_send_keys/interactability.py	fail	10	fail	10	11	test	The keys arrive. The test expects <html> to be the active element, but HTML focuses the viewport for it, which leaves <body> active. Chromium does the same
+/webdriver/tests/classic/external/webauthn/add_credential/add.py	setup_error	0	setup_error	0	6	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/add_credential/invalid.py	fail	0	fail	0	36	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/add_virtual_authenticator/add.py	fail	0	fail	0	9	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/add_virtual_authenticator/invalid.py	fail	0	fail	0	31	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/get_credentials/get.py	setup_error	0	setup_error	0	4	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/get_credentials/invalid.py	fail	0	fail	0	1	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/remove_all_credentials/invalid.py	fail	0	fail	0	1	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/remove_all_credentials/remove_all.py	setup_error	0	setup_error	0	3	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/remove_credential/invalid.py	fail	0	fail	0	2	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/remove_credential/remove.py	setup_error	0	setup_error	0	2	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/remove_virtual_authenticator/invalid.py	fail	0	fail	0	1	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/remove_virtual_authenticator/remove.py	fail	0	fail	0	1	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/set_credential_properties/invalid.py	fail	0	fail	0	19	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/set_credential_properties/set.py	setup_error	0	setup_error	0	9	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/set_user_verified/invalid.py	fail	0	fail	0	6	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/external/webauthn/set_user_verified/set.py	setup_error	0	setup_error	0	2	missing feature	No virtual authenticators and no PublicKeyCredential, so the WebAuthn commands give "unknown command"
+/webdriver/tests/classic/get_active_element/get.py	fail	7	fail	7	8	test	The test expects no active element once the body is gone, but HTML returns the root element. Chromium returns null
+/webdriver/tests/classic/get_current_url/file.py	fail	0	fail	0	1	loading policy	It loads a file: URL, which is refused
+/webdriver/tests/classic/navigate_to/file.py	fail	0	fail	0	1	loading policy	It loads a file: URL, which is refused
+/webdriver/tests/classic/perform_actions/pointer_mouse_drag.py	fail	18	fail	18	21	test	The test expects dragover right after dragstart, but HTML fires dragenter first. Its drop point is on the outer edge of the target, so there is no drop. Chromium does the same
+/webdriver/tests/classic/perform_actions/pointer_pen.py	fail	13	fail	13	14	test	The test expects a second pointerover and pointerenter with no pointerout between. Chromium sends one pair too
