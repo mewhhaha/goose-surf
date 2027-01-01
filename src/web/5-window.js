@@ -1127,7 +1127,7 @@ K.prepareFrame = (url, replace) => {
   return !K.navigate || K.navigate({url,type:replace ? 'replace' : 'push',frameRequest:true});
 };
 const loadDocument = (url, o) => {
-  if (!K.beforeUnload()) return;
+  if (K.leaving || !K.beforeUnload()) return;
   // The host may not have assigned a context to an initial empty
   // document yet. Send its navigation through the embedding frame.
   if (K.initialBlank && K.frameParent) {
@@ -1304,7 +1304,10 @@ K.dropURL = (navigating = true) => {
   if (navigating) navigationSerial++;
   if (plannedForm) { const drop = plannedForm; plannedForm = null; drop(); }
 };
+// While a document is told that it goes away (K.leaving) it can't choose what
+// follows it: no navigation, no script URL and no new text here.
 K.runURL = (url, initial = false) => {
+  if (K.leaving) return;
   K.abortNavigation?.();
   if (initial) { initialScript = true; loadGeneration++; }
   // Take the whole list when the task starts. stop(), open() and a new
@@ -1425,6 +1428,7 @@ const updateFragmentTarget = (href, restore = false) => {
   return { n, id, range };
 };
 const hashTo = (href, replace, source = null, user = false, explicit = false) => {
+  if (K.leaving) return;
   replace = replace || href === K.url || K.initialBlank || (!source && !explicit && !K.loadComplete);
   if (K.navigate) return K.navigate({url:href, type:replace ? 'replace' : 'push', fragment:true, source, user});
   changeFragment(href, replace);
@@ -1441,6 +1445,7 @@ const changeFragment = (href, replace) => {
 };
 let ancestorList = null;
 const reloadDocument = () => {
+  if (K.leaving) return;
   if (K.initialBlank && K.frameParent) {
     if (!K.frameParent.lazyFrame(K.framePlace))
       K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true});
@@ -3354,7 +3359,7 @@ const clearDocumentListeners = (d, keepWindow = false) => {
 K.open = (d, keepWindow = false) => {
   // Its frame may be loading another document into its place.
   const comingInstead = d === document && K.initialBlank && K.frameParent?.stopInitialFrame(K.framePlace);
-  if (d === document && K.initialBlank && !parser.constructing && !unloading) {
+  if (d === document && K.initialBlank && !parser.constructing && !unloading && !K.leaving) {
     // What is written into it makes a document of its own.
     K.initialBlank = false;
     $.post('replaceInitial', '{}');
@@ -3363,7 +3368,7 @@ K.open = (d, keepWindow = false) => {
   // What scripts wrote so far goes when one of them opens the document again.
   const again = parser.scripted && parser.on && !parser.busy && !parser.closed;
   const replacing = d === document && (again || parser.between && !parser.level || parser.network && !parser.busy);
-  if (d === document && (unloading || parser.aborted || (parser.on && !replacing) || parser.level)) return;
+  if (d === document && (unloading || K.leaving || parser.aborted || (parser.on && !replacing) || parser.level)) return;
   if (replacing && parser.network) {
     $.post('cancelDocument', JSON.stringify({loaderId:parser.network}));
   }
@@ -3411,7 +3416,7 @@ K.write = (d, h) => {
     }
     if (!d[WRITTEN] && !h) return;
     hide(d, WRITTEN, d[WRITTEN] + h); for (const c of $.kids(d, false)) removeNode(c); $.parse(d, null, d[WRITTEN]); if (ONLY_DOCTYPE.test(d[WRITTEN])) for (const c of $.kids(d, false)) if ($.kind(c) === 1) removeNode(c); if (docInfo(d)?.shadows) declareShadows(d); K.openParsed(); for (const s of $.query(d, 'script', true)) $.setState(s, $.state(s) | 16); K.showChoices(d); hide(d, WROTE, $.html(d, false, false)); return; }
-  if (parser.aborted || K.quiet) return; // scripts that load on their own write nothing
+  if (parser.aborted || K.quiet || K.leaving) return; // scripts that load on their own write nothing
   if (parser.level) { parseWritten(h); return; }
   if (!parser.on || parser.between || (parser.network && !parser.busy)) K.open(d);
   // A line end can be split between two calls.
@@ -3481,7 +3486,7 @@ const finishLoad = () => {
   if (!K.revealed && hasWinListener('pagereveal')) scheduleFrame();
   // Nothing is worked out for this alone, since most pages have no use for it.
   K.lookForSwap(true);
-  if (!K.watchLeave && !K.left && hasWinListener('pagehide')) K.watchForLeave();
+  if (!K.watchLeave && !K.left && (hasWinListener('pagehide') || hasWinListener('unload'))) K.watchForLeave();
   if (!K.watchStay && !K.left && hasWinListener('beforeunload')) K.watchForStay();
   if (K.loaded) armRefresh();
 };

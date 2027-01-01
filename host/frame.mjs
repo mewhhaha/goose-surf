@@ -1250,11 +1250,14 @@ export class Frame {
     const swap = async () => {
       const swapped = this.watchSwap;
       const taken = swapped ? await this.#swap({url:final, crossed, csp, replace, history, smooth:!browserInitiated || history !== null}) : null;
+      let leaving, left;
       if (n === this._navigation && !this._closed) {
         toldLeave = true;
+        leaving = performance.now();
         await this.tellLeave();
+        left = performance.now();
       }
-      if (n === this._navigation && !this._closed) { this.#handover = {navigation:n, taken}; return true; }
+      if (n === this._navigation && !this._closed) { this.#handover = {navigation:n, taken, told:[leaving, left]}; return true; }
       // The document stays, or yet another takes its place.
       if (!this._closed && this.engine) {
         if (swapped) {
@@ -1575,7 +1578,7 @@ export class Frame {
     const sandbox = this.#sandboxWith(csp);
     // Its pictures go to the next document of the same origin. A response may
     // still fail after they are taken, so they are only for that navigation.
-    const transition = this.#handover?.navigation === this._navigation ? this.#handover.taken : null;
+    const handover = this.#handover?.navigation === this._navigation ? this.#handover : null, transition = handover?.taken ?? null;
     this.#handover = null;
     if (this.watchSwap && this.engine && !keep) {
       this.watchSwap = false;
@@ -1591,9 +1594,10 @@ export class Frame {
     this.navigationPhases = this.memoryBaseline = null;
     page.dropDialog(this);
     page.clearTools(this);
-    const leaving = performance.now();
+    let leaving = performance.now();
     this.#leave('navigated', streaming ? loaderId : undefined);
-    const leftAt = performance.now();
+    let leftAt = performance.now();
+    if (handover) [leaving, leftAt] = handover.told;
     // Window proxies belong to the document, but a popup can still
     // post back to its opener after the opener navigates. Keep those
     // routes separate from the new document's positive window numbers.

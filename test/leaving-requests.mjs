@@ -12,6 +12,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples', 'package.json'))('playwright-core');
 
 const got = [], pages = {
+  unload: '<body onunload="navigator.sendBeacon(\'/beacon\', \'markup\')">',
   markup: '<body onpagehide="navigator.sendBeacon(\'/beacon\', \'markup\')">', frame: '<iframe src=/child></iframe>',
   child: '<script>addEventListener("pagehide", () => navigator.sendBeacon("/beacon", "child"))</script>',
 };
@@ -26,6 +27,7 @@ const server = createServer((request, response) => {
   }
   if (request.url === '/download') response.statusCode = 204;
   else response.setHeader('content-type', 'text/html');
+  response.setHeader('permissions-policy', 'unload=*'); // without it Chromium no longer has that event
   response.end(request.url === '/download' ? '' : '<!doctype html>' + (pages[request.url.slice(1)] ?? '<body>'));
 }).listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -79,6 +81,27 @@ try {
     addEventListener('pagehide', () => log.push('pagehide ' + document.visibilityState));
     document.addEventListener('visibilitychange', () => { log.push(document.visibilityState); navigator.sendBeacon('/beacon', log.join()); });
   }, go, ['/beacon pagehide visible,hidden one']);
+  // Unloading comes last, in one document after the other.
+  const unload = () => {
+    window.log = [];
+    for (const type of ['unload', 'pagehide', 'visibilitychange']) (type === 'visibilitychange' ? document : window).addEventListener(type, () => log.push(type));
+    addEventListener('unload', () => navigator.sendBeacon('/beacon', log.join()));
+  };
+  for (const leave of [go, page => page.reload(), page => page.close(), page => page.goto(origin.replace('127.0.0.1', 'localhost') + 'next')])
+    await sent('one', unload, leave, ['/beacon pagehide,visibilitychange,unload one']);
+  await sent('unload', () => {}, go, ['/beacon markup unload']);
+  // A document that goes can't put anything in the place of the next one.
+  for (const type of ['pagehide', 'unload']) for (const code of ["location.href = '/other'", 'location.reload()', 'history.back()', "open('/other', '_self')", "location.hash = 'x'",
+    "location.href = 'javascript:\"here\"'", "document.open(); document.write('here'); document.close()", "navigation.navigate('/other').committed.catch(() => {})",
+    "document.body.innerHTML = '<form action=/other>'; document.forms[0].submit()"]) {
+    const page = await context.newPage();
+    await page.goto(origin + 'one');
+    await page.evaluate(([type, code]) => addEventListener(type, new Function(code)), [type, code]);
+    await page.goto(origin + 'next');
+    await delay(50);
+    assert.deepEqual([page.url(), await page.evaluate(() => [document.body.textContent.trim(), history.length])], [origin + 'next', ['', 3]], type + ' ' + code);
+    await page.close();
+  }
   // A dialog can't keep the next page waiting, and neither can a slow answer.
   await sent('one', () => addEventListener('pagehide', () => { alert('no'); navigator.sendBeacon('/beacon', 'after'); }), go, ['/beacon after one']);
   // Nothing comes to it after that.

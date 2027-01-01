@@ -241,6 +241,7 @@ K.tellLeave = (dropped = false) => {
   K.leaving = true;
   if (hasWinListener('pagehide')) fireDocument(new PageTransitionEvent('pagehide', { bubbles:true, cancelable:true }));
   if (!K.hidden) { K.hidden = true; K.visibilityEntry(K.now()); fireSimple(document, 'visibilitychange', true); }
+  if (hasWinListener('unload')) fireDocument(new Event('unload'));
   K.leaving = was;
 };
 // This document goes away.
@@ -259,10 +260,7 @@ K.leave = (destroy = false) => {
     if (f[INNER]) f[INNER].leave(destroy);
     if (f.place) $.realmGone(f.place, true);
   }
-  if (!destroy) {
-    K.tellLeave();
-    if (hasWinListener('unload')) fireDocument(new Event('unload'));
-  }
+  if (!destroy) K.tellLeave();
   if (PIP.el) leavePip();
   // Only the nodes still in the outgoing tree lose their listeners.
   clearDocumentListeners(document);
