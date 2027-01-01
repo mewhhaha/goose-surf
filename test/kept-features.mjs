@@ -46,6 +46,8 @@ const cases = {
       't.style.width="250px"', 'u.append("more")', 't.style.width="310px"', 'u.style.padding="9px"', 't.before("more")'],
     'units of containers': [`<style>.w{container-type:size;height:100px}i{display:block;width:50cqw;height:20cqh}</style>${rows}<div class=w id=t><i></i><div style="display:flex"><i></i><p>${text}</p></div></div><i id=u></i>`,
       't.style.height="200px"', 't.style.width="50%"', 'u.textContent="a"', 't.style.containerType="normal"', 't.style.containerType="inline-size"'],
+    'pseudo-elements with the letters of their element': [`<style>.w{container-type:inline-size}.s{font-feature-settings:"liga" 0}.s::before{content:"fi "}@container (min-width:300px){b{padding:9px}}</style>${rows}<div class=w id=u style="width:400px"><b>a</b></div><p class=s id=t>a</p><select style="appearance:base-select;font-variation-settings:normal"><option>c</select>`,
+      't.textContent="fi"', 'u.style.width="200px"', "t.style.fontFeatureSettings='\"smcp\"'", 'u.style.width="350px"', 't.style.fontSize="30px"', 't.className=""', 'u.style.width="200px"'],
     'the first query comes later': [`${rows}<div id=t style="container-type:inline-size"><b>a</b></div><p id=u>${text}</p>`,
       'u.textContent="b"', 'document.head.append(Object.assign(document.createElement("style"),{textContent:"@container (min-width:9px){b{display:block;height:33px}}"}))', 'u.textContent="c"', 't.style.width="5px"', 'document.head.lastChild.remove()'],
   },
