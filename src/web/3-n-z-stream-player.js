@@ -134,7 +134,7 @@ const finishStreamSeek = (n, s) => {
 // A run as something that pictures can be shown of.
 const playRun = ({ made, frames }) => {
   const { times, order, place } = showOrder(frames.map(f => f.hidden ? null : f.shown));
-  const packet = (i, restart) => made.codec !== 3 ? frames[i].data.slice().buffer : annexB(frames[i].data, 0, frames[i].data.length, made.prefix, restart ? made.headers : []);
+  const packet = (i, restart) => filmPacket(made.codec, frames[i].data, 0, frames[i].data.length, made.prefix, restart ? made.headers : []);
   return { times, order, place, packet, keys: frames.map(f => f.key && (made.codec !== 3 || startsAnew(f.data, 0, f.data.length, made.prefix))) };
 };
 // The run of pictures for a time becomes what the element shows frames of.

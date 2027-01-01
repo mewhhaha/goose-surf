@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = ROOT / 'tools/wpt-product'
 MANIFEST_SHA256 = 'eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4'
 # What one receipt covers, and how many URLs of each ledger family it has.
-TOTALS = {'classic': {'classic': 253, 'infrastructure': 1}, 'bidi': {'bidi': 438}}
+TOTALS = {'classic': {'classic': 253, 'infrastructure': 1}, 'bidi': {'bidi': 438}, 'interop': {'interoperability': 6}}
+FOLDERS = {'classic': 'classic', 'bidi': 'bidi', 'interop': 'interoperability'}
 INFRASTRUCTURE = '/infrastructure/webdriver/tests/test_load_file.py'
 # The tool gives the native host loopback names only, so there WPT's servers have these
 # in place of web-platform.test and not-web-platform.test.
@@ -31,7 +32,7 @@ require = manual_wpt.require
 def family(url):
     if url == INFRASTRUCTURE:
         return 'infrastructure'
-    return next((name for name in ('classic', 'bidi') if url.startswith(f'/webdriver/tests/{name}/')), None)
+    return next((name for folder, name in FOLDERS.items() if url.startswith(f'/webdriver/tests/{folder}/')), None)
 
 
 def inventory(manifest, group):
