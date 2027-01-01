@@ -1,0 +1,61 @@
+{
+  "card": {
+    "host": "node",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/CSS2/text/text-decoration-031.xht",
+    "kind": "visual",
+    "criterion": "Test passes if the \"Filler Text\" below has a line over it, a line under it and a line through it.",
+    "checks": [
+      "Filler Text has a line over it.",
+      "Filler Text has a line under it.",
+      "Filler Text has a line through it."
+    ],
+    "frames": [
+      "view"
+    ],
+    "expectedResponses": {
+      "/css/CSS2/text/text-decoration-031.xht": {
+        "sha256": "f2c11495ac509ea12f8d9b87f1d2a2fe2abb0ed47955df085581632d1b36d4ea",
+        "blob": "530e3a5badd06b0d04278931fa7b891a69a6a75d",
+        "mime": "application/xhtml+xml",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "node",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/CSS2/text/text-decoration-031.xht": {
+      "status": 200,
+      "mime": "application/xhtml+xml",
+      "sha256": "f2c11495ac509ea12f8d9b87f1d2a2fe2abb0ed47955df085581632d1b36d4ea",
+      "blob": "530e3a5badd06b0d04278931fa7b891a69a6a75d"
+    }
+  },
+  "captures": {
+    "view": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "sha256": "d5d7013f1bdf41132711e593a47b5e124ba4d6876bf3e40b9e6566c65c3aebea"
+    }
+  }
+}

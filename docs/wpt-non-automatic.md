@@ -59,6 +59,8 @@ all unavailable on both headless hosts by themselves. Since then AT-SPI has come
   review, 0 are blocked and 0 have a human verdict. There are **zero
   automated passes**. A blocked attempt carries a reason. Only a separate
   human review bound to the attempt digest can supply PASS or FAIL.
+  [Batch 1](manual-wpt.md#review-a-batch) adds 24 more pending cards per host, 12 of each
+  kind. The counts on this page don't include them.
 * [Test262](wpt-test262/) at `0ae20867` mapped 52,331 script, 680 strict and
   847 module URLs across 423 shards. Of 53,593 eligible URLs, 24 ran and
   53,569 remain unrun per host. The 265 exclusions cover agents (112),

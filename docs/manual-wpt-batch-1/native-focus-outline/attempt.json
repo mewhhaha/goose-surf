@@ -1,0 +1,98 @@
+{
+  "card": {
+    "host": "native",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/CSS2/ui/outline-pseudo-selector-001.xht",
+    "kind": "manual",
+    "criterion": "Test passes if there is a box around the \"Filler Text\" below when the text has focus.",
+    "checks": [
+      "There is a box around Filler Text once it has the focus."
+    ],
+    "frames": [
+      "before",
+      "after"
+    ],
+    "target": "a",
+    "steps": {
+      "before": [],
+      "after": [
+        {
+          "key": "Tab"
+        }
+      ]
+    },
+    "expectedResponses": {
+      "/css/CSS2/ui/outline-pseudo-selector-001.xht": {
+        "sha256": "49c1944d37f2d7ce1235ef5353732035b2d90b72d6253f95e7710bcd74c306a5",
+        "blob": "3dbe838656d9c60be0b69f219156838ed553b91d",
+        "mime": "application/xhtml+xml",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "native",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "dda74e3d7cc3882d26a67f43b7b9d9d9ba381735840f32889128cc254043f695",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/CSS2/ui/outline-pseudo-selector-001.xht": {
+      "status": 200,
+      "mime": "application/xhtml+xml",
+      "sha256": "49c1944d37f2d7ce1235ef5353732035b2d90b72d6253f95e7710bcd74c306a5",
+      "blob": "3dbe838656d9c60be0b69f219156838ed553b91d"
+    }
+  },
+  "captures": {
+    "before": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "state": {
+        "hover": false,
+        "active": false,
+        "focus": false,
+        "scroll": [
+          0,
+          0
+        ]
+      },
+      "sha256": "423a73789874399fce598c74bb4efb550eaeed5564ea3240909e80faed0916cd"
+    },
+    "after": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "state": {
+        "hover": false,
+        "active": false,
+        "focus": true,
+        "scroll": [
+          0,
+          0
+        ]
+      },
+      "sha256": "2ed5b3cd97b59cecac09bd3cd5f60ced455655a08125128edae3189ac7a5a101"
+    }
+  }
+}
