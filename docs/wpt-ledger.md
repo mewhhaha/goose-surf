@@ -223,15 +223,20 @@ deadline, on the development builds that led to these fixes. Since the last of t
 the outcome changed for four URLs on native and eight on Node, most of them between a
 timeout and a pass.
 
-[Build `87b74d2a`](https://github.com/mewhhaha/goose-surf/commit/87b74d2ad2def669a87113913acbaddcc08b01f0) adds a merge of
-`main` with a new compiler. A repeat there, in one batch per host and outside of these
-receipts, also passed 714 on each host. Two outcomes differed on native and four on Node:
+[Build `38ff60a2`](https://github.com/mewhhaha/goose-surf/commit/38ff60a27196656775d6092df8fd94c74775c759)
+adds the later changes of `main`, among them a new compiler, and a fix to the HTTP/2
+authority when a DevTools client sets `Host`. A repeat there, in one batch per host and
+outside of these receipts, passed 713 on native and 715 on Node. Two repeats on builds in
+between passed 714 to 716. In the last one three outcomes differed on native and five on
+Node, all in tests that depend on time or on other files of the batch:
 
-- Three timeouts under load became passes.
+- Four timeouts became passes.
+- `abort-in-initial-upgradeneeded.any.serviceworker.html` timed out on both hosts. It
+  expects that no other file has a database open, and passes alone.
 - `cookies.any.serviceworker.html` failed on native, because of a cookie that an earlier
-  file of the batch had left. It passes alone.
-- Both variants of `third-param-ignored.any.serviceworker.html` failed on Node. They pass
-  only sometimes there, and the Node host of `main` does the same.
+  file had left. It passes alone.
+- `third-param-ignored.any.serviceworker.html?default` failed on Node. It passes only
+  sometimes there, and the Node host of `main` does the same.
 
 ```sh
 python3 -B tools/wpt-ledger.py out/MANIFEST.json out/ledger-485 \
