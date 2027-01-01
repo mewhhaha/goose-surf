@@ -1765,7 +1765,7 @@ K.link = (n, parsed) => {
     if (!h || n[PREFETCHED] === h) return;
     hide(n, PREFETCHED, h);
     const url = address(h), as = lc(attr('as') || '');
-    if (url) loadURL({ kind: 'prefetch', url, method: 'GET', headers: !as || as === 'document' || !PREFETCH_PLAIN.has(as) ? [['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8']] : [], body: null }, r => {
+    if (url) loadURL({ kind: 'prefetch', url, method: 'GET', headers: !as || as === 'document' || !PREFETCH_PLAIN.has(as) ? [['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8']] : [], body: null }, r => {
       if ($.connected(n) && n[PREFETCHED] === h) fireSimple(n, r.error ? 'error' : 'load');
     });
   }
@@ -1961,7 +1961,7 @@ const pickCandidate = (candidates, img, sizesAttr, fallbackSrc) => {
   }
   return list[at];
 };
-const SUPPORTED_IMG_MIME = /^image\/(png|jpeg|jpg|gif|webp|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon|apng)(?:\s*;|$)/i;
+const SUPPORTED_IMG_MIME = /^image\/(png|jpeg|jpg|gif|webp|avif|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon|apng)(?:\s*;|$)/i;
 const imageSourceInfo = n => {
   const tag = $.name(n);
   if ($.ns(n) === 1 && (tag === 'image' || tag === 'feImage')) {

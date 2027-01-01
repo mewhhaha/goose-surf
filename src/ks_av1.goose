@@ -22,6 +22,7 @@ const WANTED: i64 = 9;
 const MODE: i64 = 11;
 
 const MAX_SIDE: i64 = 2048;
+const MOST: i64 = 6;
 const POOL: i64 = 10;
 
 // Prediction modes.
@@ -176,6 +177,8 @@ var store5: Store = Store {};
 var store6: Store = Store {};
 var store7: Store = Store {};
 var f: Frame = Frame {};
+// How many pixels a picture may have, or 0 for the usual limit of films.
+var most: i64 = 0;
 
 inline fn smaller(a: i64, b: i64) -> i64 { return if a < b { a } else { b }; }
 inline fn larger(a: i64, b: i64) -> i64 { return if a > b { a } else { b }; }
@@ -926,7 +929,7 @@ fn frame_header(v: Session&, s: Store&, d: const u8[:], h: Head&, temporal: i64,
             };
         }
     }
-    if f.bad || f.up_w > MAX_SIDE || f.h > MAX_SIDE { return -2; }
+    if f.bad || (if most > 0 { f.up_w * f.h > most } else { f.up_w > MAX_SIDE || f.h > MAX_SIDE }) { return -2; }
     f.adapt_end = f.adapt && !q.reduced && !flag(d, h);
     if !tile_info(d, h) { return -2; }
     quantizer(v, d, h);
@@ -3352,7 +3355,8 @@ fn packet(v: Session&, s: Store&, a: i64[:], data: const u8[:], out: u8[:]) -> i
     }
     serial += 1;
     v.used = serial;
-    if data.len > 0 && data.len <= 16777216 {
+    most = if a[MODE] == 3 { a[MOST] } else { 0 };
+    if data.len > 0 && (most > 0 || data.len <= 16777216) {
         let shown = frames(v, s, data);
         if shown == -1 {
             a[KEY] = 0;
@@ -3374,6 +3378,7 @@ fn frames(v: Session&, s: Store&, data: const u8[:]) -> i64 {
     var shown = -1;
     var at = 0;
     var open = false;
+    var spent = 0;
     while at < data.len {
         let head: i64 = data[at];
         at += 1;
@@ -3424,6 +3429,9 @@ fn frames(v: Session&, s: Store&, data: const u8[:]) -> i64 {
                     shown = r;
                     continue;
                 }
+                // A small picture file could ask for hours of work with hidden frames.
+                spent += f.up_w * f.h;
+                if most > 0 && spent > most * 8 { return -2; }
                 begin_frame(v, s);
                 open = true;
                 if kind == 6 {
@@ -3673,7 +3681,6 @@ fn filter_frame(s: Store&) {
 // films (1), or as 4:2:0 with 8 bits.
 fn show(v: Session&, s: Store&, shown: i64, a: i64[:], out: u8[:]) -> i64 {
     let p = &v.pool[shown];
-    if p.w > 2048 || p.h > 2048 { return 0; }
     if a[MODE] == 1 && (a[STAMP] < a[WANTED] || a[WIDTH] != p.w || a[HEIGHT] != p.h) {
         a[KEY] = a[STAMP];
         if a[STAMP] >= a[WANTED] { a[WIDTH] = p.w; a[HEIGHT] = p.h; }
