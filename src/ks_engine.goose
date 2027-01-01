@@ -209,21 +209,11 @@ recursive fn rejection_task(es: Es&, p: i64) {
     hook2(es, "rejected", v_obj(p), reason);
     if !es.promises[rec].handled { es.promises[rec].told = true; }
 }
-recursive fn run_list(es: Es&, list: Val) {
-    if list.k != VK_OBJ { return; }
-    for i in es.objs[list.r].el_len {
-        let v = el_get(es, list.r, i);
-        if v.k != VK_STR { continue; }
-        let r, ok = eval_str(es, v.r, "", "");
-        if !ok { let e = es.exc; host_report(es, e); }
-        run_microtasks(es);
-    }
-}
 // A new document for the realm that es.realm names.
 // (`keep`: but the frame's first, empty one, already there, will do.)
 recursive fn commit(es: Es&, msg: Val, keep: bool) {
     let r = es.realm;
-    es.realms[r].ctx = param_num(es, msg, "ctx", 1.0) as! i64;
+    number_realm(es, r, param_num(es, msg, "ctx", 1.0) as! i64);
     es.realms[r].trace_nodes = param_num(es, msg, "traceNodes", 0.0) as! i32;
     es.client_evals = param_true(es, msg, "clientEvals");
     let dm = param(es, msg, "debugMask");
@@ -248,32 +238,10 @@ recursive fn commit(es: Es&, msg: Val, keep: bool) {
         if !ok { let e = es.exc; page_error(es, e); }
     }
     out(es, "{\"committed\":true}\n");
-    let b = param(es, msg, "bindings");
-    if b.k == VK_OBJ { for i in es.objs[b.r].el_len { add_binding(es, el_get(es, b.r, i)); } }
-    es.world = world_make(r, 0);
-    run_list(es, param(es, msg, "scripts"));
-    let ws = param(es, msg, "worldScripts");
-    if ws.k == VK_OBJ && es.objs[ws.r].el_len > 0 {
-        for i in es.objs[ws.r].el_len {
-            let item = el_get(es, ws.r, i);
-            if item.k == VK_STR {
-                ensure_world(es, r, 1);
-                es.world = world_make(r, 1);
-                let _v, ok = eval_str(es, item.r, "", "");
-                if !ok { let e = es.exc; page_error(es, e); }
-            } else if item.k == VK_OBJ {
-                let off = param_num(es, item, "world", 1.0) as! i64;
-                let src = param_str(es, item, "source");
-                if off > 0 && off < 256 && src >= 0 {
-                    ensure_world(es, r, off);
-                    es.world = world_make(r, off);
-                    let _v, ok = eval_str(es, src, "", "");
-                    if !ok { let e = es.exc; page_error(es, e); }
-                }
-            }
-        }
-    }
-    es.world = world_make(r, 0);
+    // The scripts of a document that others could use already have run.
+    if !es.realms[r].started { run_starts(es, msg, false); }
+    let starts = param(es, msg, "starts");
+    keep_starts(es, r, if starts.k == VK_OBJ { starts } else { msg });
     if !keep { hook0(es, "boot"); }
 }
 // A document for a frame that shares this process: in the place that the

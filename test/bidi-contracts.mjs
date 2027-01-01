@@ -235,6 +235,53 @@ try {
   await page.send('Runtime.addBinding', { name: 'bound' });
   assert.equal(await aside('typeof bound'), 'function');
 
+  // ------- scripts find what documents start with in those that they make at once
+  {
+    const client = await connect(), page = await client.open(), { events, heard } = client;
+    await page.send('Runtime.enable');
+    await page.send('Runtime.addBinding', { name: 'tell' });
+    const source = 'globalThis.ran = (globalThis.ran ?? 0) + 1; console.log({ at: location.href, own: 1 }); tell("main"); early = 1;', popups = true;
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.both = 1;', popups });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.theirs = 1', worldName: 'apart' });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'throw new Error("mine")' });
+    await page.go('/one');
+    events.length = 0;
+    assert.equal(await page.evaluate(`globalThis.frame = document.createElement('iframe'); document.body.append(frame);
+      const found = [frame.contentWindow.ran, frame.contentWindow.early, typeof frame.contentWindow.theirs]; frame.contentWindow.mine = 1; found.join()`), '1,1,undefined');
+    const frameId = (await heard('Page.frameAttached')).params.frameId;
+    const at = async worldName => (await page.send('Page.createIsolatedWorld', { frameId, worldName })).executionContextId;
+    const context = (await heard('Runtime.executionContextCreated', p => p.context.auxData.isDefault && p.context.auxData.frameId === frameId)).params.context.id;
+    await page.evaluate('new Promise(done => setTimeout(done, 50))');
+    assert.equal(await page.evaluate('[ran, mine].join()', { contextId: context }), '1,1', 'a script ran again in the same document');
+    assert.equal(await page.evaluate('theirs', { contextId: await at('apart') }), 1);
+    assert.deepEqual(events.filter(e => e.method === 'Runtime.bindingCalled').map(e => [e.params.payload, e.params.executionContextId]), [['main', context]]);
+    const { params: { args: [{ objectId }], executionContextId } } = await heard('Runtime.consoleAPICalled');
+    assert.equal(executionContextId, context);
+    assert.equal((await page.send('Runtime.getProperties', { objectId, ownProperties: true })).result.find(p => p.name === 'own').value.value, 1);
+    assert.equal((await heard('Runtime.exceptionThrown')).params.exceptionDetails.executionContextId, context);
+
+    // A window has those that say so, and a client that wants them there too
+    // doesn't have them twice.
+    await client.cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+    const counts = 'globalThis.both = (globalThis.both ?? 0) + 1';
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: counts, popups });
+    assert.equal(await page.evaluate(`globalThis.popup = open('about:blank'); [popup.both, typeof popup.ran].join()`, { userGesture: true }), '2,undefined');
+    const { params: { sessionId } } = await heard('Target.attachedToTarget', p => p.waitingForDebugger), send = (method, params) => client.cdp.send(method, params, sessionId);
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: counts, popups, runImmediately: true });
+    await send('Runtime.runIfWaitingForDebugger');
+    assert.equal(await page.evaluate('popup.both'), 2);
+    await send('Page.enable');
+    // The first document of the same site keeps the window, and so what ran in it.
+    for (const [path, both] of [['/two', 2], ['/one', 1]]) {
+      events.length = 0;
+      await send('Page.navigate', { url: origin + path });
+      await heard('Page.loadEventFired', (_, e) => e.sessionId === sessionId);
+      assert.equal((await send('Runtime.evaluate', { expression: 'both' })).result.value, both, path);
+    }
+    client.cdp.close();
+  }
+
   // ------------------- a page that the user keeps goes on with what it asked for
   const stays = await open();
   await stays.go('/stay');

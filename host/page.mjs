@@ -180,6 +180,10 @@ export class Page {
     this.layoutMode = browser.layoutMode;
     this.network = new PageNetwork(this);
     this.emulation = new Emulation(this);
+    if (this.inherits) {
+      this.#worlds.push(...this.inherits.worlds);
+      for (const script of this.inherits.scripts) this.#scripts.set(String(this.#nextScript++), { ...script, unclaimed: true });
+    }
     this.main = this.focused = new Frame(this);
     this.main.windowName = this.windowName;
     if (this.popup) this.placed = {engine:this.popup.engine, place:this.popup.place};
@@ -197,6 +201,9 @@ export class Page {
     if (!this.#waiting.delete(sessionId) || this.#waiting.size) return;
     this.#resume();
     this.#resume = this.startup = null;
+    let dropped = false;
+    for (const [id, script] of this.#scripts) if (script.unclaimed) dropped = this.#scripts.delete(id);
+    if (dropped) this.#tellStarts().catch(() => {});
   }
 
   // Every focus-emulating client keeps the document visible. Chromium
@@ -458,19 +465,31 @@ export class Page {
   nextContext(step) { const id = this.#nextContext; this.#nextContext += step; return id; }
   // What every new document of the page starts with.
   documentSetup(frame, url) {
-    const scripts = [...this.#scripts.values()];
-    const bindings = [];
+    const { bindings, ...starts } = this.#starts();
     for (const grant of this.#gcBindings) {
       if (!grant.frame && grant.url === url) {
         grant.frame = frame;
         bindings.push(grant.binding);
       }
     }
+    return { media: this.#media, fontFamilies: this.#fontFamilies, clientEvals: this.browser.clientEvals, traceNodes:this.#nodeTraces.size ? this.#traceEpoch : 0, bindings, ...starts };
+  }
+  #starts() {
+    const bindings = [], run = scripts => ({ scripts: scripts.filter(s => !s.world).map(s => s.source), worldScripts: scripts.filter(s => s.world).map(s => ({ world: this.#worlds.indexOf(s.world) + 1, source: s.source })) });
     for (const entries of this.#bindings.values()) for (const list of entries.values()) for (const binding of list) {
       if (binding.contextId === undefined) bindings.push(binding);
     }
-    return { media: this.#media, fontFamilies: this.#fontFamilies, clientEvals: this.browser.clientEvals, traceNodes:this.#nodeTraces.size ? this.#traceEpoch : 0, bindings, scripts: scripts.filter(s => !s.world).map(s => s.source), worldScripts: scripts.filter(s => s.world).map(s => ({ world: this.#worlds.indexOf(s.world) + 1, source: s.source })) };
+    const scripts = [...this.#scripts.values()], popup = scripts.filter(s => s.popups);
+    return { bindings, ...run(scripts), ...(popup.length ? { popup: run(popup) } : {}) };
   }
+  // Scripts can use the first document of a frame or window that they make at
+  // once, so the engine knows what it starts with.
+  async #tellStarts() {
+    const starts = this.#starts();
+    await Promise.all([...this.main.tree()].filter(f => f.base && f.engine).map(f =>
+      f.engine.isLazy ? f.engine.updateLazy(c => { c.starts = starts; }) : f.call('Host.setStarts', starts).catch(() => {})));
+  }
+  get inheritance() { return { worlds: [...this.#worlds], scripts: [...this.#scripts.values()].filter(s => s.popups).map(({ source, world, popups }) => ({ source, world, popups })) }; }
   // Every change of subscribers starts a new interval. A node stores
   // one number even if several inspectors were watching its creation.
   async #traceNodes(sessionId, enable) {
@@ -2044,13 +2063,20 @@ export class Page {
       }
       case 'Page.createIsolatedWorld': return { executionContextId: this.#world(this.#frameById(p.frameId), p.worldName || '__isolated__') };
       case 'Page.addScriptToEvaluateOnNewDocument': {
+        // Windows that the page opens have a script with `popups` from the start.
+        // A client that gives it to such a window as well means the same one.
+        for (const [id, script] of p.popups ? this.#scripts : []) if (script.unclaimed && script.source === p.source && script.world === p.worldName) {
+          script.unclaimed = false;
+          return { identifier: id };
+        }
         const id = String(this.#nextScript++);
-        this.#scripts.set(id, { source: p.source, world: p.worldName });
+        this.#scripts.set(id, { source: p.source, world: p.worldName, popups: !!p.popups });
         if (p.worldName) this.#world(this.main, p.worldName);
+        await this.#tellStarts();
         if (p.runImmediately) await Promise.all([...this.main.tree()].filter(f => f.base).map(f => f.call('Runtime.evaluate', { expression: p.source, ...(p.worldName ? { contextId: this.#world(f, p.worldName) } : {}) }).catch(() => {})));
         return { identifier: id };
       }
-      case 'Page.removeScriptToEvaluateOnNewDocument': this.#scripts.delete(p.identifier); return {};
+      case 'Page.removeScriptToEvaluateOnNewDocument': if (this.#scripts.delete(p.identifier)) await this.#tellStarts(); return {};
       case 'Runtime.addBinding': {
         if (p.executionContextId !== undefined && p.executionContextName !== undefined)
           throw new Error('Specify either executionContextId or executionContextName');
@@ -2078,11 +2104,12 @@ export class Page {
           if (f.engine?.isLazy) f.engine.updateLazy(c => { (c.bindings ??= []).push(binding); });
           else await f.call(method,binding);
         }
+        await this.#tellStarts();
         return {};
       }
       case 'Runtime.removeBinding':
         this.revokeGc(null, sessionId, p.name);
-        this.#bindings.get(sessionId)?.delete(p.name);
+        if (this.#bindings.get(sessionId)?.delete(p.name)) await this.#tellStarts();
         return {};
       case 'Kitesurf.setGcBinding': {
         if (typeof p?.name !== 'string' || !p.name) throw new Error('Expected binding name');

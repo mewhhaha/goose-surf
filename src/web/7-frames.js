@@ -52,6 +52,7 @@ const fillFrame = f => {
   f[INNER].start(f.blank || 'about:blank', '', { tabHistory:K.tabHistory, frame: { name: frameName(f.el), ancestors: ancestorsIn(f.el, K.originHere()) }, ...f.initial, initialPending });
   f[INNER].boot();
   f[INNER].readyState = 'complete';
+  if (K.starts) $.startWith(f.place, K.starts);
 };
 // The window in a frame can take another name than its element gives it.
 // An id alone, which `name` tells too, still leads to the element.

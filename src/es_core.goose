@@ -570,6 +570,7 @@ struct Realm {
     frame_owner: i64 = -1, frame_ver: i64 = -1,
     frame_margin_x: f64 = -1.0, frame_margin_y: f64 = -1.0, // what the frame's own attributes ask
     trace_nodes: i32 = 0,
+    started: bool = false, // what a client has every document start with ran before the host knew of it
     dom_inspect: bool = false,
     async_depth: i32 = 0, debug_mask: i32 = 0,
     eval_guard: bool = false, // its policies ask to see strings before they run
