@@ -651,6 +651,11 @@ def check_crashtest(url, result):
         check(bool(reason.strip()), f'{url}: missing crashtest {actual.lower()} reason')
 
 
+def plan_items(plan):
+    """Each case as a shard of its own, for check_shard_result."""
+    return {c['url']: {**c, 'pac': c['metadata'][-1].get('pac')} for c in plan['cases']}
+
+
 def check_shard_result(url, result, item, refs, host):
     """Keep compact reports subject to the same routing checks as raw shard receipts."""
     kind = item['type']
@@ -857,7 +862,7 @@ def validate_report_data(data, plan, files, index, run_attempt=1):
     check(isinstance(hosts_data, dict) and set(hosts_data) == set(HOSTS), 'invalid shard hosts')
     remaining = set(names)
     refs = reference_index(plan)
-    items = {c['url']: {**c, 'pac': c['metadata'][-1].get('pac')} for c in plan['cases']}
+    items = plan_items(plan)
     results_by_host = {}
     for host in HOSTS:
         entry = plan['hosts'][host]

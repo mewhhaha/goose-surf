@@ -33,8 +33,11 @@ export async function observeTransport(page, url) {
       document = { origin: new URL(response.url).origin, protocol: response.protocol };
     }],
     [client, 'Network.webSocketCreated', ({ requestId, url }) => opened.set(requestId, new URL(url).origin)],
-    // HTTP/2 answers with 200 where HTTP/1.1 switches protocols with 101.
-    [client, 'Network.webSocketHandshakeResponseReceived', ({ requestId, response }) => add(sockets, opened.get(requestId), response.status)],
+    // HTTP/2 answers with 200 where HTTP/1.1 switches protocols with 101. A socket of
+    // the page before, which the runner used this one for, can still be on its way.
+    [client, 'Network.webSocketHandshakeResponseReceived', ({ requestId, response }) => {
+      if (opened.has(requestId)) add(sockets, opened.get(requestId), response.status);
+    }],
     [page, 'workercreated', worker => add(workers, 'worker', named(worker.url()))],
     [connection, 'sessionattached', session => {
       if (session.parentSession()) return;

@@ -21,7 +21,7 @@
         "test/wpt-fresh-context.patch": "47868a546c9c9fdf16cfa7fe2c034d0cff008736a26a6df4ab78f899dda503de",
         "test/wpt-testdriver.patch": "6e18d6c9cbe2256f9e53124d17997147f919df486e6fe63c804073f3ee425120",
         "test/wpt-hosts.mjs": "60ebdc3ef9e3172242c6bb3d15f34939157c29c0d4050db009d5e9aa2c3b4fc1",
-        "test/wpt-transport.mjs": "17abfb6f0850e30a742401ea2c4f79fe08bdd761f4e0c2ae956514c01d3a222c"
+        "test/wpt-transport.mjs": "13573972b8a0a57204077514017e7c1e29350268368d0101a8c5fa1f1aac4e59"
       },
       "defaultWorkers": 5,
       "defaultTimeoutMs": 31000,

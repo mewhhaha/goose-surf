@@ -1000,6 +1000,7 @@ KS_HOST=out/ks-serve node test/huge-replies.mjs
 npm ci --prefix test/launchers && node test/launchers/run.mjs
 node test/native-origins.mjs
 KS_HOST=out/ks-serve node test/native-https.mjs
+KS_HOST=out/ks-serve node test/http2.mjs
 node test/retained.mjs
 python3 test/process-budgets.py
 node test/playwright-suite.mjs       # Playwright's own page tests
