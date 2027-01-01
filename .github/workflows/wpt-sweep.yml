@@ -1,0 +1,290 @@
+name: WPT full sweep
+
+# All shards of the size-five plan on both hosts, and the same URLs on the pinned Chromium,
+# over many runners. It only runs when asked to. A later run can go on where one stopped
+# (after) or repeat what failed (repeat_of), with the build of the first.
+on:
+  workflow_dispatch:
+    inputs: &inputs
+      engines:
+        description: Comma-separated engines out of node, native and chromium
+        type: string
+        default: node,native,chromium
+      jobs:
+        description: Batches per engine (each is a job)
+        type: string
+        default: '24'
+      max_parallel:
+        description: Jobs at the same time. Leave runners for pull requests.
+        type: string
+        default: '12'
+      every:
+        description: Take one shard of so many, for a trial
+        type: string
+        default: '1'
+      after:
+        description: Space-separated runs to go on after. Their shards are done.
+        type: string
+        default: ''
+      repeat_of:
+        description: Space-separated runs to repeat the failures of, and a sample of the rest
+        type: string
+        default: ''
+  workflow_call:
+    inputs: *inputs
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: wpt-sweep-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WPT_PIN: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+  WPT_MANIFEST_SHA256: eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4
+  KITESURF_PIN: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+
+jobs:
+  prepare:
+    name: Build once and deal out the shards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      commit: ${{ steps.build.outputs.commit }}
+      matrix: ${{ steps.deal.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Get the earlier batches and their build
+        if: inputs.after != '' || inputs.repeat_of != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EARLIER: ${{ inputs.after }} ${{ inputs.repeat_of }}
+        run: |
+          set -euo pipefail
+          read -r -a runs <<< "$EARLIER"
+          for run in "${runs[@]}"; do
+            [[ "$run" =~ ^[0-9]+$ ]]
+            # An index has what ran, and the rows what came of it. Leave the archives.
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'sweep-rows-*' --dir "$RUNNER_TEMP/earlier/$run"
+          done
+          gh run download "${runs[0]}" --repo "$GITHUB_REPOSITORY" --name sweep-build --dir "$RUNNER_TEMP/build"
+          commit="$(cat "$RUNNER_TEMP/build/commit")"
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          git fetch --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$commit"
+          git checkout --detach "$commit"
+          mkdir -p out
+          cp -R "$RUNNER_TEMP/build/out/." out/
+          chmod +x out/ks-engine out/ks-serve
+          (cd out && sha256sum --check digests)
+      - name: Build Goose Surf for both hosts
+        id: build
+        env:
+          EARLIER: ${{ inputs.after }}${{ inputs.repeat_of }}
+        run: |
+          set -euo pipefail
+          if [ -z "$EARLIER" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1 python3-venv
+            mkdir -p out
+            bash build.sh --browser
+            (cd out && find ks-engine ks-serve assets -type f | LC_ALL=C sort | xargs sha256sum > digests)
+          fi
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git rev-parse HEAD > commit-of-build
+      - name: Restore the pinned WPT manifest
+        id: manifest
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: out/MANIFEST.json
+          key: wpt-manifest-v9-${{ env.WPT_PIN }}-${{ env.WPT_MANIFEST_SHA256 }}
+      - name: Check out WPT to make the manifest
+        if: steps.manifest.outputs.cache-hit != 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Make the manifest
+        if: steps.manifest.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p out/manifest-cache
+          (cd .wpt-ci && python3 wpt manifest --no-download -p "$GITHUB_WORKSPACE/out/MANIFEST.json" \
+            --tests-root "$PWD" --cache-root "$GITHUB_WORKSPACE/out/manifest-cache")
+      - name: Deal out the shards
+        id: deal
+        env:
+          ENGINES: ${{ inputs.engines }}
+          JOBS: ${{ inputs.jobs }}
+          EVERY: ${{ inputs.every }}
+          AFTER: ${{ inputs.after }}
+          REPEAT_OF: ${{ inputs.repeat_of }}
+        run: |
+          set -euo pipefail
+          echo "$WPT_MANIFEST_SHA256  out/MANIFEST.json" | sha256sum --check
+          read -r -a after <<< "$AFTER"
+          read -r -a again <<< "$REPEAT_OF"
+          selection=all
+          if [ "${#again[@]}" -gt 0 ]; then
+            python3 -B tools/wpt-sweep.py merge out/MANIFEST.json all "${again[@]/#/$RUNNER_TEMP/earlier/}" --out out/first
+            python3 -B tools/wpt-sweep.py again out/MANIFEST.json all out/first --out out/selection.json
+            selection=out/selection.json
+          fi
+          python3 -B tools/wpt-sweep.py batches out/MANIFEST.json "$selection" --engines "$ENGINES" --jobs "$JOBS" \
+            --every "$EVERY" --after "${after[@]/#/$RUNNER_TEMP/earlier/}" --out out/batches.json > matrix.json
+          echo "matrix=$(cat matrix.json)" >> "$GITHUB_OUTPUT"
+          mkdir -p bundle/out
+          mv commit-of-build bundle/commit
+          cp -R out/ks-engine out/ks-serve out/assets out/digests out/MANIFEST.json out/batches.json bundle/out/
+          if [ "$selection" != all ]; then cp "$selection" bundle/out/; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sweep-build
+          retention-days: 90
+          if-no-files-found: error
+          path: bundle
+
+  run:
+    name: ${{ matrix.engine }} ${{ matrix.batch }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJson(inputs.max_parallel) }}
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sweep-build
+          path: ${{ runner.temp }}/build
+      - name: Check out the pinned Web Platform Tests
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Check out the pinned WPT runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - name: Install the runner and the fonts that WPT's own machines have
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp -R "$RUNNER_TEMP/build/out/." out/
+          chmod +x out/ks-engine out/ks-serve
+          (cd out && sha256sum --check --quiet digests)
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig liblz4-1 python3-venv fonts-dejavu-core \
+            fonts-liberation fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+          install -D -m 0644 .wpt-ci/fonts/Ahem.ttf ~/.local/share/fonts/Ahem.ttf
+          fc-cache -f
+          cd .kitesurf-wpt-ci
+          CI=1 npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts --prod=false
+      - name: Install the pinned Chromium shell
+        if: matrix.engine == 'chromium'
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+        run: |
+          set -euo pipefail
+          npm ci --prefix examples
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          # Ubuntu 24.04 lets only named programs make the namespaces of a sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {' \
+            '  userns,' '}' > "$RUNNER_TEMP/profile"
+          sudo apparmor_parser -r "$RUNNER_TEMP/profile"
+          /opt/goose-surf-ci-chromium/chrome-headless-shell --version | grep -F '159.0.8154.6'
+      - name: Run the batch
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          ENGINE: ${{ matrix.engine }}
+          BATCH: ${{ matrix.batch }}
+        run: |
+          selection=all
+          if [ -f out/selection.json ]; then selection=out/selection.json; fi
+          exec python3 -Bu tools/wpt-sweep.py run out/MANIFEST.json "$selection" out/batches.json "$ENGINE" "$BATCH" --out out/sweep
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: sweep-rows-${{ github.run_attempt }}-${{ matrix.engine }}-${{ matrix.batch }}
+          retention-days: 90
+          if-no-files-found: error
+          path: |
+            out/sweep/*/index.json
+            out/sweep/*/rows.jsonl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: sweep-raw-${{ github.run_attempt }}-${{ matrix.engine }}-${{ matrix.batch }}
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+          path: out/sweep/*/raw.tar.xz
+
+  merge:
+    name: Put the batches together
+    needs: [prepare, run]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sweep-build
+          path: .
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: sweep-rows-*
+          path: batches/this
+      - name: Get the batches that this run goes on after
+        if: inputs.after != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AFTER: ${{ inputs.after }}
+        run: |
+          read -r -a runs <<< "$AFTER"
+          for run in "${runs[@]}"; do
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'sweep-rows-*' --dir "batches/$run"
+          done
+      - name: Merge
+        run: |
+          set -euo pipefail
+          selection=all
+          if [ -f out/selection.json ]; then selection=out/selection.json; fi
+          python3 -B tools/wpt-sweep.py merge out/MANIFEST.json "$selection" batches --out merged | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sweep-merged
+          retention-days: 90
+          if-no-files-found: error
+          path: merged

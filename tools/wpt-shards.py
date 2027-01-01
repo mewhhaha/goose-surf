@@ -499,7 +499,7 @@ def filter_shards(plan, host_arg='both', features=()):
     return eligible, clean_features
 
 
-def execute(directory, dest, host, shard, config):
+def execute(directory, dest, host, shard, config, *, flags=(), limit=None):
     # The suite puts the original executor report in its own temporary tree.
     # Retain it even if the suite rejects a partial run. Do not copy its symlinks.
     dest.mkdir()
@@ -519,8 +519,8 @@ def execute(directory, dest, host, shard, config):
         for key in ('SAVE_DIFF', 'TSV', 'WPT_TEST_TYPES', 'WPT_MANIFEST'):
             env.pop(key, None)
         try:
-            process = subprocess.run(['node', 'test/wpt-suite.mjs', '--list'], cwd=ROOT, env=env,
-                                     stdout=log, stderr=subprocess.STDOUT)
+            process = subprocess.run(['node', 'test/wpt-suite.mjs', '--list', *flags], cwd=ROOT, env=env,
+                                     stdout=log, stderr=subprocess.STDOUT, timeout=limit)
             (dest / 'exit-code').write_text(str(process.returncode) + '\n')
         finally:
             for path in Path(tmp).glob('ks-wpt-*/*-report.json'):
