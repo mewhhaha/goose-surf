@@ -583,8 +583,8 @@ test('merged and split Test262 batch receipts ingest byte-identically into wpt-l
     };
     for (const rel of [
       'tools/wpt-ledger.py', 'tools/wpt-conformance.py', 'tools/wpt-non-automatic.py',
-      'tools/wpt-shards.py', 'tools/print-ledger.py', 'tools/manual_wpt.py', 'tools/aam_wpt.py',
-      'test/scorecard-manifest.json', 'test/wpt-suite.mjs', 'docs/wpt-conformance/summary.json',
+      'tools/wpt-shards.py', 'tools/print-ledger.py', 'tools/manual_wpt.py', 'tools/manual-wpt-batches.json', 'tools/aam_wpt.py',
+      'test/scorecard-manifest.json', 'test/wpt-suite.mjs', 'test/wpt-sites.json', 'docs/wpt-conformance/summary.json',
     ]) copy(rel);
 
     const wptPin = JSON.parse(readFileSync(join(ROOT, 'test/scorecard-manifest.json'), 'utf8')).revisions.wpt;
@@ -1126,8 +1126,8 @@ for (const version of [2, 3]) test(`v${version} receipts merge, audit and ingest
     };
     for (const rel of [
       'tools/wpt-ledger.py', 'tools/wpt-conformance.py', 'tools/wpt-non-automatic.py',
-      'tools/wpt-shards.py', 'tools/print-ledger.py', 'tools/manual_wpt.py', 'tools/aam_wpt.py',
-      'test/scorecard-manifest.json', 'test/wpt-suite.mjs', 'docs/wpt-conformance/summary.json',
+      'tools/wpt-shards.py', 'tools/print-ledger.py', 'tools/manual_wpt.py', 'tools/manual-wpt-batches.json', 'tools/aam_wpt.py',
+      'test/scorecard-manifest.json', 'test/wpt-suite.mjs', 'test/wpt-sites.json', 'docs/wpt-conformance/summary.json',
     ]) copy(rel);
 
     const wptPin = JSON.parse(readFileSync(join(ROOT, 'test/scorecard-manifest.json'), 'utf8')).revisions.wpt;
