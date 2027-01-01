@@ -64,8 +64,10 @@ class Sweep(unittest.TestCase):
                  'runAttempt': 1, 'image': ['u', '1'], 'fonts': 'f', 'env': {}, 'shards': names, 'errors': {}, 'left': [],
                  'build': BUILD.get(engine, {'chromium': '1'}), 'seconds': 3600, **more}
         (path / 'index.json').write_text(json.dumps(index))
-        (path / 'rows.jsonl').write_text(''.join(json.dumps({'url': url, 'actual': actual, 'shard': name}) + '\n'
-                                                 for name in names for url in json.loads(self.files[name])))
+        # Some messages hold line separators, which the rows have as they are.
+        (path / 'rows.jsonl').write_text(''.join(
+            json.dumps({'url': url, 'actual': actual, 'shard': name, 'messages': ['a\u2028b\x85c']}, ensure_ascii=False) + '\n'
+            for name in names for url in json.loads(self.files[name])))
         return path
 
     def merge(self, *runs):
@@ -100,7 +102,7 @@ class Sweep(unittest.TestCase):
         first = self.batch(9, actual='CRASH', names=names[:1], errors={names[0]: 'no result'})
         self.batch(10, names=names[:-1])
         table, engines = self.merge(10, 9)
-        rows = {row['url']: row['actual'] for row in map(json.loads, (self.root / 'merged/node.jsonl').read_text().splitlines())}
+        rows = {row['url']: row['actual'] for row in self.sweep.read_rows(self.root / 'merged/node.jsonl')}
         for name in names[:-1]:
             for url in json.loads(self.files[name]):
                 self.assertEqual(rows[url], 'CRASH' if name == names[0] else 'PASS')

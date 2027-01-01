@@ -53,6 +53,11 @@ def units(plan, files, engine):
     return [PRINT] * (PRINT in files) + [s['tests'] for s in plan['hosts'][ENGINES[engine]]['shards']]
 
 
+def read_rows(path):
+    """Messages hold line separators that only str.splitlines() takes for the end of a row."""
+    return [json.loads(line) for line in path.read_text().split('\n') if line]
+
+
 def load_batches(directories):
     """Every batch below these directories, oldest run first."""
     found = [json.loads(path.read_bytes()) | {'path': path.parent}
@@ -317,8 +322,7 @@ def merge(args):
             fresh = {name for name in batch['shards'] if name not in owner}
             owner.update(dict.fromkeys(fresh, batch['run']))
             errors.update({name: text for name, text in batch['errors'].items() if name in fresh})
-            for line in (batch['path'] / 'rows.jsonl').read_text().splitlines():
-                row = json.loads(line)
+            for row in read_rows(batch['path'] / 'rows.jsonl'):
                 if row['shard'] in fresh:
                     shards.check(row['url'] not in rows, f"{engine}: {row['url']} twice")
                     rows[row['url']] = row
@@ -360,7 +364,7 @@ def again(args):
     totals = json.loads((args.merged / 'totals.json').read_bytes())['engines']
     good, bad = {}, {}
     for engine, entry in totals.items():
-        rows = {row['url']: row['actual'] for row in map(json.loads, (args.merged / f'{engine}.jsonl').read_text().splitlines())}
+        rows = {row['url']: row['actual'] for row in read_rows(args.merged / f'{engine}.jsonl')}
         good[engine] = {url for url, actual in rows.items() if actual == 'PASS'}
         # A runner that died left no result.
         bad[engine] = rows.keys() - good[engine] | set(entry['noResult'])

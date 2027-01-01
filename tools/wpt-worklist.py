@@ -194,7 +194,8 @@ def load(*merged):
     rows = defaultdict(dict)
     for directory in merged:
         for path in sorted(directory.glob('*.jsonl')):
-            for line in path.read_text().splitlines():
+            # Messages hold line separators that only splitlines() takes for the end of a row.
+            for line in path.read_text().split('\n')[:-1]:
                 row = json.loads(line)
                 rows[path.stem].setdefault(row['url'], row)
     return rows
@@ -780,7 +781,7 @@ def step(entry):
 
 
 def urls(args):
-    for line in (SWEEP / 'causes.json').read_text().splitlines():
+    for line in (SWEEP / 'causes.json').read_text().split('\n'):
         entry = json.loads(line.rstrip(',')) if line.startswith('{') else {}
         if entry.get('id') == args.cause:
             for directory, names in entry['urls'].items():
