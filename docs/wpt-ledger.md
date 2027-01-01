@@ -92,7 +92,7 @@ builds because the page scripts are in `out/assets`. Tell them apart by commit.
 
 ## Issue #486 · Subdomain and proxy first attempts
 
-[Build `e0b2ef9c`](https://github.com/mewhhaha/goose-surf/commit/e0b2ef9cff9ef36f34915c464a11fe9e1cdd4099)
+[Build `2b5168fa`](https://github.com/mewhhaha/goose-surf/commit/2b5168fa8a3174d4bd64e457574e20f027776062)
 ran the 92 URLs of [#486](https://github.com/mewhhaha/goose-surf/issues/486) on both
 hosts at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Before [plan version
 5](wpt-shards.md#plan-and-reproduce-the-sample) the planner deferred them. The
@@ -109,8 +109,10 @@ a 31-second deadline and no retries.
 The counts hold for Node and for native. All 92 URLs also have the same
 assertion results on both.
 
-The routing works for each of the [four proxy scripts](wpt-shards.md#subdomains-and-proxies)
-and for the subdomain. What fails comes later, and these results stay as they are.
+No host runs a proxy script. Its [reviewed rules](wpt-shards.md#subdomains-and-proxies)
+stand in for it, and for the two that proxy every request they cover only the
+names that fixtures use. The routing works for the rules of all four scripts and
+for the subdomain. What fails comes later, and these results stay as they are.
 
 - Neither host has the Federated Credential Management API. In 75 files at least
   one assertion says `FedCM is not supported`. `fedcm-resolve-side-effects.https.html`
@@ -121,17 +123,18 @@ and for the subdomain. What fails comes later, and these results stay as they ar
 
 The 34 shards per host went through `wpt-shards.py run` and `report` in a network
 namespace that had only a loopback interface. The machine was busy with other
-work, with a load average of up to 57 on 16 threads. All 92 URLs had
-run once before on
-[`93154aeb`](https://github.com/mewhhaha/goose-surf/commit/93154aeb54f7659a722120902735473cea5c5b8d),
-with the same result for every assertion. That build lacked a later merge of `main` and
-a fix to the check below. Six of them had been tried before that on uncommitted builds
-to test the runner.
+work, with a load average of about 45 on 16 threads.
+
+All 92 URLs had run on two builds before, with the same outcome for every URL and
+host: [`93154aeb`](https://github.com/mewhhaha/goose-surf/commit/93154aeb54f7659a722120902735473cea5c5b8d)
+and [`e0b2ef9c`](https://github.com/mewhhaha/goose-surf/commit/e0b2ef9cff9ef36f34915c464a11fe9e1cdd4099).
+They ran again because review made both hosts refuse unsafe ports for every load.
+Six had also been tried on uncommitted builds to test the runner.
 
 One of the six, `request-bad-port.any.html`, had failed on both hosts and showed
 a defect. An empty cross-origin response in `no-cors` mode was a network error if
 its type was HTML, XML, JSON or plain text. The check for opaque responses now
-lets it through, as Chromium does. Both complete runs have that fix.
+lets it through, as Chromium does. All three complete runs have that fix.
 
 ```sh
 python3 -B tools/wpt-ledger.py out/MANIFEST.json out/ledger-486 \
@@ -141,7 +144,7 @@ python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json --current-tree 
 ```
 
 Replay reproduced the coverage, receipts and summary byte for byte. The receipt
-SHA-256 is `c8717d590f79301517f3b7d5a6aba899c136c64fce4f37a5d72742488524f4c4`.
+SHA-256 is `2109846605c556c3887af3c488f2f9e45d5433510a06dcb9b5422cc486016e25`.
 The other 133,542 URLs per host are unrun in this snapshot.
 
 ## Issue #495 · Frame globals and opaque XML
@@ -574,7 +577,36 @@ failed with `DataCloneError` while both timeouts passed.
 
 The isolated same-origin HTTP equivalents passed all four assertions on
 each host. Only the Node HTTPS results count toward the pinned ledger.
+Native ran both later, as [recorded below](#native-https-for-509-and-514).
 Replay them with `--receipts docs/wpt-ledger-509.json` in a fresh directory.
+
+## Native HTTPS for #509 and #514
+
+With [#480](https://github.com/mewhhaha/goose-surf/issues/480) native can load
+the three HTTPS files of [#509](https://github.com/mewhhaha/goose-surf/issues/509)
+and [#514](https://github.com/mewhhaha/goose-surf/issues/514). The fixes for both
+were already in the tree. [Build `51c15535`](https://github.com/mewhhaha/goose-surf/commit/51c15535095cba92264568cc0c16d9e2f0edcecd)
+ran them once per host at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`, with a
+31-second deadline and no retries.
+
+| File | Node | Native |
+|---|---|---|
+| `atomics-wait-async.https.any.html` | Pass, 2/2 | Pass, 2/2 |
+| `atomics-wait-async.https.any.worker.html` | Pass, 2/2 | Pass, 2/2 |
+| `file-type-label-update-crash.https.html` | Pass | Pass |
+
+The first two check a timeout and a notification from a worker, in a window and
+in a dedicated worker. The third is a crash test that ended by itself, by taking
+`test-wait` off the page. It had timed out on Node in the
+[#203 sample](wpt-shards.md#first-attempts-on-both-hosts).
+
+The [14 receipts](wpt-ledger-509-514.json) include the four neighbours in the same
+shards. Three pass on both hosts, and `promise-rejection-events.serviceworker.https.html`
+times out on both, as in the [#480 run](#issue-480--native-https-first-attempts).
+Replay with `--receipts docs/wpt-ledger-509-514.json` reproduced the coverage,
+receipts and summary byte for byte. All seven had the same results on both hosts
+in review, on a build with `main` at `c8d7645d`. The other 133,627 URLs per host
+are unrun in this snapshot.
 
 ## Test262 agent first attempts (#483)
 
