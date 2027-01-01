@@ -1,7 +1,8 @@
 // What a controller makes pages believe: where they are, their language, their time zone,
 // their screen and how it is turned, their user agent and touch points, what the user has
-// allowed and whether the user wants Global Privacy Control. Documents and workers get it all as one plain object, when they start
-// (opts.emulated) and at each change (the hook 'emulate'). The platform reads it as K.emulated.
+// allowed and whether the user wants Global Privacy Control. Documents and workers get it all
+// as one plain object, when they start (opts.emulated) and at each change (the hook 'emulate').
+// The platform reads it as K.emulated.
 
 import { answer } from './encoding.mjs';
 
