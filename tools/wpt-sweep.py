@@ -8,6 +8,7 @@
 
 The shards, their setup and the checks of each receipt are those of tools/wpt-shards.py.
 Chromium takes the shards of the Node host, which have WPT's names and every protocol.
+The print tests, which no shard has, go through test/print-wpt.mjs as one more.
 """
 
 import argparse
@@ -17,6 +18,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -34,11 +36,19 @@ SIZE = 5
 # Five pages at once take the deadline of one, and the runner waits for a stuck host by itself.
 LIMIT = 420
 GROUPS, NAMES, TEXT = 80, 3, 400
+PRINT = 'print'
 
 
 def planned(inventory, selection):
     plan, files = shards.generate(inventory, selection, SIZE)
+    prints = [case['url'] for case in plan['cases'] if case['type'] == 'print-reftest']
+    if prints:
+        files[PRINT] = json.dumps(prints).encode()
     return plan, files, shards.digest(files['plan.json'])
+
+
+def units(plan, files, engine):
+    return [PRINT] * (PRINT in files) + [s['tests'] for s in plan['hosts'][ENGINES[engine]]['shards']]
 
 
 def load_batches(directories):
@@ -57,8 +67,7 @@ def batches(args):
     out = {'plan': sha, 'batches': {}}
     include = []
     for engine in args.engines.split(','):
-        names = [s['tests'] for s in plan['hosts'][ENGINES[engine]]['shards']][args.offset::args.every]
-        names = [name for name in names if name not in done[engine]]
+        names = [name for name in units(plan, files, engine)[args.offset::args.every] if name not in done[engine]]
         # Neighbours are alike, and some directories are slow. Deal them out like cards.
         jobs = min(args.jobs, len(names))
         out['batches'][engine] = [names[i::jobs] for i in range(jobs)]
@@ -172,6 +181,30 @@ def check_reference(dest, shard, urls, config, version, refs):
     return results, summary
 
 
+def print_tests(urls, dest, engine, commit):
+    """The PDF runner has fresh pages in one browser, and WPT's own deadlines: ten seconds, or a minute."""
+    env = os.environ | {'KS_HOST': 'out/ks-serve' if engine == 'native' else '', 'WPT_MANIFEST': str(ROOT / 'out/MANIFEST.json')}
+    known = set((ROOT / 'out').glob('print-wpt-*'))
+    with (dest.parent / 'print.log').open('wb') as log:
+        subprocess.run(['node', 'test/print-wpt.mjs', *(['--chromium'] if engine == 'chromium' else []), *urls],
+                       cwd=ROOT, env=env, stdout=log, stderr=log, timeout=5400)
+    found, = set((ROOT / 'out').glob('print-wpt-*')) - known
+    shutil.move(found, dest)
+    receipt = shards.read(dest / 'results.json')
+    shards.check(receipt['commit'] == commit and receipt['mode'] == engine and receipt['selection'] == sorted(urls)
+                 and [result['url'] for result in receipt['results']] == sorted(urls), 'incomplete print run')
+    for result in receipt['results']:
+        row = {'url': result['url'], 'actual': result['status']}
+        if result.get('reason'):
+            row['reason'] = result['reason'][:TEXT]
+        elif result['status'] != 'PASS':
+            row['reason'] = ', '.join(sorted({str(pair['difference'] or 'no difference')
+                                              for c in result['comparisons'] for pair in c['pairs']}
+                                             | {c['reason'] for c in result['comparisons'] if 'reason' in c}))
+            row['links'] = [[relation, link] for link, relation in result['refs']]
+        yield row
+
+
 def run(args):
     plan, files, sha = planned(args.inventory, args.selection)
     todo = json.loads(args.batches.read_bytes())
@@ -208,44 +241,49 @@ def run(args):
                 for number, name in enumerate(names):
                     if time.monotonic() - started > args.budget:
                         break
-                    (directory / name).write_bytes(files[name])
-                    _, shard = index[name]
                     urls, dest, began = json.loads(files[name]), receipts / Path(name).stem, time.monotonic()
-                    error = None
+                    label, error, seen = 'print-reftest', None, []
                     try:
-                        shards.execute(directory, dest, host, shard, config, limit=LIMIT,
-                                       flags=('--chromium', '--wpt-fixtures') if args.engine == 'chromium' else ())
-                        if args.engine == 'chromium':
-                            checked, summary = check_reference(dest, shard, urls, config, version, refs)
-                            about['chromiumArgs'] = summary['chromiumArgs']
+                        if name == PRINT:
+                            seen = list(print_tests(urls, dest, args.engine, commit))
                         else:
-                            checked = shards.reconcile(dest, host, shard, urls, config, about['build'], refs)
-                            results.update(checked)
-                    except subprocess.TimeoutExpired:
-                        error = f'no result after {LIMIT} seconds'
+                            (directory / name).write_bytes(files[name])
+                            _, shard = index[name]
+                            label = f"{shard['feature']} {shard['type']}"
+                            shards.execute(directory, dest, host, shard, config, limit=LIMIT,
+                                           flags=('--chromium', '--wpt-fixtures') if args.engine == 'chromium' else ())
+                            if args.engine == 'chromium':
+                                checked, summary = check_reference(dest, shard, urls, config, version, refs)
+                                about['chromiumArgs'] = summary['chromiumArgs']
+                            else:
+                                checked = shards.reconcile(dest, host, shard, urls, config, about['build'], refs)
+                                results.update(checked)
+                    except subprocess.TimeoutExpired as problem:
+                        error = f'no result after {problem.timeout} seconds'
                     except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
                         error = f'{type(problem).__name__}: {problem}'
                     reap()
                     about['shards'].append(name)
+                    # A receipt that fails its check still says what was seen. Keep it apart.
+                    try:
+                        for path in dest.glob('*-report.json'):
+                            known = json.loads((dest / 'results.json').read_bytes()) if (dest / 'results.json').exists() else {}
+                            seen += rows_of(json.loads(path.read_bytes()), known)
+                    except (ValueError, KeyError, TypeError) as problem:
+                        error = f'{error}; {type(problem).__name__}: {problem}'
                     if error:
                         about['errors'][name] = error
-                    # A receipt that fails its check still says what was seen. Keep it apart.
-                    for path in dest.glob('*-report.json'):
-                        try:
-                            known = json.loads((dest / 'results.json').read_bytes()) if (dest / 'results.json').exists() else {}
-                            for row in rows_of(json.loads(path.read_bytes()), known):
-                                rows.write(json.dumps({**row, 'shard': name, **({'unverified': True} if error else {})},
-                                                      ensure_ascii=False, sort_keys=True) + '\n')
-                        except (ValueError, KeyError, TypeError) as problem:
-                            about['errors'][name] = f'{error}; {problem}'
+                    for row in seen:
+                        rows.write(json.dumps({**row, 'shard': name, **({'unverified': True} if error else {})},
+                                              ensure_ascii=False, sort_keys=True) + '\n')
                     rows.flush()
-                    print(f'{number + 1}/{len(names)} {name} {shard["feature"]} {shard["type"]} '
-                          f'{time.monotonic() - began:.1f}s{" ERROR " + error if error else ""}', flush=True)
+                    print(f'{number + 1}/{len(names)} {name} {label} {time.monotonic() - began:.1f}s'
+                          f'{" ERROR " + error if error else ""}', flush=True)
         finally:
             reap()
             about['left'] = [name for name in names if name not in about['shards']]
             about['seconds'] = round(time.monotonic() - started)
-            good = [name for name in about['shards'] if name not in about['errors']]
+            good = [name for name in about['shards'] if name not in about['errors'] and name != PRINT]
             if args.engine != 'chromium' and good:
                 report = shards.build_report(plan, {'planSha256': sha, 'shards': good, 'builds': {host: about['build']}}, {host: results})
                 (receipts / 'report.json').write_bytes(shards.encode(report))
@@ -258,7 +296,6 @@ def merge(args):
     plan, files, sha = planned(args.inventory, args.selection)
     found = load_batches(args.directories)
     shards.check(found, 'no batches')
-    index = shards.plan_index(plan)
     args.out.mkdir(parents=True)
     totals = {'plan': sha, 'engines': {}}
     for engine, host in ENGINES.items():
@@ -278,7 +315,7 @@ def merge(args):
                 if row['shard'] in fresh:
                     shards.check(row['url'] not in rows, f"{engine}: {row['url']} twice")
                     rows[row['url']] = row
-        mapped = [s['tests'] for s in plan['hosts'][host]['shards']]
+        mapped = units(plan, files, engine)
         wanted = {url for name in mapped for url in json.loads(files[name])}
         shards.check(rows.keys() <= wanted and owner.keys() <= set(mapped), f'{engine}: outside of the plan')
         types = {case['url']: case['type'] for case in plan['cases']}
@@ -295,7 +332,7 @@ def merge(args):
         if engine == 'chromium':
             entry['args'] = next((batch['chromiumArgs'] for batch in mine if 'chromiumArgs' in batch), None)
         else:
-            entry['deferred'] = Counter(plan['hosts'][host]['deferred'].values())
+            entry['deferred'] = Counter(reason for url, reason in plan['hosts'][host]['deferred'].items() if url not in wanted)
         totals['engines'][engine] = entry
         with (args.out / f'{engine}.jsonl').open('w') as out:
             for url in sorted(rows):

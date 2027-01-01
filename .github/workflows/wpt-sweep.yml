@@ -195,10 +195,13 @@ jobs:
           chmod +x out/ks-engine out/ks-serve
           (cd out && sha256sum --check --quiet digests)
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fontconfig liblz4-1 python3-venv fonts-dejavu-core \
-            fonts-liberation fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+          sudo apt-get install -y --no-install-recommends fontconfig liblz4-1 python3-venv poppler-utils qpdf \
+            fonts-dejavu-core fonts-liberation fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
           install -D -m 0644 .wpt-ci/fonts/Ahem.ttf ~/.local/share/fonts/Ahem.ttf
           fc-cache -f
+          # The print runner wants a clean checkout.
+          printf '/%s/\n' .wpt-ci .kitesurf-wpt-ci >> .git/info/exclude
+          npm ci --prefix examples
           cd .kitesurf-wpt-ci
           CI=1 npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts --prod=false
       - name: Install the pinned Chromium shell
@@ -207,7 +210,6 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
         run: |
           set -euo pipefail
-          npm ci --prefix examples
           node examples/node_modules/playwright-core/cli.js install chromium --only-shell
           shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
           # Ubuntu 24.04 lets only named programs make the namespaces of a sandbox.
