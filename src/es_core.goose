@@ -4084,14 +4084,20 @@ fn jit_flush_spares(es: Es&) {
     if es.jit_live_strs >= 0 { if es.jit_live_strs < es.strs.len { es.strs.resize(es.jit_live_strs); } es.jit_live_strs = -1; }
 }
 
+// IDL callback interfaces use the creating realm even when their
+// prototype changes or a proxy has been revoked. Keep the seed's
+// realm slot after materialization, without growing ordinary objects.
+fn obj_has_owner(cls: i64) -> bool { return cls == OC_PLAIN || cls == OC_PROXY || cls == OC_ARRAY || cls == OC_BOUND; }
+
 fn obj_new(es: Es&, proto: i64, cls: i64) -> i64 {
-    // IDL callback interfaces use the creating realm even when their
-    // prototype changes or a proxy has been revoked. Keep the seed's
-    // realm slot after materialization, without growing ordinary objects.
-    var owner: i32 = -1;
-    if es.realms.len > 1 && (cls == OC_PLAIN || cls == OC_PROXY || cls == OC_ARRAY || cls == OC_BOUND) {
-        owner = builtin_world(es) as i32;
-    }
+    return obj_new_owned(es, proto, cls, if es.realms.len > 1 && obj_has_owner(cls) { builtin_world(es) as i32 } else { -1 });
+}
+// The same for compiled code, which knows its realm: its calls have no frame for builtin_world() to read,
+// so that would name the realm of whoever called it. The collector keeps the named realm's page.
+fn obj_new_in(es: Es&, r: i64, proto: i64, cls: i64) -> i64 {
+    return obj_new_owned(es, proto, cls, if es.realms.len > 1 && obj_has_owner(cls) { r as i32 } else { -1 });
+}
+fn obj_new_owned(es: Es&, proto: i64, cls: i64, owner: i32) -> i64 {
     if es.gc_free >= 0 {
         let id = es.gc_free;
         es.gc_free = es.objs[id].a;

@@ -8492,7 +8492,7 @@ fn jit_make_arguments(es: Es&, f: i64, fw: i64, t: i64, argc: i64, arg_base_stac
 }
 
 fn jit_make_rest_array(es: Es&, fw: i64, rest_idx: i64, argc: i64, arg_stack: i64, arg_regs: i64, a0_u: u64, a1_u: u64) -> u64 {
-    let a = obj_new(es, intrinsic_in(es, world_realm(fw), P_ARRAY), OC_ARRAY);
+    let a = obj_new_in(es, world_realm(fw), intrinsic_in(es, world_realm(fw), P_ARRAY), OC_ARRAY);
     if argc > rest_idx {
         let cnt = argc - rest_idx;
         el_reserve(es, a, cnt);
@@ -8920,7 +8920,7 @@ recursive fn jit_try_native_fast(
             }
             if ok_order {
                 let realm = if child_builtin(es.objs[f]) { world_realm(pv_r(es.objs[f].pv)) } else { 0 };
-                let out = obj_new(es, intrinsic_in(es, realm, P_ARRAY), OC_ARRAY);
+                let out = obj_new_in(es, realm, intrinsic_in(es, realm, P_ARRAY), OC_ARRAY);
                 if n_enum > 0 {
                     el_reserve(es, out, n_enum);
                     let out_s: i64 = es.objs[out].el_start;
@@ -9218,7 +9218,8 @@ recursive fn jit_try_native_fast(
                 }
             }
             if got_meta {
-                let bo = obj_new(es, es.objs[fo].proto, OC_BOUND);
+                let bind_realm = if child_builtin(es.objs[f]) { world_realm(pv_r(es.objs[f].pv)) } else { 0 };
+                let bo = obj_new_in(es, bind_realm, es.objs[fo].proto, OC_BOUND);
                 es.objs[bo].a = fo;
                 es.objs[bo].callable = true;
                 es.objs[bo].ctor = es.objs[fo].ctor;
@@ -9503,7 +9504,7 @@ recursive fn jit_try_native_fast(
         let step: i64 = es.strs[sep].len;
         if step == 0 { return PV_UNDEF, false, true; }
         let f_realm = if child_builtin(es.objs[f]) { world_realm(pv_r(es.objs[f].pv)) } else { 0 };
-        let out = obj_new(es, intrinsic_in(es, f_realm, P_ARRAY), OC_ARRAY);
+        let out = obj_new_in(es, f_realm, intrinsic_in(es, f_realm, P_ARRAY), OC_ARRAY);
         var last: i64 = 0;
         loop {
             let p = str_find(es, sid, sep, last);
@@ -9660,7 +9661,7 @@ recursive fn jit_try_native_fast(
                 let len: i64 = es.objs[ao].el_len;
                 let st_i = if argc >= 1 && a0_u != PV_UNDEF { rel_index(binary::f64_of_bits(a0_u), len) } else { 0 };
                 let en_i = if argc >= 2 && a1_u != PV_UNDEF { rel_index(binary::f64_of_bits(a1_u), len) } else { len };
-                let out = obj_new(es, intrinsic_in(es, f_realm, P_ARRAY), OC_ARRAY);
+                let out = obj_new_in(es, f_realm, intrinsic_in(es, f_realm, P_ARRAY), OC_ARRAY);
                 if en_i > st_i {
                     let cnt = en_i - st_i;
                     el_reserve(es, out, cnt);
@@ -11426,7 +11427,7 @@ recursive fn jit_try_arr_hof(
         if nid == 331 { return PV_FALSE, true, true; }
         if nid == 332 { return PV_TRUE, true, true; }
         if !jit_arr_species_ok(es, ap, f_realm, cur_is_pre) { return PV_UNDEF, false, true; }
-        let out = obj_new(es, intrinsic_in(es, f_realm, P_ARRAY), OC_ARRAY);
+        let out = obj_new_in(es, f_realm, intrinsic_in(es, f_realm, P_ARRAY), OC_ARRAY);
         return pv_tag(VK_OBJ, out as i32), true, true;
     }
     if es.objs[cb].cls != OC_FUNC { return PV_UNDEF, false, true; }
@@ -11510,7 +11511,7 @@ recursive fn jit_try_arr_hof(
     var out_o: i64 = -1;
     var kept: i64 = 0;
     if nid == 326 || nid == 327 {
-        out_o = obj_new(es, intrinsic_in(es, f_realm, P_ARRAY), OC_ARRAY);
+        out_o = obj_new_in(es, f_realm, intrinsic_in(es, f_realm, P_ARRAY), OC_ARRAY);
         es.jit_regs[root_base + 3] = pv_tag(VK_OBJ, out_o as i32);
         if nid == 327 {
             el_reserve(es, out_o, orig_len);
@@ -11889,7 +11890,7 @@ recursive fn jit_try_fast_construct(
         } else {
             intrinsic_in(es, world_realm(fn_world(es.objs[nto].pv)), P_OBJECT)
         };
-        let inst = obj_new(es, proto, OC_PLAIN);
+        let inst = obj_new_in(es, world_realm(cur_world), proto, OC_PLAIN);
         inst_u = pv_tag(VK_OBJ, inst as i32);
     }
     var c_outer = es.objs[f].b;
@@ -11961,6 +11962,7 @@ fn jit_alloc_burst(
     var jpc = at + 1;
     let obj_proto = cur_obj_proto as i64;
     let arr_proto = cur_arr_proto as i64;
+    let realm = world_realm(cur_world);
     let burst_gc = es.jit_gc_gen as i32;
     let burst_lv = jit_lver(es, cur_is_pre);
     let burst_iso_realm: i32 = if world_off(cur_world) == 0 { -2 } else if !es.node_proto_mutated { world_realm(cur_world) as i32 } else { -1 };
@@ -11970,10 +11972,10 @@ fn jit_alloc_burst(
     var baux = ((w >> 32) as! i32) as i64;
     loop {
         if bop == 72 {
-            let o = obj_new(es, obj_proto, OC_PLAIN);
+            let o = obj_new_in(es, realm, obj_proto, OC_PLAIN);
             es.jit_regs[rbase + ba] = pv_tag(VK_OBJ, o as i32);
         } else if bop == 73 {
-            let o = obj_new(es, arr_proto, OC_ARRAY);
+            let o = obj_new_in(es, realm, arr_proto, OC_ARRAY);
             es.jit_regs[rbase + ba] = pv_tag(VK_OBJ, o as i32);
         } else if bop == 74 {
             let o: i64 = pv_r(es.jit_regs[rbase + ba]);
@@ -12030,7 +12032,7 @@ fn jit_alloc_burst(
             es.jit_regs[rbase + ba] = pv_tag(VK_OBJ, f as i32);
         } else if bop == 136 {
             let n = es.jit_consts[baux] as! i64;
-            let o = obj_new(es, obj_proto, OC_PLAIN);
+            let o = obj_new_in(es, realm, obj_proto, OC_PLAIN);
             if es.jit_live_props < 0 && es.prop_before.len == 0 {
                 let p0 = es.props.len;
                 es.props.resize(p0 + n, Prop { key: 0, v: PV_UNDEF, flags: 0, next: -1 });
@@ -12467,7 +12469,7 @@ recursive fn jit_run_served(es: Es&, ctx: JCallCtx&, limit: i64&, before: HeapMa
     let base_jfp = ctx.base_jfp;
     let calm = es.page_trap < 0 && es.debug_bps.count == 0 && es.debug_step == 0 && !es.has_html_dda;
     ctx.fn_proto = intrinsic_in(es, world_realm(ctx.world), P_FUNCTION) as i32;
-    ctx.owner = if es.realms.len > 1 { builtin_world(es) as i32 } else { -1 };
+    ctx.owner = if es.realms.len > 1 { world_realm(ctx.world) as i32 } else { -1 };
     loop {
         jit_note_page(es, ctx);
         let cfp, peak_top, ret_u, done_ok = jit_run_call(
@@ -13832,8 +13834,8 @@ recursive fn jit_exec(
                             let nb = ((nw >> 16) & 255) as! i64;
                             let nc = ((nw >> 24) & 255) as! i64;
                             let naux = ((nw >> 32) as! i32) as i64;
-                            if nop == 72 { es.jit_regs[rbase + na] = pv_tag(VK_OBJ, obj_new(es, obj_proto, OC_PLAIN) as i32); }
-                            else if nop == 73 { es.jit_regs[rbase + na] = pv_tag(VK_OBJ, obj_new(es, arr_proto, OC_ARRAY) as i32); }
+                            if nop == 72 { es.jit_regs[rbase + na] = pv_tag(VK_OBJ, obj_new_in(es, world_realm(cur_world), obj_proto, OC_PLAIN) as i32); }
+                            else if nop == 73 { es.jit_regs[rbase + na] = pv_tag(VK_OBJ, obj_new_in(es, world_realm(cur_world), arr_proto, OC_ARRAY) as i32); }
                             else if nop == 74 {
                                 let o: i64 = pv_r(es.jit_regs[rbase + na]);
                                 let bvu = es.jit_regs[rbase + nb];
@@ -16536,7 +16538,7 @@ recursive fn jit_exec(
                         npad -= 1;
                     }
                 }
-                let proto = obj_new(es, proto_parent, OC_PLAIN);
+                let proto = obj_new_in(es, world_realm(cur_world), proto_parent, OC_PLAIN);
                 let ctor = closure_in_world(es, ct, env_for_c, cur_world);
                 es.objs[ctor].proto = ctor_parent as i32;
                 es.objs[ctor].ctor = true;
