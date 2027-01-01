@@ -41,7 +41,7 @@ fn says(es: Es&, a: i64, word: const u8[:]) -> bool {
 }
 fn image_type_supported(es: Es&, mime: i64) -> bool {
     return says(es, mime, "image/png") || says(es, mime, "image/jpeg") ||
-        says(es, mime, "image/gif") || says(es, mime, "image/webp") || says(es, mime, "image/svg+xml");
+        says(es, mime, "image/gif") || says(es, mime, "image/webp") || says(es, mime, "image/avif") || says(es, mime, "image/svg+xml");
 }
 fn say(es: Es&, t: const u8[:]) { for c in t { es.hbuf.push(c as u16); } }
 fn say_num(es: Es&, x: f64) { let lo = es.units.len; units_num(es, x); for i in lo..es.units.len { let u = es.units[i]; es.hbuf.push(u); } es.units.resize(lo); }

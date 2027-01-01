@@ -4,6 +4,7 @@ import binary;
 import es_core;
 import es_math;
 import ks_webp;
+import ks_avif;
 import ks_inflate;
 
 // Grow `a` to n bytes. Copying blocks of zeros is much faster than resize,
@@ -441,14 +442,14 @@ fn reel_drop(es: Es&, reel: Reel&) {
 }
 // Brings an animated picture to a time since its start. Gives the time of its next frame, or -1 when it stays. Its file is in es.isrc.
 fn reel_run(es: Es&, reel: Reel&, time: i64) -> i64 {
-    let png = src_is(es, 1, "PNG\r\n");
+    let png = src_is(es, 1, "PNG\r\n"); let avif = src_is(es, 4, "ftyp");
     loop {
         if reel.frame > 0 {
             if reel.wait < 0 { return -1; }
             if reel.since + reel.wait > time { return reel.since + reel.wait; }
             reel.since += reel.wait;
         }
-        let more = if png { png_step(es, reel) } else { gif_step(es, reel) };
+        let more = if png { png_step(es, reel) } else if avif { avif_step(es, reel) } else { gif_step(es, reel) };
         if more {
             // Frames that say they are shorter than this aren't meant to be.
             if reel.wait <= 10 { reel.wait = 100; }
@@ -1281,6 +1282,7 @@ fn clamp8(v: f64) -> i64 { return max(0.0, min(255.0, v + 0.5)) as! i64; }
 fn image_decode(es: Es&, reuse: i64) -> i64 {
     icc_find(es);
     es.jpeg_channels = 0;
+    es.img_moves = false;
     let id = image_decode_frame(es, reuse, 0, false);
     if id >= 0 && es.icc.len > 0 && icc_apply(es, id) { es.jpeg_channels = 0; }
     es.icc.clear();
@@ -1589,6 +1591,7 @@ fn image_decode_frame(es: Es&, reuse: i64, index: i64, planar: bool) -> i64 {
     if src_is(es, 0, "GIF8") { return gif_decode(es, reuse, index); }
     if es.isrc.len > 4 && es.isrc[0] == 0xFF && es.isrc[1] == 0xD8 { return jpeg_decode(es, reuse, planar); }
     if src_is(es, 0, "RIFF") { return webp_decode(es, reuse, planar); }
+    if src_is(es, 4, "ftyp") { return if avif_kind(es) > 0 { avif_decode(es, reuse) } else { -1 }; }
     if es.isrc.len > 26 && src_is(es, 0, "BM") { return bmp_decode(es, reuse, 14, src32(es, 10), false); }
     if es.isrc.len > 22 && es.isrc[0] == 0 && es.isrc[1] == 0 && (es.isrc[2] == 1 || es.isrc[2] == 2) && es.isrc[3] == 0 { return ico_decode(es, reuse); }
     return -1;
