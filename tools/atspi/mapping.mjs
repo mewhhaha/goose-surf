@@ -64,12 +64,16 @@ const PLAIN = { braillelabel: 0, brailleroledescription: 0, colcount: /^(table|g
   colindex: /^(cell|gridcell|columnheader|rowheader|row)$/, colindextext: /^(cell|gridcell|columnheader|rowheader)$/, colspan: /^(cell|gridcell|columnheader|rowheader)$/,
   rowindex: /^(cell|gridcell|columnheader|rowheader|row)$/, rowindextext: /^(cell|gridcell|columnheader|rowheader|row)$/, rowspan: /^(cell|gridcell|columnheader|rowheader)$/,
   keyshortcuts: 0, roledescription: 0, valuetext: /^(meter|progressbar|scrollbar|separator|slider|spinbutton)$/ };
-const LIVE = { alert: 'assertive', log: 'polite', status: 'polite' };
+const LIVE = new Set(words('log status'));
 // The property of the engine's tree for each relation, and the relation that its targets have back.
 const REFERENCES = { labelledby: ['LABELLED_BY', 'LABEL_FOR'], describedby: ['DESCRIBED_BY', 'DESCRIPTION_FOR'], controls: ['CONTROLLER_FOR', 'CONTROLLED_BY'],
   details: ['DETAILS', 'DETAILS_FOR'], errormessage: ['ERROR_MESSAGE', 'ERROR_FOR'], flowto: ['FLOWS_TO', 'FLOWS_FROM'], owns: ['NODE_PARENT_OF', 'NODE_CHILD_OF'] };
 
 const said = (node, name) => node.attributes[`aria-${name}`]?.trim() ?? '';
+const REGIONAL = {
+  live: n => n.properties.live, atomic: n => (n.properties.atomic ? 'true' : said(n, 'atomic').replace(/^(?!true$|false$).*/, '')),
+  relevant: n => n.properties.relevant ?? said(n, 'relevant').toLowerCase(), busy: n => n.properties.busy,
+};
 const above = function* (node) { for (let n = node.parent; n; n = n.parent) yield n; };
 const inside = (node, test) => { for (const n of above(node)) if (test(n)) return n; return null; };
 export const isCell = node => CELLS.has(node.platform.role);
@@ -94,8 +98,8 @@ const platformRole = node => {
 };
 
 const states = node => {
-  const { role, tag, properties: p, attributes } = node, list = new Set(['VISIBLE', 'SHOWING']);
-  const on = (name, when = true) => { if (when) list.add(name); };
+  const { role, tag, properties: p, attributes } = node, list = new Set(['VISIBLE']);
+  const on = (name, when) => { if (when) list.add(name); };
   // The author's word that something is disabled also holds for what takes focus inside it.
   const disabled = p.disabled || p.focusable && !!inside(node, n => n.properties.disabled && said(n, 'disabled') === 'true');
   on('ENABLED', !disabled);
@@ -117,9 +121,9 @@ const states = node => {
   on('HAS_POPUP', p.hasPopup !== undefined);
   on('READ_ONLY', p.readonly);
   on('EDITABLE', (typing || rich) && !p.readonly && !disabled);
-  if (typing || rich) on(p.multiline || tag === 'textarea' || rich && !TYPING.has(role) ? 'MULTI_LINE' : 'SINGLE_LINE');
+  if (typing || rich) on(p.multiline || tag === 'textarea' || rich && !TYPING.has(role) ? 'MULTI_LINE' : 'SINGLE_LINE', true);
   on('REQUIRED', p.required);
-  on('INVALID_ENTRY', p.invalid === 'true');
+  on('INVALID_ENTRY', !!p.invalid && p.invalid !== 'false');
   on('SUPPORTS_AUTOCOMPLETION', p.autocomplete !== undefined);
   on('MODAL', p.modal);
   on('MULTISELECTABLE', p.multiselectable);
@@ -127,29 +131,47 @@ const states = node => {
   on('VERTICAL', p.orientation === 'vertical');
   // An option of HTML always can be selected. Any other element can when its author says whether it is.
   if (p.selected !== undefined && (tag === 'option' && !attributes.role || /^(true|false)$/i.test(said(node, 'selected')))) {
-    on('SELECTABLE');
+    on('SELECTABLE', true);
     on('SELECTED', p.selected);
   }
   return list;
 };
 
-// Core-AAM 3.6.3. An author's position stands, and 0 or less counts as 1.
-const level = node => {
-  const { role, properties: p } = node;
-  if (p.level !== undefined) return p.level;
-  if (role !== 'treeitem' && role !== 'comment') return undefined;
-  let n = 1;
-  for (const a of above(node)) { if (a.role === role) return level(a) + 1; if (a.role === 'tree') break; if (role === 'treeitem' && a.role === 'group') { const owner = before(a, 'treeitem'); if (owner) return level(owner) + 1; n++; } }
-  return n;
+// Core-AAM 3.6.3: each of these counts from 1, and an author's 0 or less is 1.
+const number = (node, name) => { const n = parseInt(said(node, name), 10); return Number.isNaN(n) ? undefined : n; };
+const ownLevel = node => { const own = node.properties.level ?? number(node, 'level'); return own === undefined ? undefined : Math.max(own, 1); };
+// The item that the children of an element are under: the one around them, or the one before the group that they are in.
+const holder = (parent, role) => {
+  for (let n = parent; n && n.role !== 'tree'; n = n.parent) {
+    if (n.role === role) return n;
+    const beside = n.role === 'group' && n.parent ? n.parent.children : [], item = beside.slice(0, beside.indexOf(n)).findLast(c => c.role === role);
+    if (item) return item;
+  }
+  return null;
 };
-const before = (node, role) => node.parent?.children.slice(0, node.parent.children.indexOf(node)).findLast(n => n.role === role);
+// The level of an item, the set that it counts in, its place there and the item that it is under.
+const family = node => {
+  const { parent, role } = node, known = (parent.families ??= new Map()).get(role);
+  if (known) return known.get(node);
+  const found = new Map(), around = holder(parent, role), inner = role === 'treeitem' || role === 'comment' ? around ? family(around).level + 1 : 1 : undefined, open = [];
+  parent.families.set(role, found);
+  for (const item of parent.children) if (item.role === role) {
+    const own = ownLevel(item), level = own ?? inner;
+    // A set ends where an item of a level further out is.
+    while (open.length && open.at(-1).level > (level ?? 1)) open.pop();
+    if (open.at(-1)?.level !== (level ?? 1)) open.push({ level: level ?? 1, items: [] });
+    const { items } = open.at(-1);
+    found.set(item, { level, items, at: items.push(item), over: (own && open.at(-2)?.items.at(-1)) ?? around });
+  }
+  return found.get(node);
+};
+// Where an item is in its set, and how many that has. One that the author
+// leaves out is not known when the other is given, and a size of -1 asks for
+// the size that there is.
 const position = node => {
-  const own = name => { const n = parseInt(said(node, name), 10); return Number.isNaN(n) ? undefined : n; };
-  const at = own('posinset'), size = own('setsize');
-  if (at !== undefined && size > 0) return [Math.max(at, 1), size];
-  const at1 = node.role === 'treeitem' ? level(node) : 0, mates = node.parent?.children.filter(n => n.role === node.role && (!at1 || level(n) === at1)) ?? [node];
-  return [at === undefined ? size === undefined || size < 0 ? mates.indexOf(node) + 1 : undefined : Math.max(at, 1),
-    size === undefined ? at === undefined ? mates.length : undefined : size < 0 ? mates.length : Math.max(size, 1)];
+  const own = number(node, 'posinset'), size = number(node, 'setsize'), { at, items } = family(node);
+  return [own === undefined ? size === undefined || size < 0 ? at : undefined : Math.max(own, 1),
+    size === undefined ? own === undefined ? items.length : undefined : size < 0 ? items.length : Math.max(size, 1)];
 };
 
 const attributes = node => {
@@ -169,7 +191,7 @@ const attributes = node => {
   if (/^(true|false)$/i.test(said(node, 'grabbed'))) put('grabbed', said(node, 'grabbed').toLowerCase());
   put('dropeffect', said(node, 'dropeffect'));
   if (role === 'columnheader' || role === 'rowheader') put('sort', said(node, 'sort'));
-  put('level', level(node));
+  put('level', COUNTED.has(role) ? family(node).level : ownLevel(node));
   // The set of an HTML radio button is its group's, which the tree doesn't tell.
   if (COUNTED.has(role) && tag !== 'input' || said(node, 'posinset') || said(node, 'setsize')) {
     const [at, size] = position(node);
@@ -182,18 +204,13 @@ const attributes = node => {
   if (a.draggable === 'true') put('draggable', 'true');
   if (tag === 'img') put('src', a.src);
   if (tag === 'th' || tag === 'td') put('abbr', a.abbr);
-  // A live region's words hold for everything in it.
-  const live = n => said(n, 'live').toLowerCase() || LIVE[n.role], region = live(node) ? node : inside(node, live);
-  if (region) {
-    if (region === node) put('live', live(node));
-    put('container-live', live(region));
-    if (LIVE[region.role]) put('container-live-role', region.role);
-  }
-  for (const name of ['atomic', 'relevant', 'busy']) {
-    const has = n => (name === 'relevant' ? said(n, name).toLowerCase() : said(n, name) === 'true' || name === 'atomic' && !said(n, name) && (n.role === 'status' || n.role === 'alert') ? 'true' : ''), whose = has(node) ? node : inside(node, has);
-    if (!whose) continue;
-    if (whose === node && name !== 'busy') put(name, has(node));
-    put(`container-${name}`, has(whose));
+  // What holds for a region holds for everything in it, by the nearest element that says so.
+  for (const [name, of] of Object.entries(REGIONAL)) {
+    const region = of(node) ? node : inside(node, of);
+    if (!region) continue;
+    if (region === node && name !== 'busy') put(name, of(node));
+    put(`container-${name}`, of(region));
+    if (name === 'live' && LIVE.has(region.role)) put('container-live-role', region.role);
   }
   return out;
 };
@@ -237,21 +254,19 @@ export const map = (nodes, find) => {
   for (const node of nodes) node.platform = { role: platformRole(node), relations: new Map() };
   const relate = (from, name, to) => { const list = from.platform.relations.get(name) ?? []; if (!list.includes(to)) from.platform.relations.set(name, [...list, to]); };
   for (const node of nodes) {
-    const { platform, properties } = node;
+    const { platform } = node;
     for (const [name, [there, back]] of Object.entries(REFERENCES)) for (const id of node.references[name] ?? []) {
       const target = find(node, id);
       if (!target) continue;
       relate(node, there, target);
       relate(target, back, node);
     }
-    const atomic = [node, ...above(node)].find(n => said(n, 'atomic') === 'true');
-    if (atomic) relate(node, 'MEMBER_OF', atomic);
+    const atomic = REGIONAL.atomic(node) ? node : inside(node, REGIONAL.atomic);
+    if (atomic && REGIONAL.atomic(atomic) === 'true') relate(node, 'MEMBER_OF', atomic);
     if (node.tag === 'summary' && node.role === 'button' && node.parent?.tag === 'details') { relate(node, 'DETAILS', node.parent); relate(node.parent, 'DETAILS_FOR', node); }
     if (node.role === 'treeitem' && !platform.relations.has('NODE_CHILD_OF')) {
-      const group = node.parent?.role === 'group' ? node.parent : null, depth = properties.level, mates = node.parent?.children ?? [];
-      const over = depth ? mates.slice(0, mates.indexOf(node)).findLast(n => n.role === 'treeitem' && level(n) < depth) : group && (inside(group, n => n.role === 'treeitem') ?? before(group, 'treeitem'));
-      const tree = over ?? inside(node, n => n.role === 'treeitem' || n.role === 'tree');
-      if (tree) relate(node, 'NODE_CHILD_OF', tree);
+      const item = family(node).over ?? inside(node, n => n.role === 'tree');
+      if (item) relate(node, 'NODE_CHILD_OF', item);
     }
     if (platform.role === 'TABLE' || platform.role === 'TREE_TABLE') { node.table = grid(node); for (const cell of node.table.cells.keys()) cell.grid = node; }
   }
@@ -261,5 +276,11 @@ export const map = (nodes, find) => {
     platform.states = states(node);
     platform.attributes = attributes(node);
     platform.interfaces = interfaces(node);
+    const wrong = said(node, 'invalid').toLowerCase();
+    platform.text = platform.states.has('INVALID_ENTRY') ? { invalid: /^(grammar|spelling)$/.test(wrong) ? wrong : 'true' } : {};
+  }
+  for (const node of nodes) if (node.platform.states.has('SELECTED')) {
+    const box = inside(node, n => n.platform.interfaces.includes('Selection'));
+    if (box) (box.chosen ??= []).push(node.id);
   }
 };

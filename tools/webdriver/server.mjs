@@ -32,7 +32,10 @@ const parse = text => {
 export class Driver {
   sessions = new Map();
   connections = new Set();
+  // Shows the pages to assistive technology, when the one who started the driver wants that.
+  accessibility = null;
   constructor(host, browser, { log } = {}) { this.host = host; this.browser = browser; this.log = log; }
+  get tabs() { return [...this.sessions.values()].flatMap(session => [...session.tabs.values()]); }
 
   // A client gets a WebSocket of BiDi when it asks for one here, or when it
   // begins its session through one.
@@ -112,7 +115,7 @@ export class Driver {
     try {
       this.#admit(request);
       const { pathname } = new URL(request.url, 'http://127.0.0.1');
-      body = { value: await this.handle(request.method, pathname, await read(request)) };
+      body = { value: await this.handle(request.method, pathname, await read(request)).finally(() => this.accessibility?.changed()) };
     } catch (error) {
       const known = error instanceof WebDriverError ? error : new WebDriverError('unknown error', error?.message ?? String(error));
       if (known !== error) this.log?.(error);
@@ -149,6 +152,7 @@ export class Driver {
     for (const connection of [...this.connections]) connection.close();
     this.server?.close();
     this.server?.closeAllConnections();
+    this.accessibility?.close();
     await this.host.close();
   }
 }

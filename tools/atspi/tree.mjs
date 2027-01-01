@@ -6,10 +6,11 @@ import { exposed, map } from './mapping.mjs';
 const CHILD = '\ufffc', SPACE = /[\t\n\f\r ]+/g;
 const REFERENCES = ['labelledby', 'describedby', 'controls', 'details', 'errormessage', 'flowto', 'owns'];
 
-export const read = async send => {
+// Reads the page that `send` goes to. `loading` tells whether a frame is.
+export const read = async (send, loading) => {
   const { nodes } = await send('Accessibility.getFullAXTree');
   const { node: dom } = await send('DOM.describeNode', { backendNodeId: nodes[0].backendDOMNodeId, depth: -1, pierce: true });
-  const frames = new Map([[dom.backendNodeId, { nodes, dom }]]), elements = new Map();
+  const frames = new Map([[dom.backendNodeId, { nodes, dom, frame: nodes[0].frameId }]]), elements = new Map();
   const index = async node => {
     elements.set(node.backendNodeId, node);
     for (const child of [...node.children ?? [], ...node.shadowRoots ?? [], ...node.pseudoElements ?? []]) await index(child);
@@ -17,24 +18,26 @@ export const read = async send => {
       const inner = await send('Accessibility.getFullAXTree', { frameId: node.frameId }).catch(() => null);
       // The frame may have gone to another document in the meantime.
       if (inner?.nodes[0]?.backendDOMNodeId !== node.contentDocument.backendNodeId) return;
-      frames.set(node.backendNodeId, { nodes: inner.nodes, dom: node.contentDocument });
+      frames.set(node.backendNodeId, { nodes: inner.nodes, dom: node.contentDocument, frame: node.frameId });
       await index(node.contentDocument);
     }
   };
   await index(dom);
-  return build(frames, elements, dom.backendNodeId);
+  return build(frames, elements, dom.backendNodeId, loading);
 };
 
-const build = (frames, elements, main) => {
-  const all = [], objects = new Map();
+const build = (frames, elements, main, loading) => {
+  // `near` has the object that each node of the DOM is, or is in.
+  const all = [], objects = new Map(), near = new Map();
   const document = (id, parent) => {
-    const { nodes, dom } = frames.get(id), known = new Map(nodes.map(node => [node.nodeId, node]));
+    const { nodes, dom, frame } = frames.get(id), known = new Map(nodes.map(node => [node.nodeId, node]));
     const say = (object, text) => {
       if (object.tag !== 'pre') text = text.replace(SPACE, ' ');
       object.text += object.tag !== 'pre' && /(^|\s)$/.test(object.text) ? text.replace(/^ /, '') : text;
     };
     const walk = (ax, parent) => {
       const role = ax.role.value, element = elements.get(ax.backendDOMNodeId) ?? {};
+      near.set(ax.backendDOMNodeId, parent);
       if (role === 'StaticText') { say(parent, element.nodeValue ?? ax.name?.value ?? ''); return; }
       if (role === 'LineBreak') { parent.text = `${parent.text.trimEnd()}\n`; return; }
       const attributes = {}, flat = element.attributes ?? [];
@@ -51,7 +54,11 @@ const build = (frames, elements, main) => {
         all.push(object);
         objects.set(object.backend, object);
         if (parent) { parent.children.push(object); parent.text += CHILD; }
-        if (role === 'RootWebArea') { object.url = dom.documentURL ?? ''; object.type = dom.xmlVersion ? 'application/xhtml+xml' : 'text/html'; }
+        near.set(object.backend, object);
+        if (role === 'RootWebArea') {
+          object.document = { DocURL: dom.documentURL ?? '', Title: object.name };
+          object.loading = loading(frame);
+        }
       }
       for (const child of ax.childIds) { const next = known.get(child); if (next) walk(next, into); }
       if (into !== object) return;
@@ -63,5 +70,5 @@ const build = (frames, elements, main) => {
   };
   document(main, null);
   map(all, (from, id) => objects.get(id));
-  return { all, root: all[0] };
+  return { all, root: all[0], ids: new Map(all.map(node => [node.id, node])), near };
 };

@@ -1,8 +1,8 @@
 """Goose Surf for stock wptrunner, by its `wptrunner.products` entry point.
 
 Put this directory on PYTHONPATH and name the product `goose_surf`. The
-WebDriver server is tools/webdriver.mjs. It serves wdspec tests only: every
-other type of test runs in the project's own runners.
+WebDriver server is tools/webdriver.mjs. It serves wdspec and aamtest tests
+only: every other type of test runs in the project's own runners.
 """
 
 import os
@@ -92,5 +92,5 @@ def product():
         env_options={'server_host': '127.0.0.1', 'bind_address': True},
         get_env_extras=lambda **kwargs: [],
         get_timeout_multiplier=get_timeout_multiplier,
-        executor_classes={'wdspec': PytestExecutor},
+        executor_classes={'wdspec': PytestExecutor, 'aamtest': PytestExecutor},
     )
