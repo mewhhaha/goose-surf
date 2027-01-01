@@ -242,7 +242,8 @@ git worktree add --detach out/manual-producer 3a6fc343dcdcb39cc084de1e0094431545
 ```
 
 Keep the published receipts intact. For a human review, copy the receipt
-directory to a new location and add the review there.
+directory to a new location and add the review there. The
+[review page](#review-a-batch) works on such a copy too.
 
 ```sh
 python3 -B -S tools/manual_wpt.py "$WPT_SRC" out/MANIFEST.json docs/manual-wpt-evidence \
