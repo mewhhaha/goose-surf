@@ -574,7 +574,35 @@ failed with `DataCloneError` while both timeouts passed.
 
 The isolated same-origin HTTP equivalents passed all four assertions on
 each host. Only the Node HTTPS results count toward the pinned ledger.
+Native ran both later, as [recorded below](#native-https-for-509-and-514).
 Replay them with `--receipts docs/wpt-ledger-509.json` in a fresh directory.
+
+## Native HTTPS for #509 and #514
+
+With [#480](https://github.com/mewhhaha/goose-surf/issues/480) native can load
+the three HTTPS files of [#509](https://github.com/mewhhaha/goose-surf/issues/509)
+and [#514](https://github.com/mewhhaha/goose-surf/issues/514). The fixes for both
+were already in the tree. [Build `51c15535`](https://github.com/mewhhaha/goose-surf/commit/51c15535095cba92264568cc0c16d9e2f0edcecd)
+ran them once per host at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`, with a
+31-second deadline and no retries.
+
+| File | Node | Native |
+|---|---|---|
+| `atomics-wait-async.https.any.html` | Pass, 2/2 | Pass, 2/2 |
+| `atomics-wait-async.https.any.worker.html` | Pass, 2/2 | Pass, 2/2 |
+| `file-type-label-update-crash.https.html` | Pass | Pass |
+
+The first two check a timeout and a notification from a worker, in a window and
+in a dedicated worker. The third is a crash test that ended by itself, by taking
+`test-wait` off the page. It had timed out on Node in the
+[#203 sample](wpt-shards.md#first-attempts-on-both-hosts).
+
+The [14 receipts](wpt-ledger-509-514.json) include the four neighbours in the same
+shards. Three pass on both hosts, and `promise-rejection-events.serviceworker.https.html`
+times out on both, as in the [#480 run](#issue-480--native-https-first-attempts).
+Replay with `--receipts docs/wpt-ledger-509-514.json` reproduced the coverage,
+receipts and summary byte for byte. The other 133,627 URLs per host are unrun in
+this snapshot.
 
 ## Test262 agent first attempts (#483)
 
