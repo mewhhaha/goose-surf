@@ -1706,7 +1706,7 @@ class ScheduledResumableShards(unittest.TestCase):
         # Verify pinned WPT commit, manifest digest, size-five plan digest, and Kitesurf pin.
         self.assertIn('ed5a113c628a2fe255aad1861b2b6e6c230b1817', text)
         self.assertIn('eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4', text)
-        self.assertIn('8637b62adccee4093b1cc39bab0aede7d4f22b978137947dd88efc0251b0db59', text)
+        self.assertIn('3bc22b2bfd8553a0eaa217bcc0812f090a755c67e78aafe5d68d3761abdc8b21', text)
         self.assertIn('7c050cb21480ae52cc9a811806bcdf9bc76f69be', text)
 
         # Verify workflow wires tools/wpt-shards.py, wpt-ledger.py, wpt-conformance.py --current-tree --verify,

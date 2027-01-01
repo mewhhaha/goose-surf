@@ -199,6 +199,57 @@ const checks = {
     await close();
   },
 
+  // Answers that come all at once, in every number of reads. The host stops now and
+  // then to let others go on, also right at the end, where nothing tells it to go on.
+  async bursts() {
+    const noise = randomBytes(3 << 20), plain = Buffer.alloc(16384);
+    let asked = 0;
+    const url = await listen(createTls({ ...pair, ALPNProtocols: ['h2'] }, socket => {
+      let heard = Buffer.alloc(0), opened = false;
+      socket.on('error', () => {});
+      // Its own settings, and that it has the client's.
+      socket.write(Buffer.concat([SETTINGS, frame(4, 1, 0)]));
+      socket.on('data', data => {
+        heard = Buffer.concat([heard, data]);
+        if (!opened) { if (heard.length < 24) return; heard = heard.subarray(24); opened = true; }
+        while (heard.length >= 9 && heard.length >= 9 + heard.readUIntBE(0, 3)) {
+          const kind = heard[3], stream = heard.readUInt32BE(5), packed = !(heard[4] & 1);
+          heard = heard.subarray(9 + heard.readUIntBE(0, 3));
+          if (kind !== 1) continue;
+          // The next one comes on a new connection, which has all of its room again.
+          const n = asked++, parts = [frame(7, 0, 0, [0, 0, 0, stream, 0, 0, 0, 0])];
+          // One with a body of its own asks for a compressed answer.
+          if (packed) {
+            const body = gzipSync(noise.subarray(0, 1900000 + 16384 * (n % 40)), { level: 1 });
+            parts.push(frame(1, 4, stream, OK, 0, 16, 'content-encoding', 4, 'gzip'));
+            for (let at = 0; at < body.length; at += 16384) parts.push(frame(0, at + 16384 < body.length ? 0 : 1, stream, body.subarray(at, at + 16384)));
+          } else {
+            // Frames that mean nothing, and then a short answer.
+            for (let i = 0; i < 236 + n % 40; i++) parts.push(frame(77, 0, 0, plain));
+            parts.push(frame(1, 4, stream, OK), frame(0, 1, stream, 'good'));
+          }
+          socket.write(Buffer.concat(parts));
+        }
+      });
+    }));
+    const { page, close } = await launch([url, here]);
+    await page.goto(here + '/ok');
+    await page.route(url + '/page', route => route.fulfill({ body: '' }));
+    await page.goto(url + '/page');
+    for (const method of ['GET', 'POST']) {
+      const slow = await page.evaluate(async method => {
+        const slow = [];
+        for (let i = 0; i < 40; i++) {
+          const size = await fetch('/', { method, body: method === 'POST' ? 'x' : undefined, signal: AbortSignal.timeout(5000) }).then(r => r.arrayBuffer()).then(b => b.byteLength, e => e.name);
+          if (size !== (method === 'POST' ? 1900000 + 16384 * i : 4)) slow.push([i, size]);
+        }
+        return slow;
+      }, method);
+      assert.deepEqual(slow, [], method);
+    }
+    await close();
+  },
+
   async choices() {
     const plain = (req, res) => res.end(`${req.httpVersion} ${req.socket.alpnProtocol}`);
     const old = createSecure({ ...pair, ALPNProtocols: ['http/1.1'] }, plain), silent = createSecure({ ...pair, ALPNProtocols: undefined }, plain);
