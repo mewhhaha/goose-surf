@@ -229,22 +229,20 @@ K.askFrames = wants => { for (const f of [...frames.values()]) if (f[INNER] && !
 // Tells this document and those in its frames that they go away. They stay after
 // all with `dropped`, when yet another navigation came in between.
 K.tellLeave = (dropped = false) => {
-  const first = !dropped && !K.left && !K.toldLeave;
-  // Before those in the frames hear, as they can reach this one.
-  if (first) K.toldLeave = { hidden: K.hidden, late: [] };
-  for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) f[INNER].tellLeave(dropped);
+  const told = K.toldLeave;
   if (dropped) {
-    const told = K.toldLeave;
     if (told) { K.toldLeave = null; K.hidden = told.hidden; for (const arrive of told.late) queueTask(arrive, 'postMessage'); }
-    return;
+  } else if (!K.left && !told) {
+    K.toldLeave = { hidden: K.hidden, late: [] };
+    const was = K.leaving;
+    K.leaving = true;
+    if (hasWinListener('pagehide')) fireDocument(new PageTransitionEvent('pagehide', { bubbles:true, cancelable:true }));
+    if (!K.hidden) { K.hidden = true; K.visibilityEntry(K.now()); fireSimple(document, 'visibilitychange', true); }
+    if (hasWinListener('unload')) fireDocument(new Event('unload'));
+    K.leaving = was;
   }
-  if (!first) return;
-  const was = K.leaving;
-  K.leaving = true;
-  if (hasWinListener('pagehide')) fireDocument(new PageTransitionEvent('pagehide', { bubbles:true, cancelable:true }));
-  if (!K.hidden) { K.hidden = true; K.visibilityEntry(K.now()); fireSimple(document, 'visibilitychange', true); }
-  if (hasWinListener('unload')) fireDocument(new Event('unload'));
-  K.leaving = was;
+  // This one comes before those in its frames, which can reach it.
+  for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) f[INNER].tellLeave(dropped);
 };
 // This document goes away.
 K.leave = (destroy = false) => {

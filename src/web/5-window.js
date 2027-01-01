@@ -1127,7 +1127,7 @@ K.prepareFrame = (url, replace) => {
   return !K.navigate || K.navigate({url,type:replace ? 'replace' : 'push',frameRequest:true});
 };
 const loadDocument = (url, o) => {
-  if (going() || !K.beforeUnload()) return;
+  if (K.left || going() || !K.beforeUnload()) return;
   // The host may not have assigned a context to an initial empty
   // document yet. Send its navigation through the embedding frame.
   if (K.initialBlank && K.frameParent) {
@@ -1316,7 +1316,7 @@ const going = K.going = () => {
   return !by || by === K || !!by.toldLeave;
 };
 K.runURL = (url, initial = false) => {
-  if (going()) return;
+  if (K.left || going()) return;
   K.abortNavigation?.();
   if (initial) { initialScript = true; loadGeneration++; }
   // Take the whole list when the task starts. stop(), open() and a new
@@ -1437,7 +1437,7 @@ const updateFragmentTarget = (href, restore = false) => {
   return { n, id, range };
 };
 const hashTo = (href, replace, source = null, user = false, explicit = false) => {
-  if (going()) return;
+  if (K.left || going()) return;
   replace = replace || href === K.url || K.initialBlank || (!source && !explicit && !K.loadComplete);
   if (K.navigate) return K.navigate({url:href, type:replace ? 'replace' : 'push', fragment:true, source, user});
   changeFragment(href, replace);
@@ -1454,7 +1454,7 @@ const changeFragment = (href, replace) => {
 };
 let ancestorList = null;
 const reloadDocument = () => {
-  if (going()) return;
+  if (K.left || going()) return;
   if (K.initialBlank && K.frameParent) {
     if (!K.frameParent.lazyFrame(K.framePlace))
       K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true});

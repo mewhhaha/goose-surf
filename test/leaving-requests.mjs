@@ -90,6 +90,12 @@ try {
   for (const leave of [go, page => page.reload(), page => page.close(), page => page.goto(origin.replace('127.0.0.1', 'localhost') + 'next')])
     await sent('one', unload, leave, ['/beacon pagehide,visibilitychange,unload one']);
   await sent('unload', () => {}, go, ['/beacon markup unload']);
+  // A page comes before the document in its frame.
+  await sent('holder', () => {
+    window.log = [];
+    for (const [name, win] of [['page', window], ['frame', frames[0]]]) for (const type of ['pagehide', 'unload']) win.addEventListener(type, () => log.push(name + ' ' + type));
+    frames[0].addEventListener('unload', () => navigator.sendBeacon('/beacon', log.join()));
+  }, go, ['/beacon page pagehide,page unload,frame pagehide,frame unload holder']);
   // A document that goes can't put anything in the place of the next one.
   // Nor can it stop that, or add to the history: not as it hears, and not soon after.
   const codes = ["location.href = '/other'", 'location.reload()', 'history.back()', "open('/other', '_self')", "location.hash = 'x'",
@@ -123,6 +129,20 @@ try {
     await page.goto(origin + 'next');
     await delay(100);
     assert.deepEqual([popups.length, page.url()], [0, origin + 'next']);
+    await page.close();
+  }
+  {
+    // What is gone for good has nowhere to go.
+    const page = await context.newPage();
+    await page.goto(origin + 'holder');
+    assert.deepEqual(await page.evaluate(() => {
+      const frame = document.querySelector('iframe'), {location} = frame.contentWindow;
+      frame.remove();
+      location.hash = 'x';
+      location.href = '/other';
+      location.reload();
+      return [location.href, location.hash];
+    }), [origin + 'one', '']);
     await page.close();
   }
   // The page around it stays, and still says what its frame shows.
