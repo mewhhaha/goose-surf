@@ -234,7 +234,9 @@ planner defers a test that names any other as `proxy script without reviewed rul
 | `/infrastructure/server/resources/proxy.sub.pac` | 1 | `http://127.0.0.1:8000` | `*.wpt.test`, `web-platform.test:99` |
 
 The first two scripts send every request to the proxy. The rules do that for
-the names that fixtures use and leave the rest refused.
+the names that fixtures use and leave the rest refused. The last one also proxies any
+URL that contains `:99`, and the rules do so only for `web-platform.test:99`, which
+its test uses.
 
 The native host gets the rules as `KS_FIXTURE_PROXY`. A
 [preload for tests](../test/wpt-proxy.mjs) applies the same ones to the Node host.
