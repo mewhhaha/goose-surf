@@ -1,6 +1,6 @@
 // Page-initiated HTTP: redirects, cookies, interception, CDP Network events.
 import { textOf, extractMime, isNoSniff, shaBase64, sniffBom, decodeAs, inHeader, inCSS } from './encoding.mjs';
-import { site } from './cookies.mjs';
+import { partitionOf, site } from './cookies.mjs';
 import { bytesOf } from './common.mjs';
 import { transportFetch } from './raw-http.mjs';
 
@@ -25,6 +25,7 @@ const FORBIDDEN = /^(accept-charset|accept-encoding|access-control-request-.*|co
 
 const errorText = (e, beforeHeaders = false) => {
   const code = e?.cause?.code ?? e?.code;
+  if (/^net::/.test(code)) return code;
   if (code === 'ZSTD_WINDOW_SIZE_TOO_BIG') return 'net::ERR_ZSTD_WINDOW_SIZE_TOO_BIG';
   if (code === 'CONTENT_DECODING_FAILED') return 'net::ERR_CONTENT_DECODING_FAILED';
   if (code === 'EMPTY_RESPONSE' || (beforeHeaders && code === 'UND_ERR_SOCKET'))
@@ -223,7 +224,7 @@ const fromData = url => {
     if (body.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(body)) return null;
   }
   const bytes = Buffer.from(body, m[2] ? 'base64' : 'latin1');
-  return { status: 200, statusText: 'OK', headers: [['content-type', m[1] || 'text/plain;charset=US-ASCII']], bytes };
+  return { status: 200, statusText: 'OK', headers: [['Content-Type', m[1] || 'text/plain;charset=US-ASCII']], bytes };
 };
 
 // In-memory HTTP cache per browser context (RFC 9111 subset). The limit in
@@ -1772,6 +1773,11 @@ class FastControl {
   onErr(e) { this.net._onFastErr(this, e); }
 }
 
+// What a stop says of the answer to a request.
+const answerOf = ({ status, statusText, headers }) => ({ responseStatusCode: status, responseStatusText: statusText, responseHeaders: headers.map(([name, value]) => ({ name, value })) });
+const failureOf = reason => reason === 'Aborted' ? 'net::ERR_ABORTED' : 'net::ERR_' + reason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
+const headersOf = r => r.wire.rawResponseHeaders ?? [...[...r.headers].filter(([k]) => k.toLowerCase() !== 'set-cookie'), ...r.headers.getSetCookie().map(c => ['set-cookie', c])];
+const topSite = (page, frame) => frame.storageSite ?? page.context.storageSite(page);
 export class PageNetwork {
   _page;
   _ctx;
@@ -1787,6 +1793,9 @@ export class PageNetwork {
   bypass = new Set();
   _intercepts = new Map();
   _hasIntercepts = false;
+  // Sessions that hear all there is to a request, see CDP.md.
+  _detailing = new Set();
+  get detailed() { return this._detailing.size > 0; }
   _extraHeaders = {};
   _extraKeys = [];
   get extraHeaders() { return this._extraHeaders; }
@@ -1905,10 +1914,10 @@ export class PageNetwork {
       return Promise.reject(e);
     }
   }
-  async _loadSlow(frame, id, type, startedMs, control, fastResumed, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker }) {
+  async _loadSlow(frame, id, type, startedMs, control, fastResumed, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker, initiator, worker }) {
     const page = this._page;
     const started = startedMs / 1000;
-    const quietSW = !!(frame.serviceWorker || bypassWorkers);
+    const quietSW = !!(frame.serviceWorker || bypassWorkers), detailed = this.detailed && !quietSW;
     try {
       // What the page may know of how this went, see publishResource.
       const timed = { pass:true, hops:0, from:0, asked:0, headers:0 }, sinceStart = () => Math.round((performance.now() - startedMs) * 10) / 10;
@@ -1988,7 +1997,7 @@ export class PageNetwork {
         const bare = target.href;
         if (this.cacheDisabled && cache === 'default') cache = 'reload';
         const cookies = !script && kind !== 'cspreport' && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || !tainted));
-        const cookie = !cookies || page.context.cookies.empty ? '' : page.context.cookies.header(target.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(method));
+        const cookie = !cookies || page.context.cookies.empty ? '' : page.context.cookies.header(target.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(method), () => kind === 'document' && frame.main ? partitionOf(target.href) : topSite(page, frame));
         const signs = cookies && isHttp;
         let given = signs && !page.context.logins.empty ? page.context.logins.near(target) : null;
         const own = signs && !(script && tainted) ? login : null;
@@ -2041,7 +2050,7 @@ export class PageNetwork {
             // A navigation goes by the document that asked for it.
             const rp = policy || (kind === 'document' ? '' : frame.referrerPolicy);
             const r = referrer === '' ? null : refererFor(rp, referrer && referrer !== 'about:client' ? referrer : from, target);
-            if (r) h.set('referer', r);
+            if (r && !extraKeys.some(k => k.toLowerCase() === 'referer')) h.set('referer', r);
             if (script) referrer = r ?? '';
             if (method !== 'GET' && method !== 'HEAD') {
               let origVal = sent;
@@ -2078,13 +2087,67 @@ export class PageNetwork {
           const store = page.context.httpCache;
           if (kind !== 'font' || method !== 'GET' || cache !== 'default' || frame.opaque ||
               frame.controller || target.origin !== origin || !isHttp ||
-              !store || this.offline || this.cacheDisabled || this._intercepts.size ||
+              !store || this.offline || this.cacheDisabled || this._hasIntercepts ||
               (h && (h.has('range') || h.has('cache-control') || h.has('pragma'))))
             return {error:'net::ERR_CACHE_MISS'};
           fontHit = store.lookup(bare, request.headers, cookies);
           if (!fontHit || fontHit.status !== 200 || !store.isFresh(fontHit))
             return {error:'net::ERR_CACHE_MISS'};
         }
+        // What keeps a request from being sent at all.
+        const kept = this.offline && target.protocol !== 'data:' ? ['net::ERR_INTERNET_DISCONNECTED']
+          : kind !== 'document' && target.protocol === 'http:' && !isTrustworthy(target) && /^https:/i.test(frame.site || frame.url) &&
+            ['font','script','module','stylesheet','worker','xhr','fetch','eventsource'].includes(kind) ? ['', 'mixed-content']
+          : isHttp && page.browser.blockRequest?.(hop,type) || this.blocked.length > 0 && this.blocked.some(p => globToRegExp('*' + p + '*').test(hop)) ? ['net::ERR_BLOCKED_BY_CLIENT'] : null;
+        // An event stream's headers are the browser's own.
+        const unsafeOf = () => kind === 'eventsource' ? [] : unsafeHeaders(request.headers.filter(([k]) => headers.some(([x]) => x.toLowerCase() === k.toLowerCase())));
+        // Asks another site whether it takes a request from this one, unless
+        // it said so not long ago. Gives how the load ends if it doesn't.
+        const askFirst = async () => {
+          const unsafe = unsafeOf(), plain = /^(GET|HEAD|POST)$/.test(request.method), open = credentials !== 'include', key = `${!open} ${sent} ${bare}`;
+          // Upload events tell a page about the other site, so it is asked first.
+          const known = (plain && !upload || isAllowed(key, 'method', request.method) || (open && isAllowed(key, 'method', '*'))) && unsafe.every(k => isAllowed(key, 'header', k) || (open && k !== 'authorization' && isAllowed(key, 'header', '*')));
+          if (known && (!redirected || plain)) { pass = key; return null; }
+          const preflightUrl = request.url === hop ? bare : request.url;
+          const preflightTarget = new URL(preflightUrl);
+          const preflightHeaders = Object.entries({
+            accept: '*/*', origin: sent, 'access-control-request-method': request.method,
+            ...(unsafe.length ? { 'access-control-request-headers': unsafe.join(',') } : {}),
+            ...(h.has('referer') ? { referer: h.get('referer') } : {}),
+            ...(isTrustworthy(preflightTarget) ? {
+              'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'cors',
+              'sec-fetch-site': !origin || origin === 'null' ? 'cross-site' : preflightTarget.origin === origin ? 'same-origin' : sameSiteOrigin(origin, preflightTarget) ? 'same-site' : 'cross-site',
+            } : {}),
+            'user-agent': page.userAgent,
+          });
+          let ok;
+          try {
+            ok = await (detailed ? this._preflight(frame, id, preflightUrl, preflightHeaders, control.signal, worker)
+              : transportFetch(preflightUrl, { contextId: page.context.id, method: 'OPTIONS', headers: preflightHeaders, signal: control.signal }));
+            await ok.body?.cancel();
+          } catch (e) { return () => failed(e, true); }
+          const say = k => transportHeader(ok, 'access-control-' + k) ?? '';
+          const methods = tokens(say('allow-methods')), names = tokens(say('allow-headers'))?.map(x => x.toLowerCase());
+          const anyway = l => open && l.includes('*');
+          const why = !ok.ok ? 'It does not have HTTP ok status.' : say('allow-origin') !== sent && !(open && say('allow-origin') === '*') ? `No matching 'Access-Control-Allow-Origin' header is present on the requested resource.`
+            : !open && say('allow-credentials') !== 'true' ? `The value of the 'Access-Control-Allow-Credentials' header in the response is '${say('allow-credentials')}' which must be 'true'.`
+            : !methods || !names ? `Cannot parse Access-Control-Allow-${methods ? 'Headers' : 'Methods'} response header field in preflight response.`
+            : !plain && !methods.includes(request.method) && !anyway(methods) ? `Method ${request.method} is not allowed by Access-Control-Allow-Methods in preflight response.`
+            : unsafe.some(k => !names.includes(k) && (k === 'authorization' || !anyway(names))) ? `Request header field ${unsafe.find(k => !names.includes(k))} is not allowed by Access-Control-Allow-Headers in preflight response.` : null;
+          if (why) return () => refuse(hop, 'Response to preflight request doesn\'t pass access control check: ' + why);
+          const maxAgeRaw = say('max-age').trim();
+          const age = /^-?\d+$/.test(maxAgeRaw) ? Math.max(0, Math.min(Number(maxAgeRaw), 7200)) : 5;
+          if (age > 0) {
+            for (const m of plain && !upload ? methods : [...methods, request.method]) allowed.set(`${key} method ${m}`, Date.now() + age * 1000);
+            for (const k of names) allowed.set(`${key} header ${k}`, Date.now() + age * 1000);
+          }
+          pass = key;
+          asked = `${request.method} ${unsafe}`;
+          return null;
+        };
+        // Who hears everything hears of the preflight before what it is for.
+        let asked = null;
+        const asks = script && tainted && mode !== 'no-cors', refused = detailed && asks && !kept ? await askFirst() : null;
         if (!quietSW && !fastResumed) {
           const netSt0 = page._netState;
           if (netSt0 === '') {
@@ -2094,22 +2157,18 @@ export class PageNetwork {
           } else {
             emitNet('Network.requestWillBeSent', {
               requestId: id, loaderId: loaderId ?? frame.loaderId, documentURL: kind === 'document' ? hop : frame.url,
-              request: this._describe(request, /^cookie2?$/i, target), timestamp: performance.now() / 1000, wallTime: Date.now() / 1000,
+              request: this._describe(request, detailed ? undefined : /^cookie2?$/i, target), timestamp: performance.now() / 1000, wallTime: Date.now() / 1000,
               initiator: { type: kind === 'document' ? 'other' : kind === 'fetch' || kind === 'xhr' ? 'script' : 'parser' }, redirectHasExtraInfo,
               ...(redirected ? { redirectResponse: redirected } : {}), type, frameId: frame.id, hasUserGesture: false,
+              ...detailed && { ...this._purpose(frame, kind, dest, initiator, worker), associatedCookies: cookie ? page.context.cookies.sent(target.href, cookie, () => kind === 'document' && frame.main ? partitionOf(target.href) : topSite(page, frame)) : [] },
             });
           }
         }
-        if (this.offline && target.protocol !== 'data:') return fail('net::ERR_INTERNET_DISCONNECTED');
-        if (kind !== 'document' && target.protocol === 'http:' && !isTrustworthy(target) &&
-            /^https:/i.test(frame.site || frame.url) &&
-            ['font','script','module','stylesheet','worker','xhr','fetch','eventsource'].includes(kind))
-          return fail('', 'mixed-content');
-        if (isHttp && page.browser.blockRequest?.(hop,type))
-          return fail('net::ERR_BLOCKED_BY_CLIENT');
-        if (this.blocked.length > 0 && this.blocked.some(p => globToRegExp('*' + p + '*').test(hop))) return fail('net::ERR_BLOCKED_BY_CLIENT');
+        if (kept) return fail(...kept);
+        if (refused) return refused();
         let response = null, wire = null, overrideHeaders = null, revalidated = fastResumed?.prep.revalidate ?? null;
-        const client = !quietSW && this._intercepts.size ? this._intercept(hop,type) : null;
+        const client = !quietSW && this._hasIntercepts ? this._intercept(hop,type) : null;
+        const guard = client ?? (!quietSW && this._hasIntercepts ? this._intercept(hop,type,'Response') : null);
         let interceptionId;
         if (kind === 'document' && target.protocol === 'data:') {
           response = fromData(hop);
@@ -2128,7 +2187,7 @@ export class PageNetwork {
           if (!response && client) {
             interceptionId = `interception-${id}-${++this._nextId}`;
             const verdict = await this._pause(client, interceptionId, request, type, control.signal, frame, {networkId:id, ...(prevInterceptionId ? {redirectedRequestId:prevInterceptionId} : {})});
-            if (verdict.action === 'fail') return fail(verdict.reason === 'Aborted' ? 'net::ERR_ABORTED' : 'net::ERR_' + verdict.reason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase().replace(/^FAILED$/, 'FAILED'));
+            if (verdict.action === 'fail') return fail(failureOf(verdict.reason));
             if (verdict.action === 'fulfill') response = verdict.response;
             else {
               if (verdict.request.headers) {
@@ -2154,7 +2213,8 @@ export class PageNetwork {
               // Always refresh cookies from the browser cookie store on continue.
               const finalUrl = request.url === hop ? target : new URL(request.url);
               const sendCookies = !script && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || (!tainted && finalUrl.origin === origin)));
-              const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(request.method));
+              const freshCookie = verdict.request.cookies ?? (!sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document' && frame.main && SAFE.test(request.method), () => kind === 'document' && frame.main ? partitionOf(finalUrl.href) : topSite(page, frame)));
+              delete request.cookies;
               request.headers = request.headers.filter(([k]) => k.toLowerCase() !== 'cookie');
               if (freshCookie) request.headers.push(['cookie', freshCookie]);
             }
@@ -2170,7 +2230,7 @@ export class PageNetwork {
         const reqRangeRaw = fastProf && useMapH ? null : (useMapH ? (h.get('range') ?? null) : headerLookup(request.headers, 'range'));
         const reqRange = reqRangeRaw ? parseByteRange(reqRangeRaw) : null;
         const canUseCache = !response && httpCache && isHttp &&
-          request.method === 'GET' && !this.cacheDisabled && !this._intercepts.size && cache !== 'no-store' && cache !== 'reload' && !reqNoStore;
+          request.method === 'GET' && !this.cacheDisabled && !this._hasIntercepts && cache !== 'no-store' && cache !== 'reload' && !reqNoStore;
         const callerConditional = fastProf && useMapH ? false : (useMapH
           ? (h.has('if-modified-since') || h.has('if-none-match') || h.has('if-match') || h.has('if-unmodified-since') || h.has('if-range'))
           : request.headers.some(([k]) => /^if-(modified-since|none-match|match|unmodified-since|range)$/i.test(k)));
@@ -2253,55 +2313,15 @@ export class PageNetwork {
           if (request.url !== hop && page.browser.blockRequest?.(request.url,type))
             return fail('net::ERR_BLOCKED_BY_CLIENT');
           if (!/^https?:$/.test(target.protocol)) return fail('net::ERR_UNKNOWN_URL_SCHEME');
-          if (script && tainted && mode !== 'no-cors') {
-            // An event stream's headers are the browser's own.
-            const unsafe = kind === 'eventsource' ? [] : unsafeHeaders(request.headers.filter(([k]) => headers.some(([x]) => x.toLowerCase() === k.toLowerCase())));
-            const plain = /^(GET|HEAD|POST)$/.test(request.method), open = credentials !== 'include', key = `${!open} ${sent} ${bare}`;
-            // Upload events tell a page about the other site, so it is asked first.
-            const known = (plain && !upload || isAllowed(key, 'method', request.method) || (open && isAllowed(key, 'method', '*'))) && unsafe.every(k => isAllowed(key, 'header', k) || (open && k !== 'authorization' && isAllowed(key, 'header', '*')));
-            if (!known || (redirected && !plain)) {
-              const preflightUrl = request.url === hop ? bare : request.url;
-              const preflightTarget = new URL(preflightUrl);
-              const preflightHeaders = {
-                accept: '*/*', origin: sent, 'access-control-request-method': request.method,
-                ...(unsafe.length ? { 'access-control-request-headers': unsafe.join(',') } : {}),
-                ...(h.has('referer') ? { referer: h.get('referer') } : {}),
-                ...(isTrustworthy(preflightTarget) ? {
-                  'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'cors',
-                  'sec-fetch-site': !origin || origin === 'null' ? 'cross-site' : preflightTarget.origin === origin ? 'same-origin' : sameSiteOrigin(origin, preflightTarget) ? 'same-site' : 'cross-site',
-                } : {}),
-                'user-agent': page.userAgent,
-              };
-              let ok;
-              try {
-                ok = await transportFetch(preflightUrl, {
-                  contextId: page.context.id,
-                  method: 'OPTIONS', headers: Object.entries(preflightHeaders), signal: control.signal,
-                });
-                await ok.body?.cancel();
-              } catch (e) { return failed(e, true); }
-              const say = k => transportHeader(ok, 'access-control-' + k) ?? '';
-              const methods = tokens(say('allow-methods')), names = tokens(say('allow-headers'))?.map(x => x.toLowerCase());
-              const anyway = l => open && l.includes('*');
-              const why = !ok.ok ? 'It does not have HTTP ok status.' : say('allow-origin') !== sent && !(open && say('allow-origin') === '*') ? `No matching 'Access-Control-Allow-Origin' header is present on the requested resource.`
-                : !open && say('allow-credentials') !== 'true' ? `The value of the 'Access-Control-Allow-Credentials' header in the response is '${say('allow-credentials')}' which must be 'true'.`
-                : !methods || !names ? `Cannot parse Access-Control-Allow-${methods ? 'Headers' : 'Methods'} response header field in preflight response.`
-                : !plain && !methods.includes(request.method) && !anyway(methods) ? `Method ${request.method} is not allowed by Access-Control-Allow-Methods in preflight response.`
-                : unsafe.some(k => !names.includes(k) && (k === 'authorization' || !anyway(names))) ? `Request header field ${unsafe.find(k => !names.includes(k))} is not allowed by Access-Control-Allow-Headers in preflight response.` : null;
-              if (why) return refuse(hop, 'Response to preflight request doesn\'t pass access control check: ' + why);
-              const maxAgeRaw = say('max-age').trim();
-              const age = /^-?\d+$/.test(maxAgeRaw) ? Math.max(0, Math.min(Number(maxAgeRaw), 7200)) : 5;
-              if (age > 0) {
-                for (const m of plain && !upload ? methods : [...methods, request.method]) allowed.set(`${key} method ${m}`, Date.now() + age * 1000);
-                for (const k of names) allowed.set(`${key} header ${k}`, Date.now() + age * 1000);
-              }
-            }
-            pass = key;
+          // What a debugger made of the request may need another look.
+          if (asks && asked !== `${request.method} ${unsafeOf()}`) {
+            const refused = await askFirst();
+            if (refused) return refused();
           }
           let r;
           const destination = request.url === hop ? bare : request.url;
           let outbound = fastOutbound && !overrideHeaders && !revalidated ? fastOutbound : request.headers.map(([k, v]) => [cased(k, overrideHeaders), v]);
-          let contextId = page.context.id, fresh = false, challenged = false, givenRealm = null;
+          let contextId = page.context.id, fresh = false, givenRealm = null;
           const offered = new Set([given]);
           for (;;) {
             if (fastResumed) {
@@ -2356,16 +2376,17 @@ export class PageNetwork {
               }
               givenRealm = null;
             }
-            if (!client?.auth || challenged || !cookies || tainted ||
-                this._intercepts.get(client.session) !== client) break;
-            challenged = true;
+            // A session is asked again for what the server didn't take.
+            if (!guard?.auth || !cookies || tainted || !this._intercepts.has(guard.session)) break;
+            interceptionId ??= `interception-${id}-${++this._nextId}`;
             const authChallenge = {source:'Server', origin:new URL(destination).origin, scheme:'basic', realm:realmName};
-            const verdict = await this._pause(client, interceptionId, request, type, control.signal, frame, {authChallenge});
-            if (verdict.action !== 'authorize' && !control.signal.aborted) break;
+            const verdict = await this._pause(guard, interceptionId, request, type, control.signal, frame, {authChallenge, networkId:id, ...answerOf({status:r.status, statusText:r.statusText, headers:headersOf(r)})});
+            if (verdict.action !== 'authorize' && verdict.action !== 'again' && !control.signal.aborted) break;
             await r.body?.cancel();
             if (control.signal.aborted) return fail('net::ERR_ABORTED');
             // Only retry this challenge. Redirects reconstruct their own headers.
             outbound = outbound.filter(([key]) => key.toLowerCase() !== 'authorization');
+            if (verdict.action === 'again') continue;
             outbound.push(['Authorization', 'Basic ' + Buffer.from(verdict.value).toString('base64')]);
           }
           wire = r.wire;
@@ -2390,7 +2411,7 @@ export class PageNetwork {
               if (wild || parts.includes('"cache"')) page.context.httpCache.clearOrigin(site.origin);
             }
           }
-          const list = wire.rawResponseHeaders ?? [...[...r.headers].filter(([k]) => k.toLowerCase() !== 'set-cookie'), ...r.headers.getSetCookie().map(c => ['set-cookie', c])];
+          const list = headersOf(r);
           if (r.status === 304 && revalidated) {
             if (r.body) await r.body.cancel();
             let sameMeta = true;
@@ -2423,6 +2444,19 @@ export class PageNetwork {
             }
           } else {
             response = { status: r.status, statusText: r.statusText, headers: list, stream: r, extraInfo: true };
+          }
+        }
+        // What answers may stop here once more, before the page has any of it.
+        const reader = !quietSW && this._hasIntercepts && !response.fulfilled ? this._intercept(hop,type,'Response') : null;
+        if (reader) {
+          const verdict = await this._pause(reader, `interception-${id}-${++this._nextId}`, request, type, control.signal, frame, {networkId:id, ...answerOf(response)}, response);
+          if (verdict.action === 'fail' || verdict.action === 'fulfill') await response.stream?.body?.cancel();
+          if (verdict.action === 'fail') return fail(failureOf(verdict.reason));
+          if (verdict.action === 'fulfill') { response = { ...verdict.response, extraInfo: response.extraInfo }; wire = wire && { ...wire, rawResponseHeaders: response.headers, headersText: undefined, headerBytes: undefined }; }
+          else if (verdict.response) {
+            const { status, statusText, headers = response.headers } = { ...response, ...verdict.response };
+            response = { ...response, bytes: response.bytes, status, statusText, headers, _entry: undefined, altered: true };
+            if (wire) wire = { ...wire, rawResponseHeaders: headers, headersText: undefined, headerBytes: undefined };
           }
         }
         if (httpCache && /^https?:$/.test(target.protocol) && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) && response.status < 400) {
@@ -2483,7 +2517,7 @@ export class PageNetwork {
               requestId: id, blockedCookies: [],
               headers: meta && wire?.rawResponseHeaders === response.headers ? (meta.rawHeadersObj ?? (meta.rawHeadersObj = rawHeaderObject(response.headers))) : rawHeaderObject(wire?.rawResponseHeaders ?? response.headers),
               headersText: wire?.protocol === 'h2' ? undefined : wire?.headersText ?? responseHeaderText(response),
-              resourceIPAddressSpace: 'Local', statusCode: response.status,
+              resourceIPAddressSpace: 'Local', statusCode: response.revalidated ? 304 : response.status,
             });
           }
         }
@@ -2493,7 +2527,7 @@ export class PageNetwork {
           mimeType: mime, charset,
           connectionReused: wire?.connectionReused ?? false, connectionId: wire?.connectionId ?? 0, fromDiskCache: !!response.fromDiskCache, fromServiceWorker: !!response.worker, fromPrefetchCache: false, encodedDataLength: headerBytes,
           timing: { requestTime: started, proxyStart: -1, proxyEnd: -1, dnsStart: -1, dnsEnd: -1, connectStart: -1, connectEnd: -1, sslStart: -1, sslEnd: -1, workerStart: -1, workerReady: -1, workerFetchStart: -1, workerRespondWithSettled: -1, sendStart: 0, sendEnd: 0, pushStart: 0, pushEnd: 0, receiveHeadersStart: 0, receiveHeadersEnd: (performance.now() / 1000 - started) * 1000 },
-          responseTime: Date.now(), protocol: wire?.protocol ?? response.protocol ?? 'http/1.1', alternateProtocolUsage: 'unspecifiedReason', securityState: target.protocol === 'https:' ? 'secure' : 'insecure',
+          responseTime: Date.now(), protocol: wire?.protocol ?? response.protocol ?? (isHttp ? 'http/1.1' : target.protocol.slice(0, -1)), alternateProtocolUsage: 'unspecifiedReason', securityState: target.protocol === 'https:' ? 'secure' : 'insecure',
         });
         // Checks of a response from another origin, for the redirects too.
         const barred = async why => {
@@ -2519,7 +2553,7 @@ export class PageNetwork {
         if (locations) {
           await response.stream?.body?.cancel();
           if (bodySourceNull && response.status !== 303) return fail('net::ERR_FAILED');
-          if (httpCache && /^https?:$/.test(target.protocol) && request.method === 'GET' && !response.worker && !response.fromDiskCache && cache !== 'no-store' && !reqNoStore && !this.cacheDisabled && !client) {
+          if (httpCache && /^https?:$/.test(target.protocol) && request.method === 'GET' && !response.worker && !response.fromDiskCache && cache !== 'no-store' && !reqNoStore && !this.cacheDisabled && !client && !response.altered) {
             httpCache.store(request.url === hop ? bare : request.url, response.status, response.statusText, response.headers, request.headers, Buffer.from('', 'latin1'), cookies, request.method, wire?.protocol);
           }
           if (redirect === 'error' || locations.length > 1) return fail('net::ERR_FAILED');
@@ -2649,7 +2683,7 @@ export class PageNetwork {
           part({ more:true, status:last.status, statusText:last.statusText,
             headers:kind === 'eventsource' ? response.headers : last.headers, url:hop,
             redirected:last.redirected, crossed, hops, cors:last.cors, opaque:last.opaque,
-            cookies:page.context.cookies.forScript(frame.site) });
+            cookies:page.context.cookies.forScript(frame.site, () => topSite(page, frame)) });
           if (stream && first?.length) part({ more:true, raw:'chunk', buffer:stream === 'buffer' || undefined, _rawBytes:first });
         };
         if (!bufferBeforeStream && !orbPending) beginResponse(bytes);
@@ -2726,7 +2760,7 @@ export class PageNetwork {
           try { return new URL(cl, destUrl).href === destUrl; } catch { return false; }
         })();
         let stored = null;
-        if (!discardBody && httpCache && /^https?:$/.test(target.protocol) && (request.method === 'GET' || canStorePost) && !response.worker && !response.fromDiskCache && cache !== 'no-store' && !reqNoStore && !this.cacheDisabled && !client) {
+        if (!discardBody && httpCache && /^https?:$/.test(target.protocol) && (request.method === 'GET' || canStorePost) && !response.worker && !response.fromDiskCache && cache !== 'no-store' && !reqNoStore && !this.cacheDisabled && !client && !response.altered) {
           stored = response._entry ?? httpCache.store(destUrl, response.status, response.statusText, response.headers, request.headers, bytes, cookies, request.method, wire?.protocol);
           if (coalesceSlot && stored && stored.status === 200 && !hadSetCookie) {
             coalesceSlot.shared = stored;
@@ -2743,7 +2777,7 @@ export class PageNetwork {
         if (kind === 'document') last.times = ownTimes({ end:last.timed.end, encoded:wire && !revalidated ? wire.bytes : response._entry?.wireBytes ?? bytes.length, decoded:bytes.length });
         if (stored && wire && !revalidated) stored.wireBytes ??= wire.bytes;
         // a document that will not be shown ends as a canceled load
-        if (kind === 'document' && !displayable(last)) fail('net::ERR_ABORTED');
+        if (kind === 'document' && !displayable(last) && !detailed) fail('net::ERR_ABORTED');
         else if (!quietSW && page._netState !== '') this._emitLoadingFinished(page, id, headerBytes + bodyBytes);
         if (bytes && bytes._initialRaw) {
           if (stored) {
@@ -4233,7 +4267,7 @@ export class PageNetwork {
   // which are always text.
   // `part` gets the pieces of a response that streams, and `control` the
   // means to abort it.
-  async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite, follow, asker }) {
+  async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite, follow, asker, worker = false }) {
     // Documents are for the host to load. Their text goes to their own site.
     if (o.kind === 'document' || !Object.hasOwn(TYPES,o.kind)) return {error:'net::ERR_ABORTED'};
     // Without CORS another site gets no more than a form could send it. The page
@@ -4262,7 +4296,7 @@ export class PageNetwork {
     control(abort);
     // Where redirects led, for a page whose policies may have a say in it.
     const hops = o.policed ? [] : undefined;
-    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
+    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, worker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body && bytesOf(o.body) });
     return this._finishLoadForPage(frame, o, r, allowCachedBody, hops);
@@ -4277,7 +4311,7 @@ export class PageNetwork {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { end: true, timed: r.timed };
     }
-    const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, crossed: r.crossed, hops, cors: r.cors, muted: r.muted, body: '', cookies: this._page.context.cookies.empty ? EMPTY_COOKIES : this._page.context.cookies.forScript(frame.site) };
+    const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, crossed: r.crossed, hops, cors: r.cors, muted: r.muted, body: '', cookies: this._page.context.cookies.empty ? EMPTY_COOKIES : this._page.context.cookies.forScript(frame.site, () => topSite(this._page, frame)) };
     if (r.opaque) {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { opaque: true, hops, timed: r.timed };
@@ -4415,7 +4449,7 @@ export class PageNetwork {
   // The byte storage is shared. Each inspecting session owns its eviction
   // order and limits, independently of other clients attached to this tab.
   // Fixed 128-slot ring buffer (KEEP_BODIES === 128) avoids Map & wrapper allocations.
-  enableBodies(session, {maxTotalBufferSize = 16 * 1024 * 1024, maxResourceBufferSize = MAX_BODY}) {
+  enableBodies(session, {maxTotalBufferSize = 16 * 1024 * 1024, maxResourceBufferSize = MAX_BODY, enableDurableMessages = false, requestDetails = false}) {
     if (![maxTotalBufferSize, maxResourceBufferSize].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error('Invalid response buffer size');
     let cache = this._bodies.get(session);
@@ -4428,6 +4462,9 @@ export class PageNetwork {
       };
     }
     cache.limit = maxTotalBufferSize;
+    cache.durable = !!enableDurableMessages;
+    if (requestDetails) this._detailing.add(session);
+    else this._detailing.delete(session);
     cache.resource = Math.min(maxResourceBufferSize, maxTotalBufferSize);
     this._bodies.set(session, cache);
     this._hasBodies = true;
@@ -4459,6 +4496,7 @@ export class PageNetwork {
     }
   }
   disableBodies(session) {
+    this._detailing.delete(session);
     const cache = this._bodies.get(session);
     if (cache) {
       for (let i = 0; i < cache.count; i++) {
@@ -4536,6 +4574,7 @@ export class PageNetwork {
   // The committed document request uses the loader ID as its request ID.
   committed(loaderId) {
     for (const cache of this._bodies.values()) {
+      if (cache.durable) continue;
       let keptBuf = null, keptMime = '';
       for (let i = 0; i < cache.count; i++) {
         const idx = (cache.head + i) & 127;
@@ -4590,19 +4629,87 @@ export class PageNetwork {
     };
   }
 
+  // What a request is for, as a page's own records of it say.
+  _purpose(frame, kind, dest, initiator, worker) {
+    const child = frame.object ? 'object' : 'iframe';
+    return {
+      destination: kind === 'document' ? (frame.main ? 'document' : child) : kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? dest ?? 'script'
+        : ['image', 'script', 'font', 'worker'].includes(kind) ? kind : '',
+      initiatorType: kind === 'document' ? (frame.main ? null : child) : typeof initiator === 'string' ? initiator.slice(0, 64) : kind === 'worker' ? 'script' : null,
+      ...worker && { worker: true },
+    };
+  }
+  // The question before a request, with events of its own and its own stop.
+  async _preflight(frame, requestId, url, headers, signal, worker) {
+    const page = this._page, id = `${requestId}.preflight${++this._nextId}`, request = { url, method: 'OPTIONS', headers, body: null }, type = 'Preflight';
+    const tell = (method, params) => page.emit('Network', 'Network.' + method, { requestId: id, timestamp: performance.now() / 1000, ...params });
+    const fail = text => { tell('loadingFailed', { type, errorText: text, canceled: text === 'net::ERR_ABORTED' }); throw Object.assign(new Error(text), { code: text }); };
+    const started = performance.now() / 1000;
+    tell('requestWillBeSent', { loaderId: frame.loaderId, documentURL: frame.url, request: this._describe(request), wallTime: Date.now() / 1000, initiator: { type: 'preflight', url, requestId }, redirectHasExtraInfo: false,
+      type, frameId: frame.id, hasUserGesture: false, ...this._purpose(frame, 'fetch', undefined, null, worker), associatedCookies: [] });
+    const client = this._hasIntercepts ? this._intercept(url, type) : null;
+    let given = null, list = headers;
+    if (client) {
+      const verdict = await this._pause(client, `interception-${id}`, request, type, signal, frame, { networkId: id });
+      if (verdict.action === 'fail') fail(failureOf(verdict.reason));
+      if (verdict.action === 'fulfill') given = verdict.response;
+      else if (verdict.request.headers) list = verdict.request.headers;
+    }
+    let r = null;
+    if (!given) {
+      try { r = await transportFetch(url, { contextId: page.context.id, method: 'OPTIONS', headers: list, signal }); }
+      catch (e) { fail(signal.aborted ? 'net::ERR_ABORTED' : errorText(e, true)); }
+      given = { status: r.status, statusText: r.statusText, headers: headersOf(r) };
+    }
+    const reader = r && this._hasIntercepts ? this._intercept(url, type, 'Response') : null;
+    if (reader) {
+      const verdict = await this._pause(reader, `interception-${id}-answer`, request, type, signal, frame, { networkId: id, ...answerOf(given) }, { ...given, bytes: Buffer.alloc(0) });
+      if (verdict.action === 'fail') { await r.body?.cancel(); fail(failureOf(verdict.reason)); }
+      given = { ...given, ...verdict.response };
+    }
+    await r?.body?.cancel();
+    tell('responseReceived', { loaderId: frame.loaderId, type, hasExtraInfo: false, frameId: frame.id, response: this._localResponse(url, given, started, r?.wire) });
+    tell('loadingFinished', { encodedDataLength: 0 });
+    return { status: given.status, ok: given.status >= 200 && given.status < 300, headers: new Headers(given.headers) };
+  }
+  _localResponse(url, { status, statusText, headers }, started, wire) {
+    const mime = extractMime(headerLookupAll(headers, 'content-type') ?? []);
+    return { url, status, statusText, headers: headerObject(headers), mimeType: mime?.essence ?? '', charset: mime?.params.get('charset') ?? '',
+      connectionReused: wire?.connectionReused ?? false, connectionId: wire?.connectionId ?? 0, fromDiskCache: false, fromServiceWorker: false, fromPrefetchCache: false,
+      encodedDataLength: headers.reduce((n, [k, v]) => n + k.length + v.length + 4, 0), responseTime: Date.now(), protocol: wire?.protocol ?? new URL(url).protocol.slice(0, -1), alternateProtocolUsage: 'unspecifiedReason',
+      timing: { requestTime: started, proxyStart: -1, proxyEnd: -1, dnsStart: -1, dnsEnd: -1, connectStart: -1, connectEnd: -1, sslStart: -1, sslEnd: -1, workerStart: -1, workerReady: -1, workerFetchStart: -1, workerRespondWithSettled: -1, sendStart: 0, sendEnd: 0, pushStart: 0, pushEnd: 0, receiveHeadersStart: 0, receiveHeadersEnd: (performance.now() / 1000 - started) * 1000 },
+      securityState: url.startsWith('https:') ? 'secure' : 'insecure' };
+  }
+  // A page or a worker loaded a data: or blob: URL by itself.
+  async tellLocal(frame, { url, kind, method = 'GET', initiator }, { worker = false, asker } = {}) {
+    if (!this.detailed || !Object.hasOwn(TYPES, kind) || !/^(?:data|blob):/.test(url)) return;
+    const page = this._page, requestId = page.id + '.' + (++this._nextId), type = TYPES[kind], started = performance.now() / 1000;
+    const tell = (name, params) => page.emit('Network', 'Network.' + name, { requestId, timestamp: performance.now() / 1000, ...params });
+    const reading = url.startsWith('data:') ? null : page.context.readBlob(asker ?? frame.origin, { url }, asker === undefined ? frame.originKey : undefined);
+    tell('requestWillBeSent', { loaderId: frame.loaderId, documentURL: frame.url, request: this._describe({ url, method: String(method), headers: [], body: null }), wallTime: Date.now() / 1000,
+      initiator: { type: 'script' }, redirectHasExtraInfo: false, type, frameId: frame.id, hasUserGesture: false, ...this._purpose(frame, kind, undefined, initiator, worker), associatedCookies: [] });
+    const blob = await reading, r = !reading ? fromData(url) : blob.error ? null : { status: 200, statusText: 'OK', headers: blob.headers ?? [], bytes: bytesOf(blob.body ?? '') };
+    if (!r) return tell('loadingFailed', { type, errorText: reading ? 'net::ERR_FILE_NOT_FOUND' : 'net::ERR_INVALID_URL', canceled: false });
+    const response = this._localResponse(url, r, started);
+    tell('responseReceived', { loaderId: frame.loaderId, type, hasExtraInfo: false, frameId: frame.id, response });
+    tell('dataReceived', { dataLength: r.bytes.length, encodedDataLength: r.bytes.length });
+    this._remember(requestId, r.bytes, response.mimeType);
+    tell('loadingFinished', { encodedDataLength: response.encodedDataLength + r.bytes.length });
+  }
+
   // ------------------------------------------------------ Fetch domain
   enableFetch(session, {patterns, handleAuthRequests}) {
-    const active = (patterns ?? [{}]).filter(p => !p.requestStage || p.requestStage === 'Request')
-      .map(p => ({type:p.resourceType, url:globToRegExp(p.urlPattern ?? '*')}));
+    const active = (patterns ?? [{}]).map(p => ({type:p.resourceType, url:globToRegExp(p.urlPattern ?? '*'), stage:p.requestStage ?? 'Request'}));
     this._intercepts.set(session, {session, patterns:active, auth:!!handleAuthRequests});
-    this._hasIntercepts = true;
+    this._syncIntercepts();
   }
-  _intercept(url,type) {
+  _syncIntercepts() { this._hasIntercepts = [...this._intercepts.values()].some(client => client.patterns.length); }
+  _intercept(url,type,stage = 'Request') {
     for (const client of this._intercepts.values()) {
-      if (client.patterns.some(p => (!p.type || p.type === type) && p.url.test(url))) return client;
+      if (client.patterns.some(p => p.stage === stage && (!p.type || p.type === type) && p.url.test(url))) return client;
     }
   }
-  _pause(client, requestId, request, type, signal, frame, details) {
+  _pause(client, requestId, request, type, signal, frame, details, response) {
     const auth = !!details.authChallenge;
     return new Promise(resolve => {
       const cancel = () => done({action:'fail', reason:'Aborted'});
@@ -4612,7 +4719,7 @@ export class PageNetwork {
         signal.removeEventListener?.('abort',cancel);
         resolve(v);
       };
-      this._paused.set(requestId, {session:client.session, auth, done});
+      this._paused.set(requestId, {session:client.session, auth, done, response});
       if (signal.aborted) { cancel(); return; }
       signal.addEventListener('abort', cancel, {once:true});
       const params = {requestId, request:this._describe(request), frameId:frame.id,
@@ -4621,15 +4728,19 @@ export class PageNetwork {
     });
   }
   _resume(session, id, verdict, auth = false) {
+    this._held(session, id, auth).done(verdict);
+    return {};
+  }
+  _held(session, id, auth = false) {
     const p = this._paused.get(id);
     if (!p || p.session !== session || p.auth !== auth)
       throw Object.assign(new Error('Invalid InterceptionId.'), {code:-32602});
-    p.done(verdict);
-    return {};
+    return p;
   }
   continueWithAuth(session, {requestId,authChallengeResponse:answer}) {
     if (answer?.response === 'Default' || answer?.response === 'CancelAuth')
       return this._resume(session,requestId,{action:'pass'},true);
+    if (answer?.response === 'Retry') return this._resume(session,requestId,{action:'again'},true);
     if (answer?.response !== 'ProvideCredentials' || typeof answer.username !== 'string' || typeof answer.password !== 'string')
       throw new Error('Invalid authChallengeResponse');
     return this._resume(session,requestId,{action:'authorize',value:answer.username + ':' + answer.password},true);
@@ -4639,17 +4750,53 @@ export class PageNetwork {
     if (p.url) request.url = p.url;
     if (p.method) request.method = p.method;
     if (p.postData !== undefined) request.body = Buffer.from(p.postData, 'base64');
-    if (p.headers) request.headers = p.headers.filter(h => !/^(host|content-length|connection|cookie)$/i.test(h.name)).map(h => [h.name, h.value]);
+    if (p.headers) {
+      // More than one of a name are one with all their values.
+      const named = new Map();
+      for (const { name, value } of p.headers) if (!/^(host|content-length|connection|cookie)$/i.test(name)) {
+        const known = named.get(name.toLowerCase());
+        if (known) known[1] += ', ' + value;
+        else named.set(name.toLowerCase(), [name, value]);
+      }
+      request.headers = [...named.values()];
+    }
+    if (p.cookies !== undefined) request.cookies = String(p.cookies);
     return this._resume(session,p.requestId, { action: 'continue', request });
   }
+  // Lets an answer go on to the page, with another status or other headers if they are given.
+  continueResponse(session,p) {
+    if (!this._held(session,p.requestId).response) throw Object.assign(new Error('Can only continue a response.'), {code:-32602});
+    const response = {};
+    if (p.responseCode !== undefined) response.status = p.responseCode;
+    if (p.responseCode !== undefined || p.responsePhrase !== undefined) response.statusText = p.responsePhrase ?? '';
+    if (p.responseHeaders) response.headers = p.responseHeaders.map(h => [h.name, h.value]);
+    return this._resume(session,p.requestId, { action: 'continue', ...Object.keys(response).length && { response } });
+  }
+  // The whole body of an answer that is stopped. It goes on from there.
+  async stoppedBody(session,p) {
+    const { response } = this._held(session,p.requestId);
+    if (!response) throw Object.assign(new Error('Can only get response body on requests captured after headers received.'), {code:-32602});
+    response.reading ??= (async () => {
+      if (response.bytes) return;
+      const parts = [];
+      let size = 0;
+      for await (const chunk of response.stream.body ?? []) {
+        if ((size += chunk.length) > MAX_BODY) throw new Error('The body is too large');
+        parts.push(Buffer.from(chunk));
+      }
+      response.bytes = Buffer.concat(parts);
+    })();
+    await response.reading;
+    return { body: response.bytes.toString('base64'), base64Encoded: true };
+  }
   fulfillRequest(session,p) {
-    const headers = (p.responseHeaders ?? []).map(h => [h.name.toLowerCase(), h.value]);
-    return this._resume(session,p.requestId, { action: 'fulfill', response: { status: p.responseCode, statusText: p.responsePhrase ?? '', headers, bytes: Buffer.from(p.body ?? '', 'base64') } });
+    const headers = (p.responseHeaders ?? []).map(h => [h.name, h.value]);
+    return this._resume(session,p.requestId, { action: 'fulfill', response: { status: p.responseCode, statusText: p.responsePhrase ?? '', headers, bytes: Buffer.from(p.body ?? '', 'base64'), fulfilled: true } });
   }
   failRequest(session,p) { return this._resume(session,p.requestId, { action: 'fail', reason: p.errorReason }); }
   disableFetch(session) {
     if (!this._intercepts.delete(session)) return;
-    this._hasIntercepts = this._intercepts.size > 0;
+    this._syncIntercepts();
     for (const p of [...this._paused.values()]) if (p.session === session)
       p.done({action:'continue', request:{}});
   }

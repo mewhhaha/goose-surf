@@ -231,10 +231,10 @@ export const sceneAsset = assets => {
 export const shaBase64 = (bits, bytes) => createHash('sha' + bits).update(bytes).digest('base64');
 export const sceneKey = png => createHash('sha256').update(Buffer.from(png,'base64')).digest('latin1').slice(0,8);
 export const scriptHash = text => createHash('sha256').update(text).digest('hex');
-export const answer = async (network, frame, o, engine, asker) => {
+export const answer = async (network, frame, o, engine, asker, worker) => {
   switch (o.what) {
     case 'cachedFont': return network.loadForPage(frame, { ...o, freshFont:true }, { control() {} });
-    case 'load': return network.loadForPage(frame, o, { control() {}, asker });
+    case 'load': return network.loadForPage(frame, o, { control() {}, asker, worker });
     case 'compress': return { bytes: pack(o.format, bytesOf(o.bytes)) };
     case 'decompress': return unpack(o.format, bytesOf(o.bytes), o.last);
     case 'cryptoCapabilities': return cryptoCapabilities(o.name, o.query);

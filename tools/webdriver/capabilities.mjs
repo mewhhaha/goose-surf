@@ -25,7 +25,17 @@ const handler = (value, name) => {
   if (!PROMPT_HANDLERS.includes(value)) throw invalid(`${name} is not a user prompt handler`);
   return value;
 };
-const proxy = value => {
+export const promptHandlers = value => {
+  if (!isObject(value)) throw invalid('unhandledPromptBehavior is not an object');
+  for (const [key, it] of Object.entries(value)) {
+    if (!PROMPT_TYPES.includes(key)) throw invalid(`unhandledPromptBehavior has no prompt type ${key}`);
+    handler(it, `unhandledPromptBehavior ${key}`);
+  }
+  return value;
+};
+// A host with a port or without.
+const address = value => { const m = typeof value === 'string' && /^(?:\[[\da-f:.]+\]|[^\s/:?#@[\]]+)(?::(\d{1,5}))?$/i.exec(value); return !!m && !(m[1] > 65535); };
+export const proxy = value => {
   if (!isObject(value)) throw invalid('proxy is not an object');
   const { proxyType, ...rest } = value;
   if (!['pac', 'direct', 'autodetect', 'system', 'manual'].includes(proxyType)) throw invalid('proxyType is not a proxy type');
@@ -33,7 +43,7 @@ const proxy = value => {
     if (key === 'proxyAutoconfigUrl' ? typeof it !== 'string' || !URL.canParse(it)
       : key === 'noProxy' ? !Array.isArray(it) || !it.every(v => typeof v === 'string')
       : key === 'socksVersion' ? !Number.isInteger(it) || it < 0 || it > 255
-      : !/^(ftpProxy|httpProxy|sslProxy|socksProxy)$/.test(key) || typeof it !== 'string') throw invalid(`proxy ${key} is not valid`);
+      : !/^(ftpProxy|httpProxy|sslProxy|socksProxy)$/.test(key) || !address(it)) throw invalid(`proxy ${key} is not valid`);
   }
   return value;
 };
@@ -47,14 +57,7 @@ const KNOWN = {
   setWindowRect: boolean,
   timeouts: value => timeouts(value),
   strictFileInteractability: boolean,
-  unhandledPromptBehavior(value) {
-    if (!isObject(value)) return handler(value, 'unhandledPromptBehavior');
-    for (const [key, it] of Object.entries(value)) {
-      if (!PROMPT_TYPES.includes(key)) throw invalid(`unhandledPromptBehavior has no prompt type ${key}`);
-      handler(it, `unhandledPromptBehavior ${key}`);
-    }
-    return value;
-  },
+  unhandledPromptBehavior: value => isObject(value) ? promptHandlers(value) : handler(value, 'unhandledPromptBehavior'),
   webSocketUrl: boolean,
 };
 
@@ -68,7 +71,8 @@ const validate = value => {
   return result;
 };
 
-// The first of the client's alternatives that this browser can satisfy.
+// The first of the client's alternatives that this browser can satisfy, and
+// what the client said in it.
 export function match(body, browser) {
   const asked = body.capabilities;
   if (!isObject(asked)) throw invalid('capabilities is not an object');
@@ -82,7 +86,7 @@ export function match(body, browser) {
   const why = [];
   for (const one of merged) {
     const reason = mismatch(one, browser);
-    if (!reason) return settle(one, browser);
+    if (!reason) return { capabilities: settle(one, browser), asked: one };
     why.push(reason);
   }
   throw new WebDriverError('session not created', `no match for the capabilities: ${why.join('; ')}`);
@@ -103,7 +107,6 @@ const mismatch = (one, browser) => {
   // Certificates are always checked, and no proxy can leave loopback.
   if (one.acceptInsecureCerts) return 'acceptInsecureCerts is not supported';
   if (one.proxy && one.proxy.proxyType !== 'direct') return 'a proxy is not supported';
-  if (one.webSocketUrl) return 'webSocketUrl is not supported';
   return null;
 };
 const settle = (one, browser) => {

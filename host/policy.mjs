@@ -173,3 +173,9 @@ export const requiredPolicy = (attr, outer, url) => {
   return !own || outer && !policyCovers(outer, [{ text: own }], url) ? outer ?? null : own;
 };
 export const letsBeHeld = (allow, origin) => allow.trim() === '*' || (URL.canParse(allow.trim()) && new URL(allow.trim()).origin === origin);
+// What a Cross-Origin-Embedder-Policy header asks for, or nothing: it has to be
+// a single token, with parameters or without.
+// https://html.spec.whatwg.org/#obtain-an-embedder-policy
+const PARAMETER = '; *[a-z*][a-z0-9_.*-]*(?:=(?:"(?:[^"\\\\\\x00-\\x1f\\x7f]|\\\\["\\\\])*"|\\?[01]|:[a-zA-Z0-9+/=]*:|-?\\d+(?:\\.\\d+)?|[a-zA-Z*][\\w!#$%&\'*+.^`|~:/-]*))?';
+const EMBEDDER = new RegExp(`^[ \\t]*(require-corp|credentialless)(?:${PARAMETER})*[ \\t]*$`);
+export const embedderPolicyOf = values => EMBEDDER.exec(values.join(','))?.[1] ?? '';

@@ -489,7 +489,7 @@ async function readdir(path) {
 }
 async function readFile(path) {
   const bytes = bridge(11, 0, path);
-  if (typeof bytes !== 'string') throw Error('Cannot read input file');
+  if (typeof bytes !== 'string') throw Object.assign(Error('Cannot read input file'), {code:bytes === -4 ? 'ENOENT' : 'EIO'});
   return atob(bytes);
 }
 

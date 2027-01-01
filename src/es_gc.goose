@@ -431,6 +431,7 @@ fn gc_text(es: Es&) {
         for id in es.script_literals { gc_keep_text(es, id); }
         for b in es.eval_binds { gc_keep_text(es, b.name); if b.imported >= 0 { gc_keep_text(es, b.imported); } }
         gc_keep_text(es, es.media_type);
+        for id in es.media_said { gc_keep_text(es, id); }
         for i in es.realms.len { gc_keep_text(es, es.realms[i].media_type); }
         for t in es.async_traces { gc_keep_text(es, t.text); }
         for id in es.sel_names { gc_keep_text(es, id); }

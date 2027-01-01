@@ -32,10 +32,13 @@ Classic, 438 BiDi, 6 interoperability and 1 infrastructure**. The bridge
 uses CDP internally. Neither this smoke nor direct CDP navigation runs
 the stock wdspec suite.
 
-This audit predates the [stock Classic runs](webdriver-classic.md#results) of
-[#487](https://github.com/mewhhaha/goose-surf/issues/487), which cover the
-Classic and infrastructure URLs. The 438 BiDi and 6 interoperability URLs
-remain unsupported.
+This audit predates the stock runs of the
+[Classic and infrastructure URLs](webdriver-classic.md#results)
+([#487](https://github.com/mewhhaha/goose-surf/issues/487)) and of the
+[BiDi URLs](webdriver-bidi.md#results)
+([#488](https://github.com/mewhhaha/goose-surf/issues/488)). The 6
+interoperability URLs have not run
+([#490](https://github.com/mewhhaha/goose-surf/issues/490)).
 
 The [browser field pilot](../test/a11y-mapping-pilot.mjs) matched Chromium
 160.0.8195.19 on 21/21 roles, 20/21 names and 21/21 descriptions. For
@@ -123,7 +126,8 @@ KS_HOST=out/ks-serve node test/a11y-mapping-pilot.mjs
 ## Remaining work
 
 - [x] Run stock Classic session and navigation pytest fixtures with local WPT HTTPS and verify cleanup on Node (#487).
-- [ ] Run the 199 Classic files that need HTTPS on the native host (#480).
+- [x] Run the 199 Classic files that need HTTPS on the native host (#480, #488).
 - [x] Cover frame and window switching, closed-frame errors and prompt handling through standard commands (#487).
-- [ ] Validate BiDi sessions and events separately before attempting interoperability fixtures.
+- [x] Validate BiDi sessions and events separately before attempting interoperability fixtures (#488).
+- [ ] Run the 6 interoperability files (#490).
 - [ ] Require independent review before enabling platform providers or new host capabilities. Keep unsupported cases visible pending that work.

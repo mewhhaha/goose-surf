@@ -3063,7 +3063,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1741, 1742, 1743, 1744, 2140 => { return; }, // paths of events, watched nodes, compared styles
         1750 => { return; }, // looks a name up
         1477 => { return; }, // gc_text traces each active animation overlay
-        1585, 1603, 1704, 1710 => { return; }, // asciiLower, hasName, isProxy, cssSeek only read the input
+        1585, 1603, 1704, 1710, 2411 => { return; }, // asciiLower, hasName, isProxy, cssSeek, brandOf only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
         1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851, 1852, 2160, 2161, 2162, 2163, 2164, 2165, 2166, 2167, 2168 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
@@ -3372,7 +3372,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         for i in 8 { el_push(es, o, v_str(css_value_text(es, st, MOTION_PROPS[i]))); }
         return v_obj(o), true;
     }
-    if (id >= 1490 && id < 1500) || id == 1601 || id == 1602 || id == 1606 || id == 1607 || id == 1608 || (id >= 1711 && id <= 1713) || id == 2168 { return native_page(es, id, f, this, ab, argc); }
+    if (id >= 1490 && id < 1500) || id == 1601 || id == 1602 || id == 1606 || id == 1607 || id == 1608 || (id >= 1711 && id <= 1713) || id == 2168 || id == 2411 { return native_page(es, id, f, this, ab, argc); }
     if id == 1574 { // fontGot(number, bytes): the file of a font that had none yet; false if it can't be read
         let t = web_str(es, arg(es, ab, argc, 1));
         let face = font_from(es, t);

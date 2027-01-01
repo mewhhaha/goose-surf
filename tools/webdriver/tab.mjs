@@ -17,9 +17,11 @@ export class Tab {
   // Whether it still shows the empty document that the driver opened it with.
   initial = false;
   #watchers = new Set();
-  constructor(session, targetId, cdpSession) {
+  constructor(session, { targetId, browserContextId, openerId, openerFrameId }, cdpSession) {
     this.session = session;
     this.id = targetId;
+    this.opener = openerFrameId ?? openerId ?? null;
+    this.userContext = session.bidi?.browser.named(browserContextId);
     this.cdpSession = cdpSession;
     this.rect = { x: 0, y: 0, ...session.windowSize };
     this.state = 'normal';
@@ -30,32 +32,42 @@ export class Tab {
       this.send('Page.enable'), this.send('Page.setLifecycleEventsEnabled', { enabled: true }), this.send('Runtime.enable'),
       this.send('Page.getFrameTree').then(({ frameTree }) => this.#tree(frameTree)), this.session.resize(this),
     ]);
+    await this.session.bidi?.prepare(this);
     await this.send('Runtime.runIfWaitingForDebugger');
   }
   get main() { return [...this.frames.values()].find(f => !f.parent); }
   #tree({ frame, childFrames }) {
-    this.#frame(frame.id, frame.parentId ?? null);
+    Object.assign(this.#frame(frame.id, frame.parentId ?? null), { loader: frame.loaderId, url: frame.url + (frame.urlFragment ?? '') });
     for (const child of childFrames ?? []) this.#tree(child);
   }
   #frame(id, parent) {
     let frame = this.frames.get(id);
-    if (!frame) this.frames.set(id, frame = { id, tab: this, parent: parent ? this.frames.get(parent) ?? null : null, context: null, document: null, loads: 0, loading: false, dom: false, loaded: false });
+    if (!frame) this.frames.set(id, frame = { id, tab: this, parent: parent ? this.frames.get(parent) ?? null : null, context: null, document: null, url: 'about:blank', loads: 0, loading: false, dom: false, loaded: false });
     return frame;
   }
   #remove(frame) {
-    for (const child of [...this.frames.values()]) if (child.parent === frame) this.#remove(child);
+    this.session.bidi?.removed(frame);
+    this.#drop(frame);
+  }
+  #drop(frame) {
+    for (const child of [...this.frames.values()]) if (child.parent === frame) this.#drop(child);
     this.frames.delete(frame.id);
     frame.gone = true;
     frame.context = null;
   }
 
   receive(method, p) {
+    this.#receive(method, p);
+    this.session.bidi?.heard(this, method, p);
+  }
+  #receive(method, p) {
     const frame = this.frames.get(p.frameId ?? p.frame?.id);
     switch (method) {
       case 'Page.frameAttached': this.#frame(p.frameId, p.parentFrameId); break;
       case 'Page.frameDetached': if (frame && p.reason !== 'swap') this.#remove(frame); break;
       case 'Page.frameNavigated': {
         const at = this.#frame(p.frame.id, p.frame.parentId);
+        at.url = p.frame.url + (p.frame.urlFragment ?? '');
         if (at.loader !== p.frame.loaderId) { at.loader = p.frame.loaderId; at.dom = at.loaded = false; }
         break;
       }
@@ -63,7 +75,7 @@ export class Tab {
         if (frame && !frame.loading) { frame.loading = true; frame.loads++; }
         break;
       case 'Page.frameStoppedLoading': if (frame) frame.loading = false; break;
-      case 'Page.navigatedWithinDocument': if (frame) { frame.within = (frame.within ?? 0) + 1; } break;
+      case 'Page.navigatedWithinDocument': if (frame) { frame.url = p.url; frame.within = (frame.within ?? 0) + 1; } break;
       case 'Page.lifecycleEvent':
         if (!frame || p.loaderId && frame.loader && p.loaderId !== frame.loader) break;
         if (p.name === 'init') frame.dom = frame.loaded = false;
@@ -83,9 +95,8 @@ export class Tab {
         break;
       case 'Runtime.executionContextsCleared': for (const f of this.frames.values()) f.context = null; break;
       case 'Page.javascriptDialogOpening':
-        // What a page says as it leaves is never for a client to answer.
-        if (p.type === 'beforeunload') this.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
-        else this.dialog = { type: p.type, message: p.message, text: null };
+        // What a page says as it leaves is only for a BiDi client to answer.
+        if (p.type === 'beforeunload') { if (!this.session.bidi) this.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); } else this.dialog = { type: p.type, message: p.message, text: null };
         break;
       case 'Page.javascriptDialogClosed': this.dialog = null; break;
       default: return;
@@ -121,7 +132,8 @@ export class Tab {
     opened.catch(() => {});
     try { return await Promise.race([promise, opened]); } finally { stop.abort(); }
   }
-  act(method, params) { return this.race(this.send(method, params)).catch(error => { if (!(error instanceof CdpError && error.gone)) throw error; }); }
+  // Something a user does. The page may close or go elsewhere over it.
+  act(method, params) { return this.race(this.send(method, params)).catch(error => { if (!this.closed && !(error instanceof CdpError && error.gone)) throw error; }); }
   // Lets the page take in what was just done to it.
   async settle() {
     const { main } = this;

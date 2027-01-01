@@ -138,6 +138,12 @@ jobs:
           KS_HOST=out/ks-serve timeout 120s node test/webdriver-server.mjs
           KS_HOST= timeout 60s node test/automation-contracts.mjs
           KS_HOST=out/ks-serve timeout 60s node test/automation-contracts.mjs
+          KS_HOST= timeout 120s node test/webdriver-bidi.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/webdriver-bidi.mjs
+          KS_HOST= timeout 90s node test/bidi-contracts.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/bidi-contracts.mjs
+          KS_HOST= timeout 60s node test/deep-values.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/deep-values.mjs
           python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
       - &gc
         name: Exercise engine collection and weak references

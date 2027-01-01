@@ -99,7 +99,7 @@ try {
   await no('unknown method', 405, 'GET', '/session');
   await no('invalid argument', 400, 'POST', '/session', '{');
   await no('session not created', 500, 'POST', '/session', { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
-  await no('session not created', 500, 'POST', '/session', { capabilities: { alwaysMatch: { webSocketUrl: true } } });
+  await no('invalid argument', 400, 'POST', '/session', { capabilities: { alwaysMatch: { webSocketUrl: 'yes' } } });
   await no('invalid argument', 400, 'POST', '/session', { capabilities: { alwaysMatch: { timeouts: { other: 1 } } } });
 
   let session, path;
