@@ -809,6 +809,9 @@ Each of the 199 URLs that native left out at first has an outcome here: 192 pass
 fail. Compared with [the run for #488](#webdriver-classic-on-both-hosts-488), two URLs on
 Node and six on native went from fail to pass, and no other outcome changed. The
 [URL table](wpt-487.tsv) gives the reason for each of the 23 that did not pass.
+The same build also ran the 438 BiDi, 6 interoperability and 301 accessibility mapping URLs
+once per host. Each had the outcome recorded for it here. The load average was between 15 and
+53 on 16 threads.
 
 Both hosts used engine
 `1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2`. The host
