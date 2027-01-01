@@ -1,7 +1,8 @@
 // Live dual-host browser regression test for Issue #478:
 // authoritative manifest-type routing (testharness vs crashtest vs reftest vs print-reftest),
 // print-media crashtest execution (matchMedia('print') + Page.printToPDF),
-// and genuine crash completion vs hung test-wait / reftest-wait timeouts and HTTP errors.
+// and genuine crash completion vs hung test-wait / reftest-wait timeouts and HTTP errors,
+// and for #485 what test/wpt-transport.mjs records of each page.
 //   KITESURF_SRC=... KS_HOST= node test/wpt-manifest-routing.mjs
 //   KITESURF_SRC=... KS_HOST=out/ks-serve node test/wpt-manifest-routing.mjs
 import assert from 'node:assert/strict';
@@ -11,6 +12,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFile
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { WebSocketConnection } from '../host/websocket.mjs';
 import { ROOT } from './manifest.mjs';
 
 const upstream = resolve(process.env.KITESURF_SRC ?? '/tmp/ks-upstream/repo');
@@ -20,7 +22,7 @@ const nativeHost = process.env.KS_HOST || null;
 const MINI_TESTHARNESS = `(() => {
   const tests = [];
   const callbacks = [];
-  let finished = false;
+  let finished = false, explicit = false;
   function finish() {
     if (finished) return;
     finished = true;
@@ -28,13 +30,13 @@ const MINI_TESTHARNESS = `(() => {
     for (const cb of callbacks) cb(tests, harness);
   }
   globalThis.add_completion_callback = (cb) => { callbacks.push(cb); if (finished) cb(tests, { status: window.harnessError || 0, message: null }); };
-  globalThis.setup = () => {};
+  globalThis.setup = options => { explicit = !!options.explicit_done; };
   globalThis.test = (fn, name) => {
     try { fn(); tests.push({ name, status: 0, message: null }); }
     catch (e) { tests.push({ name, status: 1, message: String(e?.message ?? e) }); }
   };
   globalThis.done = finish;
-  addEventListener('load', () => queueMicrotask(finish), { once: true });
+  addEventListener('load', () => queueMicrotask(() => explicit || finish()), { once: true });
 })();`;
 
 let printBeaconHits = 0;
@@ -78,6 +80,26 @@ const fixtures = {
         document.documentElement.classList.remove('reftest-wait');
       });
     </script></html>`,
+  },
+  // Each way to run a script elsewhere, and a socket.
+  '/workers/every-kind.html': {
+    type: 'text/html',
+    body: `<!doctype html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+      <script>setup({ explicit_done: true });</script>
+      <script type="module">
+        const heard = new Promise(done => { const w = new Worker('/worker.js?a=1'); w.onmessage = done; });
+        const inline = new Promise(done => { const w = new Worker(URL.createObjectURL(new Blob(['postMessage(1)']))); w.onmessage = done; });
+        const shared = new Promise(done => { const w = new SharedWorker('/worker.js?a=2'); w.port.onmessage = done; });
+        const socket = new Promise(done => { const s = new WebSocket(location.origin.replace('http', 'ws') + '/socket'); s.onopen = done; });
+        await navigator.serviceWorker.register('/worker.js?a=3');
+        await Promise.all([heard, inline, shared, socket, navigator.serviceWorker.ready]);
+        test(() => {}, 'all started');
+        done();
+      </script>`,
+  },
+  '/worker.js': {
+    type: 'text/javascript',
+    body: "self.onconnect = e => e.ports[0].postMessage(1); if (typeof DedicatedWorkerGlobalScope !== 'undefined') postMessage(1);",
   },
   // 3. Non-HTML SVG and XML crashtests (previously misclassified as testharness and timed out!).
   '/svg/animations/animated-classname-crash.svg': {
@@ -144,6 +166,7 @@ const fixtures = {
 };
 
 const testTypeMap = {
+  '/workers/every-kind.html': 'testharness',
   '/IndexedDB/crashtests/fail-check.any.html': 'testharness',
   '/streams/readable-streams/cross-realm-crash.window.html': 'testharness',
   '/svg/animations/animated-classname-crash.svg': 'crashtest',
@@ -177,6 +200,7 @@ const server = createServer((req, res) => {
   }
   res.writeHead(entry.status ?? 200, { 'Content-Type': entry.type }).end(entry.body);
 });
+server.on('upgrade', (req, socket, head) => new WebSocketConnection(req, socket, head));
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -190,6 +214,7 @@ try {
   for (const name of ['wpt-shared.mjs', 'wpt-ref-cache.mjs']) {
     symlinkSync(join(upstream, 'scripts', name), join(work, name));
   }
+  symlinkSync(join(ROOT, 'test/wpt-transport.mjs'), join(work, 'wpt-transport.mjs'));
   symlinkSync(join(upstream, 'node_modules'), join(work, 'node_modules'));
   execFileSync('git', ['apply', '--no-index', join(ROOT, 'test/wpt-exec.patch'), join(ROOT, 'test/wpt-testdriver.patch')], { cwd: work });
 
@@ -278,6 +303,15 @@ try {
   assert.equal(byTest['/server-error.html'].actual, 'ERROR');
   assert.match(byTest['/server-error.html'].reason, /HTTP 503/);
   assert.equal(byTest['/no-suffix.html'].actual, 'PASS');
+
+  // 10. Every row tells what its page came by and what it started.
+  for (const r of raw.results) assert.deepEqual(r.transport.document, { origin: base, protocol: 'http/1.1' }, r.test);
+  const { actual, transport } = byTest['/workers/every-kind.html'];
+  assert.equal(actual, 'PASS');
+  assert.deepEqual(transport.workers.sort(), [['service_worker', base + '/worker.js?a=3'], ['shared_worker', base + '/worker.js?a=2'],
+    ['worker', 'blob:'], ['worker', base + '/worker.js?a=1']]);
+  assert.deepEqual(transport.sockets, [[base.replace('http', 'ws'), 101]]);
+  assert.deepEqual(byTest['/no-suffix.html'].transport, { document: transport.document, workers: [], sockets: [] });
 
   const label = nativeHost ? 'native' : 'Node';
   console.log(`WPT manifest-type routing live browser checks passed (${tests.length}/${tests.length}) on ${label}`);

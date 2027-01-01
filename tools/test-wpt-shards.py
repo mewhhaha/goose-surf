@@ -27,6 +27,18 @@ def case(url, kind='testharness'):
     return {'type': kind, 'url': url, 'source': source}
 
 
+def seen(origin='http://web-platform.test:8000', protocol='http/1.1', workers=(), sockets=()):
+    # What test/wpt-transport.mjs records for a page.
+    return dict(document=dict(origin=origin, protocol=protocol), workers=list(workers), sockets=list(sockets))
+
+
+NAMES = [prefix + name for name in ('web-platform.test', 'not-web-platform.test')
+         for prefix in ('', 'www.', 'www1.', 'www2.', 'xn--n8j6ds53lwwkrqhv28a.', 'xn--lve-6lad.')]
+LISTED = [f'{scheme}://{name}:{port}' for name in NAMES
+          for scheme, ports in (('http', (8000, 8001, 8002)), ('https', (8443, 8444, 8445))) for port in ports]
+HTTP2 = [f'https://{name}:8446' for name in NAMES]
+
+
 class Shards(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -109,7 +121,7 @@ class Shards(unittest.TestCase):
             self.assertCountEqual(planned + list(result['deferred']), self.urls)
             self.assertEqual(result['denominator'], len(self.urls))
             self.assertEqual(result['outcomes'], {'unrun': len(self.urls)})
-            self.assertCountEqual(planned, self.urls[:8])
+            self.assertCountEqual(planned, self.urls[:8] + self.urls[9:])
 
     def test_nested_target_outside_selection(self):
         target = '/svg/shapes/second.svg'
@@ -118,7 +130,7 @@ class Shards(unittest.TestCase):
         self.inputs()
         self.cli()
         plan = json.loads((self.root / 'out/plan.json').read_bytes())
-        self.assertEqual(plan['version'], 5)
+        self.assertEqual(plan['version'], 6)
         row = next(c for c in plan['cases'] if c['url'] == self.urls[3])
         self.assertTrue(row['nested'])
         self.assertEqual(row['metadata'], [[[target, '==']], {'timeout': 'long'}])
@@ -198,56 +210,150 @@ class Shards(unittest.TestCase):
                         expected = ('out/ks-serve', 'localhost', '1', '1', '0')
                     self.assertEqual(tuple(env[k] for k in keys), (*expected, shard.get('pac', '')))
 
+    def replay(self, plan, host, url, row, error=None, actual='PASS', stored=None, **changes):
+        # Reports on a run of one page under WPT's own names.
+        shard = next(s for s in plan['hosts'][host]['shards']
+                     if url in json.loads((self.root / 'out' / s['tests']).read_bytes()))
+        shutil.rmtree(self.root / 'receipts', ignore_errors=True)
+        dest = self.root / 'receipts' / Path(shard['tests']).stem
+        dest.mkdir(parents=True)
+        build = dict(hostMode=host, gitCommit='c' * 40, ksEngineSha256='e' * 64, hostSha256='a' * 64)
+        (dest.parent / 'run.json').write_text(json.dumps(dict(
+            planSha256=sha256((self.root / 'out/plan.json').read_bytes()).hexdigest(),
+            shards=[shard['tests']], builds={host: build})))
+        http2 = HTTP2 if shard['protocol'] == 'h2' else []
+        summary = dict(suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0, workers=5, timeoutMs=31000,
+                       freshContext=False, testType=shard['type'], wptHost='web-platform.test', build=build,
+                       coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]), total=1, actual={actual: 1})
+        if http2:
+            summary['http2Origins'] = http2
+        if host == 'native':
+            summary.update(nativeLimitations=dict(loadingPolicyPreserved=True, skippedHttpsCount=0), fixtureOrigins=LISTED + http2)
+        summary.update(changes)
+        passed = actual == 'PASS'
+        raw = dict(test=url, expected='PASS', unexpected=not passed, actual=actual, manifestType=shard['type'])
+        result = {'theirs': 'UNLISTED', 'actual': actual, 'reason': None, 'pass': 0, 'failed': []}
+        if shard['type'] == 'reftest':
+            raw['subtests'] = []
+        elif passed:
+            raw.update(harness=dict(status='OK'), subtests=[dict(name='ok', status='PASS', message=None)])
+            result['pass'] = 1
+        else:
+            raw.update(harness=dict(status=actual, message='late'), subtests=[])
+            result['reason'] = 'late'
+        raw.update(row)
+        result.update(row if stored is None else stored)
+        (dest / 'summary.json').write_text(json.dumps(summary))
+        (dest / f"{shard['protocol']}-report.json").write_text(json.dumps(dict(
+            summary=dict(total=1, byOutcome={actual: 1}, expected=int(passed), unexpectedFail=int(not passed), unexpectedPass=0),
+            truncated=False, requested=1, results=[raw])))
+        (dest / 'results.json').write_text(json.dumps({url: result}))
+        (dest / 'exit-code').write_text(f'{int(not passed)}\n')
+        with self.subTest(host=host, url=url, row=row, changes=changes):
+            self.cli('report', extra=['--receipts', 'receipts'], error=error)
+
+    def protocol_cases(self):
+        any_js = '/fetch/shape.any.js'
+        added = {
+            '/websockets/file.h2.html': ('h2', 'window'), '/fetch/shape.any.html?wpt_flags=h2': ('h2', 'window'),
+            '/fetch/shape.any.sharedworker.html?wpt_flags=h2': ('h2', 'sharedworker'),
+            '/fetch/shape.any.html?wss&wpt_flags=https': ('https', 'window'),
+            '/fetch/shape.any.serviceworker.html': ('https', 'serviceworker'),
+            '/fetch/shape.any.serviceworker-module.html?a=1': ('https', 'serviceworker-module'),
+            '/fetch/own.h2.worker.html': ('h2', 'dedicatedworker'),
+            '/fetch/shape.any.worker-module.html': ('http', 'dedicatedworker-module'),
+            # Neither of these says anything about the protocol.
+            '/fetch/shape.any.html?x=.https.': ('http', 'window'), '/fetch/a.h2.b/plain.html': ('http', 'window'),
+            '/fetch/shape.any.html?wpt_flags=websocket-h3': ('websocket-h3-https', 'window'),
+        }
+        self.cases = self.cases[:3] + [
+            dict(case(url), source=any_js if 'shape.any.' in url else url.replace('.worker.html', '.worker.js')) for url in added]
+        self.urls = [row['url'] for row in self.cases]
+        self.inputs()
+        self.cli()
+        return added, json.loads((self.root / 'out/plan.json').read_bytes())
+
+    def test_protocols_come_from_the_flags_of_the_manifest(self):
+        added, plan = self.protocol_cases()
+        self.assertEqual({c['url']: (c['protocol'], c['global']) for c in plan['cases'] if c['url'] in added}, added)
+        mod = self.module()
+        for host, entry in plan['hosts'].items():
+            # No host and no server has HTTP/3.
+            self.assertEqual(entry['deferred'], {'/fetch/shape.any.html?wpt_flags=websocket-h3': 'HTTP/3 unavailable'})
+            for shard in entry['shards']:
+                for url in json.loads((self.root / 'out' / shard['tests']).read_bytes()):
+                    if url not in added:
+                        continue
+                    self.assertEqual((shard['protocol'], shard['global']), added[url])
+                    # HTTP/2 and service workers run under WPT's own names.
+                    named = host == 'node' or added[url][0] == 'h2' or added[url][1].startswith('serviceworker')
+                    self.assertEqual(mod.shard_setup(host, shard)['origin'], 'web-platform.test' if named else 'localhost', url)
+        # The frozen plans read nothing but the name.
+        old, _ = mod.generate(self.root / 'inventory', self.root / 'selection', 2, defer_protocols=True)
+        self.assertEqual(old['version'], 2)
+        for entry in old['hosts'].values():
+            self.assertEqual(entry['deferred'], dict.fromkeys(
+                [url for url, (protocol, _) in added.items() if protocol != 'http'] + ['/fetch/shape.any.html?x=.https.'],
+                'other protocol or routing'))
+
+    def test_receipts_show_the_protocol_and_the_global_of_each_page(self):
+        _, plan = self.protocol_cases()
+        secure, http2 = 'https://web-platform.test:8443', 'https://web-platform.test:8446'
+        page, socket = '/websockets/file.h2.html', ['wss://web-platform.test:8446', 200]
+        shared, service = '/fetch/shape.any.sharedworker.html?wpt_flags=h2', '/fetch/shape.any.serviceworker.html'
+        module, own = '/fetch/shape.any.serviceworker-module.html?a=1', '/fetch/own.h2.worker.html'
+        good = {
+            page: seen(http2, 'h2', sockets=[socket, ['wss://web-platform.test:8445', 101]]),
+            shared: seen(http2, 'h2', [['shared_worker', http2 + '/fetch/shape.any.worker.js?wpt_flags=h2']]),
+            own: seen(http2, 'h2', [['worker', 'blob:'], ['worker', http2 + '/fetch/own.h2.worker.js']]),
+            service: seen(secure, workers=[['service_worker', secure + '/fetch/shape.any.worker.js']]),
+            module: seen(secure, workers=[['service_worker', secure + '/fetch/shape.any.worker-module.js?a=1']]),
+        }
+        for host in HOSTS:
+            for url, transport in good.items():
+                self.replay(plan, host, url, dict(transport=transport))
+                # A result needs its evidence, and a page that never came has none.
+                self.replay(plan, host, url, {}, 'missing transport evidence')
+                self.replay(plan, host, url, dict(transport=dict(transport, document=None)), 'wrong transport')
+                self.replay(plan, host, url, dict(transport=dict(transport, document=None)), actual='TIMEOUT')
+                self.replay(plan, host, url, {}, actual='TIMEOUT')
+                if transport['workers']:
+                    self.replay(plan, host, url, dict(transport=dict(transport, workers=[])), 'ran https://')
+                    self.replay(plan, host, url, dict(transport=dict(transport, workers=[])), actual='TIMEOUT')
+            for document in (dict(origin=http2, protocol='http/1.1'), dict(origin=secure, protocol='h2')):
+                for actual in ('PASS', 'TIMEOUT'):
+                    self.replay(plan, host, page, dict(transport=dict(good[page], document=document)), 'wrong transport', actual)
+            self.replay(plan, host, service, dict(transport=dict(good[service], document=dict(origin=secure, protocol='h2'))),
+                        'wrong transport')
+            self.replay(plan, host, page, dict(transport=dict(good[page], sockets=[[socket[0], 101]])), 'wrong socket transport')
+            self.replay(plan, host, page, dict(transport=dict(good[page], sockets=[['wss://web-platform.test:8445', 200]])),
+                        'wrong socket transport')
+            for workers in ([['worker', good[shared]['workers'][0][1]]], [['shared_worker', http2 + '/fetch/other.worker.js']]):
+                self.replay(plan, host, shared, dict(transport=dict(good[shared], workers=workers)), 'no sharedworker ran')
+            self.replay(plan, host, page, dict(transport=good[page]), 'conflicting transport evidence',
+                        stored=dict(transport=seen(http2, 'h2')))
+            # Each run records where its host could use HTTP/2.
+            for value in (None, HTTP2[:-1], HTTP2 + ['https://example.com']):
+                self.replay(plan, host, page, dict(transport=good[page]), 'wrong setup', http2Origins=value)
+            self.replay(plan, host, service, dict(transport=good[service]), 'wrong setup', http2Origins=HTTP2)
+        self.replay(plan, 'native', page, dict(transport=good[page]), 'wrong native routing', fixtureOrigins=LISTED)
+
     def test_subdomain_and_proxy_receipts_name_their_exact_setup(self):
         pac, added, plan = self.site_cases()
-        plan_sha = sha256((self.root / 'out/plan.json').read_bytes()).hexdigest()
-        listed = [f'{scheme}://{name}:{port}'
-                  for name in ('web-platform.test', 'www.web-platform.test', 'www1.web-platform.test', 'www2.web-platform.test',
-                               'xn--n8j6ds53lwwkrqhv28a.web-platform.test', 'xn--lve-6lad.web-platform.test',
-                               'not-web-platform.test', 'www.not-web-platform.test', 'www1.not-web-platform.test',
-                               'www2.not-web-platform.test', 'xn--n8j6ds53lwwkrqhv28a.not-web-platform.test',
-                               'xn--lve-6lad.not-web-platform.test')
-                  for scheme, ports in (('http', (8000, 8001, 8002)), ('https', (8443, 8444, 8445))) for port in ports]
         script = json.loads((ROOT / 'test/wpt-sites.json').read_bytes())['pac'][pac]
         proxy = dict(pac=pac, sha256=script['sha256'], proxy='http://web-platform.test:8000',
                      rules=['*.test=http://web-platform.test:8000', '*.wpt=http://web-platform.test:8000'])
 
         def replay(host, url, error=None, link_host='www.web-platform.test', **changes):
-            shard = next(s for s in plan['hosts'][host]['shards']
-                         if url in json.loads((self.root / 'out' / s['tests']).read_bytes()))
-            shutil.rmtree(self.root / 'receipts', ignore_errors=True)
-            dest = self.root / 'receipts' / Path(shard['tests']).stem
-            dest.mkdir(parents=True)
-            build = dict(hostMode=host, gitCommit='c' * 40, ksEngineSha256='e' * 64, hostSha256='a' * 64)
-            (dest.parent / 'run.json').write_text(json.dumps(dict(planSha256=plan_sha, shards=[shard['tests']], builds={host: build})))
-            summary = dict(suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0, workers=5, timeoutMs=31000,
-                           freshContext=False, testType=shard['type'], wptHost='web-platform.test', build=build,
-                           coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]), total=1, actual=dict(PASS=1))
-            if host == 'native':
-                summary.update(nativeLimitations=dict(loadingPolicyPreserved=True, skippedHttpsCount=0), fixtureOrigins=listed)
-            if shard.get('pac'):
-                summary['proxy'] = proxy
-            summary.update(changes)
-            raw = dict(test=url, expected='PASS', unexpected=False, actual='PASS', manifestType=shard['type'])
-            row = {'theirs': 'UNLISTED', 'actual': 'PASS', 'reason': None, 'pass': 1, 'failed': []}
-            if shard['type'] == 'reftest':
-                origin = f'http://{link_host}:8000'
-                reason = 'reftest [match] byte-equal'
-                evidence = dict(media='', nested=False, comparisons=[{
-                    'from': origin + url, 'to': origin + '/ref.html', 'rel': 'match', 'depth': 1, 'match': True, 'diffPixels': 0,
-                    'totalPixels': 100, 'worstDelta': 0, 'fuzzy': None, 'refCached': False, 'reason': reason}])
-                raw.update(reason=reason, subtests=[], reftest=evidence)
-                row.update({'reason': reason, 'pass': 0, 'reftest': evidence})
-            else:
-                raw.update(harness=dict(status='OK'), subtests=[dict(name='ok', status='PASS', message=None)])
-            (dest / 'summary.json').write_text(json.dumps(summary))
-            (dest / f"{shard['protocol']}-report.json").write_text(json.dumps(dict(
-                summary=dict(total=1, byOutcome=dict(PASS=1), expected=1, unexpectedFail=0, unexpectedPass=0),
-                truncated=False, requested=1, results=[raw])))
-            (dest / 'results.json').write_text(json.dumps({url: row}))
-            (dest / 'exit-code').write_text('0\n')
-            with self.subTest(host=host, url=url, changes=changes):
-                self.cli('report', extra=['--receipts', 'receipts'], error=error)
+            origin = 'https://web-platform.test:8443' if '.https.' in url else \
+                'http://www.web-platform.test:8000' if '.www.' in url else 'http://web-platform.test:8000'
+            row = dict(transport=seen(origin))
+            if url == look:
+                place = f'http://{link_host}:8000'
+                row.update(reason='reftest [match] byte-equal', reftest=dict(media='', nested=False, comparisons=[{
+                    'from': place + url, 'to': place + '/ref.html', 'rel': 'match', 'depth': 1, 'match': True, 'diffPixels': 0,
+                    'totalPixels': 100, 'worstDelta': 0, 'fuzzy': None, 'refCached': False, 'reason': 'byte-equal'}]))
+            self.replay(plan, host, url, row, error, **{**(dict(proxy=proxy) if 'proxied' in url else {}), **changes})
 
         subdomain, look, proxied, secure = (added[i] for i in (1, 5, 2, 3))
         for host in HOSTS:
@@ -261,7 +367,7 @@ class Shards(unittest.TestCase):
         for url in (subdomain, look, proxied, secure):
             replay('native', url, 'wrong setup', wptHost='localhost')
             replay('native', url, 'wrong native routing', alternateHost='127.0.0.1')
-            for value in (None, listed[:-1], listed + ['https://example.com:8443'], listed + ['http://127.0.0.1:8000']):
+            for value in (None, LISTED[:-1], LISTED + ['https://example.com:8443'], LISTED + ['http://127.0.0.1:8000']):
                 replay('native', url, 'wrong native routing', fixtureOrigins=value)
 
     def test_graph_replay_requires_each_successful_branch(self):
@@ -329,9 +435,10 @@ class Shards(unittest.TestCase):
                              unexpectedFail=int(actual != 'PASS'), unexpectedPass=0),
                 truncated=False, requested=1,
                 results=[dict(test=url, expected='PASS', unexpected=(actual != 'PASS'),
-                              actual=actual, reason=reason, subtests=[], manifestType='reftest', reftest=reftest_raw)],
+                              actual=actual, reason=reason, subtests=[], manifestType='reftest', reftest=reftest_raw,
+                              transport=seen())],
             )
-            rows = {url: dict(theirs='UNLISTED', actual=actual, reason=reason, failed=[], reftest=reftest_res)}
+            rows = {url: dict(theirs='UNLISTED', actual=actual, reason=reason, failed=[], reftest=reftest_res, transport=seen())}
             rows[url]['pass'] = 0
             (dest / 'summary.json').write_text(json.dumps(summary))
             (dest / 'http-report.json').write_text(json.dumps(raw))
@@ -432,9 +539,9 @@ class Shards(unittest.TestCase):
                             self.assertEqual(shard[field], cases[url][field])
                     urls.extend(batch)
                 self.assertCountEqual(urls, list(cases))
-                for i in [8, 9, 14, 15, 16, 17, 18]:
+                for i in [8, 14, 18]:
                     self.assertIn(self.cases[i]['url'], entry['deferred'])
-                for i in [10, 11, 13]:
+                for i in [9, 10, 11, 13, 15, 16, 17]:
                     self.assertNotIn(self.cases[i]['url'], entry['deferred'])
                 if scope == 'all':
                     self.assertIn(self.cases[12]['url'], entry['deferred'])
@@ -482,10 +589,10 @@ class Shards(unittest.TestCase):
         self.assertIn(https_url, planned_by_host['native'])
         self.assertEqual(plan['setup']['hosts']['native']['WPT_NATIVE_HTTPS'], '1')
         self.assertEqual(plan['setup']['hosts']['node']['WPT_NATIVE_HTTPS'], '0')
-        # .any.serviceworker.html moves from crashtest mismatch to protocol routing deferral (#485).
+        # A service worker needs HTTPS, which the manifest says and the name doesn't (#485).
         sw_url = '/IndexedDB/crashtests/create-index.any.serviceworker.html'
         for host in ('node', 'native'):
-            self.assertEqual(plan['hosts'][host]['deferred'][sw_url], 'other protocol or routing')
+            self.assertIn(sw_url, planned_by_host[host])
 
         # Historical replay mode (defer_routing=True) retains the frozen #203 filename deferrals.
         spec = importlib.util.spec_from_file_location('wpt_shards_hist_r4', self.root / 'tools/wpt-shards.py')
@@ -530,6 +637,7 @@ class Shards(unittest.TestCase):
             (self.root / 'receipts/run.json').write_text(json.dumps(
                 dict(planSha256=plan_sha, shards=[name], builds={'node': build})))
             actual = raw_row['actual']
+            raw_row, result_row = dict(raw_row, transport=seen()), dict(result_row, transport=seen())
             summary = dict(suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
                            workers=5, timeoutMs=31000, freshContext=False, testType=shard['type'],
                            wptHost='web-platform.test', build=build,
@@ -641,14 +749,14 @@ class Shards(unittest.TestCase):
         raw = dict(summary=dict(total=2, byOutcome=actual, expected=0, unexpectedFail=2, unexpectedPass=0),
                    truncated=False, requested=2, results=[
                        dict(test=urls[0], manifestType='testharness', expected='PASS', unexpected=True, actual='FAIL',
-                            harness=dict(status='OK'), subtests=[subtest, subtest]),
+                            harness=dict(status='OK'), subtests=[subtest, subtest], transport=seen()),
                        dict(test=urls[1], manifestType='testharness', expected='PASS', unexpected=True, actual='ERROR',
                             harness=dict(status='ERROR', message='fixture setup failed'), subtests=[]),
                    ])
         (dest / 'http-report.json').write_text(json.dumps(raw))
         rows = {
             urls[0]: {'theirs': 'PASS', 'actual': 'FAIL', 'reason': None, 'pass': 0,
-                      'failed': [['assertion', 'FAIL', 'expected blue']] * 2},
+                      'failed': [['assertion', 'FAIL', 'expected blue']] * 2, 'transport': seen()},
             urls[1]: {'theirs': 'UNLISTED', 'actual': 'ERROR', 'reason': 'fixture setup failed',
                       'pass': 0, 'failed': []},
         }
@@ -667,8 +775,8 @@ class Shards(unittest.TestCase):
         node, native = report['hosts']['node'], report['hosts']['native']
         self.assertEqual(node['results'], json.loads((dest / 'results.json').read_bytes()))
         self.assertEqual(node['firstAttempt'], {'FAIL': 1, 'ERROR': 1})
-        self.assertEqual((node['tested'], node['unrun'], node['unsupported']), (1, 9, 2))
-        self.assertEqual((native['tested'], native['unrun'], native['unsupported']), (0, 10, 2))
+        self.assertEqual((node['tested'], node['unrun'], node['unsupported']), (1, 9, 1))
+        self.assertEqual((native['tested'], native['unrun'], native['unsupported']), (0, 10, 1))
         self.assertEqual(sum(m['denominator'] for m in node['modes']), 10)
         self.assertEqual(sum(m['tested'] for m in node['modes']), 1)
         self.cli('run', extra=['--receipts', 'receipts', '--all-shards'], error='File exists')
@@ -910,6 +1018,11 @@ class ScheduledResumableShards(unittest.TestCase):
             'hostSha256': host_sha or self.HOST_SHA[host],
         }
 
+    @staticmethod
+    def origin(host, url):
+        scheme, port = ('https', 8443) if '.https.' in url else ('http', 8000)
+        return f"{scheme}://{'localhost' if host == 'native' else 'web-platform.test'}:{port}"
+
     def _write_raw_shard(self, batch_dir, shard_name, build, outcomes=None):
         host = shard_name.split('-')[0]
         shard = next(s for s in self.plan['hosts'][host]['shards'] if s['tests'] == shard_name)
@@ -959,6 +1072,8 @@ class ScheduledResumableShards(unittest.TestCase):
                 rows[url] = dict(theirs='UNLISTED', actual=actual, reason=reason, failed=failed)
                 rows[url]['pass'] = passed
         for raw_row in raw_results:
+            transport = seen(self.origin(host, raw_row['test']))
+            raw_row['transport'] = rows[raw_row['test']]['transport'] = transport
             raw_row['manifestType'] = shard['type']
         summary = dict(
             testType=shard['type'], suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
@@ -1591,7 +1706,7 @@ class ScheduledResumableShards(unittest.TestCase):
         # Verify pinned WPT commit, manifest digest, size-five plan digest, and Kitesurf pin.
         self.assertIn('ed5a113c628a2fe255aad1861b2b6e6c230b1817', text)
         self.assertIn('eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4', text)
-        self.assertIn('52aa82d7efa7f86dd49f3e5f9647c0cb91f3b82c8b9d2b8b477ff98ac8b3a289', text)
+        self.assertIn('3bc22b2bfd8553a0eaa217bcc0812f090a755c67e78aafe5d68d3761abdc8b21', text)
         self.assertIn('7c050cb21480ae52cc9a811806bcdf9bc76f69be', text)
 
         # Verify workflow wires tools/wpt-shards.py, wpt-ledger.py, wpt-conformance.py --current-tree --verify,
