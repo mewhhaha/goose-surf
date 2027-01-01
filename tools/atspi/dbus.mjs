@@ -24,6 +24,8 @@ const split = signature => {
     if (signature[i] === '(' || signature[i] === '{') {
       let open = 0;
       do { if (i >= signature.length) throw new Error(`bad signature ${signature}`); if ('({'.includes(signature[i])) open++; else if (')}'.includes(signature[i])) open--; i++; } while (open);
+      // An entry of no size would make an array of them endless.
+      if (signature[i - 2] === '(') throw new Error(`bad signature ${signature}`);
     } else if (ALIGN[signature[i]]) i++; else throw new Error(`bad signature ${signature}`);
     types.push(signature.slice(start, i));
   }
@@ -112,6 +114,7 @@ class Reader {
       const end = this.at + size, list = [];
       if (end > this.buffer.length) throw new Error('a message ends early');
       while (this.at < end) list.push(this.one(item, depth + 1));
+      if (this.at !== end) throw new Error('an array goes past its end');
       return item[0] === '{' ? Object.fromEntries(list) : list;
     }
     if (code === '(' || code === '{') { this.pad(8); return this.read(type.slice(1, -1), depth + 1); }
@@ -213,6 +216,8 @@ export class Bus {
   #take(message) {
     if (message.kind === 'call') { this.#reply(message); return; }
     if (message.kind === 'signal') { this.heard(message); return; }
+    // Kinds of message that aren't known have to be ignored.
+    if (!message.kind) return;
     const waiting = this.#waiting.get(message.replyTo);
     this.#waiting.delete(message.replyTo);
     if (message.kind === 'error') waiting?.reject(new BusError(message.error, String(message.body[0] ?? message.error)));
@@ -220,12 +225,12 @@ export class Bus {
   }
   async #reply(message) {
     const to = { replyTo: message.serial, destination: message.sender };
-    let reply;
-    try { const [signature = '', body = []] = await this.answer(message) ?? []; reply = ['reply', to, signature, body]; } catch (error) {
-      reply = ['error', { ...to, error: error instanceof BusError ? error.name : 'org.freedesktop.DBus.Error.Failed' }, 's', [error.message]];
-    }
     // The caller may want no reply.
-    if (!(message.flags & 1) && !this.closed) this.#send(...reply);
+    const reply = (...rest) => { if (!(message.flags & 1) && !this.closed) this.#send(...rest); };
+    // An answer may be one that its type can't hold, and that is an error too.
+    try { const [signature = '', body = []] = await this.answer(message) ?? []; reply('reply', to, signature, body); } catch (error) {
+      reply('error', { ...to, error: error instanceof BusError ? error.name : 'org.freedesktop.DBus.Error.Failed' }, 's', [error?.message ?? error]);
+    }
   }
   #end() {
     if (this.closed) return;
