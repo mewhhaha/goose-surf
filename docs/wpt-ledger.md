@@ -777,19 +777,20 @@ The normalized receipt SHA-256 is
 
 ## Accessibility mappings over AT-SPI (#489)
 
-[Build `12b846fe`](https://github.com/mewhhaha/goose-surf/commit/12b846fe18046da530fcf166ff201536d989aa4b)
-(tree `e62d4f7b7d8f42b8beaf13af09573a25d17fd96b`) ran the 301 `aamtest` URLs
+[Build `42e038aa`](https://github.com/mewhhaha/goose-surf/commit/42e038aac1f6795a4359d327fdf9cf6d0656489f)
+(tree `da68096b623c6492f4f4aff3b6204dfa4256ebb4`) ran the 301 `aamtest` URLs
 through [stock wptrunner](wpt-accessibility-mappings.md#run-the-pinned-tests)
 at the pinned WPT revision, with WPT's own deadlines. The assertions read a
 real AT-SPI bus through libatspi 2.62. The [602 normalized receipts](wpt-ledger-489.json)
 are the only attempts at this build. The same files ran on earlier builds while
 the provider was being written. Before it, none could run.
 
-A full run at [`652453ba`](https://github.com/mewhhaha/goose-surf/commit/652453ba558ba83721ae5d6c77529de28628d8f2)
-came first and is not in the receipts. That build had no startup snapshot,
-because the accessibility script did something at load that a snapshot can't
-hold, and child frames then outlived their pages. `12b846fe` fixes that. Each
-of the 388 subtests had the same result and message in both runs, on both hosts.
+Two full runs came first and are not in the receipts. [`652453ba`](https://github.com/mewhhaha/goose-surf/commit/652453ba558ba83721ae5d6c77529de28628d8f2)
+had no startup snapshot, because the accessibility script did something at load
+that a snapshot can't hold, and child frames then outlived their pages.
+[`12b846fe`](https://github.com/mewhhaha/goose-surf/commit/12b846fe18046da530fcf166ff201536d989aa4b)
+fixed that but still read the tree slowly. Each of the 388 subtests had the same
+result and message in all three runs, on both hosts.
 
 | Host | URLs | Pass | Fail | Unavailable platform API | Retries |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -800,8 +801,7 @@ The one without a provider is `/mathml-aam/aamtests/attribute/mmultiscripts.py`,
 which only asserts macOS. A pass here is for AT-SPI alone. The 97 passing
 or failing URLs that also assert other platforms have no result for those.
 The [mappings page](wpt-accessibility-mappings.md#results) gives the reasons
-for the failures. Other work kept the load average between 31 and 39 on 16
-threads.
+for the failures. The load average was between 8 and 16 on 16 threads.
 
 Both hosts used engine
 `1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2`. The host
@@ -816,4 +816,4 @@ python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-489 \
 
 Replay reproduced the original coverage, receipts and summary byte for byte.
 The normalized receipt SHA-256 is
-`7adfdac8810c9e42521ccd9449c4b2b767d44a2642a8e355e2d9665f44ca4032`.
+`869464a69ca64d833b3739d8feb67bfdc282d2001e72eb65aaed7a0f4a714959`.
