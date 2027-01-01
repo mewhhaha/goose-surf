@@ -101,9 +101,9 @@ Keep `ks-modules/` beside the actual `ks-serve` executable, even when
 launching it through a symbolic link. Changing `--assets` has no effect
 on the module location.
 
-When the build machine can run the binaries and has `liblz4.so.1`,
-it records [both JavaScript programs](../src/ks_snapshot.goose) after
-initialization. The engine saves the first window. The controller saves its
+The build records [both JavaScript programs](../src/ks_snapshot.goose)
+after initialization, and fails if it can't. It needs `liblz4.so.1` or
+zstd for that, and says so when it goes on without. The engine saves the first window. The controller saves its
 dispatch function and the objects it needs. Each executable reads its own
 embedded bytes at launch. A small [native decoder](../src/native/prelude.c)
 expands the compressed blocks and unpacks bytecode. [Goose](../src/ks_prelude.goose)
