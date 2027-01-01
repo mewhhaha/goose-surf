@@ -22,7 +22,6 @@ const AV_STBL: i64 = 0x7374626C; const AV_STSD: i64 = 0x73747364; const AV_STSZ:
 const AV_STCO: i64 = 0x7374636F; const AV_CO64: i64 = 0x636F3634; const AV_STTS: i64 = 0x73747473; const AV_STSS: i64 = 0x73747373;
 const AV_MDHD: i64 = 0x6D646864; const AV_TKHD: i64 = 0x746B6864; const AV_TREF: i64 = 0x74726566; const AV_EDTS: i64 = 0x65647473;
 const AV_ELST: i64 = 0x656C7374; const AV_AVIS: i64 = 0x61766973; const AV_AVIF: i64 = 0x61766966; const AV_FTYP: i64 = 0x66747970;
-const AV_MIF1: i64 = 0x6D696631;
 
 // A part of the file in es.isrc.
 struct AvPart { at: i64 = -1, end: i64 = -1 }
