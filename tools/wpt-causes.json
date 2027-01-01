@@ -12,7 +12,7 @@
    "id": "native-webcrypto",
    "where": "browser",
    "title": "Web Crypto operations that only the Node host has",
-   "fix": "",
+   "fix": "Add the operations to ks_asym_crypto.goose and its neighbours.",
    "hosts": "native",
    "url": "^/WebCryptoAPI/"
   },
@@ -42,7 +42,7 @@
    "id": "driver",
    "where": "runner",
    "title": "The test driver has only click, send_keys and actions, in the top page",
-   "fix": "",
+   "fix": "Send testdriver.js commands to Surf's own WebDriver server, or add them to the runner's bridge.",
    "outcomes": "TT[TF]",
    "source": "testdriver-vendor\\.js"
   },
@@ -64,7 +64,7 @@
    "id": "speculation-rules",
    "where": "browser",
    "title": "No speculation rules: prefetch and prerender",
-   "fix": "",
+   "fix": "Take <script type=speculationrules> and the Speculation-Rules header.",
    "url": "^/speculation-rules/"
   },
   {
@@ -247,8 +247,8 @@
   {
    "id": "canvas-html",
    "where": "browser",
-   "title": "No HTML in canvas",
-   "fix": "Add drawElementImage() and layoutsubtree.",
+   "title": "HTML in canvas differs",
+   "fix": "Compare drawElementImage(), the paint event and hit tests with the proposal.",
    "url": "^/html/canvas/.*draw-element-image/"
   },
   {
@@ -474,10 +474,22 @@
    "fix": "Refuse the program before any of it runs, as the static semantics say."
   },
   {
+   "id": "early-modules",
+   "path": "module-code/parse-err-decl-pos-import",
+   "title": "import and export are accepted in the wrong places",
+   "fix": "Refuse them below the top level of a module, and duplicate and unresolvable exports."
+  },
+  {
    "id": "calendars",
    "path": "intl402/Temporal/.*(?:calendar|chinese|dangi|hebrew|persian|ethiop|coptic|indian|islamic|japanese|buddhist|roc|gregory|era|leap-month|intercalary)",
-   "title": "Temporal calendars lack eras and reference dates",
-   "fix": "Give each calendar of Intl.Era-monthcode its eras, leap months and limits."
+   "title": "Temporal has only the ISO and Gregorian calendars",
+   "fix": "Put the other calendars into the engine, with their eras and leap months. Native refuses them, and the Node host has what its version of Node has."
+  },
+  {
+   "id": "calendars",
+   "path": "intl402/DateTimeFormat/.*temporal-lunisolar",
+   "title": "Temporal has only the ISO and Gregorian calendars",
+   "fix": "Put the other calendars into the engine, with their eras and leap months. Native refuses them, and the Node host has what its version of Node has."
   },
   {
    "id": "class-eval",
@@ -504,16 +516,16 @@
    "fix": "Follow B.3.2 in EvalDeclarationInstantiation and GlobalDeclarationInstantiation."
   },
   {
-   "id": "typedarray-methods",
+   "id": "frame-typedarray",
    "path": "built-ins/TypedArray/prototype/",
-   "title": "Methods of typed arrays check their receiver, buffer and callback otherwise",
-   "fix": "Validate first, and again after user code has run."
+   "title": "In a frame, methods of typed arrays throw the TypeError of the top page",
+   "fix": "Throw in the realm of the method: entries(), every(), find(), join() and 13 others."
   },
   {
    "id": "promise-capability",
-   "path": "built-ins/Promise/",
+   "path": "built-ins/Promise/(?!all(?:Settled)?Keyed/)",
    "title": "Promise functions ignore the constructor that they are called on",
-   "fix": "Build capabilities from the receiver, and call its resolve once per item."
+   "fix": "Call its executor and its resolve() as NewPromiseCapability and GetPromiseResolve say."
   },
   {
    "id": "with-references",
@@ -532,6 +544,20 @@
    "path": "iter-rtrn-close|iter-thrw-close|iter-rest-|close-(?:err|null)",
    "title": "Iterators are not closed when destructuring stops",
    "fix": "Call return() and check what it gives."
+  }
+ ],
+ "crashes": [
+  {
+   "id": "storage-quota",
+   "url": "^/webstorage/.*quota",
+   "title": "Storage has no quota, so a page that fills it up is stopped",
+   "fix": "Throw QuotaExceededError from localStorage and sessionStorage at about 5 MB each."
+  },
+  {
+   "id": "huge-array",
+   "url": "^/css/css-nesting/implicit-parent-insertion-crash",
+   "title": "An array of 2 GB ends the page",
+   "fix": "Throw a RangeError when the memory for a buffer is not there."
   }
  ],
  "reasons": [

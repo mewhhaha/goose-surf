@@ -194,17 +194,15 @@ class Worklist(unittest.TestCase):
 
     def test_the_written_causes_are_whole(self):
         written = json.loads((ROOT / 'tools/wpt-causes.json').read_text())
-        names = set()
         for rule in written['rules']:
             # Something has to tell it from the others.
             self.assertTrue(rule.keys() & {'url', 'says', 'source', 'hosts', 'outcomes'}, rule['id'])
-            self.assertTrue(rule['fix'] or rule['id'] in names, rule['id'])
+            self.assertTrue(rule['title'] and rule['fix'], rule['id'])
             self.assertIn(rule['where'], ('browser', 'plan', 'runner', 'policy', 'test'))
-            names.add(rule['id'])
             for key in ('url', 'says', 'source', 'outcomes'):
                 re.compile(rule.get(key, ''))
-        for rule in written['test262']:
-            re.compile(rule['path'])
+        for rule in written['test262'] + written['crashes']:
+            re.compile(rule['path' if 'path' in rule else 'url'])
             self.assertTrue(rule['title'] and rule['fix'])
 
 

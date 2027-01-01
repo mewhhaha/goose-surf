@@ -68,7 +68,10 @@ class Sources:
         found += re.findall(r'<(?:\w+:)?link[^>]*?\shref\s*=\s*["\']?([^"\'>\s]+\.css)\b', text, re.I)
         found += re.findall(r'@import\s+(?:url\()?["\']?([^"\')\s]+)', text)
         for link in found:
-            target = urlsplit(urljoin(path, link))
+            try:
+                target = urlsplit(urljoin(path, link))
+            except ValueError:
+                continue
             if not target.netloc and target.path != path and not COMMON.search(target.path):
                 yield target.path
 
@@ -314,8 +317,9 @@ class Causes:
         for feature in sorted(data, key=lambda name: (len(data[name]), name)):
             for url in data[feature]:
                 self.features[url].append(feature)
-        self.rules = [(rule, *(re.compile(rule.get(key, ''), re.S) for key in ('url', 'says', 'source')))
-                      for rule in json.loads((ROOT / 'tools/wpt-causes.json').read_bytes())['rules']]
+        spoken = json.loads((ROOT / 'tools/wpt-causes.json').read_bytes())
+        self.rules = [(rule, *(re.compile(rule.get(key, ''), re.S) for key in ('url', 'says', 'source'))) for rule in spoken['rules']]
+        self.crashes = [(re.compile(rule['url']), rule) for rule in spoken['crashes']]
         self.specs = {}
         for path in (args.wpt / 'interfaces').glob('*.idl'):
             match = re.search(r'// Source: (.*?)\s*\(http', path.read_text())
@@ -390,7 +394,8 @@ class Causes:
         says = [str(row.get('reason') or '')] * ('reason' in row) + [text for _, text, _, _ in messages]
         everything = '\n'.join(says + [name for *_, names in messages for name in names])
         if any(rows[host].get(url, {}).get('actual') == 'CRASH' for host in HOSTS):
-            return 'crash', 'The page crashes'
+            return next((('crash:' + rule['id'], rule['title']) for place, rule in self.crashes if place.search(url)),
+                        ('crash', 'The page crashes'))
         only = {host for host in HOSTS if rows[host].get(url, {}).get('actual', 'PASS') != 'PASS'}
         if all(self.again[host].get(url, {}).get('actual') == 'PASS' for host in only):
             return 'flaky', 'The same build passes when the test is repeated'
@@ -511,7 +516,7 @@ def write(args):
     spoken = json.loads((ROOT / 'tools/wpt-causes.json').read_bytes())
     known = {rule['id']: rule for rule in reversed(spoken['rules'])}
     known |= {name: {'title': title, 'fix': fix} for name, (title, fix) in spoken['titles'].items()}
-    known |= {'test262:' + rule['id']: rule for rule in reversed(spoken['test262'])}
+    known |= {f"{kind}:{rule['id']}": rule for kind, rules in (('test262', spoken['test262']), ('crash', spoken['crashes'])) for rule in rules}
     found, says, lacking = {}, defaultdict(Counter), defaultdict(Counter)
     groups, classes = {}, defaultdict(Counter)
 
@@ -540,7 +545,9 @@ def write(args):
             for text in {text for _, text, _, _ in row.get('messages', [])} or {row.get('reason') or ''}:
                 says[cause][' '.join(text.split())[:120]] += 1
             if cause.startswith('api:'):
-                lacking[cause].update(causes.interfaces(url, seen[2] == 'P')[cause[4:]])
+                lacking[cause].update(name.lstrip('.') for name in causes.interfaces(url, seen[2] == 'P')[cause[4:]])
+            if cause == 'driver':
+                lacking[cause].update({name + '()' for name in DRIVER.findall(json.dumps(row))})
 
     others = []
 
@@ -599,7 +606,7 @@ def write(args):
             entry['lacks'] = [name for name, _ in sorted(lacking[cause].items(), key=lambda item: (-item[1], item[0]))[:12]]
         entry['urls'] = nested(seen)
         ranked.append(entry)
-    ranked.sort(key=lambda entry: (entry['id'] != 'crash', -entry['count'], entry['id']))
+    ranked.sort(key=lambda entry: (not entry['id'].startswith('crash'), -entry['count'], entry['id']))
 
     changed = defaultdict(dict)
     repeated = {}
@@ -718,7 +725,7 @@ itself. One host counts the URLs that only Node or only native fails. An entry w
                [i + 1, f"{entry['title']}<br>`{entry['id']}`", entry['where'], n(entry['count']),
                 *([n(entry['classes'].get('a', 0)), n(entry['classes'].get('b', 0))] if entry['classes'].keys() != {'f'} else ['–', '–']),
                 n(entry['classes'].get('e', 0)), n(sum(entry['oneHost'])) if any(entry['oneHost']) else '–',
-                entry['fix'] or step(entry)] for i, entry in enumerate(listed)])]
+                step(entry)] for i, entry in enumerate(listed)])]
     alone = Counter(re.match(r'/(?:[^/?]+/){1,2}', url)[0] for url, group in groups.items() if group == 'c')
     out += [f"""## Surf passes and Chromium fails
 
@@ -761,9 +768,12 @@ python3 tools/wpt-worklist.py outcomes out/MANIFEST.json /css/css-grid/
 
 
 def step(entry):
-    """What to do first, for a cause that nobody wrote about."""
-    if 'lacks' in entry:
-        return 'Add ' + ', '.join(f"`{name.lstrip('.')}`" for name in entry['lacks'][:4])
+    """What to do first, also for a cause that nobody wrote about."""
+    lacks = ', '.join(f'`{name}`' for name in entry.get('lacks', [])[:4])
+    if entry['fix']:
+        return entry['fix'] + (f' Most wanted: {lacks}.' if lacks else '')
+    if lacks:
+        return 'Add ' + lacks
     if entry['id'].startswith('css:'):
         return 'Parse it, and give it its effect'
     return 'See its URLs'
