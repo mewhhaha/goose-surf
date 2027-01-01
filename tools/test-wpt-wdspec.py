@@ -154,7 +154,7 @@ class Product(unittest.TestCase):
         lines = (HERE / 'wpt-product/goose_surf-1.0.dist-info/entry_points.txt').read_text().split()
         self.assertEqual(lines, ['[wptrunner.products]', 'goose_surf', '=', 'goose_surf_product:product'])
         made = self.module.product()
-        self.assertEqual((made.name, list(made.executor_classes)), ('goose_surf', ['wdspec']))
+        self.assertEqual((made.name, list(made.executor_classes)), ('goose_surf', ['wdspec', 'aamtest']))
 
     def test_origins_are_the_servers_and_nothing_else(self):
         node = self.module.origins(CONFIG, False)
