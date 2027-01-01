@@ -83,5 +83,11 @@ It also predates the [names and proxies](loading-policy.md#names-and-proxies-for
 added for [#486](https://github.com/mewhhaha/goose-surf/issues/486) in the same
 way. No independent reviewer has seen those either. Include how the transport
 decides on a name, a rule and a tunnel, and the
-[denial and teardown tests](../test/native-sites.mjs). New packets run the tests
-of both.
+[denial and teardown tests](../test/native-sites.mjs).
+
+The [HTTP/2 client](../src/ks_http2.goose) for
+[#485](https://github.com/mewhhaha/goose-surf/issues/485) is later still and
+equally unreviewed. It is off unless an origin is
+[listed for it](loading-policy.md#http2-for-fixtures). Include its parsing of frames
+and compressed headers, flow control, reuse of connections and
+[malformed input tests](../test/http2.mjs). New packets run the tests of all three.

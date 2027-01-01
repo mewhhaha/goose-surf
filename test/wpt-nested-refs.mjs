@@ -218,6 +218,7 @@ try {
   for (const name of ['wpt-shared.mjs', 'wpt-ref-cache.mjs']) {
     symlinkSync(join(upstream, 'scripts', name), join(work, name));
   }
+  symlinkSync(join(ROOT, 'test/wpt-transport.mjs'), join(work, 'wpt-transport.mjs'));
   symlinkSync(join(upstream, 'node_modules'), join(work, 'node_modules'));
   execFileSync('git', ['apply', '--no-index', join(ROOT, 'test/wpt-exec.patch'), join(ROOT, 'test/wpt-testdriver.patch')], { cwd: work });
 

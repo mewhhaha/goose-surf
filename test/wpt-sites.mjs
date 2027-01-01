@@ -21,5 +21,18 @@ export function proxyRules(checkout, pac) {
   return { pac, sha256, proxy, rules: hosts.map(host => `${host}=${proxy}`) };
 }
 
-// wptrunner loads a test with this flag in its name from the www subdomain.
-export const subdomainOf = test => new URL(test, 'http://' + HOST).pathname.split('/').at(-1).split('.').slice(1, -1).includes('www') ? 'www.' : '';
+// WPT's manifest gives a test its flags (tools/manifest/item.py), and wptrunner
+// picks the server by them (server_protocol in wpttest.py). They are in the name of
+// the file or in the query. Anything else in a URL means nothing.
+const flagsOf = test => {
+  const { pathname, searchParams } = new URL(test, 'http://' + HOST);
+  return new Set([...pathname.split('/').at(-1).split('.').slice(1, -1), ...searchParams.getAll('wpt_flags')]);
+};
+export function protocolOf(test) {
+  const flags = flagsOf(test);
+  if (flags.has('websocket-h3')) return 'websocket-h3-https';
+  if (flags.has('h2')) return 'h2';
+  return ['https', 'serviceworker', 'serviceworker-module'].some(flag => flags.has(flag)) ? 'https' : 'http';
+}
+// A test with this flag comes from the www subdomain.
+export const subdomainOf = test => flagsOf(test).has('www') ? 'www.' : '';

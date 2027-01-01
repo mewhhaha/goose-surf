@@ -147,6 +147,118 @@ Replay reproduced the coverage, receipts and summary byte for byte. The receipt
 SHA-256 is `2109846605c556c3887af3c488f2f9e45d5433510a06dcb9b5422cc486016e25`.
 The other 133,542 URLs per host are unrun in this snapshot.
 
+## Issue #485 · Protocols from the manifest
+
+[Build `eb067e72`](https://github.com/mewhhaha/goose-surf/commit/eb067e7211f5cf6d74af092366200d58f4c228d6)
+ran the URLs of [#485](https://github.com/mewhhaha/goose-surf/issues/485) on both hosts
+at WPT `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Before [plan version 6](wpt-shards.md#protocols)
+the planner deferred all 823 for their protocol. The [1,682 receipts](wpt-ledger-485.json)
+hold one first attempt per URL and host, with a 31-second deadline and no retries.
+
+| Server | URLs | Node pass | Native pass |
+|---|---:|---:|---:|
+| HTTPS | 538 | 502 | 501 |
+| HTTP/2 | 284 | 213 | 214 |
+| HTTP/3 | 1 | unavailable | unavailable |
+| **Total** | **823** | **715** | **715** |
+
+| Host | Run | Pass | Fail | Timeout | Harness error |
+|---|---:|---:|---:|---:|---:|
+| Node | 822 | 715 | 94 | 12 | 1 |
+| Native | 822 | 715 | 94 | 12 | 1 |
+
+The manifest's flags give six more HTTPS URLs than the 532 that the issue counts.
+`/websockets/binary/001.html?wpt_flags=websocket-h3` stays deferred as `HTTP/3
+unavailable`, because neither host has HTTP/3. The receipts also have the 19 other
+URLs that share a shard with these. Both hosts pass 12 of them.
+
+Each row was checked against what the browser reported, and `report` accepted all
+1,682. The [transport record](wpt-transport-485.jsonl) has the protocol, the workers
+and the socket handshakes of every row.
+
+| What the browser reported, the same on both hosts | URLs |
+|---|---:|
+| The document came by HTTP/2 from port 8446 | 284 |
+| The document came by HTTP/1.1 from port 8443 | 538 |
+| The test's script ran in a service worker | 543 |
+| The test's script ran in a dedicated worker, over HTTP/2 | 74 |
+| The test's script ran in a shared worker, over HTTP/2 | 14 |
+
+The four service worker files that had run before, over plain HTTP, now run over HTTPS
+and pass on both hosts again: `microtasks/serviceworker.any.serviceworker.html` and the
+`object`, `resolve` and `url` files of `import-meta` with `.any.serviceworker-module.html`.
+
+What fails stays as it is. 103 URLs fail on both hosts. The pinned Chromium ran the
+111 that failed somewhere, once and with the same deadline.
+
+| Cause | Node | Native | Chromium 159 |
+|---|---:|---:|---:|
+| No `WebSocketStream` or `WebSocketError` | 45 | 45 | 20 of 45 |
+| No preloads or timing from Early Hints | 27 | 26 | 24 of 27 |
+| Sockets that send more than the [HTTP/2 server takes](wpt-shards.md#https-on-the-native-host) | 6 | 6 | 4 of 6 |
+| Five other HTTP/2 files | 5 | 5 | 4 of 5 |
+| `/websockets/cookies/007.html?wss&wpt_flags=https` | 1 | 1 | 1 of 1 |
+| Tests in a service worker | 23 | 24 | 21 of 27 |
+| **Total** | **107** | **107** | **74 of 111** |
+
+- Most tests that fail in a service worker check features that the hosts lack anywhere,
+  such as `owning` streams and `URLPattern.generate()`.
+- Only native fails four of them, which send or read unusual header bytes or use a name
+  with a trailing dot. Only Node fails three: `delivery-type.tentative` and the `default`
+  and `wss` variants of `third-param-ignored`. Those two pass only sometimes on Node, and
+  the Node host of `main` does the same.
+- Node's HTTP/2 library lets invalid Early Hints through, so only Node fails
+  `invalid-headers-in-early-hints.h2.window.html`.
+
+The runs found four defects in the hosts' sockets. Each is fixed, with a check in
+[`test/http2.mjs`](../test/http2.mjs).
+
+- Native closed with code 1000 when a page gave none. The code is now absent, and both
+  ends see 1005.
+- Native kept the cookies of a handshake only when the header was written in lower
+  case, and Node kept only the first of several.
+- Native sent no `error` event before an unclean close.
+- Neither host sent the credentials in a socket's URL.
+
+The review found another defect, which these 822 URLs do not show. Native waited until
+the deadline when an HTTP/2 answer ended just as the host paused its reading. The
+`bursts` check in the same file covers it.
+
+The 217 shards per host went through `wpt-shards.py run` and `merge` in network
+namespaces that had only a loopback interface, in three batches per host. An earlier
+start of this run was stopped and discarded, because a new WPT checkout took more than a
+minute to start its server and broke the first shard of each batch. All shards then ran
+again from the beginning, and nothing of the stopped run is in the receipts.
+
+The receipts replace those of build `db35a268`, where each host passed 714. Since then the
+outcome changed for one URL on native and five on Node.
+
+- Four timeouts became passes: `interleaved-cursors-small` and
+  `nested-cloning-large-multiple` on Node, and `encodeInto-tail-unmodified` on both hosts.
+- The two variants of `third-param-ignored` above went from pass to fail on Node.
+
+These runs used Node 26.7. CI uses Node 24.22, where every WebSocket over HTTP/2 failed
+until a fix after `db35a268`. A repeat with that fix on Node 24.22.3, before the review and
+outside of these receipts, passed 717 of the 822.
+
+```sh
+python3 -B tools/wpt-ledger.py out/MANIFEST.json out/ledger-485 \
+  --receipts docs/wpt-ledger-485.json
+python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json --current-tree \
+  --ledger out/ledger-485 >out/conformance-485.json
+```
+
+Replay reproduced the coverage, receipts and summary byte for byte. The receipt
+SHA-256 is `36c2e2b2fdcdee65ee52ec3ba2fae1ca62d87e1384eb549600a33578a57840c3`. The transport record comes from the merged `report.json`.
+
+```sh
+jq -c '[.hosts | to_entries[] | .key as $host | .value.results | to_entries[]
+  | {url: .key, host: $host} + .value.transport] | sort_by(.url, .host)[]' \
+  report.json >docs/wpt-transport-485.jsonl
+```
+
+The other 132,793 URLs per host are unrun in this snapshot.
+
 ## Issue #495 · Frame globals and opaque XML
 
 [First attempts](wpt-ledger-495.json) on [`b1cf4d59`](https://github.com/mewhhaha/goose-surf/commit/b1cf4d59c75102e666b53f92251a39a3dfc25304) retain one TIMEOUT (#206 ID 34) and three FAIL (40, 174–175) on each Surf host. Chromium 1259 passed 34 and 174–175. All three denied the opaque XML document read in 40. The [four-URL analysis](wpt-495.md) separates the #95/#486 gates from the two fixed same-origin channel defects. The 31-second runs had no retries. The other 133,630 URLs per host are unrun in this snapshot.
