@@ -64,3 +64,15 @@ tables and filter limits in `src/ks_h264_tables.goose` were taken from
 goose-h264. See [OpenH264's BSD license](licenses/openh264-BSD). No OpenH264
 code is compiled into the browser. FFmpeg and Chromium only serve as
 references in the tests.
+
+## AV1 decoder
+
+`src/ks_av1.goose`, `src/ks_av1_pixels.goose` and `src/ks_av1_tables.goose`
+follow the AV1 specification and
+[libgav1 v0.20.0](https://chromium.googlesource.com/codecs/libgav1/+/refs/tags/v0.20.0).
+The probabilities, scan orders, filters and quantizer steps are its tables. The
+transforms were generated from the C functions of
+[dav1d 1.5.5](https://code.videolan.org/videolan/dav1d/-/tree/1.5.5). See
+[libgav1's Apache license](licenses/libgav1-APACHE-2.0) and
+[dav1d's BSD license](licenses/dav1d-BSD). No code of either is compiled into
+the browser.

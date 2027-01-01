@@ -737,3 +737,34 @@ python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-488-classic \
 
 This replay is byte for byte the same too. The SHA-256 is
 `9236cfc075498f2ff6067827250d2401a7f5face86861e41887e08e22f67f9b0`.
+
+## WebDriver Classic with BiDi first attempts (#490)
+
+[Build `97aa6d6a`](https://github.com/mewhhaha/goose-surf/commit/97aa6d6a5058e69a922f0a9d75ff1e454c602778)
+(tree `68c59c9d5ff27caf886d697b804986ffd259a325`) ran the 6 interoperability
+URLs through [stock wptrunner](webdriver-bidi.md#stock-wpt) at the pinned WPT
+revision, with WPT's own deadlines. The
+[12 normalized receipts](wpt-ledger-490.json) are the only attempts at this
+build. The same files ran on earlier builds while the driver was being changed.
+Before it, two of the six passed.
+
+| Host | URLs | Pass | Fail | Setup error | Unsupported | Timeout | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | 6 | 4 | 1 | 1 | 0 | 0 | 0 |
+| Native | 6 | 4 | 1 | 1 | 0 | 0 | 0 |
+
+The [BiDi page](webdriver-bidi.md#both-protocols-in-one-session) gives the
+reasons. Both hosts used engine
+`f0f50042718968e3168e3d4443fee942db35f5d3990cea7c5e8827a58ae486ec`. The host
+digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
+(Node) and `2c50fb4f33758c78e3b3ce5ed1b5dd0910ed5ecc0d5bbda9fc418adfa6acab73`
+(native).
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-490 \
+  --receipts docs/wpt-ledger-490.json
+```
+
+Replay reproduced the original coverage, receipts and summary byte for byte.
+The normalized receipt SHA-256 is
+`e910db7a3d980a90e9cfc0de7d8b4e771e2bab5a7e2d2ed44039cd46db86c476`.

@@ -1,7 +1,6 @@
 // The commands of a session. Each is [method, path, options, run]: `prompts`
 // false leaves an open prompt alone, `top` needs only the window and not the
 // frame, and `none` neither. https://w3c.github.io/webdriver/#endpoints
-import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
@@ -10,12 +9,11 @@ import { timeouts } from './capabilities.mjs';
 import { CdpError } from './cdp.mjs';
 import { WebDriverError, invalid } from './errors.mjs';
 import { NULL_KEY, graphemes, isModifier, needsShift } from './keys.mjs';
+import { ELEMENT, FRAME, SHADOW, WINDOW, readSharedId, sharedId } from './nodes.mjs';
 import { printing, repack } from './pictures.mjs';
 import { SCREEN } from './session.mjs';
 import { become, rect } from './windows.mjs';
 
-const ELEMENT = 'element-6066-11e4-a52e-4f735466cecf', SHADOW = 'shadow-6066-11e4-a52e-4f735466cecf';
-const WINDOW = 'window-fcc6-11e5-b4f8-330a88ab9d7f', FRAME = 'frame-075b-4da1-b6ba-e579c2d3230a';
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const string = (value, name) => { if (typeof value !== 'string') throw invalid(`${name} is not a string`); return value; };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -136,8 +134,8 @@ command('POST', 'frame', { top: true, prompts: 'late' }, async (session, body) =
   if (typeof id === 'number') next = await tab.childAt(frame, id);
   else {
     const element = string(id[ELEMENT], 'the element');
-    await session.ask('hold', { id: element });
-    next = await tab.frameOf(await tab.object(frame, 'function (id) { return this.node(id); }', [{ value: element }]));
+    await session.ask('check', { element });
+    next = await tab.frameOf(element);
   }
   if (!next || next.parent !== frame) throw new WebDriverError('no such frame', 'there is no such frame');
   session.switchFrame(next);
@@ -169,19 +167,18 @@ for (const [path, from] of [['', null], ['element/:id/', 'element'], ['shadow/:i
   command('POST', `${path}elements`, { prompts: 'late' }, find(from, true));
 }
 const ask = (name, ...names) => async (session, body, params) => {
-  const args = { id: params.id };
+  const args = { element: params.id };
   for (const key of names) args[key] = params[key];
   return await session.ask(name, args) ?? null;
 };
 command('GET', 'element/active', {}, async session => await session.ask('active') ?? null);
 command('GET', 'element/:id/shadow', {}, async (session, body, { id }) => {
-  const open = await session.ask('shadow', { id });
+  const open = await session.ask('shadow', { element: id });
   if (open) return open;
-  const { tab, frame } = session, objectId = await tab.object(frame, 'function (id) { return this.node(id); }', [{ value: id }]);
-  const { node } = await tab.send('DOM.describeNode', { objectId }), root = node.shadowRoots?.find(r => r.shadowRootType !== 'user-agent');
+  const { tab, frame } = session, { node } = await tab.send('DOM.describeNode', { backendNodeId: readSharedId(id).backendNodeId });
+  const root = node.shadowRoots?.find(r => r.shadowRootType !== 'user-agent');
   if (!root) throw new WebDriverError('no such shadow root', 'the element has no shadow root');
-  const { object } = await tab.send('DOM.resolveNode', { backendNodeId: root.backendNodeId, executionContextId: frame.context });
-  return (await tab.run(frame, 'function (root) { return this.refer(root); }', [{ objectId: object.objectId }])).value;
+  return { [SHADOW]: sharedId({ frameId: frame.id, loaderId: frame.loader, backendNodeId: root.backendNodeId }) };
 });
 command('GET', 'element/:id/selected', {}, ask('selected'));
 command('GET', 'element/:id/attribute/:name', {}, ask('attribute', 'name'));
@@ -192,32 +189,19 @@ command('GET', 'element/:id/rect', {}, ask('rect'));
 command('GET', 'element/:id/enabled', {}, ask('enabled'));
 command('GET', 'element/:id/displayed', {}, ask('displayed'));
 command('POST', 'element/:id/clear', {}, ask('clear'));
-command('GET', 'element/:id/property/:name', {}, async (session, body, { id, name }) => {
-  session.known(id);
-  const { tab, frame } = session;
-  const result = await gone(session, tab.race(tab.run(frame, 'function (id, name) { return this.property(id, name); }', [{ value: id }, { value: name }])));
-  return result ? outgoing(session, tab, tab.read(result.value) !== undefined ? result.value : { value: null }) : null;
-});
+command('GET', 'element/:id/property/:name', {}, ask('property', 'name'));
 // The accessibility tree's own words for an element.
 const computed = pick => async (session, body, { id }) => {
-  await session.ask('hold', { id });
-  const { tab, frame } = session, objectId = await tab.object(frame, 'function (id) { return this.node(id); }', [{ value: id }]);
-  const { nodes } = await tab.send('Accessibility.getPartialAXTree', { objectId, fetchRelatives: false });
+  await session.ask('check', { element: id });
+  const { nodes } = await session.tab.send('Accessibility.getPartialAXTree', { backendNodeId: readSharedId(id).backendNodeId, fetchRelatives: false });
   return pick(nodes[0]);
 };
 command('GET', 'element/:id/computedrole', {}, computed(node => node?.role?.value ?? 'none'));
 command('GET', 'element/:id/computedlabel', {}, computed(node => node?.name?.value ?? ''));
-const gone = async (session, promise) => {
-  try { return await promise; } catch (error) {
-    if (!(error instanceof CdpError) || !error.gone) throw error;
-    session.frame;
-    throw new WebDriverError('stale element reference', 'the document has gone');
-  }
-};
 
 command('POST', 'element/:id/click', {}, async (session, body, { id }) => {
   const { tab, frame } = session, { main } = tab, before = new Map([...tab.frames.values()].map(f => [f, f.loads]));
-  const at = await session.ask('clicking', { id });
+  const at = await session.ask('clicking', { element: id });
   if (at) {
     const offset = await tab.offset(frame), place = { x: at.x + offset.x, y: at.y + offset.y, modifiers: 0 };
     // One tick: the page has no turn of its own between the press and the release.
@@ -238,8 +222,8 @@ command('POST', 'element/:id/value', { prompts: 'late' }, async (session, body, 
   const text = string(body.text, 'text');
   session.frame;
   await session.prompts();
-  const { tab, frame } = session;
-  const how = await session.ask('typing', { id, text, strict: session.capabilities.strictFileInteractability });
+  const { tab } = session;
+  const how = await session.ask('typing', { element: id, text, strict: session.capabilities.strictFileInteractability });
   if (!how || how.done) return null;
   if (how.file) {
     const paths = text ? text.split('\n') : [];
@@ -249,8 +233,7 @@ command('POST', 'element/:id/value', { prompts: 'late' }, async (session, body, 
     // A multiple input adds to the files that this session gave it.
     const had = how.multiple && how.files ? session.files.get(id) ?? [] : [];
     const files = had.length === how.files ? [...had, ...paths] : paths;
-    const objectId = await tab.object(frame, 'function (id) { return this.node(id); }', [{ value: id }]);
-    await tab.race(tab.send('DOM.setFileInputFiles', { files, objectId }));
+    await tab.race(tab.send('DOM.setFileInputFiles', { files, backendNodeId: readSharedId(id).backendNodeId }));
     session.files.set(id, files);
     return null;
   }
@@ -280,26 +263,28 @@ const parse = script => {
   try { new Function(script); return false; } catch {}
   try { new AsyncFunction(script); return true; } catch (error) { throw new WebDriverError('javascript error', String(error)); }
 };
-// Checks the references among a script's arguments. Windows and frames
-// become objects of the document, by their place in a list.
-const incoming = async (session, tab, frame, value, objects, seen = 0) => {
-  if (Array.isArray(value)) return Promise.all(value.map(v => incoming(session, tab, frame, v, objects)));
-  if (!isObject(value)) return value;
-  if (ELEMENT in value) { session.known(string(value[ELEMENT], 'an element')); return { [ELEMENT]: value[ELEMENT] }; }
-  if (SHADOW in value) { session.known(string(value[SHADOW], 'a shadow root'), 'no such shadow root', 'detached shadow root'); return { [SHADOW]: value[SHADOW] }; }
-  for (const [key, code] of [[WINDOW, 'no such window'], [FRAME, 'no such frame']]) if (key in value) {
-    const id = string(value[key], 'a window'), target = key === FRAME ? tab.frames.get(id)?.parent && tab.frames.get(id) : session.tabs.get(id)?.main;
-    if (!target) throw new WebDriverError(code, `unknown reference: ${id}`);
-    const at = objects.length;
-    objects.push(await windowObject(tab, frame, target));
-    return { [key]: at };
-  }
-  const result = {};
-  for (const [key, it] of Object.entries(value)) result[key] = await incoming(session, tab, frame, it, objects);
-  return result;
+// Reads the references among a script's arguments. Each becomes a place in the
+// list of what they are to.
+const incoming = async (session, tab, frame, value, objects, group) => {
+  const refer = async (key, object) => ({ [key]: objects.push(await object) - 1 });
+  const read = async value => {
+    if (Array.isArray(value)) return Promise.all(value.map(read));
+    if (!isObject(value)) return value;
+    if (ELEMENT in value) return refer(ELEMENT, tab.node(frame, string(value[ELEMENT], 'an element'), false, group));
+    if (SHADOW in value) return refer(SHADOW, tab.node(frame, string(value[SHADOW], 'a shadow root'), true, group));
+    for (const [key, code] of [[WINDOW, 'no such window'], [FRAME, 'no such frame']]) if (key in value) {
+      const id = string(value[key], 'a window'), target = key === FRAME ? tab.frames.get(id)?.parent && tab.frames.get(id) : session.tabs.get(id)?.main;
+      if (!target) throw new WebDriverError(code, `unknown reference: ${id}`);
+      return refer(key, windowObject(tab, frame, target, group));
+    }
+    const result = {};
+    for (const [key, it] of Object.entries(value)) result[key] = await read(it);
+    return result;
+  };
+  return read(value);
 };
 // Another frame's window, as a frame of the same page sees it.
-const windowObject = async (tab, frame, target) => {
+const windowObject = async (tab, frame, target, objectGroup) => {
   if (target.tab !== tab) throw new WebDriverError('javascript error', 'a window of another page cannot be an argument');
   const path = [];
   for (let f = target; f.parent; f = f.parent) {
@@ -309,37 +294,15 @@ const windowObject = async (tab, frame, target) => {
     if (index < 0) throw new WebDriverError('no such frame', 'the frame has gone');
     path.unshift(index);
   }
-  return tab.object(frame, 'function (path) { let w = window.top; for (const i of path) w = w[i]; return w; }', [{ value: path }]);
-};
-// Turns the windows that a script gave back into references to them.
-const outgoing = async (session, tab, { value, windows = [] }) => {
-  if (!windows.length) return value;
-  const marks = [];
-  for (const [index, { path, here }] of windows.entries()) {
-    let owner = tab;
-    if (!here) {
-      const name = `webdriver ${randomUUID()}`;
-      await tab.ask(session.frame, 'mark', { index, name });
-      owner = null;
-      for (const other of session.tabs.values()) if (other !== tab && await other.ask(other.main, 'marked', { name })) owner = other;
-      await tab.ask(session.frame, 'unmark', { index, name });
-      if (!owner) throw new WebDriverError('javascript error', 'the window is not one of the session');
-    }
-    let frame = owner.main;
-    for (const at of path) { frame = frame && await owner.childAt(frame, at); }
-    if (!frame) throw new WebDriverError('stale element reference', 'the frame has gone');
-    marks.push(path.length ? { [FRAME]: frame.id } : { [WINDOW]: owner.id });
-  }
-  const replace = it => Array.isArray(it) ? it.map(replace) : !isObject(it) ? it : WINDOW in it ? marks[it[WINDOW]] : Object.fromEntries(Object.entries(it).map(([k, v]) => [k, replace(v)]));
-  return replace(value);
+  const { result: { objectId } } = await tab.send('Runtime.callFunctionOn', { functionDeclaration: 'path => { let w = window.top; for (const i of path) w = w[i]; return w; }', executionContextId: frame.context, arguments: [{ value: path }], objectGroup });
+  return { objectId };
 };
 const execute = asynchronous => async (session, body) => {
   const script = string(body.script, 'script');
   if (!Array.isArray(body.args)) throw invalid('args is not a list');
   const { tab, frame } = session;
   await session.prompts();
-  const waits = parse(script), objects = [], args = await incoming(session, tab, frame, body.args, objects);
-  const limit = session.timeouts.script;
+  const waits = parse(script), limit = session.timeouts.script;
   let timer;
   const late = new Promise((resolve, reject) => {
     if (limit !== null) timer = setTimeout(() => reject(new WebDriverError('script timeout', `the script did not finish in ${limit} ms`)), Math.min(limit, 2 ** 31 - 1));
@@ -347,11 +310,12 @@ const execute = asynchronous => async (session, body) => {
   late.catch(() => {});
   try {
     const result = await Promise.race([late, tab.race(tab.run(frame,
-      `function (args, asynchronous, waits, ...windows) { return this.run(${waits ? 'async ' : ''}function () {\n${script}\n}, args, asynchronous, waits, ...windows); }`,
-      [{ value: args }, { value: asynchronous }, { value: waits }, ...objects.map(objectId => ({ objectId }))], { awaitPromise: true, userGesture: false }))]);
-    if (!result) return null;
-    tab.read(result.value);
-    return await outgoing(session, tab, result.value);
+      `function (args, asynchronous, waits, ...objects) { return this.run(${waits ? 'async ' : ''}function () {\n${script}\n}, args, asynchronous, waits, ...objects); }`,
+      async group => {
+        const objects = [], args = await incoming(session, tab, frame, body.args, objects, group);
+        return [{ value: args }, { value: asynchronous }, { value: waits }, ...objects];
+      }, { awaitPromise: true, userGesture: false }))]);
+    return result ? tab.read(result) : null;
   } catch (error) {
     if (!(error instanceof CdpError) || !error.gone) throw error;
     // The document that would have answered has gone. Nothing else can.
@@ -448,7 +412,7 @@ const picture = async (session, clip) => {
 };
 command('GET', 'screenshot', { top: true }, session => picture(session));
 command('GET', 'element/:id/screenshot', {}, async (session, body, { id }) => {
-  const box = await session.ask('picture', { id }), { tab, frame } = session;
+  const box = await session.ask('picture', { element: id }), { tab, frame } = session;
   if (!box) return null;
   if (!(box.width > 0 && box.height > 0)) throw new WebDriverError('unable to capture screen', 'the element has no size');
   const offset = await tab.offset(frame);

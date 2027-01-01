@@ -36,6 +36,16 @@ function checkWebM() {
   assert.throws(() => webmTracks(film([...time,0xa3,0x81,0x81,0x40,1,0x80])), TypeError);
   assert.throws(() => videoWebM(film([...time,0xa3,0xff,0x81,1,2,128,9])), TypeError);
   assert.throws(() => videoWebM(film([...time,0xa3,0x81,0x40])), TypeError);
+  // An AV1 film can have its sequence header only in the track's description.
+  const av1 = new Function('$', 'K', source + '\nreturn videoWebM;')({symbol:Symbol, videoCodec:() => 16}, {});
+  const entry = [0xae,0x9c,0x83,0x81,1,0xd7,0x81,1,0x86,0x85,86,95,65,86,49,
+    0x63,0xa2,0x86,0x81,0,0,0,10,7,0xe0,0x86,0xb0,0x81,16,0xba,0x81,16];
+  entry[1] = 0x80+entry.length-2;
+  const {codec, packet} = av1(Uint8Array.from([...header,0x18,0x53,0x80,0x67,0xff,...info,
+    0x16,0x54,0xae,0x6b,0x80+entry.length,...entry,...cluster,...time,...block]));
+  assert.equal(codec, 4);
+  assert.deepEqual([...new Uint8Array(packet(0,true))], [10,7,9]);
+  assert.deepEqual([...new Uint8Array(packet(0,false))], [9]);
 }
 checkWebM();
 
@@ -220,8 +230,8 @@ try {
   const a = await goose.newPage();
   await a.goto(url);
   const disabled = process.argv.includes('--no-video');
-  // The decoders are written in Goose. There are no encoders, and no AV1.
-  const decodes = f => !disabled && !f.codec.startsWith('av01');
+  // The decoders are written in Goose. There are no encoders.
+  const decodes = () => !disabled;
   for (const f of formats) {
     const support = await a.evaluate(async f => [
       (await VideoEncoder.isConfigSupported({...f,width:64,height:48})).supported,
@@ -232,6 +242,7 @@ try {
   if (!disabled) {
     console.log('ok', await checkFilms(goose,'vp9.json'), 'VP9 films match libvpx');
     console.log('ok', await checkFilms(goose,'h264.json'), 'H.264 films match FFmpeg');
+    console.log('ok', await checkFilms(goose,'av1.json'), 'AV1 films match dav1d');
   }
   if (!disabled || process.env.CHROMIUM) {
     chrome = await chromium.launch({executablePath:process.env.CHROMIUM});

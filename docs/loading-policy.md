@@ -23,7 +23,9 @@ worker loads must also qualify. Omitting the list permits
 other loopback ports. A list can also give fixtures
 [names of their own](#names-and-proxies-for-fixtures).
 Do not rely on the Node adapter for enforcement.
-Keep other local services separate from the fixtures.
+Keep other local services separate from the fixtures. As in Chromium, both hosts
+refuse every load from a port on the Fetch standard's list of bad ports, such as
+6667, whatever the list allows.
 
 ## HTTPS fixtures
 

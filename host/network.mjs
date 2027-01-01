@@ -1972,7 +1972,7 @@ export class PageNetwork {
       let fetchSite = kind === 'document' && (!firstFrom || !(firstFrom.startsWith('http:') || firstFrom.startsWith('https:'))) ? 'none' : 'same-origin';
       for (let n = 0; n <= MAX_REDIRECTS; n++) {
         const target = new URL(hop);
-        if (script && isBadPortObj(target)) return fail('net::ERR_UNSAFE_PORT');
+        if (isBadPortObj(target)) return fail('net::ERR_UNSAFE_PORT');
         const isHttp = target.protocol === 'http:' || target.protocol === 'https:';
         const from = kind === 'document' ? frame.navigationSource : (sourceSite || frame.site);
         const crossOrigin = kind !== 'document' && isHttp && target.origin !== origin;
