@@ -137,7 +137,7 @@ export class ServiceWorkers {
       this.#notify(r);
       return describe(r);
     }
-    const result = await page.network.load(frame,{kind:'worker',url,redirect:'error',bypassWorkers:true});
+    const result = await page.network.load(frame,{kind:'worker',dest:'serviceworker',url,redirect:'error',bypassWorkers:true});
     if (r.cleared) return failure('Registration cleared','AbortError');
     if (this.#closed || r.removed || frame.closed || frame.base !== base) return failure('Registration interrupted');
     if (result.error || result.status < 200 || result.status >= 300 || result.url !== url)
@@ -325,7 +325,7 @@ export class ServiceWorkers {
     for (const v of this.#versions.values()) if (v.reg.origin === origin && v.worker && v.worker.engine !== from && matches(v.worker.page))
       v.worker?.engine.message('broadcast',broadcast);
   }
-  async intercept(frame,request,kind,signal,loaderId,navigation) {
+  async intercept(frame,request,kind,signal,loaderId,navigation,destination) {
     const r = kind === 'document' ? this.#match(request.url,frame.main ?
       this.#context.storageSite(frame.page,request.url) : this.#site(frame))?.active : frame.controller;
     if (!r || new URL(request.url).origin !== r.reg.origin ||
@@ -348,7 +348,7 @@ export class ServiceWorkers {
       r.requests.set(id,done);
       if (signal.aborted) { cancel(); return; }
       signal.addEventListener('abort',cancel,{once:true});
-      this.#send(r,{type:'fetch',id,kind,navigation,clientId:kind === 'document' ? '' : clientId(frame),
+      this.#send(r,{type:'fetch',id,kind,destination,navigation,clientId:kind === 'document' ? '' : clientId(frame),
         resultingClientId:kind === 'document' && loaderId ? frame.id + '.' + loaderId : '',
         url:request.url,method:request.method,body:request.body?.toString('latin1'),
         headers:request.headers.filter(([k])=>!/^(cookie|authorization|proxy-authorization|host|connection)$/i.test(k))});

@@ -1348,7 +1348,7 @@ K.enterWorker = o => {
       const startTime = K.now();
       let r;
       if (policies.length && !mayLoad('script', url, null, { parsed: false })) bad();
-      if (url.startsWith('data:')) r = dataURL(url); else if (url.startsWith('blob:')) r = blobResponse(url, 'GET'); else r = K.ask('load', { kind: 'worker', url });
+      if (url.startsWith('data:')) r = dataURL(url); else if (url.startsWith('blob:')) r = blobResponse(url, 'GET'); else r = K.ask('load', { kind: 'worker', dest: 'script', url });
       if (!r || r.error || r.status >= 300) bad();
       if (/^https?:/i.test(url)) {
         const type = (r.headers ?? []).filter(([k]) => lc(k) === 'content-type').pop()?.[1] ?? '';

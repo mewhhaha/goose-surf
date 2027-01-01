@@ -14,6 +14,12 @@ const KEEP_BODIES = 128;
 export const javascriptMime = mime =>
   /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i.test(mime);
 const TYPES = { document: 'Document', stylesheet: 'Stylesheet', image: 'Image', script: 'Script', module: 'Script', font: 'Font', fetch: 'Fetch', xhr: 'XHR', eventsource: 'EventSource', worker: 'Script', prefetch: 'Other', media: 'Media', cspreport: 'CSPViolationReport' };
+// What a request is for, in the web's words. Modules and the scripts of workers are for more than one
+// thing, and say so in `dest`.
+const destinationOf = (kind, dest) => kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? dest || 'script' :
+  kind === 'worker' ? dest || 'worker' : kind === 'cspreport' ? 'report' : kind === 'image' || kind === 'script' || kind === 'font' ? kind : '';
+// The mode that goes with it. importScripts() asks like a <script>.
+const fetchModeOf = (kind, dest, mode, script) => script || kind === 'font' ? mode : kind === 'worker' && dest !== 'script' ? 'same-origin' : 'no-cors';
 const ACCEPT = {
   document: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
   stylesheet: 'text/css,*/*;q=0.1', image: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
@@ -721,9 +727,7 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
     if (oInfo.trustworthy) {
       const script = kind === 'fetch' || kind === 'xhr' || kind === 'eventsource' || kind === 'module' ||
         ((kind === 'script' || kind === 'media' || kind === 'image' || kind === 'font' || kind === 'stylesheet') && mode === 'cors');
-      const sfd = kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? (dest || 'script') :
-        (kind === 'fetch' || kind === 'xhr' || kind === 'eventsource') ? 'empty' : kind;
-      const sfm = (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors';
+      const sfd = destinationOf(kind, dest) || 'empty', sfm = fetchModeOf(kind, dest, mode, script);
       secPairs.push(['sec-fetch-dest', sfd], ['sec-fetch-mode', sfm], ['sec-fetch-site', 'same-origin']);
       secOut.push(['Sec-Fetch-Dest', sfd], ['Sec-Fetch-Mode', sfm], ['Sec-Fetch-Site', 'same-origin']);
       const sfdJ = JSON.stringify(sfd), sfmJ = JSON.stringify(sfm);
@@ -2078,8 +2082,8 @@ export class PageNetwork {
           if ((script || kind === 'font') && tainted && mode !== 'no-cors' && !h.has('origin')) h.set('origin', sent);
           if (referer) h.set('referer', referer);
           if (isHttp && isTrustworthy(target)) {
-            h.set('sec-fetch-dest', kind === 'document' ? (frame.main ? 'document' : 'iframe') : kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? dest ?? 'script' : ['fetch','xhr','eventsource'].includes(kind) ? 'empty' : kind);
-            h.set('sec-fetch-mode', kind === 'document' ? 'navigate' : (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors');
+            h.set('sec-fetch-dest', kind === 'document' ? (frame.main ? 'document' : 'iframe') : destinationOf(kind, dest) || 'empty');
+            h.set('sec-fetch-mode', kind === 'document' ? 'navigate' : fetchModeOf(kind, dest, mode, script));
             h.set('sec-fetch-site', fetchSite);
           }
           if (given && !h.has('authorization')) h.set('authorization', given);
@@ -2191,7 +2195,7 @@ export class PageNetwork {
         } else {
           if (!fontHit && page.context.services && !this.bypass.size && !bypassWorkers &&
               !frame.serviceWorker && !tainted) {
-            response = await page.context.services.intercept(frame,request,kind,control.signal,loaderId,navigation);
+            response = await page.context.services.intercept(frame,request,kind,control.signal,loaderId,navigation,this._purpose(frame, kind, dest).destination);
             if (response?.error) return fail(control.signal.aborted ? 'net::ERR_ABORTED' : 'net::ERR_FAILED');
           }
           if (!response && client) {
@@ -4648,8 +4652,7 @@ export class PageNetwork {
   _purpose(frame, kind, dest, initiator, worker) {
     const child = frame.object ? 'object' : 'iframe';
     return {
-      destination: kind === 'document' ? (frame.main ? 'document' : child) : kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? dest ?? 'script'
-        : ['image', 'script', 'font', 'worker'].includes(kind) ? kind : '',
+      destination: kind === 'document' ? (frame.main ? 'document' : child) : destinationOf(kind, dest),
       initiatorType: kind === 'document' ? (frame.main ? null : child) : typeof initiator === 'string' ? initiator.slice(0, 64) : kind === 'worker' ? 'script' : null,
       ...worker && { worker: true },
     };
