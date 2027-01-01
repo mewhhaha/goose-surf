@@ -735,10 +735,11 @@ recursive fn materialize(es: Es&, o: i64) {
         if (tm.flags & TF_GEN) != 0 {
             var gp = intrinsic_in(es, world_realm(fn_world(es.objs[o].pv)), P_GENERATOR);
             if (tm.flags & TF_ASYNC) != 0 { gp = intrinsic_in(es, world_realm(fn_world(es.objs[o].pv)), P_ASYNC_GENERATOR); }
-            let proto = obj_new(es, gp, OC_PLAIN);
+            let proto = obj_new_in(es, world_realm(fn_world(es.objs[o].pv)), gp, OC_PLAIN);
             add_prop(es, o, A_PROTOTYPE, v_obj(proto), PF_WRITE);
         } else if es.objs[o].ctor {
-            let proto = obj_new(es, intrinsic_in(es, world_realm(fn_world(es.objs[o].pv)), P_OBJECT), OC_PLAIN);
+            let r = world_realm(fn_world(es.objs[o].pv));
+            let proto = obj_new_in(es, r, intrinsic_in(es, r, P_OBJECT), OC_PLAIN);
             add_prop(es, proto, A_CONSTRUCTOR, v_obj(o), PF_HIDDEN);
             add_prop(es, o, A_PROTOTYPE, v_obj(proto), PF_WRITE);
         }
@@ -1782,7 +1783,7 @@ recursive fn enter_frame(es: Es&, f: i64, argbase: i64, argc: i64, construct: bo
             else {
                 let proto, ok = constructor_proto_for(es, newtarget, P_OBJECT, f);
                 if !ok { return false; }
-                thisv = v_obj(obj_new(es, proto, OC_PLAIN));
+                thisv = v_obj(obj_new_in(es, world_realm(fn_world(es.objs[f].pv)), proto, OC_PLAIN));
             }
         } else if (flags & TF_STRICT) == 0 && thisv.k != VK_OBJ {
             let world = fn_world(es.objs[f].pv);
@@ -1876,7 +1877,7 @@ recursive fn jit_try_construct(es: Es&, f: i64, argbase: i64, argc: i64, newtarg
         if !okp { es.sp = argbase - 2; return true, false; }
         proto = p;
     }
-    let inst = obj_new(es, proto, OC_PLAIN);
+    let inst = obj_new_in(es, world_realm(fw), proto, OC_PLAIN);
     let inst_u = pv_tag(VK_OBJ, inst as i32);
     let nt_u = val_pack(newtarget);
 

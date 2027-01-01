@@ -85,7 +85,7 @@ if [[ "${1:-}" != --browser ]]; then
   rm -f out/es.wasm
 fi
 
-# Optional startup allocation hint and compressed web.snapshot for instant boot.
+# Optional startup allocation hint.
 if out/ks-engine --record-startup out/assets > out/assets/web.slots.new && [[ -s out/assets/web.slots.new ]]; then
   mv out/assets/web.slots.new out/assets/web.slots
 else
@@ -93,13 +93,18 @@ else
   echo 'Skipping the optional startup allocation profile' >&2
 fi
 
+# Each program starts from a snapshot of its JavaScript. Without one it compiles the text at each
+# start, which works, but only slower: no test would notice. So a build that can't record one fails.
 record_snapshot() {
-  local binary=$1 asset=$2 record=$3 pack=$4
-  rm -f "out/assets/$asset.seal" "out/assets/$asset.snapshot" out/ks-prelude.raw
-  if "out/$binary" "$record" out/assets > out/ks-prelude.raw && [[ -s out/ks-prelude.raw ]]; then
-    python3 tools/pack-assets.py "$pack" out/assets "out/assets/$asset.snapshot" < out/ks-prelude.raw || true
+  local binary=$1 asset=$2 record=$3 pack=$4 raw=out/ks-prelude.raw
+  rm -f "out/assets/$asset.seal" "out/assets/$asset.snapshot" "$raw"
+  if ! "out/$binary" "$record" out/assets > "$raw" || [[ ! -s "$raw" ]] ||
+     ! python3 tools/pack-assets.py "$pack" out/assets "out/assets/$asset.snapshot" < "$raw"; then
+    rm -f "$raw"
+    echo "Cannot record the startup snapshot of out/assets/$asset.js with out/$binary" >&2
+    return 1
   fi
-  rm -f out/ks-prelude.raw
+  rm -f "$raw"
 }
 
 record_snapshot ks-engine web --record-prelude --embed

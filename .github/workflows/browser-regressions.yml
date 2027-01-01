@@ -21,6 +21,7 @@ on:
       - '.github/workflows/browser-aot.yml'
       - 'build.sh'
       - 'tools/check-aot.py'
+      - 'tools/test-build.py'
       - 'tools/toolchain.sh'
       - 'tools/check-runtime'
       - 'tools/test-browser-package.py'
@@ -47,6 +48,7 @@ on:
       - 'tools/webdriver/**'
       - 'tools/atspi/**'
       - 'tools/wpt-product/**'
+      - 'tools/*wpt-jsshell*'
       - 'tools/*wpt-wdspec.py'
       - 'tools/*wpt-aamtest.py'
       - 'tools/*wpt-sweep.py'
@@ -105,7 +107,9 @@ jobs:
   serial:
     if: ${{ !(vars.GOOSE_SURF_SERIAL_BROWSER != '1' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # One runner takes all the steps of the other jobs: 41 minutes in a manual run, and up to 54 on a
+    # slower runner. The longest of the optional diagnostics takes 16 more.
+    timeout-minutes: 90
     env:
       WPT_HOST_KIND: both
     steps:
@@ -137,6 +141,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1
           npm ci --prefix examples
+      - &build_script
+        name: Check that a build without its startup snapshots fails
+        run: timeout 60s python3 -B tools/test-build.py
       - &compile_browser
         name: Build from source and check Classic navigation on both hosts
         id: build
@@ -3090,6 +3097,23 @@ jobs:
         run: |
           timeout 60s node test/page-replies.mjs
           KS_HOST=out/ks-serve timeout 60s node test/page-replies.mjs
+      - &js_shell
+        name: Run scripts without a page on both hosts
+        if: ${{ !cancelled() && steps.wpt.outcome == 'success' && steps.build.outcome == 'success' }}
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+        run: timeout 60s node tools/test-wpt-jsshell.mjs
+      - &request_metadata
+        name: Check CORS between two ports and what requests say they are for on both hosts
+        if: ${{ !cancelled() && steps.wpt.outcome == 'success' && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+        run: |
+          for check in cors-loopback request-destinations; do
+            KS_HOST= timeout 60s node "test/$check.mjs"
+            KS_HOST=out/ks-serve timeout 60s node "test/$check.mjs"
+          done
       - &private_file_bytes
         name: Check JSON quoting and the bytes of private files on both hosts
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -3368,6 +3392,7 @@ jobs:
       - *node_setup
       - *js_checks
       - *deps
+      - *build_script
       - *compile_browser
       - name: Package the exact build for this run
         id: publish
@@ -3601,6 +3626,8 @@ jobs:
       - *webm_files
       - *media
       - *page_replies
+      - *js_shell
+      - *request_metadata
       - *private_file_bytes
       - *huge_replies
       - *unheard_messages
