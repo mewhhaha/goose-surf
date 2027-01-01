@@ -3378,6 +3378,7 @@ fn frames(v: Session&, s: Store&, data: const u8[:]) -> i64 {
     var shown = -1;
     var at = 0;
     var open = false;
+    var spent = 0;
     while at < data.len {
         let head: i64 = data[at];
         at += 1;
@@ -3428,6 +3429,9 @@ fn frames(v: Session&, s: Store&, data: const u8[:]) -> i64 {
                     shown = r;
                     continue;
                 }
+                // A small picture file could ask for hours of work with hidden frames.
+                spent += f.up_w * f.h;
+                if most > 0 && spent > most * 8 { return -2; }
                 begin_frame(v, s);
                 open = true;
                 if kind == 6 {

@@ -122,16 +122,27 @@ fn av_ref(es: const Es&, meta: AvPart, name: i64, id: i64, nth: i64, back: bool 
     }
     return -1;
 }
+// Where the properties in a file's `ipco` box are, as avif_decode finds them.
+var av_props: AvPart[>..] = [];
+var av_kinds: i64[>..] = [];
+fn av_list_props(es: const Es&, meta: AvPart) {
+    av_props.clear(); av_kinds.clear();
+    let all = av_find(es, av_find(es, meta, AV_IPRP, 4), AV_IPCO);
+    var at = all.at;
+    while at >= 0 && at < all.end && av_kinds.len < 32767 {
+        let kind, b = av_box(es, at, all.end);
+        if kind < 0 { break; }
+        av_kinds.push(kind); av_props.push(b);
+        at = b.end;
+    }
+}
 // What an item says about itself under that name.
 fn av_prop(es: const Es&, meta: AvPart, id: i64, name: i64, skip: i64 = 0) -> AvPart {
     let all = av_find(es, meta, AV_IPRP, 4);
-    let props = av_find(es, all, AV_IPCO);
-    var left = skip;
-    var k = 0;
-    loop {
+    // There can be one box for each way to write the numbers, and an item is only in one of them.
+    for k in 4 {
         let map = av_find(es, all, AV_IPMA, 0, k);
-        if map.at < 0 || props.at < 0 { return AvPart {}; }
-        k += 1;
+        if map.at < 0 { break; }
         let long = av_8(es, map.at) > 0;
         let wide = (av_8(es, map.at + 3) & 1) != 0;
         var at = map.at + 8;
@@ -142,17 +153,20 @@ fn av_prop(es: const Es&, meta: AvPart, id: i64, name: i64, skip: i64 = 0) -> Av
             let n = av_8(es, at);
             at += 1;
             if item == id {
+                var left = skip;
                 for j in n {
                     let index = if wide { av_16(es, at + j * 2) & 32767 } else { av_8(es, at + j) & 127 };
-                    var p = props.at;
-                    for q in index - 1 { let kind, b = av_box(es, p, props.end); if kind < 0 { return AvPart {}; } p = b.end; }
-                    let kind, b = av_box(es, p, props.end);
-                    if index > 0 && kind == name { if left == 0 { return b; } left -= 1; }
+                    if index > 0 && index <= av_kinds.len && av_kinds[index - 1] == name {
+                        if left == 0 { return av_props[index - 1]; }
+                        left -= 1;
+                    }
                 }
+                return AvPart {};
             }
             at += if wide { n * 2 } else { n };
         }
     }
+    return AvPart {};
 }
 // Puts the bytes of an item after those in `out`.
 fn av_item(es: const Es&, meta: AvPart, id: i64, out: u8[>..]&) -> bool {
@@ -199,13 +213,13 @@ fn av_item(es: const Es&, meta: AvPart, id: i64, out: u8[>..]&) -> bool {
 fn av_sized(es: const Es&, at: i64, n: i64) -> i64 { return if n == 4 { av_32(es, at) } else if n == 8 { av_wide(es, at) } else { 0 }; }
 // The item with the transparency of another one, or -1.
 fn av_alpha_of(es: const Es&, meta: AvPart, id: i64) -> i64 {
-    var i = 0;
-    loop {
+    // Depth and gain maps can come first.
+    for i in 16 {
         let other = av_ref(es, meta, AV_AUXL, id, i, true);
-        if other < 0 { return -1; }
+        if other < 0 { break; }
         if av_is_alpha(es, av_prop(es, meta, other, AV_AUXC), 4) { return other; }
-        i += 1;
     }
+    return -1;
 }
 fn av_is_alpha(es: const Es&, p: AvPart, skip: i64) -> bool {
     return p.at >= 0 && (src_is(es, p.at + skip, "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha") || src_is(es, p.at + skip, "urn:mpeg:hevc:2015:auxid:1"));
@@ -235,7 +249,7 @@ fn av_planes(es: Es&, data: const u8[:], config: AvPart, session: i64&, look: Av
     let room = (look.w * look.h + 2 * cw * ch) * (if (bits & 64) != 0 { 2 } else { 1 });
     zeros_to(es.itmp, room);
     var args: i64[12] = [0; 12];
-    args[0] = -4; args[1] = session; args[2] = look.w; args[3] = look.h; args[6] = AVIF_MOST; args[11] = 3;
+    args[0] = -4; args[1] = session; args[2] = look.w; args[3] = look.h; args[6] = look.w * look.h; args[11] = 3;
     let got = ks_av1::codec(args[..], data, es.itmp[..room]);
     if got <= 0 || args[2] == 0 { session = 0; return 0; }
     session = args[1];
@@ -289,8 +303,8 @@ fn av_picture(es: Es&, meta: AvPart, id: i64, of: i64, look: AvLook&, out: u8[>.
         if size.at < 0 || !av_item(es, meta, tile, data) || av_planes(es, data[..], av_prop(es, meta, tile, AV_AV1C), session, one) == 0 { av_close(session); return false; }
         if i == 0 {
             first = one;
-            // Each tile starts on a whole colour sample.
-            if one.w * cols < w || one.h * rows < h || (cols > 1 && one.sx == 1 && (one.w & 1) != 0) || (rows > 1 && one.sy == 1 && (one.h & 1) != 0) { av_close(session); return false; }
+            // Each tile starts on a whole colour sample, and none is outside of the picture.
+            if one.w * cols < w || one.h * rows < h || one.w * (cols - 1) >= w || one.h * (rows - 1) >= h || one.w * one.h * rows * cols > AVIF_MOST * 2 || (cols > 1 && one.sx == 1 && (one.w & 1) != 0) || (rows > 1 && one.sy == 1 && (one.h & 1) != 0) { av_close(session); return false; }
         } else if one.w != first.w || one.h != first.h || one.depth != first.depth || one.sx != first.sx || one.sy != first.sy { av_close(session); return false; }
         let unit = if one.depth > 8 { 2 } else { 1 };
         let sx = one.sx; let sy = one.sy;
@@ -331,6 +345,7 @@ fn avif_decode(es: Es&, reuse: i64) -> i64 {
         return if some { id } else { -1 };
     }
     let meta = av_find(es, file, AV_META);
+    av_list_props(es, meta);
     let first = av_find(es, meta, AV_PITM, 4);
     if first.at < 0 { return -1; }
     let id = if av_8(es, first.at) == 0 { av_16(es, first.at + 4) } else { av_32(es, first.at + 4) };
@@ -650,14 +665,13 @@ fn av_row(planes: const u8[:], near: i64, far: i64, n: i64, deep: bool, out: i32
 // The track with the pictures, or with their transparency.
 fn av_track(es: const Es&, kind: i64) -> AvPart {
     let moov = av_find(es, av_file(es), AV_MOOV);
-    var i = 0;
-    loop {
+    for i in 16 {
         let t = av_find(es, moov, AV_TRAK, 0, i);
-        if t.at < 0 { return t; }
+        if t.at < 0 { break; }
         let name = av_find(es, av_find(es, t, AV_MDIA), AV_HDLR);
         if name.at >= 0 && av_32(es, name.at + 8) == kind { return t; }
-        i += 1;
     }
+    return AvPart {};
 }
 fn av_table(es: const Es&, trak: AvPart, name: i64) -> AvPart {
     return av_find(es, av_find(es, av_find(es, av_find(es, trak, AV_MDIA), AV_MINF), AV_STBL), name);
@@ -743,6 +757,7 @@ fn av_moment(es: Es&, trak: AvPart, nth: i64, session: i64&, look: AvLook&) -> i
     var data: u8[>..] = [];
     if nth == 0 { av_close(session); session = 0; }
     var at = if session == 0 { av_key(es, trak, nth) } else { nth };
+    var again = false;
     loop {
         let s = av_sample(es, trak, at);
         data.clear();
@@ -752,7 +767,8 @@ fn av_moment(es: Es&, trak: AvPart, nth: i64, session: i64&, look: AvLook&) -> i
         if got == 0 {
             // Others needed the decoder since: start again from a whole picture.
             let key = av_key(es, trak, nth);
-            if !held || key == nth { return 0; }
+            if !held || again || key == nth { return 0; }
+            again = true;
             at = key;
             continue;
         }

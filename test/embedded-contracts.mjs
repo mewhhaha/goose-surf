@@ -295,8 +295,12 @@ export const avifPictures = async ({ page }) => {
   const films = JSON.parse(readFileSync(new URL('./fixtures/avif.json', import.meta.url)));
   const bytes = n => Buffer.from(films[n], 'base64');
   const names = Object.keys(films);
+  // Its second picture is outside of the file.
+  const torn = bytes('moving');
+  torn.writeUInt32BE(0x7fffffff, torn.indexOf('stsz') + 20);
   const near = await serve({
     ...Object.fromEntries(names.map(n => [`/${n}.avif`, ['image/avif', bytes(n)]])),
+    '/torn.avif': ['image/avif', torn],
     '/cut.avif': ['image/avif', bytes('grid').subarray(0, 200)],
     '/plain.svg': svg(10, 10, '#a00'),
     '/': ['text/html', HEAD],
@@ -347,5 +351,12 @@ export const avifPictures = async ({ page }) => {
     assert.ok(close(shown, '009600'), shown);
     await page.waitForTimeout(700);
     assert.ok(close(await colours(page, [[16, 16]]), '009600'));
+
+    // A file without its second picture doesn't stop the page.
+    await page.goto(near.at + '/');
+    await page.evaluate(() => { const i = new Image(); i.src = '/torn.avif'; document.body.append(i); });
+    await page.waitForTimeout(800);
+    await page.screenshot();
+    assert.equal(await page.evaluate(() => 1 + 1), 2);
   } finally { near.close(); }
 };
