@@ -460,7 +460,11 @@ for the pinned reference. Browser regressions also selects the 17
 [#83 files](issue-wpt-6b154a0.tsv), reporting the 11 modern algorithm
 files separately. That selection omits HTTPS on native. Its localhost worker is a
 secure context, so the insecure-global assumptions in
-`historical.any.worker.html` do not hold there.
+`historical.any.worker.html` do not hold there. The [scheduled
+shards](wpt-shards.md#tests-that-need-names) run that file from `http://web-platform.test`,
+where they do. A page is a secure context only if every page around it is one too.
+[One test](../test/fixture-origins.mjs) checks which globals windows and workers have
+on `http:` and `https:` names and on `localhost`, in frames and in popups.
 
 With Fontconfig it can match fallback typefaces
 under the system font roots. With ICU it handles common decimal, currency,

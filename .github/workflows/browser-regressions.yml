@@ -3263,6 +3263,8 @@ jobs:
           timeout 180s node test/playwright-frames.mjs
           timeout 60s node test/iframe-policy.mjs
           KS_HOST=out/ks-serve timeout 60s node test/iframe-policy.mjs
+          timeout 60s node test/fixture-origins.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/fixture-origins.mjs
           timeout 60s node test/responsive-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/responsive-frames.mjs
           timeout 60s node test/many-frames.mjs
