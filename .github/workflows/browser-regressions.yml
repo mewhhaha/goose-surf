@@ -104,8 +104,8 @@ jobs:
   serial:
     if: ${{ !(vars.GOOSE_SURF_SERIAL_BROWSER != '1' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) }}
     runs-on: ubuntu-24.04
-    # One runner takes all the steps of the other jobs, which add up to 36 to 45 minutes, and is a fifth
-    # slower. The longest of the optional diagnostics takes 16 more. Steps have shorter limits of their own.
+    # One runner takes all the steps of the other jobs: 41 minutes in a manual run, and up to 54 on a
+    # slower runner. The longest of the optional diagnostics takes 16 more.
     timeout-minutes: 90
     env:
       WPT_HOST_KIND: both
