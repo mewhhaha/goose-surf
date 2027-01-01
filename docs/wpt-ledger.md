@@ -792,11 +792,13 @@ The normalized receipt SHA-256 is
 
 ### WebDriver Classic after its differences were fixed (#487)
 
-[Build `d289a784`](https://github.com/mewhhaha/goose-surf/commit/d289a7841cc2b8e06f0a5676ce98e40cc65e26b3)
-(tree `fde675962f5c9cbda880e72a952916a906d32a89`) ran the 254 URLs again, with the same
+[Build `d7b76da2`](https://github.com/mewhhaha/goose-surf/commit/d7b76da2ad928073c454e6582f4461c371631b10)
+(tree `d67528a053c4efeadfdcfe219dde6412592e0213`) ran the 254 URLs again, with the same
 names for WPT's servers on both hosts and with Global Privacy Control. The
 [508 normalized receipts](wpt-ledger-487-differences.json) are the only full run at this
-build. An earlier build of the branch ran 95 of the native URLs to try the names.
+build. [`d289a784`](https://github.com/mewhhaha/goose-surf/commit/d289a7841cc2b8e06f0a5676ce98e40cc65e26b3),
+before main's HTTP/2 was merged, had run them all too, and each of the 3,891 tests had the
+same result on both hosts. A still earlier build ran 95 of the native URLs to try the names.
 
 | Host | URLs | Pass | Fail | Setup error | Unsupported | Timeout | Retries |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -811,7 +813,7 @@ Node and six on native went from fail to pass, and no other outcome changed. The
 Both hosts used engine
 `1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2`. The host
 digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
-(Node) and `174e8afe7c5abd962c27238a730ee55333d9dcbe2c6045426b0e5f0240a62714`
+(Node) and `dff575c870ba6d1fbbb4b6e44650513af87bffbb7dded15bda103cd2b8ee1b4a`
 (native).
 
 ```sh
@@ -820,7 +822,7 @@ python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-487-differences \
 ```
 
 This replay is byte for byte the same too. The SHA-256 is
-`b176b16ad9f1d38a73e15deb419fff81ccaeb1aea19dc415a440fa65c5bf2f98`.
+`835182739e78caf1b9f5ba3c70bfa8829e7c5e21268b6ac8591064d99dfca7e9`.
 
 ## WebDriver BiDi first attempts (#488)
 

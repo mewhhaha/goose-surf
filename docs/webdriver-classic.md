@@ -102,7 +102,7 @@ out on either host.
 
 ### Results
 
-[Build `d289a784`](https://github.com/mewhhaha/goose-surf/commit/d289a7841cc2b8e06f0a5676ce98e40cc65e26b3)
+[Build `d7b76da2`](https://github.com/mewhhaha/goose-surf/commit/d7b76da2ad928073c454e6582f4461c371631b10)
 ran all 254 URLs once per host. Each URL has an outcome of its own on both hosts, and each of
 the 3,891 tests in them gave the same result on both. The
 [ledger](wpt-ledger.md#webdriver-classic-after-its-differences-were-fixed-487) has the
