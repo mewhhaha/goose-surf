@@ -93,8 +93,9 @@ python3 tools/wpt-wdspec.py out/MANIFEST.json out/bidi-native --wpt out/wpt \
 
 ### Results
 
-[Build `b68c707b`](https://github.com/mewhhaha/goose-surf/commit/b68c707bdc3443b1c7a5214de1a9bef3e7c711d7)
-ran all 438 URLs once per host, and none was left out or timed out. The
+[Build `c13095db`](https://github.com/mewhhaha/goose-surf/commit/c13095db9e83f6a36b5ebedf94322fa03ad9b376)
+ran all 438 URLs once per host, and none was left out or timed out. Two stock
+wptrunner processes per host had half of them each. The
 [ledger](wpt-ledger.md#webdriver-bidi-first-attempts-488) has the receipts.
 
 | Host | Pass | Fail | Setup error | Tests passed |
