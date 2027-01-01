@@ -49,10 +49,20 @@ async function launch(origins, choosers = origins) {
   const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
   return { page: await browser.contexts()[0].newPage(), browser, close: async () => { await browser.close(); host.kill(); } };
 }
+// Frames for servers that do without Node's library.
+const frame = (kind, flags, stream, ...body) => {
+  const data = Buffer.concat(body.map(b => typeof b === 'number' ? Buffer.from([b]) : Buffer.from(b))), head = Buffer.alloc(9);
+  head.writeUIntBE(data.length, 0, 3);
+  head[3] = kind; head[4] = flags;
+  head.writeUInt32BE(stream, 5);
+  return Buffer.concat([head, data]);
+};
+const SETTINGS = frame(4, 0, 0), OK = 0x88;
 const text = (page, url) => page.evaluate(url => fetch(url).then(r => r.text()).catch(e => e.name), url);
 
 const large = randomBytes(9 << 20), many = 'v'.repeat(900);
 const seen = [];
+let closing;
 const app = createSecureServer({ ...pair, settings: { enableConnectProtocol: true } });
 app.on('stream', async (stream, headers) => {
   const path = headers[':path'];
@@ -62,6 +72,11 @@ app.on('stream', async (stream, headers) => {
   if (headers[':method'] === 'CONNECT') {
     if (path === '/refused') { stream.respond({ ':status': 403 }); return stream.end(); }
     stream.respond({ ':status': 200, 'set-cookie': 'ws=3', ...(headers['sec-websocket-protocol'] ? { 'sec-websocket-protocol': 'two' } : {}) });
+    if (path === '/login') {
+      // Closing frames without a code, from both ends.
+      stream.write('\x81\x04stop', 'latin1');
+      return stream.once('data', data => { closing = data; stream.end(Buffer.from([0x88, 0])); });
+    }
     // The opening that it writes belongs to HTTP/1.
     let opened = false;
     const ws = new WebSocketConnection({ headers: { 'sec-websocket-key': '' } }, {
@@ -121,22 +136,60 @@ const checks = {
     const before = app.connections;
     await page.evaluate(async () => { for (let i = 0; i < 10; i++) await (await fetch('/ok')).text(); });
     assert.ok(app.connections - before <= 1, `${app.connections - before} connections for ten requests`);
+    const connected = app.connections;
     const sockets = await page.evaluate(async () => {
-      const run = (path, messages, protocols = []) => new Promise(done => {
-        const ws = new WebSocket(location.origin.replace('https', 'wss') + path, protocols), heard = [];
+      const run = (path, messages, protocols = [], login = '') => new Promise(done => {
+        const ws = new WebSocket(location.origin.replace('https://', 'wss://' + login) + path, protocols), heard = [];
         ws.binaryType = 'arraybuffer';
         ws.onopen = () => messages.forEach(m => ws.send(m));
-        ws.onmessage = e => { heard.push(e.data.length); if (e.data === 'end') ws.close(4000, 'done'); };
+        ws.onmessage = e => { heard.push(e.data.length); if (e.data === 'end') ws.close(4000, 'done'); if (e.data === 'stop') ws.close(); };
+        ws.onerror = () => heard.push('error');
         ws.onclose = e => done([ws.protocol, heard, e.code, e.reason, e.wasClean]);
       });
       return [await run('/echo', ['a', 'é'.repeat(200000), 'b'.repeat(100), 'end']), await run('/echo', ['bye'], ['one', 'two']),
-        await run('/echo', ['drop']), await run('/refused', [])];
+        await run('/echo', ['drop']), await run('/refused', []), await run('/login', [], [], 'a%3Ab:c%@')];
     });
-    assert.deepEqual(sockets, [['', [1, 200000, 100, 3], 4000, '', true], ['two', [], 4001, '', true], ['', [], 1006, '', false], ['', [], 1006, '', false]]);
+    assert.deepEqual(sockets, [['', [1, 200000, 100, 3], 4000, '', true], ['two', [], 4001, '', true], ['', ['error'], 1006, '', false], ['', ['error'], 1006, '', false],
+      ['', [4], 1005, '', true]]);
+    assert.equal(seen.find(([path]) => path === '/login')[1].authorization, 'Basic ' + Buffer.from('a:b:c%').toString('base64'));
+    assert.deepEqual([closing.length, ...closing.subarray(0, 2)], [6, 0x88, 0x80]);
+    // What one sends never takes from the room that the server gives another.
+    assert.equal(app.connections - connected, 5);
     const [, socket] = seen.find(([path]) => path === '/echo');
     assert.deepEqual([socket[':protocol'], socket['sec-websocket-version'], socket['sec-websocket-key'], socket.origin], ['websocket', '13', undefined, here]);
-    assert.deepEqual(handshakes, [200, 200, 200]);
+    assert.deepEqual(handshakes, [200, 200, 200, 200]);
     assert.equal(await page.evaluate(() => document.cookie), 'a=1; b=2; ws=3');
+    await close();
+  },
+
+  // A server that never makes more room, as that of web-platform-tests.
+  async room() {
+    const taken = [];
+    const url = await listen(createTls({ ...pair, ALPNProtocols: ['h2'] }, socket => {
+      const at = taken.push(0) - 1;
+      let heard = Buffer.alloc(0), opened = false;
+      socket.on('error', () => {});
+      socket.write(SETTINGS);
+      socket.on('data', data => {
+        heard = Buffer.concat([heard, data]);
+        if (!opened) { if (heard.length < 24) return; heard = heard.subarray(24); opened = true; }
+        while (heard.length >= 9 && heard.length >= 9 + heard.readUIntBE(0, 3)) {
+          const size = heard.readUIntBE(0, 3), kind = heard[3], last = heard[4] & 1, stream = heard.readUInt32BE(5);
+          heard = heard.subarray(9 + size);
+          if (kind === 0) taken[at] += size;
+          if (kind < 2 && last) socket.write(Buffer.concat([frame(1, 4, stream, OK), frame(0, 1, stream, 'good')]));
+        }
+      });
+    }));
+    const { page, close } = await launch([url]);
+    await page.goto(url);
+    const got = await page.evaluate(async () => {
+      const heard = [];
+      for (const size of [30000, 30000, 30000, 65535, 0, 1]) heard.push(await (await fetch('/', { method: 'POST', body: 'x'.repeat(size) })).text());
+      return heard;
+    });
+    assert.deepEqual(got, Array(6).fill('good'));
+    assert.ok(taken.every(size => size <= 65535) && taken.reduce((a, b) => a + b) === 155536, taken.join());
     await close();
   },
 
@@ -144,7 +197,15 @@ const checks = {
     const plain = (req, res) => res.end(`${req.httpVersion} ${req.socket.alpnProtocol}`);
     const old = createSecure({ ...pair, ALPNProtocols: ['http/1.1'] }, plain), silent = createSecure({ ...pair, ALPNProtocols: undefined }, plain);
     const both = createSecureServer({ ...pair, allowHTTP1: true }, plain), unlisted = createSecureServer({ ...pair, allowHTTP1: true }, plain);
-    for (const s of [old, silent, both]) s.on('upgrade', (req, socket, head) => { const ws = new WebSocketConnection(req, socket, head); ws.onmessage = text => ws.send(text); });
+    let login;
+    old.on('upgrade', (req, socket) => {
+      login = req.headers.authorization;
+      const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      // The first message comes along with the answer.
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n` +
+        'Set-Cookie: c=3\r\nset-cookie: d=4\r\n\r\n\x81\x05hello', 'latin1');
+      socket.on('error', () => {}).once('data', () => socket.end(Buffer.from([0x88, 0])));
+    });
     const urls = [];
     for (const s of [old, silent, both, unlisted]) urls.push(await listen(s));
     const { page, close } = await launch(urls, urls.slice(0, 3));
@@ -153,12 +214,14 @@ const checks = {
     assert.deepEqual(got.map(t => t.slice(0, 3)), ['1.1', '1.1', '2.0', '1.1'], got.join());
     // A server that picks HTTP/1.1 takes sockets that way.
     await page.goto(urls[0]);
-    assert.equal(await page.evaluate(() => new Promise(done => {
-      const ws = new WebSocket(location.origin.replace('https', 'wss'));
-      ws.onopen = () => ws.send('hello');
-      ws.onmessage = e => done(e.data);
-      ws.onerror = () => done('error');
-    })), 'hello');
+    assert.deepEqual(await page.evaluate(() => new Promise(done => {
+      const ws = new WebSocket(location.origin.replace('https://', 'wss://me:too@')), heard = [];
+      ws.onopen = () => heard.push(document.cookie);
+      ws.onmessage = e => { heard.push(e.data); ws.close(); };
+      ws.onerror = () => heard.push('error');
+      ws.onclose = e => done([...heard, e.code, e.wasClean]);
+    })), ['c=3; d=4', 'hello', 1005, true]);
+    assert.equal(login, 'Basic ' + Buffer.from('me:too').toString('base64'));
     await close();
   },
 
@@ -192,16 +255,9 @@ const checks = {
   },
 
   async frames() {
-    const frame = (kind, flags, stream, ...body) => {
-      const data = Buffer.concat(body.map(b => typeof b === 'number' ? Buffer.from([b]) : Buffer.from(b))), head = Buffer.alloc(9);
-      head.writeUIntBE(data.length, 0, 3);
-      head[3] = kind; head[4] = flags;
-      head.writeUInt32BE(stream, 5);
-      return Buffer.concat([head, data]);
-    };
     const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0); return b; };
     const literal = (name, value, first = 0) => Buffer.concat([Buffer.from([first, name.length]), Buffer.from(name, 'latin1'), Buffer.from([value.length]), Buffer.from(value, 'latin1')]);
-    const SETTINGS = frame(4, 0, 0), OK = 0x88, head = (...fields) => frame(1, 4, 1, OK, ...fields), body = (text = 'good', flags = 1) => frame(0, flags, 1, text);
+    const head = (...fields) => frame(1, 4, 1, OK, ...fields), body = (text = 'good', flags = 1) => frame(0, flags, 1, text);
     // Huffman's code for "gz", and the same with a wrong end.
     const packed = [0x82, 0x9b, 0xdf], BLOCK = Buffer.concat(Array.from({ length: 30 }, (_, i) => literal('x-' + i, 'y'.repeat(100))));
     const good = {
@@ -302,9 +358,9 @@ const checks = {
       else if (native && !last.destroyed) await once(last, 'close', { signal: AbortSignal.timeout(5000) });
       await drop();
     }
-    // Node's own library lets one of these by.
-    assert.deepEqual(passed, native ? [] : passed);
-    if (passed.length) console.log('Node accepts', JSON.stringify(passed));
+    // Node's own library skips these.
+    const skipped = native ? [] : ['a promise', 'a name with a line break', 'a value with a line break'];
+    assert.deepEqual(passed.filter(([name, got]) => !skipped.includes(name) || got !== 'good'), []);
     // It acknowledges settings and answers a ping with the same bytes.
     frames = [SETTINGS, frame(6, 0, 0, 'whatever'), head(), body('go', 0)];
     const asked = text(page, '/case?ping');

@@ -43,18 +43,18 @@ function negotiate(url) {
   });
 }
 
-// One connection for all that goes to an origin.
+// One connection for the requests to an origin, apart from those that want a `fresh` one.
 const sessions = new Map();
 function sessionFor(url, fresh) {
   const { origin } = url;
   if (!fresh && sessions.has(origin)) return sessions.get(origin);
   const pending = negotiate(url);
-  if (fresh) return pending;
   const forget = () => { if (sessions.get(origin) === pending) sessions.delete(origin); };
-  sessions.set(origin, pending);
+  if (!fresh) sessions.set(origin, pending);
   pending.then(session => {
     if (!session) return;
     session.open = 0;
+    session.fresh = fresh;
     session.once('goaway', forget);
     session.once('close', forget);
     session.setTimeout(IDLE, () => { if (!session.open) { forget(); session.close(); } });
@@ -73,26 +73,29 @@ function fields(pairs) {
 }
 function open(session, headers, options) {
   const stream = session.request(headers, options);
-  if (session.open !== undefined) {
-    if (session.open++ === 0) session.ref();
-    stream.once('close', () => { if (--session.open === 0) session.unref(); });
-  }
+  if (session.open++ === 0) session.ref();
+  stream.once('close', () => {
+    if (--session.open > 0) return;
+    if (session.fresh) session.close(); else session.unref();
+  });
   return stream;
 }
 
 // Resolves to what the server answered, or to null if it wants HTTP/1.1.
 export async function http2Request(url, { method, headers, body, signal, fresh }) {
-  const session = await sessionFor(url, fresh);
+  const payload = body == null ? null : Buffer.from(body);
+  let session = await sessionFor(url, fresh);
+  // What fits the window of a new connection need not wait for a server that makes
+  // no more room on this one. Some never do.
+  if (session && payload && Math.min(payload.length, 65535) > session.state.remoteWindowSize) session = await sessionFor(url, true);
   if (!session) return null;
   signal?.throwIfAborted();
   const has = name => headers.some(([key]) => key.toLowerCase() === name);
   const sent = headers.slice();
   if (!has('accept-encoding')) sent.push(['Accept-Encoding', has('range') ? 'identity' : 'gzip, deflate, br, zstd']);
-  const payload = body == null ? null : Buffer.from(body);
   if (payload || method === 'POST' || method === 'PUT') sent.push(['Content-Length', String(payload?.length ?? 0)]);
   const stream = open(session, { ':method': method, ':scheme': 'https', ':authority': url.host, ':path': url.pathname + url.search, ...fields(sent) },
     { endStream: !payload?.length, signal });
-  if (fresh) stream.once('close', () => session.close());
   return new Promise((resolve, reject) => {
     let answered = false;
     // A server may answer before it has read everything, and want no more of it.
@@ -128,7 +131,8 @@ export async function http2Request(url, { method, headers, body, signal, fresh }
 export const socketDispatcher = url => mayUseHttp2(url) ? dispatcherFor(url) : null;
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 async function dispatcherFor(url) {
-  const session = await sessionFor(url);
+  // A socket can use up what the server takes on one connection.
+  const session = await sessionFor(url, true);
   // Only the server's settings tell if it takes sockets.
   await session?.settled;
   return session && { dispatch({ path, headers }, handler) {

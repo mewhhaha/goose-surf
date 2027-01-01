@@ -3089,7 +3089,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         let code_str = if sp >= 0 { data[..sp] } else { data };
         let reason = if sp >= 0 { data[sp + 1..] } else { "" };
         let code, ok = parse_int(code_str);
-        return ks_http1::ws_close(id, if ok { code } else { 1000 }, reason);
+        return ks_http1::ws_close(id, if ok { code } else { ks_http1::NO_CODE }, reason);
     }
     if op == 21 {
         var r: u8[16] = [0; 16];

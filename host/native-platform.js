@@ -511,7 +511,7 @@ class WebSocket {
     if (typeof data === 'string') bridge(17, this.id, data);
     else bridge(18, this.id, '', data.raw ?? data.bytes);
   }
-  close(code = 1000, reason = '') {
+  close(code = '', reason = '') {
     if (this.readyState >= 2) return;
     this.readyState = 2;
     bridge(19, this.id, code + ' ' + reason);
@@ -523,8 +523,12 @@ class WebSocket {
         const {protocol, headers, status = 101} = JSON.parse(text);
         this.protocol = protocol;
         this.readyState = 1;
-        handshake({websocket:this, handshakeResponse:{status, headers:Object.fromEntries(headers)}});
-        this.onopen();
+        const list = {};
+        for (const [name, value] of headers) {
+          const key = name.toLowerCase();
+          list[key] = key in list || key === 'set-cookie' ? [list[key] ?? [], value].flat() : value;
+        }
+        handshake({websocket:this, handshakeResponse:{status, headers:list}});
         return;
       }
       case 10: this.onmessage({data:text}); return;
@@ -532,7 +536,10 @@ class WebSocket {
       case 13: this.onerror({message:'WebSocket handshake failed'}); break;
     }
     channels.delete(this.id);
+    const closed = text ? JSON.parse(text) : {code:1006, reason:'', wasClean:false};
+    // The connection ended without a closing frame.
+    if (kind === 12 && !closed.wasClean) this.onerror({message:''});
     this.readyState = 3;
-    this.onclose(text ? JSON.parse(text) : {code:1006, reason:'', wasClean:false});
+    this.onclose(closed);
   }
 }

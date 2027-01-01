@@ -33,12 +33,13 @@ const RANKED: u8 = 32;
 // A field of the table has its two parts one after the other in the text.
 struct Field { name: i64 = 0, value: i64 = 0 }
 const TABLE: i64 = 4096;
+const START = 65535;
 struct Session {
     used: bool = false, greeted: bool = false, leaving: bool = false,
     stream: i64 = -1, headed: bool = false, ended: bool = true, given: bool = true,
     // From the server's settings, and how much it takes for now.
     settled: bool = false, sockets: bool = false, initial: i64 = 65535,
-    window: i64 = 0, shared: i64 = 65535,
+    window: i64 = 0, shared: i64 = START,
     // What came since the last time that we made room for more.
     taken: i64 = 0, taken_shared: i64 = 0,
     // The fields that HPACK (RFC 7541) remembers, oldest first. Each counts for 32 more bytes.
@@ -58,6 +59,9 @@ fn stop(i: i64) { sessions[i] = Session {}; }
 fn ended(i: i64) -> bool { return sessions[i].ended; }
 // Whether the next request can go on the same connection.
 fn idle(i: i64) -> bool { return sessions[i].ended && sessions[i].given && !sessions[i].leaving; }
+// Whether that one need not wait for a server that makes no more room. A new
+// connection starts with this much, and some servers never add to it.
+fn has_room(i: i64, n: i64) -> bool { return sessions[i].shared >= min(n, START); }
 // Whether the server has said if it takes WebSockets, and whether it does.
 fn settled(i: i64) -> bool { return sessions[i].settled; }
 fn takes_sockets(i: i64) -> bool { return sessions[i].sockets && !sessions[i].leaving; }

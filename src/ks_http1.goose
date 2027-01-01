@@ -955,6 +955,7 @@ fn start(idx: i64) {
             let s = idle[i].sock;
             if s.ctx_hash != chash || !same(s.origin, orig) || bytes(s.context) != bytes(active[idx].sock.context) { continue; }
             if idle[i].expires <= now || !quiet(s.fd) { discard(i); continue; }
+            if s.h2 >= 0 && !ks_http2::has_room(s.h2, active[idx].output.len) { continue; }
             release(active[idx].sock.context);
             active[idx].sock = s;
             idle_remove(i);
@@ -2009,6 +2010,8 @@ fn valid_utf8(s: const u8[:]) -> bool {
     }
     return true;
 }
+// Stands for a closing frame that has no code. It never is in one.
+const NO_CODE = 1005;
 fn close_code(code: i64) -> bool {
     return (code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006) ||
            (code >= 3000 && code <= 4999);
@@ -2067,10 +2070,12 @@ fn ws_close(id: i64, code: i64, reason: const u8[:]) -> i64 {
     if active[i].state == CLOSING { return 0; }
     if active[i].state < OPEN { fail(active[i], ""); }
     else {
-        if !close_code(code) || reason.len > 123 || !valid_utf8(reason) { return -1; }
         var buf: u8[>..] = [];
-        binary::write_u16be(buf, code as! u16);
-        buf.append(reason);
+        if code != NO_CODE {
+            if !close_code(code) || reason.len > 123 || !valid_utf8(reason) { return -1; }
+            binary::write_u16be(buf, code as! u16);
+            buf.append(reason);
+        }
         if !frame(active[i], 8, buf[..]) { return -1; }
         active[i].state = CLOSING;
         refresh(active[i]);
@@ -2081,7 +2086,7 @@ fn ws_close(id: i64, code: i64, reason: const u8[:]) -> i64 {
 }
 fn peer_close(c: Conn&, data: const u8[:]) -> bool {
     if data.len == 1 { return false; }
-    var code = 1006;
+    var code = NO_CODE;
     var reason: const u8[:] = "";
     if data.len >= 2 {
         code = binary::u16be(data, 0) as i64;
@@ -2091,7 +2096,7 @@ fn peer_close(c: Conn&, data: const u8[:]) -> bool {
     if c.state == OPEN && !frame(c, 8, data) { return false; }
     var info = str("{\"code\":", code, ",\"reason\":");
     json::format_string(info, reason);
-    info.append(",\"wasClean\":"); json::format_bool(info, code != 1006); info.push('}');
+    info.append(",\"wasClean\":true}");
     post(12, c.id, info[..]);
     c.state = CLOSING;
     c.peer_closed = true;
