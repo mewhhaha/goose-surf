@@ -138,10 +138,12 @@ async function dispatcherFor(url) {
   return session && { dispatch({ path, headers }, handler) {
     let stream;
     const controller = { abort: reason => stream?.destroy(reason), pause() {}, resume() {} };
-    handler.onRequestStart(controller);
+    // Node 24 has other names for what a handler hears.
+    const former = !handler.onRequestStart;
+    if (former) handler.onConnect(controller.abort); else handler.onRequestStart(controller);
     const pairs = Array.isArray(headers) ? headers : Object.entries(headers);
     const key = pairs.find(([name]) => name.toLowerCase() === 'sec-websocket-key')?.[1];
-    const fail = error => handler.onResponseError(controller, error);
+    const fail = error => former ? handler.onError(error) : handler.onResponseError(controller, error);
     // It isn't offered, since the native host has no compression either.
     const sent = pairs.filter(([name]) => name.toLowerCase() !== 'sec-websocket-extensions');
     try {
@@ -157,7 +159,7 @@ async function dispatcherFor(url) {
       controller.rawHeaders = [...list.slice(list.indexOf(':status') + 2), 'sec-websocket-accept', accept].map(text => Buffer.from(text, 'latin1'));
       // Like a socket, the stream closes once the server has ended it.
       stream.once('end', () => stream.end());
-      if (handler.onRequestUpgrade(controller, status, {}, stream) !== false) return;
+      if (former ? handler.onUpgrade(status, controller.rawHeaders, stream) : handler.onRequestUpgrade(controller, status, {}, stream)) return;
       stream.on('error', () => {}).close(8);
       fail(new Error('Unexpected response ' + status));
     });

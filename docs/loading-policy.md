@@ -150,6 +150,8 @@ through a proxy. The setting opens no new destination.
 The Node host also refuses the connection if such a name leads to another machine.
 On native, the certificate checks are the same as for any HTTPS fixture. WebSockets use
 HTTP/2 when the server allows it ([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441)).
+On the Node host they need a release that can do so. Node 24.22 and 26 can. With 24.12
+such a socket fails.
 There is no server push, and interim responses such as 103 are skipped.
 A `Host` or `Connection` header that a DevTools client sets has no effect there.
 

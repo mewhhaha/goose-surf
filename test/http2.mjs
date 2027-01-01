@@ -240,7 +240,7 @@ const checks = {
     ];
     for (const [value, origins, trust = authority] of refused) {
       const host = start({ KS_FIXTURE_H2: value, ...(origins ? { KS_FIXTURE_ORIGINS: origins } : {}), ...(trust ? { KS_FIXTURE_CA: trust } : {}) });
-      const first = await Promise.race([once(host.stdout, 'data').then(String), once(host, 'exit').then(() => 'exit')]);
+      const first = await Promise.race([once(host.stdout, 'data').then(String), once(host, 'close').then(() => 'exit')]);
       assert.equal(first, 'exit', value);
       assert.match(host.errors, native ? /KS_FIXTURE_/ : /KS_FIXTURE_H2 requires/, value);
     }

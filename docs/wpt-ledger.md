@@ -238,6 +238,9 @@ files of the batch. Two repeats on builds in between passed 714 to 716.
 - `third-param-ignored.any.serviceworker.html?default` failed on Node. It passes only
   sometimes there, and the Node host of `main` does the same.
 
+These runs used Node 26.7. CI uses Node 24.22, where every WebSocket over HTTP/2 failed
+until a fix after `38ff60a2`. With it, a repeat on Node 24.22.3 passed 717 of the 822.
+
 ```sh
 python3 -B tools/wpt-ledger.py out/MANIFEST.json out/ledger-485 \
   --receipts docs/wpt-ledger-485.json
