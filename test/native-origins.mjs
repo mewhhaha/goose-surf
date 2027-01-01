@@ -75,7 +75,7 @@ try {
   assert.deepEqual(await answers(new URL(blocked).host), [new URL(blocked).host, 'blocked']);
   assert.deepEqual(await answers(new URL(allowed).host), [new URL(allowed).host, 'blocked']);
   told.length = 0;
-  for (const end of ['\r\nX-More: 1', '\nX-More: 1', '\u0100']) assert.deepEqual(await answers('a.test' + end), ['blocked', 'blocked']);
+  for (const end of ['\r\nX-More: 1', '\nX-More: 1', '\u0100']) await assert.rejects(answers('a.test' + end), /Invalid header value/);
   assert.deepEqual(told, [], 'a request went out with what is not a header');
   assert.deepEqual(hits, []);
   console.log('Allowed origin loaded. No disallowed requests reached the second fixture.');

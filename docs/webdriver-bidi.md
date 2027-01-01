@@ -57,8 +57,8 @@ prefetched.
 
 - **Sandboxes** are isolated worlds. What a sandbox declares or puts on its
   window stays in it, and it sees nothing that the page's scripts put on theirs.
-- **Policies.** A client's code may use `eval` where the page's policy forbids
-  it to the page.
+- **Policies.** A client's code may call `eval(...)` where the page's policy
+  forbids it to the page.
 - **Preload scripts** run in a frame or window before its opener can see it.
 - **Prompts.** A page asks to be left only if its user has touched it.
   `browser.createUserContext` can set other handlers than the session's.
@@ -102,7 +102,7 @@ python3 tools/wpt-wdspec.py out/MANIFEST.json out/bidi-native --wpt out/wpt \
 
 ### Results
 
-[Build `643175c5`](https://github.com/mewhhaha/goose-surf/commit/643175c5b4cc7517bab59a4d1fe594ffeae048f6)
+[Build `c8828206`](https://github.com/mewhhaha/goose-surf/commit/c88282066d9d5587d183a82b8ab235d9f300a245)
 ran all 438 URLs once per host, and none was left out or timed out. Both hosts
 had the same outcome for every URL and every test. The
 [ledger](wpt-ledger.md#webdriver-bidi-after-its-differences-were-fixed-488) has
