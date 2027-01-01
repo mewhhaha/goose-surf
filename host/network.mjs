@@ -2321,6 +2321,10 @@ export class PageNetwork {
           let r;
           const destination = request.url === hop ? bare : request.url;
           let outbound = fastOutbound && !overrideHeaders && !revalidated ? fastOutbound : request.headers.map(([k, v]) => [cased(k, overrideHeaders), v]);
+          // The native host sends its own Host and Connection, unless the client
+          // has set them for all requests. Pages can't.
+          const client = extraKeys.length === 0 ? undefined : Object.fromEntries(outbound.map(([k, v]) => [k.toLowerCase(), v])
+            .filter(([k]) => (k === 'host' || k === 'connection') && extraKeys.some(x => x.toLowerCase() === k)));
           let contextId = page.context.id, fresh = false, givenRealm = null;
           const offered = new Set([given]);
           for (;;) {
@@ -2334,6 +2338,7 @@ export class PageNetwork {
                 r = await transportFetch(destination, {
                   contextId, fresh, bodySourceNull,
                   method: request.method, headers: outbound, signal: control.signal,
+                  client,
                   body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body ?? undefined,
                 });
               } catch (e) { forget(); return failed(e, true); }

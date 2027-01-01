@@ -413,8 +413,21 @@ try {
   await page.send('Network.setExtraHTTPHeaders', { headers: { Host: 'elsewhere.test', Referer: 'http://told.test/' } });
   seen.length = 0;
   assert.equal(await page.evaluate(`fetch('/data').then(r => r.status)`), 200, 'the certificate was checked for the name in Host');
-  // The native host keeps its own Host.
-  assert.deepEqual([seen[0].servername, seen[0].headers.host, seen[0].headers.referer], ['localhost', native ? safe.slice(8) : 'elsewhere.test', 'http://told.test/']);
+  assert.deepEqual([seen[0].servername, seen[0].headers.host, seen[0].headers.referer], ['localhost', 'elsewhere.test', 'http://told.test/']);
+  // Host and Connection are only what requests say, never where they go, and
+  // what a page sets for them doesn't count.
+  await page.send('Network.setExtraHTTPHeaders', { headers: { host: '192.0.2.1:81', Connection: 'x-nothing' } });
+  const asPage = `fetch('/data', { headers: { Host: 'page.test', Connection: 'page' } }).then(r => r.status)`;
+  for (const run of [() => page.go(`${safe}/two`), () => page.evaluate(asPage)]) {
+    seen.length = 0;
+    await run();
+    assert.deepEqual(seen.map(it => [it.headers.host, it.headers.connection]), [['192.0.2.1:81', 'x-nothing']]);
+  }
+  await page.send('Network.setExtraHTTPHeaders', { headers: { 'x-other': '1' } });
+  seen.length = 0;
+  assert.equal(await page.evaluate(asPage), 200);
+  assert.equal(seen[0].headers.host, new URL(safe).host, 'a page set its own Host');
+  assert.notEqual(seen[0].headers.connection, 'page');
   await page.send('Network.setExtraHTTPHeaders', { headers: {} });
   await cdp.send('Storage.setCookies', { cookies: [{ name: 'here', value: '1', url: origin, partitionKey: { topLevelSite: origin, hasCrossSiteAncestor: false } }, { name: 'there', value: '1', url: origin, partitionKey: { topLevelSite: 'https://a.test', hasCrossSiteAncestor: false } }] });
   await page.go('/one');

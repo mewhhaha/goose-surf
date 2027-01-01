@@ -13,7 +13,7 @@ const listen = async server => {
   await once(server, 'listening');
   return 'http://127.0.0.1:' + server.address().port;
 };
-const hits = [];
+const hits = [], told = [];
 const other = createServer((req, res) => {
   hits.push(req.url);
   res.writeHead(200, {'access-control-allow-origin':'*'});
@@ -28,6 +28,7 @@ const app = createServer((req, res) => {
   }
   if (req.url.startsWith('/echo')) return res.end(req.url);
   if (req.url === '/ok') return res.end('ok');
+  if (req.url === '/host') { told.push(req.headers); return res.end(req.headers.host); }
   if (req.url === '/worker.js') {
     res.writeHead(200, {'content-type':'text/javascript'});
     return res.end("fetch('" + blocked + "/worker').then(()=>postMessage('bad'),()=>postMessage('blocked'))");
@@ -64,6 +65,18 @@ try {
     return result;
   }, blocked), ['ok','blocked','blocked','blocked','blocked']);
   await assert.rejects(page.goto(allowed + '/navigate', {timeout:5000}), e => e.name !== 'TimeoutError');
+  // A client may say what Host is. Requests go by their URL all the same.
+  const cdp = await page.context().newCDPSession(page);
+  const answers = async Host => {
+    await cdp.send('Network.setExtraHTTPHeaders', {headers:{Host}});
+    return page.evaluate(urls => Promise.all(urls.map(url => fetch(url).then(r => r.text(), () => 'blocked'))), ['/host', blocked + '/direct']);
+  };
+  await page.goto(allowed + '/app');
+  assert.deepEqual(await answers(new URL(blocked).host), [new URL(blocked).host, 'blocked']);
+  assert.deepEqual(await answers(new URL(allowed).host), [new URL(allowed).host, 'blocked']);
+  told.length = 0;
+  for (const end of ['\r\nX-More: 1', '\nX-More: 1', '\u0100']) assert.deepEqual(await answers('a.test' + end), ['blocked', 'blocked']);
+  assert.deepEqual(told, [], 'a request went out with what is not a header');
   assert.deepEqual(hits, []);
   console.log('Allowed origin loaded. No disallowed requests reached the second fixture.');
 } finally {
