@@ -1,6 +1,37 @@
 # Goose Surf benchmarks
 
-[Page and script work](#page-and-script-work) · [Animation and capture](#animation-and-capture) · [Live capture](../ROADMAP.md#live-capture-during-animation) · [Installed size](../ROADMAP.md#distribution-size) · [Refresh the charts](#refresh-the-readme-charts)
+[Overall against Chromium](#overall-against-chromium) · [Page and script work](#page-and-script-work) · [Animation and capture](#animation-and-capture) · [Live capture](../ROADMAP.md#live-capture-during-animation) · [Installed size](../ROADMAP.md#distribution-size) · [Refresh the charts](#refresh-the-readme-charts)
+
+## Overall against Chromium
+
+The goal is to be twice as fast as Chromium: an overall ratio of **0.50 or lower**. The overall ratio is the
+geometric mean of Goose Surf’s time divided by Chromium’s over 30 tasks that count alike:
+
+- the [13 page and script tasks](#page-and-script-work) and the [11 capture tasks](#animation-and-capture) below
+- [launching the browser](#starting-a-fresh-browser) up to the first PNG
+- five tasks with [comp0](https://github.com/mewhhaha/comp0), a library of React components:
+  - `tests` runs its browser test suite with Vitest, from the command to the end. Vite’s own work is the same for both browsers and is included
+  - `load` opens a page of the production docs, up to the load event
+  - `hydrate` is the same visit, from the start of the navigation until React has hydrated every example
+  - `axe` adds axe-core to the page and checks the first example
+  - `interact` opens the Select, chooses an option and reads the new value
+
+`load`, `hydrate` and `axe` are geometric means over the Select, Combobox, Calendar, Bar Chart and Accordion pages,
+and `interact` uses the Select page. Every visit has a new context, so nothing comes from a cache.
+
+A failing test can end early, so the goal is only met if no test passes in Chromium and fails in Goose Surf.
+This definition was written down before the first measurement. It doesn’t change to suit a result.
+
+[`tools/bench-overall.py`](../tools/bench-overall.py) runs both browsers in one session on one machine. Every block of
+trials starts both browsers, throws away a warmup and alternates which goes first. The order of the tasks differs
+between sessions. A block counts only if other programs kept few CPUs busy while it ran, and is repeated if not,
+whatever its result was. [The raw trials](overall.json) say how busy the machine was.
+
+<!-- benchmarks:overall -->
+
+Not measured yet.
+
+<!-- /benchmarks:overall -->
 
 ## Chart data
 
