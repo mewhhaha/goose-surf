@@ -14,6 +14,7 @@ out/overall.jsonl, so an interrupted run goes on where it stopped.
 """
 
 import argparse
+from hashlib import sha256
 import json
 import math
 import os
@@ -32,7 +33,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "docs/overall.json"
 DOC = ROOT / "docs/benchmarks.md"
-BLOCKS = ROOT / "out/overall.jsonl"
+BLOCKS = Path(os.environ.get("BLOCKS", ROOT / "out/overall.jsonl")).resolve()
 BROWSERS = ("goose", "chromium")
 
 SCRIPTS = """script static resize dom app compute collation array collections
@@ -164,9 +165,9 @@ def machine():
 def plan(sessions, runs):
     """Every block of every session, in an order that differs between sessions."""
     for session in range(sessions):
-        names = [name for name in TASKS if name not in PAGES] + EXTRA + ["pages"]
+        names = [name for name in TASKS if name not in PAGES] + ["pages"]
         random.Random(session).shuffle(names)
-        for name in names:
+        for name in names + EXTRA:
             if name == "tests":
                 # Half a minute or more each, so a noisy one costs only itself.
                 for kind in BROWSERS[::-1] if session % 2 else BROWSERS:
@@ -182,7 +183,8 @@ def run_block(node, name, target, count, session, env):
     else:
         command = [node, "tools/bench-browser.mjs", "stock", name]
     done = subprocess.run(command, env=env, cwd=ROOT, text=True, stdout=subprocess.PIPE, timeout=1800)
-    require(done.returncode == 0, f"{name} failed")
+    if done.returncode:
+        return None
     rows = {}
     for line in done.stdout.splitlines():
         row = json.loads(line)
@@ -192,9 +194,12 @@ def run_block(node, name, target, count, session, env):
 
 
 def identify(env):
-    dirty = output("git", "status", "--porcelain", "--", "build.sh", "src", "host", "fonts", cwd=ROOT)
+    # The last commit that changed the browser, rather than these tools.
+    sources = ("build.sh", "src", "host", "fonts")
+    dirty = output("git", "status", "--porcelain", "--", *sources, cwd=ROOT)
     return {
-        "revision": output("git", "rev-parse", "--short", "HEAD", cwd=ROOT) + ("+local" if dirty else ""),
+        "revision": output("git", "log", "-1", "--format=%h", "--", *sources, cwd=ROOT) + ("+local" if dirty else ""),
+        "engine": sha256(Path(env["KS_ENGINE"]).read_bytes()).hexdigest(),
         "chromium": output(env["CHROMIUM"], "--version"),
         "comp0": output("git", "rev-parse", "--short", "HEAD", cwd=env["COMP0"]),
         "system": machine(),
@@ -232,6 +237,7 @@ def measure(args):
         for session, name, target, count in plan(args.sessions, args.runs):
             if (session, name, target) in finished or args.only and name not in args.only.split(","):
                 continue
+            failures = 0
             while True:
                 wait_until_quiet(args.limit, args.wait)
                 load = os.getloadavg()[0]
@@ -239,16 +245,18 @@ def measure(args):
                 with Watch() as watch:
                     rows = run_block(node, name, target, count, session, env)
                 require(not watch.demoted, f"Ran with a low priority: {', '.join(watch.demoted)}")
-                good = watch.mean <= args.limit and watch.peak <= 2 * args.limit
-                block = {"session": session, "name": name, "target": target, "kept": good,
+                failures += rows is None
+                good = rows is not None and watch.mean <= args.limit and watch.peak <= 2 * args.limit
+                block = {"session": session, "name": name, "target": target, "kept": good, "failed": rows is None,
                          "foreign": round(watch.mean, 2), "peak": round(watch.peak, 2), "load": round(load, 2),
                          "seconds": round(time.monotonic() - start, 1), "rows": rows if good else None}
                 with BLOCKS.open("a") as file:
                     file.write(json.dumps(block) + "\n")
                 print(f"session {session} {name} {target}: {block['seconds']} s, others used {watch.mean:.1f} CPUs"
-                      + ("" if good else ", discarded"), flush=True)
+                      + (", failed" if rows is None else "" if good else ", discarded"), flush=True)
                 if good:
                     break
+                require(failures < 3, f"{name} failed three times")
 
 
 # Results
@@ -288,7 +296,8 @@ def collect():
                                 if key not in ("session", "page") and isinstance(value, (int, float))}
     return head | {
         "measured": time.strftime("%Y-%m-%d"),
-        "sessions": sessions, "blocks": len(kept), "discarded": len(blocks) - len(kept),
+        "sessions": sessions, "blocks": len(kept), "failed": sum(b["failed"] for b in blocks),
+        "discarded": sum(not b["kept"] and not b["failed"] for b in blocks),
         "foreign": [min(b["foreign"] for b in kept), median(b["foreign"] for b in kept), max(b["foreign"] for b in kept)],
         "load": [min(b["load"] for b in kept), median(b["load"] for b in kept), max(b["load"] for b in kept)],
         "workloads": workloads,
