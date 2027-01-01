@@ -170,6 +170,7 @@ const PF_WRITE: i64 = 2;
 const PF_CONF: i64 = 4;
 const PF_ACCESSOR: i64 = 8;
 const PF_DELETED: i64 = 16;
+const PF_PAGE: i64 = 32; // a page made it on its window, see es_kept.goose
 const PF_DEFAULT: i64 = 7;
 const PF_HIDDEN: i64 = 6; // writable + configurable, not enumerable
 
@@ -334,7 +335,7 @@ struct EvalBind { name: i32, hops: i32, slot: i32, kind: i32, imported: i32, tdz
 struct EvalSite { start: i32, count: i32, max_hops: i32, strict: bool }
 // A script's text in Es.src, starting on `line` of its URL. l0 and ln
 // index the line breaks in Es.src_nl, populated on demand.
-struct Src { start: i64, end: i64, script_id: i64 = 0, host: i64 = 0, url: i64 = -1, line: i64 = 1, l0: i64 = -1, ln: i64 = 0 }
+struct Src { start: i64, end: i64, script_id: i64 = 0, host: i64 = 0, url: i64 = -1, line: i64 = 1, l0: i64 = -1, ln: i64 = 0, client: bool = false }
 // Interpreter frames grow on demand. Leave room for JS serializers
 // which use multiple calls per level before CDP applies its wire limit.
 const MAX_JS_FRAMES: i64 = 4096;
@@ -569,6 +570,7 @@ struct Realm {
     frame_owner: i64 = -1, frame_ver: i64 = -1,
     frame_margin_x: f64 = -1.0, frame_margin_y: f64 = -1.0, // what the frame's own attributes ask
     trace_nodes: i32 = 0,
+    started: bool = false, // what a client has every document start with ran before the host knew of it
     dom_inspect: bool = false,
     async_depth: i32 = 0, debug_mask: i32 = 0,
     eval_guard: bool = false, // its policies ask to see strings before they run
@@ -1910,6 +1912,8 @@ root struct Es {
     hp_places: i64[>..] = [],       // for each script and style of the last feed: node, line and column of its text, was an attribute given twice?
     hp_twice: bool = false,
     eval_free: bool = false,        // a debugger's own code may use eval(), whatever the page's policies say
+    client_evals: bool = false,     // and also later, when its command is over
+    src_client: bool = false,       // the next script is such code, see Src.client
     hp_nb: u16[>..] = [],
     hp_vb: u16[>..] = [],
     hp_an: i64[>..] = [],
@@ -4942,6 +4946,7 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
         mark_proto(es, o);
         let p = own_prop(es, o, key);
         if p >= 0 {
+            if (es.props[p].flags & PF_PAGE) != 0 { return -2; }
             es.proto_ic[at] = ProtoCache { ver: lookup_ver(es), proto: start_proto as i32, holder: o as i32, key: key as i32, prop: p as i32 };
             return p;
         }
@@ -4969,8 +4974,9 @@ fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
     }
     return cached_proto_walk(es, at, start_proto, key);
 }
-fn add_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) -> i64 {
+fn add_prop(es: Es&, obj: i64, key: i64, v: Val, flags_in: i64) -> i64 {
     proto_touch(es, obj);
+    let flags = if es.objs[obj].seed_idx == SEED_GLOBAL as i32 && page_runs(es) { flags_in | PF_PAGE } else { flags_in };
     var id: i32 = 0;
     let last = es.objs[obj].last;
     if es.jit_live_props >= 0 && es.jit_live_props < es.props.len {
@@ -5069,7 +5075,7 @@ fn put_own_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
         proto_touch(es, obj);
         clear_access(es, p);
         es.props[p].v = val_pack(v);
-        es.props[p].flags = flags as u8;
+        es.props[p].flags = (flags | (es.props[p].flags & PF_PAGE)) as u8;
         return;
     }
     add_prop(es, obj, key, v, flags);
@@ -5113,7 +5119,7 @@ fn put_own_accessor(es: Es&, obj: i64, key: i64, getter: i64, setter: i64, flags
         if s < 0 { s = es.accessors[old_a].setter; }
     }
     set_access(es, p, g, s);
-    es.props[p].flags = ((flags | PF_ACCESSOR) & ~PF_WRITE) as u8;
+    es.props[p].flags = ((flags | PF_ACCESSOR | (old.flags & PF_PAGE)) & ~PF_WRITE) as u8;
 }
 fn put_named(es: Es&, obj: i64, name: const u8[:], v: Val) {
     put_prop(es, obj, atom(es, name), v, PF_HIDDEN);

@@ -7838,6 +7838,8 @@ fn jit_proto_find(es: Es&, start_proto: i64, key: i64, is_pre: bool) -> i64, boo
         }
         mark_proto(es, o);
         let p = own_prop(es, o, key);
+        // A page's own global is only there for some.
+        if p >= 0 && (es.props[p].flags & PF_PAGE) != 0 { return -2, false; }
         if p >= 0 { return p, true; }
         o = es.objs[o].proto;
         depth += 1;
@@ -8379,7 +8381,8 @@ recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64,
         }
         return u, true;
     }
-    let p = own_prop(es, global, name);
+    var p = own_prop(es, global, name);
+    if is_iso && p >= 0 && (es.props[p].flags & PF_PAGE) != 0 { p = -1; }
     if p >= 0 && (es.props[p].flags & PF_ACCESSOR) == 0 {
         if world_key >= 0 && no_trap {
             mark_proto(es, global);
@@ -9336,6 +9339,7 @@ recursive fn jit_try_native_fast(
                    (ccls == OC_NATIVE && non_fn_lazy) ||
                    ccls == OC_MAP || ccls == OC_SET || ccls == OC_WEAKMAP || ccls == OC_WEAKSET || ccls == OC_REGEXP {
                     let p = if (es.objs[cur].absent & key_bit(kat)) != 0 { -1 } else { own_prop(es, cur, kat) };
+                    if p >= 0 && (es.props[p].flags & PF_PAGE) != 0 { ok_walk = false; break; }
                     if p >= 0 {
                         if (es.props[p].flags & PF_ACCESSOR) == 0 { return es.props[p].v, true, true; }
                         let acc_id: i64 = pv_r(es.props[p].v);
@@ -14091,7 +14095,7 @@ recursive fn jit_exec(
                                     if (es.objs[pv].absent & kbit) == 0 {
                                         let pp = own_prop(es, pv, kat);
                                         if pp >= 0 {
-                                            if (es.props[pp].flags & PF_ACCESSOR) == 0 { got_u = es.props[pp].v; fast = true; }
+                                            if (es.props[pp].flags & (PF_ACCESSOR | PF_PAGE)) == 0 { got_u = es.props[pp].v; fast = true; }
                                             walk_ok = false; break;
                                         }
                                     }
@@ -14233,7 +14237,7 @@ recursive fn jit_exec(
                 let gl = es.global_lex.get(lk);
                 let alone = world_iso(es, cur_world);
                 var ok = true;
-                if world_off(cur_world) != 0 && !es.global_lex.contains(lk) && (mode == 2 || own_prop(es, alone, name) >= 0 || own_prop(es, global, name) < 0) {
+                if world_off(cur_world) != 0 && !es.global_lex.contains(lk) && (mode == 2 || own_prop(es, alone, name) >= 0 || !world_shares(es, global, name)) {
                     let wp = own_prop(es, alone, name);
                     if wp >= 0 && (es.props[wp].flags & PF_ACCESSOR) != 0 { ok = set_on(es, alone, name, v, v_obj(alone)); }
                     else { put_prop(es, alone, name, v, PF_DEFAULT); }
@@ -15437,9 +15441,9 @@ recursive fn jit_exec(
                                (c98 == OC_FUNC && (non_fn98 || fn_mat(es.objs[view98].pv))) ||
                                (c98 == OC_NATIVE && non_fn98) ||
                                c98 == OC_MAP || c98 == OC_SET || c98 == OC_WEAKMAP || c98 == OC_WEAKSET || c98 == OC_REGEXP {
-                                if (es.objs[view98].absent & kbit98) == 0 && own_prop(es, view98, kat98) >= 0 {
-                                    in_fast_done = true; in_fast_res = true; break;
-                                }
+                                let p98 = if (es.objs[view98].absent & kbit98) == 0 { own_prop(es, view98, kat98) } else { -1 };
+                                if p98 >= 0 && (es.props[p98].flags & PF_PAGE) != 0 { ok_w98 = false; break; }
+                                if p98 >= 0 { in_fast_done = true; in_fast_res = true; break; }
                                 cur98 = es.objs[view98].proto as i64;
                                 hops98 += 1;
                             } else {

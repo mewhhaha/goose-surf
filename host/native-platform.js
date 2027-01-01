@@ -290,7 +290,7 @@ const fastCtxJson = contextId => {
   return s;
 };
 const requests = new Map();
-function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, urlJson}) {
+function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, urlJson, client}) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error('Aborted'));
     let reqJson;
@@ -309,7 +309,7 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, u
       } else {
         pairs = Object.entries(headers || {}).map(([k, v]) => [String(k), String(v)]);
       }
-      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs});
+      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs, client});
     }
     const id = body ? bridge(8, 0, reqJson, body.raw ?? body.bytes) : bridge(8, 0, reqJson);
     if (id < 0) return reject(new Error('Only loopback fixtures are supported'));

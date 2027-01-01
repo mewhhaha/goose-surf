@@ -163,7 +163,7 @@ class Context {
 export class Browser {
   blockRequest = null;
   layoutMode = 'full';
-  oneFocus = false;
+  oneFocus = false; clientEvals = false;
   renderer = {enabled:true, active:false, framesRendered:0, partialFramesRendered:0,
     relaunchCount:0, rendererWasmBytes:null, rendererWasmDeltaBytes:null, initialRes:null, partialRaster:true};
   #pages = new Map();
@@ -431,7 +431,7 @@ export class Browser {
   openPopup(frame, { url, noopener, place, size, method, body, contentType, gesture, features, ...data }, sandboxFlags = null) {
     const {page} = frame;
     const opening = {tabs:page.tabs, windowName:data.name, opener:page.id, openerNumber:frame.number, openerFrameId:frame.id,
-      openerReachable:!noopener, sandboxFlags, request:{method, body, contentType, gesture, form:data.form, ...frame.askedBy(data)}};
+      openerReachable:!noopener, sandboxFlags, inherits:page.inheritance, request:{method, body, contentType, gesture, form:data.form, ...frame.askedBy(data)}};
     if (size) opening.metrics = opening.windowMetrics = {width:size[0], height:size[1], deviceScaleFactor:1, mobile:false};
     if (!noopener) {
       opening.clusterGroup = page.clusterGroup ?? page.id;
@@ -803,6 +803,12 @@ export class Browser {
       case 'Kitesurf.setWindowFocus':
         if (this.#pages.size) throw new Error('A page is open already');
         this.oneFocus = !!p.exclusive;
+        return {};
+      // In Chrome a client's code may use eval() only until its command returns
+      // where a page's policies forbid it. This lets it do so later as well.
+      case 'Kitesurf.setClientEvals':
+        if (this.#pages.size) throw new Error('A page is open already');
+        this.clientEvals = !!p.enabled;
         return {};
       case 'Kitesurf.getRendererInfo': return {...this.renderer};
       case 'Kitesurf.setPartialRaster':

@@ -11,22 +11,33 @@ export const cookieOut = c => ({
 
 export class StorageModule {
   constructor(bidi) { this.bidi = bidi; }
-  // Where to look: a user context, and the top-level site that a cookie is
-  // kept for if it is kept for one.
+  // Where to look: a user context, and which of its cookies are there. Some
+  // are kept for one top-level site only (`site`).
   #partition(partition = {}) {
     if (partition.type === 'context') {
-      const { tab } = this.bidi.frame(partition.context);
-      return { key: { userContext: tab.userContext }, browserContextId: this.bidi.browser.userContext(tab.userContext).id };
+      const frame = this.bidi.frame(partition.context), { tab } = frame, site = siteOf(tab.main.url);
+      // A frame of another site than the page, or inside of one, has only the
+      // cookies that other sites may have.
+      let foreign = false;
+      for (let at = frame; at.parent; at = at.parent) foreign ||= ![undefined, site].includes(siteOf(at.url));
+      return {
+        key: { userContext: tab.userContext }, browserContextId: this.bidi.browser.userContext(tab.userContext).id,
+        has: it => it.partitionKey ? site === undefined || schemeful(it.partitionKey.topLevelSite) === site : !foreign || it.sameSite === 'None',
+      };
     }
     const { userContext = 'default', sourceOrigin } = partition, { id: browserContextId } = this.bidi.browser.userContext(userContext);
     if (sourceOrigin === undefined) return { key: { userContext }, browserContextId };
     if (!URL.canParse(sourceOrigin) || !/^https?:$/.test(new URL(sourceOrigin).protocol)) throw invalid(`${sourceOrigin} is not an origin with cookies`);
-    return { key: { userContext, sourceOrigin }, browserContextId, partitionKey: { topLevelSite: sourceOrigin, hasCrossSiteAncestor: false } };
+    // The cookies of the origin itself are kept for no site.
+    const site = schemeful(sourceOrigin), { hostname } = new URL(sourceOrigin);
+    return {
+      key: { userContext, sourceOrigin }, browserContextId, partitionKey: { topLevelSite: sourceOrigin, hasCrossSiteAncestor: false },
+      has: it => it.partitionKey ? schemeful(it.partitionKey.topLevelSite) === site : it.domain === hostname || it.domain[0] === '.' && `.${hostname}`.endsWith(it.domain),
+    };
   }
-  async #cookies({ browserContextId, partitionKey }, filter = {}) {
+  async #cookies({ browserContextId, has = () => true }, filter = {}) {
     const { cookies } = await this.bidi.session.cdp.send('Storage.getCookies', { browserContextId });
-    const site = partitionKey && schemeful(partitionKey.topLevelSite);
-    return cookies.filter(it => !site || it.partitionKey?.topLevelSite && schemeful(it.partitionKey.topLevelSite) === site).filter(it => {
+    return cookies.filter(has).filter(it => {
       const cookie = cookieOut(it);
       return Object.entries(filter).every(([key, wanted]) => key === 'value' ? wanted.equals(Buffer.from(it.value)) : cookie[key] === wanted);
     });
@@ -54,6 +65,8 @@ export class StorageModule {
 }
 const CONTROL = /[\0-\x08\n-\x1f\x7f;]/;
 const schemeful = origin => { const { protocol, hostname } = new URL(origin); return `${protocol}//${/^[\d.]+$|:/.test(hostname) ? hostname : hostname.split('.').slice(-2).join('.')}`; };
+// The site of a document, which is that of the one around it for about:blank.
+const siteOf = url => /^(about:|$)/.test(url) ? undefined : new URL(url).origin === 'null' ? 'null' : schemeful(new URL(url).origin);
 
 const sameSite = one('strict', 'lax', 'none', 'default');
 const cookie = { path: maybe(string), httpOnly: maybe(boolean), secure: maybe(boolean), sameSite: maybe(sameSite), expiry: maybe(unsigned) };

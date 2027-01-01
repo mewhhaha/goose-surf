@@ -1,9 +1,6 @@
 url	node	node_passed	native	native_passed	tests	kind	reason
 /webdriver/tests/bidi/browser/create_user_context/accept_insecure_certs.py	fail	1	fail	1	2	loading policy	acceptInsecureCerts gives "unsupported operation": certificates are always checked
 /webdriver/tests/bidi/browser/create_user_context/proxy.py	fail	1	fail	1	19	loading policy	A proxy gives "unsupported operation": every connection goes to a fixture on loopback
-/webdriver/tests/bidi/browsing_context/download_end/download_end.py	fail	7	fail	7	8	gap	The download of a target=_blank link is told of in the window that opens for it. The test expects it in the page with the link
-/webdriver/tests/bidi/browsing_context/download_will_begin/download_will_begin.py	fail	4	fail	4	5	gap	The download of a target=_blank link is told of in the window that opens for it. The test expects it in the page with the link
-/webdriver/tests/bidi/browsing_context/print/shrink_to_fit.py	fail	1	fail	1	3	gap	The four blocks are on the first page as expected, but the end of the last one takes a second page
 /webdriver/tests/bidi/browsing_context/reload/reload.py	fail	5	fail	5	6	loading policy	One test loads a file: URL, which is refused
 /webdriver/tests/bidi/browsing_context/start_screencast/context.py	fail	0	fail	0	1	unsupported	browsingContext.startScreencast gives "unsupported operation": pages are not recorded
 /webdriver/tests/bidi/browsing_context/start_screencast/destination_folder.py	fail	0	fail	0	1	unsupported	browsingContext.startScreencast gives "unsupported operation": pages are not recorded
@@ -46,27 +43,16 @@ url	node	node_passed	native	native_passed	tests	kind	reason
 /webdriver/tests/bidi/external/bluetooth/simulate_preconnected_peripheral/simulate_preconnected_peripheral.py	fail	0	fail	0	1	unsupported	Every bluetooth command gives "unsupported operation": there is no Bluetooth
 /webdriver/tests/bidi/external/bluetooth/simulate_service/invalid.py	setup_error	0	setup_error	0	25	unsupported	Every bluetooth command gives "unsupported operation": there is no Bluetooth
 /webdriver/tests/bidi/external/bluetooth/simulate_service/simulate_service.py	setup_error	0	setup_error	0	1	unsupported	Every bluetooth command gives "unsupported operation": there is no Bluetooth
-/webdriver/tests/bidi/external/permissions/set_permission/set_permission.py	fail	6	fail	6	7	gap	A cross-origin frame has storage-access without asking
 /webdriver/tests/bidi/external/speculation/prefetch_status_updated/prefetch_status_updated.py	fail	0	fail	0	6	missing feature	Nothing is prefetched, so there are no speculation events to subscribe to
 /webdriver/tests/bidi/external/user_agent_client_hints/set_client_hints_override/client_hints.py	fail	0	fail	0	1	unsupported	userAgentClientHints.setClientHintsOverride with hints gives "unsupported operation": the browser sends no client hints
 /webdriver/tests/bidi/external/user_agent_client_hints/set_client_hints_override/contexts.py	fail	0	fail	0	2	unsupported	userAgentClientHints.setClientHintsOverride with hints gives "unsupported operation": the browser sends no client hints
 /webdriver/tests/bidi/external/user_agent_client_hints/set_client_hints_override/global.py	fail	0	fail	0	3	unsupported	userAgentClientHints.setClientHintsOverride with hints gives "unsupported operation": the browser sends no client hints
 /webdriver/tests/bidi/external/user_agent_client_hints/set_client_hints_override/user_contexts.py	fail	0	fail	0	4	unsupported	userAgentClientHints.setClientHintsOverride with hints gives "unsupported operation": the browser sends no client hints
 /webdriver/tests/bidi/input/file_dialog_opened/tentative/show_open_file_picker.py	fail	0	fail	0	2	missing feature	There is no showOpenFilePicker
-/webdriver/tests/bidi/integration/cookies_with_network_events.py	fail	5	fail	5	7	gap	Cookies are not kept apart by top-level site, so two partition filters do not list what a request sent
 /webdriver/tests/bidi/network/before_request_sent/before_request_sent_cached.py	fail	6	fail	6	7	test	A stylesheet that a page names three times has three events, two of them cached. The test counts one
 /webdriver/tests/bidi/network/continue_with_auth/action.py	fail	3	fail	3	4	test	The default action answers with the 401 page, as there is no dialog for a password. The test expects such a dialog to stay open
 /webdriver/tests/bidi/network/response_completed/response_completed_cached.py	fail	9	fail	9	11	test	A stylesheet that a page names three times has three events, two of them cached. The test counts one. Its module page never closes a <script>, which HTML does not run, but the test counts a request for it
 /webdriver/tests/bidi/network/response_started/response_started_cached.py	fail	11	fail	11	13	test	A stylesheet that a page names three times has three events, two of them cached. The test counts one. Its module page never closes a <script>, which HTML does not run, but the test counts a request for it
-/webdriver/tests/bidi/network/set_extra_headers/headers_name_standard_tentative.py	pass	40	fail	34	40	gap on native	The native host sends its own Host and Connection headers
-/webdriver/tests/bidi/script/add_preload_script/execution_order_tentative.py	fail	8	fail	8	12	gap	A script that opens a window or frame sees its empty document before the preload script has run there
-/webdriver/tests/bidi/script/add_preload_script/sandbox.py	fail	2	fail	2	3	gap	A sandbox sees what scripts of the page put on the window
-/webdriver/tests/bidi/script/call_function/csp_tentative.py	fail	10	fail	10	13	gap	eval in code of a client is refused by the policy of the page once that code has waited for something
-/webdriver/tests/bidi/script/call_function/sandbox.py	fail	9	fail	9	10	gap	A sandbox sees what scripts of the page put on the window
-/webdriver/tests/bidi/script/call_function/user_activation.py	fail	5	fail	5	6	gap	execCommand("copy") works without a user activation
-/webdriver/tests/bidi/script/evaluate/csp_tentative.py	fail	10	fail	10	13	gap	eval in code of a client is refused by the policy of the page once that code has waited for something
-/webdriver/tests/bidi/script/evaluate/sandbox.py	fail	7	fail	7	8	gap	A sandbox sees what scripts of the page put on the window
-/webdriver/tests/bidi/script/evaluate/user_activation.py	fail	5	fail	5	6	gap	execCommand("copy") works without a user activation
 /webdriver/tests/bidi/web_extension/install/install.py	setup_error	0	setup_error	0	3	unsupported	webExtension.install and uninstall give "unsupported operation": there are no extensions
 /webdriver/tests/bidi/web_extension/install/invalid.py	fail	0	fail	0	40	unsupported	webExtension.install and uninstall give "unsupported operation": there are no extensions
 /webdriver/tests/bidi/web_extension/uninstall/invalid.py	fail	0	fail	0	8	unsupported	webExtension.install and uninstall give "unsupported operation": there are no extensions

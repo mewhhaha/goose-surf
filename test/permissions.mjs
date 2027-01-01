@@ -48,6 +48,7 @@ try {
     const [context, page] = await open();
     assert.deepEqual(await states(page, 'geolocation', 'notifications', 'camera', 'clipboard-read', 'clipboard-write', 'accelerometer', 'storage-access'),
       ['prompt', 'prompt', 'prompt', 'prompt', 'granted', 'granted', 'granted']);
+    assert.deepEqual(await states(page.frames()[1], 'clipboard-write', 'storage-access'), ['granted', 'prompt'], 'a frame has access to its storage unasked');
     assert.equal(await page.evaluate(() => Notification.permission), 'default');
     await page.evaluate(async () => {
       window.heard = [];

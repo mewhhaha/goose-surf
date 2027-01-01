@@ -36,9 +36,27 @@ const pages = {
   '/sheets': '<!doctype html><style>p { break-after: page }</style><p>1</p><p>2</p><p>3</p>',
   '/file': '<!doctype html><input type=file multiple style="position:absolute;left:0;top:0;width:200px;height:50px"><script>const seen = []; for (const type of ["change", "cancel"]) document.querySelector("input").addEventListener(type, e => seen.push(type))</script>',
   '/shared.js': 'onconnect = e => { e.ports[0].postMessage("ready"); }', '/service.js': 'onmessage = e => e.source.postMessage([navigator.userAgent, navigator.language])',
+  '/strict': `<!doctype html><script>globalThis.later = async () => { await new Promise(done => setTimeout(done)); return eval("2 + 1"); };
+    // Ways to have others call eval for the page.
+    const sets = name => 'ran.push("' + name + '")';
+    globalThis.ran = [];
+    globalThis.lent = eval.bind(null, sets("bound"));
+    Object.defineProperty(globalThis, "got", { get: eval.bind(null, sets("getter")) });
+    Object.defineProperty(globalThis, "put", { set: eval });
+    globalThis.proxied = new Proxy(function() {}, { apply: eval.bind(null, sets("proxy")) });
+    globalThis.made = Function.bind(null, sets("Function"));
+    addEventListener("lent", eval.bind(null, sets("listener")));
+    dispatchEvent(new Event("lent"));
+    queueMicrotask(eval.bind(null, sets("microtask")));
+    requestAnimationFrame(eval.bind(null, sets("frame")));
+    Promise.resolve(sets("then")).then(eval);
+    new URLSearchParams([["a", sets("each")]]).forEach(eval);
+    new ReadableStream({ start(c) { c.enqueue(sets("size")); } }, { size: eval, highWaterMark: 9 });
+  </script>`,
   '/late.js': 'setTimeout(() => { throw new Error("late"); })',
 };
 const headers = {
+  '/strict': { 'content-security-policy': "script-src 'unsafe-inline'" },
   '/embeds': { 'cross-origin-embedder-policy': 'require-corp' }, '/embedded': { 'cross-origin-embedder-policy': 'require-corp' },
   '/shared.js': { 'content-type': 'text/javascript' }, '/service.js': { 'content-type': 'text/javascript' }, '/late.js': { 'content-type': 'text/javascript' },
 };
@@ -133,8 +151,36 @@ try {
     await until(() => focus(d), 'the window before the one that closed did not get the focus');
     single.cdp.close();
   }
+  // ----------------- strings that a client's code runs where the page may not
+  {
+    const wait = 'await new Promise(done => setTimeout(done));', refused = code => `(async () => { try { return await (${code}); } catch (e) { return e.name; } })()`;
+    const own = `(async () => { ${wait} return eval('eval("2 + 1")'); })()`;
+    // Only a direct eval is surely the client's own.
+    const others = `(async () => { ${wait} for (const run of [() => (0, eval)('ran.push(1)'), () => new Function('ran.push(2)')(), () => lent(), () => got, () => { put = 'ran.push(3)'; }, () => proxied(), () => made()()]) try { run(); } catch (e) { if (e.name !== 'EvalError') throw e; } return ran.join(); })()`;
+    for (const enabled of [false, true]) {
+      const client = await connect();
+      await client.cdp.send('Kitesurf.setClientEvals', { enabled });
+      const page = await client.open();
+      await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `globalThis.mine = async () => { ${wait} return eval('2 + 1'); }` });
+      await page.go('/strict');
+      assert.equal(await page.evaluate('eval("2 + 1")'), 3);
+      assert.deepEqual([await page.evaluate(refused(own)), await page.evaluate(refused('mine()')), await page.evaluate(refused('later()'))],
+        enabled ? [3, 3, 'EvalError'] : ['EvalError', 'EvalError', 'EvalError']);
+      await page.evaluate('new Promise(done => requestAnimationFrame(() => setTimeout(done)))');
+      assert.equal(await page.evaluate(others), '', 'others called eval for the page');
+      await assert.rejects(client.cdp.send('Kitesurf.setClientEvals', { enabled }), /open already/);
+      await page.close();
+      client.cdp.close();
+    }
+  }
   const page = await open();
   await page.send('Runtime.enable');
+
+  // ------------------------- a page copies by command only for an active user
+  await page.go('/one');
+  await page.evaluate('document.body.append("text"); globalThis.copied = 0; document.addEventListener("copy", () => copied++); 0');
+  const copies = userGesture => page.evaluate('[document.execCommand("selectAll"), document.queryCommandEnabled("copy"), document.execCommand("copy"), copied].join()', { userGesture });
+  assert.deepEqual([await copies(false), await copies(true)], ['true,false,false,0', 'true,true,true,1']);
 
   // --------------------------------------------- what a navigation came from
   await page.go('/one');
@@ -183,6 +229,78 @@ try {
   await aside('const Map = 1; let Set = 2; globalThis.often = n => { let sum = 0; for (let i = 0; i < n; i++) { try { Map = 9; } catch { sum += Map; } Set = 3; } return sum + typeof Map + Set; }; 0');
   for (const n of [1, 20000]) assert.equal(await aside(`often(${n})`), `${n}number3`);
   assert.equal(await aside('[new globalThis.Map([[1, 2]]).size, typeof globalThis.Set].join()'), '1,function');
+
+  // The globals of the page aren't there for it, however the page made them or
+  // it asks, and what the page did to built-ins doesn't show.
+  await page.evaluate(`window.set = 1; var declared = 2; implied = 3; function called() {}
+    Object.defineProperty(window, 'defined', { get: () => 4, set() { implied = 'set'; }, configurable: true, enumerable: true }); Object.assign(window, { copied: 5 });
+    window.atob = () => 'mine'; Object.defineProperty(window, 'btoa', { value: () => 'mine' }); document.body.id = 'named'; 0`);
+  const names = ['set', 'declared', 'implied', 'called', 'defined', 'copied'], asks = `n => [typeof window[n], n in window, Reflect.has(window, n), typeof Reflect.get(window, n)].join()`;
+  const later = (await page.send('Page.createIsolatedWorld', { frameId: main, worldName: 'later' })).executionContextId;
+  for (const contextId of [executionContextId, later]) {
+    const there = expression => page.evaluate(expression, { contextId });
+    for (const name of names) {
+      assert.equal(await there(`(${asks})('${name}') + typeof ${name} + typeof window.${name}`), 'undefined,false,false,undefinedundefinedundefined', name);
+      // Often enough to be compiled.
+      assert.equal(await there(`globalThis.asks_${name} = n => { let found = 0; for (let i = 0; i < n; i++) if (window.${name} !== undefined || '${name}' in window || typeof ${name} !== 'undefined' || window[['${name}'][0]] !== undefined) found++; return found; }; asks_${name}(20000)`), 0, name);
+      assert.equal(await there(`try { ${name} } catch (e) { e.name }`), 'ReferenceError');
+    }
+    assert.equal(await there(`{ const found = []; for (const n in window) if (${JSON.stringify(names)}.includes(n)) found.push(n); found.join() }`), '');
+    assert.equal(await there('[atob(btoa("a")), window.atob(window.btoa("b")), named === document.body].join()'), 'a,b,true');
+    // It can use the same names.
+    assert.equal(await there('window.defined = 6; implied = 7; declared = 8; [defined, window.implied, declared, delete window.implied, typeof implied].join()'), '6,7,8,true,undefined');
+  }
+  assert.equal(await page.evaluate('[set, declared, implied, typeof called, defined, copied, atob("YQ==")].join()'), '1,2,3,function,4,5,mine');
+  // A binding for all worlds is no global of the page's.
+  await page.send('Runtime.addBinding', { name: 'bound' });
+  assert.equal(await aside('typeof bound'), 'function');
+
+  // ------- scripts find what documents start with in those that they make at once
+  {
+    const client = await connect(), page = await client.open(), { events, heard } = client;
+    await page.send('Runtime.enable');
+    await page.send('Runtime.addBinding', { name: 'tell' });
+    const source = 'globalThis.ran = (globalThis.ran ?? 0) + 1; console.log({ at: location.href, own: 1 }); tell("main"); early = 1;', popups = true;
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.both = 1;', popups });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.theirs = 1', worldName: 'apart' });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'throw new Error("mine")' });
+    await page.go('/one');
+    events.length = 0;
+    assert.equal(await page.evaluate(`globalThis.frame = document.createElement('iframe'); document.body.append(frame);
+      const found = [frame.contentWindow.ran, frame.contentWindow.early, typeof frame.contentWindow.theirs]; frame.contentWindow.mine = 1; found.join()`), '1,1,undefined');
+    const frameId = (await heard('Page.frameAttached')).params.frameId;
+    const at = async worldName => (await page.send('Page.createIsolatedWorld', { frameId, worldName })).executionContextId;
+    const context = (await heard('Runtime.executionContextCreated', p => p.context.auxData.isDefault && p.context.auxData.frameId === frameId)).params.context.id;
+    await page.evaluate('new Promise(done => setTimeout(done, 50))');
+    assert.equal(await page.evaluate('[ran, mine].join()', { contextId: context }), '1,1', 'a script ran again in the same document');
+    assert.equal(await page.evaluate('theirs', { contextId: await at('apart') }), 1);
+    assert.deepEqual(events.filter(e => e.method === 'Runtime.bindingCalled').map(e => [e.params.payload, e.params.executionContextId]), [['main', context]]);
+    const { params: { args: [{ objectId }], executionContextId } } = await heard('Runtime.consoleAPICalled');
+    assert.equal(executionContextId, context);
+    assert.equal((await page.send('Runtime.getProperties', { objectId, ownProperties: true })).result.find(p => p.name === 'own').value.value, 1);
+    assert.equal((await heard('Runtime.exceptionThrown')).params.exceptionDetails.executionContextId, context);
+
+    // A window has those that say so, and a client that wants them there too
+    // doesn't have them twice.
+    await client.cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+    const counts = 'globalThis.both = (globalThis.both ?? 0) + 1';
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: counts, popups });
+    assert.equal(await page.evaluate(`globalThis.popup = open('about:blank'); [popup.both, typeof popup.ran].join()`, { userGesture: true }), '2,undefined');
+    const { params: { sessionId } } = await heard('Target.attachedToTarget', p => p.waitingForDebugger), send = (method, params) => client.cdp.send(method, params, sessionId);
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: counts, popups, runImmediately: true });
+    await send('Runtime.runIfWaitingForDebugger');
+    assert.equal(await page.evaluate('popup.both'), 2);
+    await send('Page.enable');
+    // The first document of the same site keeps the window, and so what ran in it.
+    for (const [path, both] of [['/two', 2], ['/one', 1]]) {
+      events.length = 0;
+      await send('Page.navigate', { url: origin + path });
+      await heard('Page.loadEventFired', (_, e) => e.sessionId === sessionId);
+      assert.equal((await send('Runtime.evaluate', { expression: 'both' })).result.value, both, path);
+    }
+    client.cdp.close();
+  }
 
   // ------------------- a page that the user keeps goes on with what it asked for
   const stays = await open();
@@ -315,8 +433,27 @@ try {
   await page.send('Network.setExtraHTTPHeaders', { headers: { Host: 'elsewhere.test', Referer: 'http://told.test/' } });
   seen.length = 0;
   assert.equal(await page.evaluate(`fetch('/data').then(r => r.status)`), 200, 'the certificate was checked for the name in Host');
-  // The native host keeps its own Host.
-  assert.deepEqual([seen[0].servername, seen[0].headers.host, seen[0].headers.referer], ['localhost', native ? safe.slice(8) : 'elsewhere.test', 'http://told.test/']);
+  assert.deepEqual([seen[0].servername, seen[0].headers.host, seen[0].headers.referer], ['localhost', 'elsewhere.test', 'http://told.test/']);
+  // Host and Connection are only what requests say, never where they go, and
+  // what a page sets for them doesn't count.
+  await page.send('Network.setExtraHTTPHeaders', { headers: { host: '192.0.2.1:81', Connection: 'x-nothing' } });
+  const asPage = `fetch('/data', { headers: { Host: 'page.test', Connection: 'page' } }).then(r => r.status)`;
+  for (const run of [() => page.go(`${safe}/two`), () => page.evaluate(asPage)]) {
+    seen.length = 0;
+    await run();
+    assert.deepEqual(seen.map(it => [it.headers.host, it.headers.connection]), [['192.0.2.1:81', 'x-nothing']]);
+  }
+  // What is no header is refused like in Chrome, and what was set stays.
+  for (const [header, problem] of [[{ a: 'b\r\nc: d' }, 'value'], [{ a: 'b\nc' }, 'value'], [{ a: '\0' }, 'value'], [{ a: 1 }, 'value, string expected'], [{ 'a b': '1' }, 'name'], [{ 'a\r\nb': '1' }, 'name'], [{ '': '1' }, 'name']])
+    await assert.rejects(page.send('Network.setExtraHTTPHeaders', { headers: header }), e => e.message.includes(`Invalid header ${problem}`), JSON.stringify(header));
+  seen.length = 0;
+  assert.equal(await page.evaluate(asPage), 200);
+  assert.deepEqual([seen[0].headers.host, seen[0].headers.a], ['192.0.2.1:81', undefined]);
+  await page.send('Network.setExtraHTTPHeaders', { headers: { 'x-other': '1' } });
+  seen.length = 0;
+  assert.equal(await page.evaluate(asPage), 200);
+  assert.equal(seen[0].headers.host, new URL(safe).host, 'a page set its own Host');
+  assert.notEqual(seen[0].headers.connection, 'page');
   await page.send('Network.setExtraHTTPHeaders', { headers: {} });
   await cdp.send('Storage.setCookies', { cookies: [{ name: 'here', value: '1', url: origin, partitionKey: { topLevelSite: origin, hasCrossSiteAncestor: false } }, { name: 'there', value: '1', url: origin, partitionKey: { topLevelSite: 'https://a.test', hasCrossSiteAncestor: false } }] });
   await page.go('/one');
@@ -365,6 +502,12 @@ try {
   };
   const [plain, shrunk] = [right(await print({})), right(await print({ shrinkToFit: true }))];
   assert(plain > 0 && shrunk > 0 && shrunk < plain, `the page is ${shrunk} wide, and ${plain} without shrinking`);
+  // Body keeps its margins on both sides, so that the sheet is as long as
+  // four blocks here: 1216 by 1610 pixels, where the blocks end at 1608.
+  await page.evaluate("document.body.style.margin = '8px', document.body.innerHTML = '<div style=\"width:1200px;height:400px\">block</div>'.repeat(4)");
+  const inches = { paperWidth: 21.59 / 2.54, paperHeight: 27.94 / 2.54, marginTop: 1 / 2.54, marginBottom: 1 / 2.54, marginLeft: 1 / 2.54, marginRight: 1 / 2.54 };
+  const sheetsOf = async options => Number(/\/Count (\d+)/.exec(await print({ ...inches, ...options }))[1]);
+  assert.deepEqual([await sheetsOf({}), await sheetsOf({ shrinkToFit: true })], [2, 1], 'the sheets of a page with and without shrinking');
   await page.close();
   console.log(`bidi contracts: passed on the ${native ? 'native' : 'Node'} host`);
 } finally {

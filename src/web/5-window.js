@@ -799,6 +799,8 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
     inner.start(isBlank(url) ? url : 'about:blank','',{opener:K.url,csp:K.policyList(),...(lc(t) !== '_blank' ? { windowName:t } : {}),tabHistory:K.tabHistory,referrer:/^https?:/.test(K.url) ? K.url : ''});
     inner.boot();
     inner.readyState = 'complete';
+    const starts = K.starts?.popup;
+    if (starts) $.startWith(slot, { ...starts, popup: starts });
     if (url.startsWith('javascript:')) { const code = K.scriptURLAllowed(url, by); if (code !== null) inner.runURL(code, true); }
     return win;
   }

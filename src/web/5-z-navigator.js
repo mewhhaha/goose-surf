@@ -84,9 +84,11 @@ const turnedDown = new Set(); // what this document was refused when it asked
 const permissionState = K.permissionState = name => {
   if (name === 'push') name = 'notifications';
   const set = K.emulated.permissions, own = set?.states;
-  if (own && Object.hasOwn(own, name)) return own[name];
-  // A grant of other permissions leaves storage access undecided.
-  if (set?.other) return name === 'storage-access' ? 'prompt' : set.other;
+  const state = own && Object.hasOwn(own, name) ? own[name] : set?.other;
+  // A top-level document has access to its storage unasked, and a frame has
+  // to ask. Neither a grant of other permissions nor a refusal shows.
+  if (name === 'storage-access' && (state || K.inFrame)) return own?.[name] === 'granted' ? 'granted' : 'prompt';
+  if (state) return state;
   return turnedDown.has(name) ? 'denied' : ALLOWED_UNASKED.has(name) ? 'granted' : 'prompt';
 };
 K.refusePermission = name => { turnedDown.add(name); queueTask(permissionsChanged); };

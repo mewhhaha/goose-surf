@@ -13,6 +13,7 @@ import { basename } from 'node:path';
 import { bytesOf, isBlank, newId, now, safeDecode } from './common.mjs';
 
 const CONTEXT_STEP = 1000;
+const EARLY = 256, HANDLES = 2 ** 24; // see context_id in ks_page.goose
 const isXML = mime => /^(text|application)\/xml$|\+xml$/.test(mime);
 // What a sandbox allows, as its `allow-…` words; null is no sandbox.
 // Normalize the unrestricted permission before intersecting policies.
@@ -507,6 +508,7 @@ export class Frame {
       if (this._detached && m.event.startsWith('Page.')) return;
       if (m.event === 'Page.fileChooserOpened') this.page.choosing(this, m.params);
       else {
+        if (m.event.startsWith('Runtime.') && !this.#numbered(m)) return;
         if (m.event === 'Runtime.consoleAPICalled' && m.params?.stackTrace) this.page.fixStackTrace(this, m.params.stackTrace);
         if (m.event === 'Runtime.exceptionThrown' && m.params?.exceptionDetails?.stackTrace) this.page.fixStackTrace(this, m.params.exceptionDetails.stackTrace);
         this.page.emit(m.event.split('.')[0], m.event, m.params);
@@ -521,6 +523,16 @@ export class Frame {
     else if (m.dialog === 'debugger') this.page.paused(this, m);
     else if (m.dialog === 'sync') this._answer(JSON.parse(m.message));
     else if (m.dialog) this.page.openDialog(this, m);
+  }
+  // Code can run in the first document of a frame before this side knows of it.
+  #unnumbered = null;
+  #numbered(m) {
+    const said = m.params?.exceptionDetails ?? m.params;
+    if (!(said?.executionContextId < 0)) return true;
+    if (!this.base) { (this.#unnumbered ??= []).push(m); return false; }
+    said.executionContextId += EARLY + this.base;
+    for (const it of [said.exception, ...said.args ?? []]) if (it?.objectId < HANDLES) it.objectId = String(+it.objectId + this.base * HANDLES);
+    return true;
   }
   _navigationStart = 0;
   // The opener can use the initial empty document immediately. Exposing
@@ -1651,6 +1663,7 @@ export class Frame {
     }
     page.emit('Page', 'Page.frameNavigated', { frame: this.describe(), type: 'Navigation' });
     page.announceContexts(this);
+    for (const m of this.#unnumbered?.splice(0) ?? []) this._event(m);
     this._mark('commit');
     if (this.sight) {
       const sameOrigin = !this.main && !this.opaque && !this.parent?.opaque && this.origin !== 'null' && this.origin === this.parent?.origin;

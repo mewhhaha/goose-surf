@@ -2471,7 +2471,7 @@ const CONTROL_EXTRA = new Set(['cut', 'copy', 'paste', 'undo', 'redo', 'selectal
 K.editing = (ask, c, or) => {
   if (ask === 'Supported' && CONTROL_EXTRA.has(c)) return true;
   const n = $.focus();
-  if (ask === 'Enabled' && (c === 'copy' || c === 'cut') && isPassword(n)) return false;
+  if (ask === 'Enabled' && (c === 'copy' || c === 'cut') && (!K.userActive() || isPassword(n))) return false;
   if (n && isEditable(n)) {
     if (ask === 'Enabled') {
       const writable = writableControl(n);
@@ -2516,7 +2516,8 @@ K.execCommand = (c, v) => {
   if (executing) return false;
   executing = true;
   try {
-    if (c === 'copy' || c === 'cut') return copyOrCut(c === 'cut', true);
+    // What others can paste changes only while the user does something.
+    if (c === 'copy' || c === 'cut') return K.userActive() && copyOrCut(c === 'cut', true);
     // The clipboard only holds what this document copied, so that a page can
     // paste without being asked for a permission.
     if (c === 'paste') return pasteInto(false, true);
