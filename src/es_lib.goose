@@ -2022,7 +2022,8 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
             // Dynamic function bodies execute against the constructor's global.
             let mark = es.ktmp.len;
             let own = world_realm(pv_r(es.objs[f].pv));
-            let guarded = es.realms[own].eval_guard && !es.eval_free && !(es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl));
+            let caller = if es.fp > 0 { es.frames[es.fp - 1].tmpl } else { -1 };
+            let guarded = eval_guarded(es, own, caller);
             for i in argc {
                 var part = arg(es, ab, argc, i);
                 if guarded && part.k == VK_OBJ {
@@ -2071,7 +2072,9 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
             }
             es.src_host = HOST_FUNCTION;
             let file = es.srcs.len;
+            es.src_client = caller >= 0 && client_code(es, caller);
             let script, world = compile_global_in(es, start, es.src.len, pv_r(es.objs[f].pv));
+            es.src_client = false;
             if (es.realms[world_realm(world)].debug_mask & 8) != 0 && !es.in_pause_loop && es.srcs.len > file {
                 host_script_event(es, file, world, script < 0);
             }

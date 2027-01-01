@@ -335,7 +335,7 @@ struct EvalBind { name: i32, hops: i32, slot: i32, kind: i32, imported: i32, tdz
 struct EvalSite { start: i32, count: i32, max_hops: i32, strict: bool }
 // A script's text in Es.src, starting on `line` of its URL. l0 and ln
 // index the line breaks in Es.src_nl, populated on demand.
-struct Src { start: i64, end: i64, script_id: i64 = 0, host: i64 = 0, url: i64 = -1, line: i64 = 1, l0: i64 = -1, ln: i64 = 0 }
+struct Src { start: i64, end: i64, script_id: i64 = 0, host: i64 = 0, url: i64 = -1, line: i64 = 1, l0: i64 = -1, ln: i64 = 0, client: bool = false }
 // Interpreter frames grow on demand. Leave room for JS serializers
 // which use multiple calls per level before CDP applies its wire limit.
 const MAX_JS_FRAMES: i64 = 4096;
@@ -1911,6 +1911,8 @@ root struct Es {
     hp_places: i64[>..] = [],       // for each script and style of the last feed: node, line and column of its text, was an attribute given twice?
     hp_twice: bool = false,
     eval_free: bool = false,        // a debugger's own code may use eval(), whatever the page's policies say
+    client_evals: bool = false,     // and also later, when its command is over
+    src_client: bool = false,       // the next script is such code, see Src.client
     hp_nb: u16[>..] = [],
     hp_vb: u16[>..] = [],
     hp_an: i64[>..] = [],

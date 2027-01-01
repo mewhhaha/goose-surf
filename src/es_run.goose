@@ -59,7 +59,7 @@ fn compile_source(es: Es&, start: i64, end: i64, async_top: bool) -> i64 {
     if async_top { flags = FN_ASYNC; }
     let fi = parse_script(shared_ps, es, flags);
     es.scripts.push(unit);
-    es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: fast_source_url(es, start, end), line: es.src_line });
+    es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: fast_source_url(es, start, end), line: es.src_line, client: es.src_client });
     es.src_url = -1;
     es.src_line = 1;
     if shared_ps.err {
@@ -134,7 +134,7 @@ fn same_script(es: const Es&, i: i64, start: i64, end: i64, url: i64, line: i64)
     // Expired code can still be in the hash chain until the collector moves later live code.
     if es.scripts[i].idle > KEEP_COLLECTIONS { return false; }
     let file = es.srcs[es.scripts[i].files];
-    return file.end - file.start == end - start && file.line == line &&
+    return file.end - file.start == end - start && file.line == line && file.client == es.src_client &&
         (file.url == url || (file.url >= 0 && url >= 0 && str_eq(es, file.url, url))) &&
         es.src[file.start..file.end] == es.src[start..end];
 }

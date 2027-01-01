@@ -2726,7 +2726,8 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         718 => {
             var text = a0;
             let own = world_realm(pv_r(es.objs[f].pv));
-            if es.realms[own].eval_guard && !es.eval_free && !(es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl)) {
+            let caller = if es.fp > 0 { es.frames[es.fp - 1].tmpl } else { -1 };
+            if eval_guarded(es, own, caller) {
                 let code, may = host_eval(es, own, a0, v_undef());
                 if !may { return v_undef(), false; }
                 text = code;
@@ -2738,7 +2739,9 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             // even if the caller borrowed it from another window.
             let file = es.srcs.len;
             es.eval_code = true;
+            es.src_client = caller >= 0 && client_code(es, caller);
             let script, world = compile_global_in(es, start, es.src.len, pv_r(es.objs[f].pv));
+            es.src_client = false;
             es.eval_code = false;
             if (es.realms[world_realm(world)].debug_mask & 8) != 0 && !es.in_pause_loop && es.srcs.len > file {
                 host_script_event(es, file, world, script < 0);

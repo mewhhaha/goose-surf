@@ -36,9 +36,11 @@ const pages = {
   '/sheets': '<!doctype html><style>p { break-after: page }</style><p>1</p><p>2</p><p>3</p>',
   '/file': '<!doctype html><input type=file multiple style="position:absolute;left:0;top:0;width:200px;height:50px"><script>const seen = []; for (const type of ["change", "cancel"]) document.querySelector("input").addEventListener(type, e => seen.push(type))</script>',
   '/shared.js': 'onconnect = e => { e.ports[0].postMessage("ready"); }', '/service.js': 'onmessage = e => e.source.postMessage([navigator.userAgent, navigator.language])',
+  '/strict': '<!doctype html><script>globalThis.later = async () => { await new Promise(done => setTimeout(done)); return eval("2 + 1"); }</script>',
   '/late.js': 'setTimeout(() => { throw new Error("late"); })',
 };
 const headers = {
+  '/strict': { 'content-security-policy': "script-src 'unsafe-inline'" },
   '/embeds': { 'cross-origin-embedder-policy': 'require-corp' }, '/embedded': { 'cross-origin-embedder-policy': 'require-corp' },
   '/shared.js': { 'content-type': 'text/javascript' }, '/service.js': { 'content-type': 'text/javascript' }, '/late.js': { 'content-type': 'text/javascript' },
 };
@@ -133,8 +135,32 @@ try {
     await until(() => focus(d), 'the window before the one that closed did not get the focus');
     single.cdp.close();
   }
+  // ----------------- strings that a client's code runs where the page may not
+  {
+    const wait = 'await new Promise(done => setTimeout(done));', refused = code => `(async () => { try { return await (${code}); } catch (e) { return e.name; } })()`;
+    const own = `(async () => { ${wait} return eval('eval("2 + 1")') + new Function('return eval("2 + 1")')() + (0, eval)('2 + 1'); })()`;
+    for (const enabled of [false, true]) {
+      const client = await connect();
+      await client.cdp.send('Kitesurf.setClientEvals', { enabled });
+      const page = await client.open();
+      await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `globalThis.mine = async () => { ${wait} return eval('2 + 1'); }` });
+      await page.go('/strict');
+      assert.equal(await page.evaluate('eval("2 + 1")'), 3);
+      assert.deepEqual([await page.evaluate(refused(own)), await page.evaluate(refused('mine()')), await page.evaluate(refused('later()'))],
+        enabled ? [9, 3, 'EvalError'] : ['EvalError', 'EvalError', 'EvalError']);
+      await assert.rejects(client.cdp.send('Kitesurf.setClientEvals', { enabled }), /open already/);
+      await page.close();
+      client.cdp.close();
+    }
+  }
   const page = await open();
   await page.send('Runtime.enable');
+
+  // ------------------------- a page copies by command only for an active user
+  await page.go('/one');
+  await page.evaluate('document.body.append("text"); globalThis.copied = 0; document.addEventListener("copy", () => copied++); 0');
+  const copies = userGesture => page.evaluate('[document.execCommand("selectAll"), document.queryCommandEnabled("copy"), document.execCommand("copy"), copied].join()', { userGesture });
+  assert.deepEqual([await copies(false), await copies(true)], ['true,false,false,0', 'true,true,true,1']);
 
   // --------------------------------------------- what a navigation came from
   await page.go('/one');

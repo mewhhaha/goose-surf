@@ -163,7 +163,7 @@ class Context {
 export class Browser {
   blockRequest = null;
   layoutMode = 'full';
-  oneFocus = false;
+  oneFocus = false; clientEvals = false;
   renderer = {enabled:true, active:false, framesRendered:0, partialFramesRendered:0,
     relaunchCount:0, rendererWasmBytes:null, rendererWasmDeltaBytes:null, initialRes:null, partialRaster:true};
   #pages = new Map();
@@ -803,6 +803,12 @@ export class Browser {
       case 'Kitesurf.setWindowFocus':
         if (this.#pages.size) throw new Error('A page is open already');
         this.oneFocus = !!p.exclusive;
+        return {};
+      // In Chrome a client's code may use eval() only until its command returns
+      // where a page's policies forbid it. This lets it do so later as well.
+      case 'Kitesurf.setClientEvals':
+        if (this.#pages.size) throw new Error('A page is open already');
+        this.clientEvals = !!p.enabled;
         return {};
       case 'Kitesurf.getRendererInfo': return {...this.renderer};
       case 'Kitesurf.setPartialRaster':

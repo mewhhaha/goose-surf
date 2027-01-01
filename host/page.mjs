@@ -469,7 +469,7 @@ export class Page {
     for (const entries of this.#bindings.values()) for (const list of entries.values()) for (const binding of list) {
       if (binding.contextId === undefined) bindings.push(binding);
     }
-    return { media: this.#media, fontFamilies: this.#fontFamilies, traceNodes:this.#nodeTraces.size ? this.#traceEpoch : 0, bindings, scripts: scripts.filter(s => !s.world).map(s => s.source), worldScripts: scripts.filter(s => s.world).map(s => ({ world: this.#worlds.indexOf(s.world) + 1, source: s.source })) };
+    return { media: this.#media, fontFamilies: this.#fontFamilies, clientEvals: this.browser.clientEvals, traceNodes:this.#nodeTraces.size ? this.#traceEpoch : 0, bindings, scripts: scripts.filter(s => !s.world).map(s => s.source), worldScripts: scripts.filter(s => s.world).map(s => ({ world: this.#worlds.indexOf(s.world) + 1, source: s.source })) };
   }
   // Every change of subscribers starts a new interval. A node stores
   // one number even if several inspectors were watching its creation.

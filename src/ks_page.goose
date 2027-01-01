@@ -2053,7 +2053,9 @@ fn compile_str_from(es: Es&, start: i64, end: i64, before: i64, after: i64, uniq
     es.compile_world = es.world;
     let file = es.srcs.len;
     es.cov_quiet = es.debug_script == 0;
+    es.src_client = es.client_evals;
     let t = if unique || es.debug_script > 0 { compile_source(es, start, end, false) } else { compile_repeated(es, start, end) };
+    es.src_client = false;
     es.cov_quiet = false;
     if es.srcs.len > file {
         es.srcs[file].script_id = es.debug_script;

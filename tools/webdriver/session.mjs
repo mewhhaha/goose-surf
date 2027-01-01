@@ -28,6 +28,7 @@ export class Session {
   static async create(cdp, capabilities, onEnd, handlers) {
     const session = new Session(cdp, capabilities, onEnd);
     await cdp.send('Kitesurf.setWindowFocus', { exclusive: true });
+    await cdp.send('Kitesurf.setClientEvals', { enabled: true });
     if (handlers) {
       session.bidi = new Bidi(session, handlers);
       await session.bidi.start();

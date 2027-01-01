@@ -225,6 +225,7 @@ recursive fn commit(es: Es&, msg: Val, keep: bool) {
     let r = es.realm;
     es.realms[r].ctx = param_num(es, msg, "ctx", 1.0) as! i64;
     es.realms[r].trace_nodes = param_num(es, msg, "traceNodes", 0.0) as! i32;
+    es.client_evals = param_true(es, msg, "clientEvals");
     let dm = param(es, msg, "debugMask");
     cov_leave(es, r);
     if dm.k == VK_NUM { debug_mask_set(es, r, dm.n as! i32); }

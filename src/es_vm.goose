@@ -170,6 +170,17 @@ fn src_index_at(es: const Es&, pos: i64) -> i64 {
     if lo == 0 || pos > es.srcs[lo - 1].end { return -1; }
     return lo - 1;
 }
+// Did a debugger's client bring the function of template `t`?
+fn client_code(es: const Es&, t: i64) -> bool {
+    if !es.client_evals { return false; }
+    let i = src_index_at(es, es.tmpls[t].src_start as i64);
+    return i >= 0 && es.srcs[i].client;
+}
+// Have the page's policies a say in the strings that function `t` runs as code
+// of realm `r`? (-1: no function runs.)
+fn eval_guarded(es: const Es&, r: i64, t: i64) -> bool {
+    return es.realms[r].eval_guard && !es.eval_free && !(t >= 0 && (is_prelude(es, t) || client_code(es, t)));
+}
 fn host_at(es: const Es&, pos: i64) -> i64 {
     let idx = src_index_at(es, pos);
     if idx < 0 { return 0; }
@@ -3432,7 +3443,7 @@ fn compile_direct_eval(es: Es&, s_id: i64, site: i64, world: i64) -> i64 {
     es.src_url = -1;
     let url = source_url(es, start, es.src.len);
     es.src_url = prev_url;
-    es.srcs.push(Src { start: start, end: es.src.len, host: script_host(es, world), url: url, line: 1 });
+    es.srcs.push(Src { start: start, end: es.src.len, host: script_host(es, world), url: url, line: 1, client: es.src_client });
     if shared_ps.err {
         es.script_literals.resize(unit.literals);
         es.thrown_pos = start + shared_ps.err_pos;
@@ -3671,7 +3682,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 } else {
                     var a0 = es.stack[argbase];
                     let own = world_realm(es.frames[fi].world);
-                    if es.realms[own].eval_guard && !es.eval_free && !is_prelude(es, es.frames[fi].tmpl) {
+                    if eval_guarded(es, own, es.frames[fi].tmpl) {
                         let code, may = host_eval(es, own, a0, v_undef());
                         ok = may;
                         a0 = code;
@@ -3683,7 +3694,9 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                         push(es, a0);
                     } else {
                         let world = es.frames[fi].world;
+                        es.src_client = client_code(es, es.frames[fi].tmpl);
                         let t = compile_direct_eval(es, a0.r, site, world);
+                        es.src_client = false;
                         if t < 0 {
                             ok = false;
                         } else {
