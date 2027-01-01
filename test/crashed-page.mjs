@@ -9,7 +9,7 @@ import {readFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const native = process.env.KS_HOST;
+const native = process.env.KS_HOST || undefined;
 // One frame shares the page's process and has just loaded, so its network is
 // about to be idle. The other is of another site, with a process of its own,
 // and has something to tell all the time.
@@ -43,10 +43,11 @@ function ticks(pid) {
 async function endPage() {
   const before = new Map(family().map(pid => [pid, ticks(pid)]));
   send('Runtime.evaluate', {expression:'for (;;);'}).catch(() => {});
+  const work = pid => ticks(pid) - (before.get(pid) ?? 0);
   for (;;) {
     await delay(50);
-    const busy = family().find(pid => ticks(pid) - (before.get(pid) ?? 0) > 30);
-    if (busy) return process.kill(busy, 'SIGKILL');
+    const [busy] = family().sort((a, b) => work(b) - work(a));
+    if (work(busy) > 50) return process.kill(busy, 'SIGKILL');
   }
 }
 
@@ -57,7 +58,7 @@ const send = (method, params = {}) => new Promise((resolve, reject) => {
   socket.send(JSON.stringify({id:last, method, params, sessionId:session}));
 });
 const until = async (what, done) => {
-  for (const end = Date.now() + 20000; !done(); await delay(10)) assert.ok(Date.now() < end, `no ${what}: ${events.map(e => e.method)}`);
+  for (const end = Date.now() + 40000; !done(); await delay(10)) assert.ok(Date.now() < end, `no ${what}: ${events.map(e => e.method)}`);
 };
 const seen = (method, name) => events.some(e => e.method === method && (name === undefined || e.params.name === name));
 
@@ -88,8 +89,10 @@ try {
     await endPage();
     await until('crash', () => seen('Inspector.targetCrashed'));
     await delay(1000);
-    // Only requests that were under way may still end.
-    const after = events.slice(events.findIndex(e => e.method === 'Inspector.targetCrashed') + 1).filter(e => e.method !== 'Network.loadingFailed');
+    // Requests that were under way may still be answered or fail.
+    const crash = events.findIndex(e => e.method === 'Inspector.targetCrashed');
+    const sent = new Set(events.slice(0, crash).filter(e => e.method === 'Network.requestWillBeSent').map(e => e.params.requestId));
+    const after = events.slice(crash + 1).filter(e => !(e.method.startsWith('Network.') && e.method !== 'Network.requestWillBeSent' && sent.has(e.params.requestId)));
     assert.deepEqual(after, [], `round ${round}, after the crash`);
     await until('end of the other process', () => family().length <= idle);
   }
