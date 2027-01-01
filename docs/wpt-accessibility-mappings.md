@@ -142,7 +142,7 @@ nothing, reads no expectations and writes `receipt.json` for
 
 ### Results
 
-[Build `652453ba`](https://github.com/mewhhaha/goose-surf/commit/652453ba558ba83721ae5d6c77529de28628d8f2)
+[Build `12b846fe`](https://github.com/mewhhaha/goose-surf/commit/12b846fe18046da530fcf166ff201536d989aa4b)
 ran all 301 URLs once per host. The [ledger](wpt-ledger.md#accessibility-mappings-over-at-spi-489)
 has the receipts.
 
