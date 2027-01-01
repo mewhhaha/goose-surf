@@ -671,7 +671,7 @@ SUITES = {'sweep': ['sweep', 'jsshell'], 'Test262': ['test262'], 'WebDriver': ['
 
 
 def table(head, rows):
-    numbers = [all(re.fullmatch(r'[\d,.%–-]*', str(row[i])) for row in rows) for i in range(len(head))]
+    numbers = [all(re.fullmatch(r'[\d,.%–()\s-]*', str(row[i])) for row in rows) for i in range(len(head))]
     lines = [head, ['---:' if number else '---' for number in numbers], *rows]
     return '\n'.join('| ' + ' | '.join(re.sub(r'<(?!br>)', '&lt;', str(cell)).replace('|', '\\|') for cell in line) + ' |'
                      for line in lines) + '\n'
@@ -726,11 +726,13 @@ These {len(listed)} hold back {n(sum(entry['count'] for entry in listed))}. Each
 another one behind it, so a count is the most that a fix can unlock.
 
 The place of a cause is the browser, the shard `plan`, the test `runner`, the loading `policy`, or the `test`
-itself. One host counts the URLs that only Node or only native fails. An entry with a dash did not run on Chromium.
+itself, or the `build`, which left a module out. In brackets is how many of (e) pass on Chromium. One host counts the
+URLs that only Node or only native fails. An entry with a dash did not run on Chromium.
 """, table(['', 'Cause', 'Place', 'URLs', '(a) Chromium passes', '(b) Both fail', '(e) Crash or timeout', 'One host', 'First step'], [
                [i + 1, f"{entry['title']}<br>`{entry['id']}`", entry['where'], n(entry['count']),
                 *([n(entry['classes'].get('a', 0)), n(entry['classes'].get('b', 0))] if entry['classes'].keys() != {'f'} else ['–', '–']),
-                n(entry['classes'].get('e', 0)), n(sum(entry['oneHost'])) if any(entry['oneHost']) else '–',
+                n(entry['classes'].get('e', 0)) + (f' ({n(late)})' if (late := entry['chromiumPasses'] - entry['classes'].get('a', 0)) else ''),
+                n(sum(entry['oneHost'])) if any(entry['oneHost']) else '–',
                 step(entry)] for i, entry in enumerate(listed)])]
     alone = Counter(re.match(r'/(?:[^/?]+/){1,2}', url)[0] for url, group in groups.items() if group == 'c')
     out += [f"""## Surf passes and Chromium fails
