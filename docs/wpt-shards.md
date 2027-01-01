@@ -473,7 +473,7 @@ of both hosts, the print tests and the same URLs on the pinned Chromium. It only
 runs when someone starts it. Its results are in the [worklist](wpt-worklist.md).
 
 ```sh
-# All three, 24 batches each, 12 jobs at a time.
+# All three, 24 batches each, 10 jobs at a time.
 gh workflow run wpt-sweep.yml --ref "$BRANCH"
 # A trial: every 50th shard.
 gh workflow run wpt-sweep.yml --ref "$BRANCH" -f every=50 -f jobs=2
@@ -519,9 +519,15 @@ whole list of switches, which every receipt repeats.
   them on for Chrome's dev channel, so wpt.fyi can show a pass that the sweep does not have.
 
 Both browsers have the same runner, which lacks most commands of `testdriver.js`. Tests
-that need those fail on both. Chromium does not tell the runner of shared and service
-workers, so for those only the results are checked and not that the worker was there.
-Print tests go through the [PDF runner](print-ledger.md), with `--chromium` for Chromium.
+that need those fail on both. Two more gaps count against Chromium alone. Its headless
+shell starts no drags from the runner's mouse input (125 URLs in the sweep of 1 January
+2027), and nobody grants it the permission for the clipboard (34).
+
+Chromium does not tell the runner of shared and service workers, so for those only the
+results are checked and not that the worker was there. Print tests go through the
+[PDF runner](print-ledger.md). With `--chromium` it prints with the browser that `CHROMIUM`
+names, with the same fixtures, paper and comparison. Such a receipt proves nothing of Surf,
+and `print-ledger.py` does not take it.
 
 ### From a sweep to the worklist
 

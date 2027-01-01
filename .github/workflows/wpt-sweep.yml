@@ -5,7 +5,7 @@ name: WPT full sweep
 # (after) or repeat what failed (repeat_of), with the build of the first.
 on:
   workflow_dispatch:
-    inputs: &inputs
+    inputs:
       engines:
         description: Comma-separated engines out of node, native and chromium, or named for a repeat
         type: string
@@ -17,7 +17,7 @@ on:
       max_parallel:
         description: Jobs at the same time. Leave runners for pull requests.
         type: string
-        default: '12'
+        default: '10'
       every:
         description: Take one shard of so many, for a trial
         type: string
@@ -34,8 +34,6 @@ on:
         description: JSON array of exact URLs to run instead of all, such as those of a cause
         type: string
         default: ''
-  workflow_call:
-    inputs: *inputs
 
 permissions:
   contents: read

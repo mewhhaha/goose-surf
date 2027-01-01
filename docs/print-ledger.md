@@ -206,16 +206,6 @@ as did all three sheets of the #254 column-gutter control.
 These hashes identify one local run. Fresh directories have distinct
 run IDs and receipt hashes. PDFs stay in the local receipt directories.
 
-### The same tests on Chromium
-
-`--chromium` prints with the browser that `CHROMIUM` names, with the same fixtures, paper and
-comparison. Such a run proves nothing of Surf, and `print-ledger.py` does not take its
-receipt. The [full sweep](wpt-shards.md#full-sweep) uses it to compare both browsers.
-
-```sh
-CHROMIUM=/path/to/chrome-headless-shell KS_HOST= node test/print-wpt.mjs --chromium --all
-```
-
 ## Historical evidence
 
 Run `python3 -B tools/test-print-ledger.py -v` for the synthetic tests.

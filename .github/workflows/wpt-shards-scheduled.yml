@@ -37,10 +37,6 @@ on:
         description: Resume from same-commit/tree/build cached checkpoint when start_shard and batch_index are unset
         type: boolean
         default: true
-      sweep:
-        description: Run wpt-sweep.yml of this branch instead, with these inputs as JSON
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -56,22 +52,7 @@ env:
   KITESURF_PIN: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
 
 jobs:
-  sweep:
-    if: inputs.sweep != ''
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/wpt-sweep.yml
-    with:
-      engines: ${{ fromJson(inputs.sweep).engines || 'node,native,chromium' }}
-      jobs: ${{ fromJson(inputs.sweep).jobs || '24' }}
-      max_parallel: ${{ fromJson(inputs.sweep).max_parallel || '12' }}
-      every: ${{ fromJson(inputs.sweep).every || '1' }}
-      after: ${{ fromJson(inputs.sweep).after || '' }}
-      repeat_of: ${{ fromJson(inputs.sweep).repeat_of || '' }}
-      only: ${{ fromJson(inputs.sweep).only && toJson(fromJson(inputs.sweep).only) || '' }}
   prepare:
-    if: inputs.sweep == '' || inputs.sweep == null
     name: Build Surf and verify pinned WPT plan
     runs-on: ubuntu-24.04
     timeout-minutes: 30
