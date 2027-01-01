@@ -326,6 +326,7 @@ const READY: i64 = 5;
 struct Session {
     used: bool = false, step: i64 = HELLO, closed: bool = false, owes_update: bool = false,
     name: u8[64] = [0; 64], name_len: i64 = 0, address: bool = false,
+    choice: bool = false, http2: bool = false,
     own: u8[32] = [0; 32], master: u8[32] = [0; 32],
     receiving: Keys = Keys {}, sending: Keys = Keys {}, log: Log = Log {},
     key: u8[600] = [0; 600], key_len: i64 = 0,
@@ -413,6 +414,7 @@ fn client_hello(s: Session&, out: u8[>..]&) -> bool {
     share.append(start[..]);
     share.append(public[..]);
     offer(extras, 51, share[..]);
+    if s.choice { offer(extras, 16, "\0\x0c\x02h2\x08http/1.1"); }
 
     var hello: u8[>..] = [];
     let version: u8[2] = [3, 3];
@@ -435,14 +437,16 @@ fn client_hello(s: Session&, out: u8[>..]&) -> bool {
     return true;
 }
 
-// Starts a connection to a host with this name or address, or returns -1.
-fn start(name: const u8[:], address: bool, out: u8[>..]&) -> i64 {
+// Starts a connection to a host with this name or address, or returns -1. With
+// `choice` the server may pick HTTP/2.
+fn start(name: const u8[:], address: bool, choice: bool, out: u8[>..]&) -> i64 {
     if name.len == 0 || name.len > MAX_NAME { return -1; }
     var i = 0;
     while i < sessions.len && sessions[i].used { i += 1; }
     if i == sessions.len { sessions.push(Session {}); }
     sessions[i].used = true;
     sessions[i].address = address;
+    sessions[i].choice = choice;
     sessions[i].name_len = name.len;
     sessions[i].name[..name.len].copy_from(name);
     if client_hello(sessions[i], out) { return i; }
@@ -452,6 +456,7 @@ fn start(name: const u8[:], address: bool, out: u8[>..]&) -> i64 {
 // Nothing of the keys stays behind.
 fn stop(i: i64) { sessions[i] = Session {}; }
 fn ready(i: i64) -> bool { return sessions[i].step == READY; }
+fn picked_http2(i: i64) -> bool { return sessions[i].http2; }
 fn closed(i: i64) -> bool { return sessions[i].closed; }
 
 // The extensions of a message: a list with its length before it. Calls back
@@ -607,8 +612,15 @@ fn message(s: Session&, text: const u8[:], last: bool, out: u8[>..]&) -> i64 {
         return finish(s, text, out);
     }
     if s.step == EXTRAS {
-        // The server may answer the name and list its groups. Nothing else was offered.
-        let known = each_extension(data) { id, value => (id == 0 && value.len == 0) || id == 10 };
+        // The server may answer the name, list its groups and pick a protocol, when
+        // it had a choice. Nothing else was offered.
+        let known = each_extension(data) { id, value =>
+            if id == 16 && s.choice {
+                s.choice = false;
+                s.http2 = value == "\0\x03\x02h2";
+                s.http2 || value == "\0\x09\x08http/1.1"
+            } else { (id == 0 && value.len == 0) || id == 10 }
+        };
         if kind != 8 || !known { return BROKEN; }
         s.step = CERTIFICATE;
     } else if s.step == CERTIFICATE {
