@@ -1,0 +1,84 @@
+{
+  "card": {
+    "host": "node",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/css-writing-modes/vertical-alignment-vrl-018.xht",
+    "kind": "visual",
+    "criterion": "Test passes if there are a blue square on the left and an orange rectangle on the right.",
+    "checks": [
+      "A blue square is on the left.",
+      "An orange rectangle is on the right."
+    ],
+    "frames": [
+      "view"
+    ],
+    "expectedResponses": {
+      "/css/css-writing-modes/vertical-alignment-vrl-018.xht": {
+        "sha256": "44c07e1d9855d16ec2f37fe002f9234aad4e06535bcac2885203512442842c5b",
+        "blob": "fa664b0ec216d34776a6b11424362439bb469b23",
+        "mime": "application/xhtml+xml",
+        "status": 200
+      },
+      "/fonts/ahem.css": {
+        "sha256": "5d8b9526d7be573871022125d5ec44f4893e4d851c26ab3fb6df44219422111c",
+        "blob": "b278cc14c54af7f6a2d893c6453778bceb65a8ce",
+        "mime": "text/css",
+        "status": 200
+      },
+      "/fonts/Ahem.ttf": {
+        "sha256": "b719ecb31c5b21fc573c03f6421c74ac63c271a5a3ff841e34f9705fb94b8448",
+        "blob": "4d4785a4123287a5ca08439a6230514de91df0e7",
+        "mime": "font/ttf",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "node",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/css-writing-modes/vertical-alignment-vrl-018.xht": {
+      "status": 200,
+      "mime": "application/xhtml+xml",
+      "sha256": "44c07e1d9855d16ec2f37fe002f9234aad4e06535bcac2885203512442842c5b",
+      "blob": "fa664b0ec216d34776a6b11424362439bb469b23"
+    },
+    "/fonts/ahem.css": {
+      "status": 200,
+      "mime": "text/css",
+      "sha256": "5d8b9526d7be573871022125d5ec44f4893e4d851c26ab3fb6df44219422111c",
+      "blob": "b278cc14c54af7f6a2d893c6453778bceb65a8ce"
+    },
+    "/fonts/Ahem.ttf": {
+      "status": 200,
+      "mime": "font/ttf",
+      "sha256": "b719ecb31c5b21fc573c03f6421c74ac63c271a5a3ff841e34f9705fb94b8448",
+      "blob": "4d4785a4123287a5ca08439a6230514de91df0e7"
+    }
+  },
+  "captures": {
+    "view": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "sha256": "f8a68065561e79b44b356f0dcf7e318ffc9b750abe15eaf2e909d936823fdc8d"
+    }
+  }
+}

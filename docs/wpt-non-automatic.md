@@ -38,7 +38,9 @@ This audit predates the stock runs of the
 [BiDi URLs](webdriver-bidi.md#results)
 ([#488](https://github.com/mewhhaha/goose-surf/issues/488)), and of the 6
 [interoperability URLs](webdriver-bidi.md#both-protocols-in-one-session)
-([#490](https://github.com/mewhhaha/goose-surf/issues/490)).
+([#490](https://github.com/mewhhaha/goose-surf/issues/490)). It also predates the
+[accessibility mappings](wpt-accessibility-mappings.md#results) that ran over
+AT-SPI ([#489](https://github.com/mewhhaha/goose-surf/issues/489)).
 
 The [browser field pilot](../test/a11y-mapping-pilot.mjs) matched Chromium
 160.0.8195.19 on 21/21 roles, 20/21 names and 21/21 descriptions. For
@@ -46,7 +48,8 @@ The [browser field pilot](../test/a11y-mapping-pilot.mjs) matched Chromium
 `From hostLabel 1`. The 301 platform tests cover 182 core-aam, 113 html-aam,
 4 mathml-aam and 2 aria URLs. Fixture counts overlap because a URL can
 target several APIs. AT-SPI (300), AXAPI (10), UIA (93) and IA2 (2) are
-all unavailable on both headless hosts.
+all unavailable on both headless hosts by themselves. Since then AT-SPI has come from an
+[opt-in provider](wpt-accessibility-mappings.md#the-at-spi-provider) in the WebDriver tool.
 
 ### Published receipts
 
@@ -56,6 +59,8 @@ all unavailable on both headless hosts.
   review, 0 are blocked and 0 have a human verdict. There are **zero
   automated passes**. A blocked attempt carries a reason. Only a separate
   human review bound to the attempt digest can supply PASS or FAIL.
+  [Batch 1](manual-wpt.md#review-a-batch) adds 24 more pending cards per host, 12 of each
+  kind. The counts on this page don't include them.
 * [Test262](wpt-test262/) at `0ae20867` mapped 52,331 script, 680 strict and
   847 module URLs across 423 shards. Of 53,593 eligible URLs, 24 ran and
   53,569 remain unrun per host. The 265 exclusions cover agents (112),

@@ -32,7 +32,8 @@ export class Connection {
       if (!command.free && !this.bidi) throw new BidiError('invalid session id', 'the connection has no session');
       const known = object(command.params ?? {})(params, 'params');
       if (this.bidi) await this.bidi.settled();
-      const result = await command.run(this.bidi, known, this, then => { after = then; });
+      let result;
+      try { result = await command.run(this.bidi, known, this, then => { after = then; }); } finally { this.driver.accessibility?.changed(); }
       await this.bidi?.quiet();
       this.send({ type: 'success', id, result: result ?? {} });
     } catch (error) {

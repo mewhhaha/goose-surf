@@ -991,3 +991,79 @@ python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-490 \
 Replay reproduced the original coverage, receipts and summary byte for byte.
 The normalized receipt SHA-256 is
 `e910db7a3d980a90e9cfc0de7d8b4e771e2bab5a7e2d2ed44039cd46db86c476`.
+
+## Accessibility mappings over AT-SPI (#489)
+
+[Build `83b6eb50`](https://github.com/mewhhaha/goose-surf/commit/83b6eb50793e62d9bba9582a1fbf3ce11397c9b2)
+(tree `618f87a774fa92ad0f5279d07b71cc63c4832ade`) ran the 301 `aamtest` URLs
+through [stock wptrunner](wpt-accessibility-mappings.md#run-the-pinned-tests)
+at the pinned WPT revision, with WPT's own deadlines. The assertions read a
+real AT-SPI bus through libatspi 2.62. The [602 normalized receipts](wpt-ledger-489.json)
+are the only attempts at this build. The same files ran on earlier builds while
+the provider was being written. Before it, none could run.
+
+Three full runs came first and are not in the receipts. [`652453ba`](https://github.com/mewhhaha/goose-surf/commit/652453ba558ba83721ae5d6c77529de28628d8f2)
+had no startup snapshot, because the accessibility script did something at load
+that a snapshot can't hold, and child frames then outlived their pages.
+[`12b846fe`](https://github.com/mewhhaha/goose-surf/commit/12b846fe18046da530fcf166ff201536d989aa4b)
+fixed that but still read the tree slowly. Each of the 388 subtests had the same
+result and message in these two runs and in the third, on both hosts. The third
+was at [`42e038aa`](https://github.com/mewhhaha/goose-surf/commit/42e038aac1f6795a4359d327fdf9cf6d0656489f),
+which these receipts replace. Since then the provider's D-Bus client handles malformed
+messages and answers that don't fit their type, and `main` brought HTTP/2 for
+fixtures. Every URL has the same outcome as before.
+
+| Host | URLs | Pass | Fail | Unavailable platform API | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Node | 301 | 295 | 5 | 1 | 0 |
+| Native | 301 | 295 | 5 | 1 | 0 |
+
+The one without a provider is `/mathml-aam/aamtests/attribute/mmultiscripts.py`,
+which only asserts macOS. A pass here is for AT-SPI alone. The 97 passing
+or failing URLs that also assert other platforms have no result for those.
+The [mappings page](wpt-accessibility-mappings.md#results) gives the reasons
+for the failures. The two hosts ran at the same time, with a load average of up to 72 on 16 threads.
+
+Both hosts used engine
+`1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2`. The host
+digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
+(Node) and `c7dc682e74bac78fb1dd2441f492150fc86af0783abf0b66db2f8ac8ccbcbac3`
+(native).
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-489 \
+  --receipts docs/wpt-ledger-489.json
+```
+
+Replay reproduced the original coverage, receipts and summary byte for byte.
+The normalized receipt SHA-256 is
+`25495a18d91513eed8e96272715175655b6dcac50e89141e10dc9f8761815584`.
+
+## Manual and visual batch 1 (#484)
+
+[Build `8517a4a1`](https://github.com/mewhhaha/goose-surf/commit/8517a4a13e01f9316743c00163364f40a34728fc)
+(tree `8a0c3c0c62342408240fd87302ae19ac503c9097`) captured the 24 cards of
+[batch 1](manual-wpt.md#review-a-batch) once per host. The
+[48 normalized receipts](wpt-ledger-484.json) are its only attempts. A capture is no
+outcome: each URL waits for a person, and none counts as a pass.
+
+| Host | Type | URLs | Pass | Fail | Setup error | Manual required | Unrun |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | visual | 2,714 | 0 | 0 | 0 | 12 | 2,702 |
+| Node | manual | 3,047 | 0 | 0 | 0 | 12 | 3,035 |
+| Native | visual | 2,714 | 0 | 0 | 0 | 12 | 2,702 |
+| Native | manual | 3,047 | 0 | 0 | 0 | 12 | 3,035 |
+
+The two pilot URLs are from an older build and aren't in these receipts. The engine and
+host digests are on the [manual WPT page](manual-wpt.md#capture-or-add-a-batch).
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-484 \
+  --receipts docs/wpt-ledger-484.json
+```
+
+Replay reproduced the original coverage, receipts and summary byte for byte.
+The normalized receipt SHA-256 is
+`4ad8e2757f8b3fd6d53bbe288b281bd3ccf8239b012c8b7af732291b37d6e116`. Once cards are
+decided, make new receipts with `--manual-evidence AUDIT docs/manual-wpt-batch-1`, where
+`AUDIT` is the output of the audit without `--summary`.

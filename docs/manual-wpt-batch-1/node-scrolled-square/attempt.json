@@ -1,0 +1,102 @@
+{
+  "card": {
+    "host": "node",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/CSS2/positioning/position-relative-020.xht",
+    "kind": "manual",
+    "criterion": "Test passes if, after scrolling down, all four edges of a blue square are visible.",
+    "checks": [
+      "After scrolling down, all four edges of a blue square are visible."
+    ],
+    "frames": [
+      "before",
+      "after"
+    ],
+    "target": "#div1",
+    "steps": {
+      "before": [],
+      "after": [
+        {
+          "wheel": [
+            0,
+            300
+          ],
+          "over": "#div1"
+        }
+      ]
+    },
+    "expectedResponses": {
+      "/css/CSS2/positioning/position-relative-020.xht": {
+        "sha256": "5d27fcd0a435b67abab8fc39d8510c713b2143b88bd2fc8c76c1eb838d92df8c",
+        "blob": "4f325710860019f3947fc56d653925cc3ad18fd7",
+        "mime": "application/xhtml+xml",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "node",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/CSS2/positioning/position-relative-020.xht": {
+      "status": 200,
+      "mime": "application/xhtml+xml",
+      "sha256": "5d27fcd0a435b67abab8fc39d8510c713b2143b88bd2fc8c76c1eb838d92df8c",
+      "blob": "4f325710860019f3947fc56d653925cc3ad18fd7"
+    }
+  },
+  "captures": {
+    "before": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "state": {
+        "hover": false,
+        "active": false,
+        "focus": false,
+        "scroll": [
+          0,
+          0
+        ]
+      },
+      "sha256": "8a8aacd7c5ff3c20f4d54b958bff3f6bbb893239aa53350899493a96a7ebca99"
+    },
+    "after": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "state": {
+        "hover": true,
+        "active": false,
+        "focus": false,
+        "scroll": [
+          0,
+          58
+        ]
+      },
+      "sha256": "bc15d0c1f7b56af6c2bf20dbc87cc735c27f797c82297392c3490442e772348b"
+    }
+  }
+}

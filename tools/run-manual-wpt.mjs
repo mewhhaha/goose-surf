@@ -1,5 +1,6 @@
-// Capture two pinned fixtures on one Surf host. Only a separate human review
-// can supply a verdict. Never replace an attempt or a review.
+// Capture two pinned fixtures, or the cards of a batch, on one Surf host. Only a
+// separate human review can supply a verdict. Never replace an attempt or a review.
+// usage: run-manual-wpt.mjs MANIFEST.json RECEIPTS [BATCH]
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -10,8 +11,9 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { buildIds, ROOT } from '../test/manifest.mjs';
+import { repack } from './webdriver/pictures.mjs';
 
-const [manifest, receipts] = process.argv.slice(2);
+const [manifest, receipts, batch] = process.argv.slice(2);
 const { WPT_SRC, KITESURF_TEST_DEPS, KS_HOST } = process.env;
 assert(WPT_SRC && manifest && receipts, 'Set WPT_SRC and supply MANIFEST.json and a receipt root');
 const { chromium } = createRequire(resolve(KITESURF_TEST_DEPS || 'examples') + '/')('playwright-core');
@@ -21,10 +23,10 @@ if (KS_HOST) {
   host = 'native';
 }
 const audit = () => JSON.parse(execFileSync('python3', [
-  '-B', '-S', join(ROOT, 'tools/manual_wpt.py'), WPT_SRC, manifest, receipts,
+  '-B', '-S', join(ROOT, 'tools/manual_wpt.py'), WPT_SRC, manifest, receipts, ...batch ? ['--batch', batch] : [],
 ]));
 const cards = Object.entries(audit()).filter(([, r]) => r.card.host === host);
-assert.equal(cards.length, 2);
+assert(batch ? cards.length : cards.length === 2);
 const build = buildIds({ hostPath:KS_HOST || null });
 assert(build.ksEngineSha256 && build.hostSha256, 'Build the browser before capture');
 const resources = new Map();
@@ -46,6 +48,28 @@ const server = createServer((req, res) => {
   res.end(file.data);
 });
 const viewport = { width:800, height:600 };
+// What the page knows of the input to an element. It has to be still, as a wheel scrolls smoothly.
+const settled = (page, target) => page.evaluate(async target => {
+  const e = document.querySelector(target), read = () => ({ windowScroll:[scrollX,scrollY], state:{ hover:e.matches(':hover'), active:e.matches(':active'),
+    focus:document.activeElement === e, scroll:[e.scrollLeft,e.scrollTop] } });
+  for (let last = '', same = 0;;) {
+    const now = read(), text = JSON.stringify(now);
+    if (text === last && ++same === 10) return now;
+    if (text !== last) [last, same] = [text, 0];
+    await new Promise(requestAnimationFrame);
+  }
+}, target);
+async function act(page, step) {
+  const over = step.hover ?? step.press ?? step.release ?? step.over;
+  if (over) {
+    const { x, y, width, height } = await page.locator(over).first().boundingBox();
+    await page.mouse.move(x + width / 2, y + height / 2);
+  }
+  if (step.press) await page.mouse.down();
+  if (step.release) await page.mouse.up();
+  if (step.wheel) await page.mouse.wheel(...step.wheel);
+  if (step.key) await page.keyboard.press(step.key);
+}
 async function capture(page, card, origin, folder) {
   await page.setViewportSize(viewport);
   page.setDefaultTimeout(8000);
@@ -69,7 +93,9 @@ async function capture(page, card, origin, folder) {
   assert.equal(await page.evaluate(() => document.contentType), responses[card.url].mime);
   const captures = {};
   for (const name of card.frames) {
-    if (name === 'after') await page.locator('#test-container').evaluate(el => { el.scrollTop = 120; });
+    if (name === 'after' && !card.steps) await page.locator('#test-container').evaluate(el => { el.scrollTop = 120; });
+    for (const step of card.steps?.[name] ?? []) await act(page, step);
+    const input = card.steps && await settled(page, card.target);
     const measured = await page.evaluate(() => {
       const result = { viewport:[innerWidth,innerHeight], windowScroll:[scrollX,scrollY], scale:devicePixelRatio };
       const target = document.querySelector('#test-container');
@@ -85,10 +111,12 @@ async function capture(page, card, origin, folder) {
     const { scale, ...metrics } = measured;
     assert.equal(scale, 1);
     assert.deepEqual(metrics.viewport, [viewport.width, viewport.height]);
-    assert.deepEqual(metrics.windowScroll, [0,0]);
-    if (name === 'before') assert.equal(metrics.scrollTop, 0);
-    if (name === 'after') assert(metrics.scrollTop >= 99, 'container did not scroll');
-    const png = await page.screenshot({ type:'png', fullPage:false });
+    if (input) Object.assign(metrics, input);
+    else assert.deepEqual(metrics.windowScroll, [0,0]);
+    if (name === 'before' && !input) assert.equal(metrics.scrollTop, 0);
+    if (name === 'after' && !input) assert(metrics.scrollTop >= 99, 'container did not scroll');
+    // Packed in one way, so that the same pixels are the same file on both hosts.
+    const png = Buffer.from(repack((await page.screenshot({ type:'png', fullPage:false })).toString('base64')), 'base64');
     assert.equal(png.readUInt32BE(16), viewport.width);
     assert.equal(png.readUInt32BE(20), viewport.height);
     writeFileSync(join(folder, name + '.png'), png, { flag:'wx' });

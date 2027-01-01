@@ -26,6 +26,7 @@ INFRASTRUCTURE = '/infrastructure/webdriver/tests/test_load_file.py'
 # in place of web-platform.test and not-web-platform.test.
 LOOPBACK = dict(browser_host='localhost', alternate_hosts=dict(alt='127.0.0.1'))
 WDSPEC = {'PASS': 'pass', 'FAIL': 'fail', 'ERROR': 'error', 'SKIP': 'skip', 'TIMEOUT': 'timeout', 'NOTRUN': 'notrun'}
+NOTHING = 'no tests ran'
 require = manual_wpt.require
 
 
@@ -74,7 +75,7 @@ def verdict(result):
     if status != 'OK':
         return dict(status='harness_error', reason=said)
     if not counts:
-        return dict(status='harness_error', reason='no tests ran')
+        return dict(status='harness_error', reason=NOTHING)
     if counts['fail']:
         return dict(status='fail', subtests=dict(sorted(counts.items())))
     if counts['error']:
@@ -122,11 +123,12 @@ def certificates(host, wpt, folder):
     return tuple(Path(folder) / name for name in ('ca.pem', 'host.key', 'host.pem'))
 
 
-def run(args, wpt, urls, output):
+def run(args, wpt, urls, output, kind='wdspec', driver=(), environment=None):
+    """The wptrunner report of some URLs. `driver` has more options for the WebDriver tool."""
     config = wpt / 'config.json'
     require(not config.exists(), f'{config} exists: another run may be using this checkout')
     driver_ports = f'{args.port + 20}-{args.port + 49}'
-    environment = {**os.environ, 'PYTHONPATH': str(PRODUCT), 'GOOSE_SURF_WEBDRIVER_PORTS': driver_ports, 'PYTHONDONTWRITEBYTECODE': '1'}
+    environment = {**(environment or os.environ), 'PYTHONPATH': str(PRODUCT), 'GOOSE_SURF_WEBDRIVER_PORTS': driver_ports, 'PYTHONDONTWRITEBYTECODE': '1'}
     report = output / 'wptreport.json'
     report.unlink(missing_ok=True)
     metadata = output / 'metadata'
@@ -137,8 +139,8 @@ def run(args, wpt, urls, output):
     with tempfile.TemporaryDirectory() as folder:
         authority, key, certificate = certificates(args.host, wpt, folder)
         command = [args.python, '-c', start, str(wpt), '--product=goose_surf', f'--webdriver-binary={ROOT / "tools/webdriver.mjs"}',
-                   *(f'--webdriver-arg={a}' for a in ('--host', args.host)), f'--tests={wpt}', f'--metadata={metadata}',
-                   f'--manifest={args.manifest}', '--no-manifest-update', '--test-types=wdspec', '--processes=1', '--no-pause-after-test',
+                   *(f'--webdriver-arg={a}' for a in ('--host', args.host, *driver)), f'--tests={wpt}', f'--metadata={metadata}',
+                   f'--manifest={args.manifest}', '--no-manifest-update', f'--test-types={kind}', '--processes=1', '--no-pause-after-test',
                    '--no-fail-on-unexpected', '--ssl-type=pregenerated', f'--ca-cert-path={authority}',
                    f'--host-key-path={key}', f'--host-cert-path={certificate}', f'--log-wptreport={report}',
                    f'--log-mach={output / "run.log"}', '--log-mach-level=info', *(f'--include={url}' for url in urls)]

@@ -1,0 +1,98 @@
+{
+  "card": {
+    "host": "node",
+    "surf": {
+      "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+      "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/css-transforms/css-transform-scale-001-manual.html",
+    "kind": "manual",
+    "criterion": "The test passes if you hover over the green square and it completely covers the red square.",
+    "checks": [
+      "With the pointer over the green square, it completely covers the red square."
+    ],
+    "frames": [
+      "before",
+      "after"
+    ],
+    "target": ".greenSquare",
+    "steps": {
+      "before": [],
+      "after": [
+        {
+          "hover": ".greenSquare"
+        }
+      ]
+    },
+    "expectedResponses": {
+      "/css/css-transforms/css-transform-scale-001-manual.html": {
+        "sha256": "989a390e97e877fcaea55a991e71cff158cb45a23cc370edd275890d5629968c",
+        "blob": "777951d49647d3c47bc6b6b2fcea72fa2296eaab",
+        "mime": "text/html",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "8517a4a13e01f9316743c00163364f40a34728fc",
+    "hostMode": "node",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2",
+    "hostSha256": "d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081",
+    "gitTree": "8a0c3c0c62342408240fd87302ae19ac503c9097"
+  },
+  "responses": {
+    "/css/css-transforms/css-transform-scale-001-manual.html": {
+      "status": 200,
+      "mime": "text/html",
+      "sha256": "989a390e97e877fcaea55a991e71cff158cb45a23cc370edd275890d5629968c",
+      "blob": "777951d49647d3c47bc6b6b2fcea72fa2296eaab"
+    }
+  },
+  "captures": {
+    "before": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "state": {
+        "hover": false,
+        "active": false,
+        "focus": false,
+        "scroll": [
+          0,
+          0
+        ]
+      },
+      "sha256": "dd3fa40d2fe9462e558478c7f4a81976aadbcf5b6df576c8e464a1458e41aedd"
+    },
+    "after": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "state": {
+        "hover": true,
+        "active": false,
+        "focus": false,
+        "scroll": [
+          0,
+          0
+        ]
+      },
+      "sha256": "4313454c9ced427f128510750f06cf1f0605d02bdb2532e67785f97551a67c4a"
+    }
+  }
+}
