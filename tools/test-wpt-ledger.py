@@ -40,7 +40,8 @@ class Ledger(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'tools/print-ledger.py',
-                     'tools/manual_wpt.py', 'test/scorecard-manifest.json', 'test/wpt-sites.json'):
+                     'tools/manual_wpt.py', 'tools/manual-wpt-batches.json',
+                     'test/scorecard-manifest.json', 'test/wpt-sites.json'):
             (self.root / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
         self.pin(URLS)
@@ -324,7 +325,8 @@ class UnifiedAllNineTypes(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'tools/print-ledger.py',
-                     'tools/manual_wpt.py', 'test/scorecard-manifest.json', 'test/wpt-suite.mjs', 'test/wpt-sites.json'):
+                     'tools/manual_wpt.py', 'tools/manual-wpt-batches.json',
+                     'test/scorecard-manifest.json', 'test/wpt-suite.mjs', 'test/wpt-sites.json'):
             (self.root / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
         self.urls = {
@@ -1423,7 +1425,8 @@ class JsShellLedger(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         for name in ('tools/wpt-ledger.py', 'tools/wpt-shards.py', 'tools/print-ledger.py',
-                     'tools/manual_wpt.py', 'tools/aam_wpt.py', 'tools/wpt-non-automatic.py',
+                     'tools/manual_wpt.py', 'tools/manual-wpt-batches.json',
+                     'tools/aam_wpt.py', 'tools/wpt-non-automatic.py',
                      'tools/wpt-conformance.py', 'test/scorecard-manifest.json', 'test/wpt-sites.json'):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
