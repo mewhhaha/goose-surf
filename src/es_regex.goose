@@ -2506,7 +2506,8 @@ fn re_flags_string(es: Es&, bits: i64) -> i64 {
 }
 
 // Create a RegExp object. src and flags are string ids.
-fn regexp_create(es: Es&, src: i64, flags: i64) -> i64, bool {
+fn regexp_create(es: Es&, src: i64, flags: i64) -> i64, bool { return regexp_create_as(es, js_intrinsic(es, P_REGEXP), src, flags); }
+fn regexp_create_as(es: Es&, proto: i64, src: i64, flags: i64) -> i64, bool {
     let bits = re_flag_bits(es, flags);
     if bits < 0 {
         es.buf.clear();
@@ -2522,7 +2523,7 @@ fn regexp_create(es: Es&, src: i64, flags: i64) -> i64, bool {
         es.exc = make_error(es, P_SYNTAX_ERROR, es.buf[..]);
         return -1, false;
     }
-    let o = obj_new(es, js_intrinsic(es, P_REGEXP), OC_REGEXP);
+    let o = obj_new(es, proto, OC_REGEXP);
     es.objs[o].a = sa;
     es.objs[o].b = bits;
     es.objs[o].c = prog;
