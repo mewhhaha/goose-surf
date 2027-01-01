@@ -465,3 +465,78 @@ checkpoint and publishes the ledger. Setup failures and inconsistent
 receipts fail the affected job, preserve raw artifacts and allow publication
 of any verified host. Workflow reruns use separate artifacts, skip the
 checkpoint cache and contribute only to the ledger's `retries`.
+
+## Full sweep
+
+The workflow [`WPT full sweep`](../.github/workflows/wpt-sweep.yml) runs every shard
+of both hosts, the print tests and the same URLs on the pinned Chromium. It only
+runs when someone starts it. Its results are in the [worklist](wpt-worklist.md).
+
+```sh
+# All three, 24 batches each, 12 jobs at a time.
+gh workflow run wpt-sweep.yml --ref "$BRANCH"
+# A trial: every 50th shard.
+gh workflow run wpt-sweep.yml --ref "$BRANCH" -f every=50 -f jobs=2
+# Go on with the shards that run 123 did not get to, with the build of run 123.
+gh workflow run wpt-sweep.yml --ref "$BRANCH" -f after=123
+# Repeat what did not pass somewhere, and one of twenty of the rest, with the same build.
+gh workflow run wpt-sweep.yml --ref "$BRANCH" -f repeat_of=123
+```
+
+One job builds Surf and deals the shards out like cards, so that each batch has a
+mix of them. A batch runs its shards one after another as `wpt-shards.py run` does:
+five URLs at a time, 31 seconds each, no retries, and the same checks of every
+receipt. A shard that hangs is stopped after seven minutes, and the batch goes on.
+When a batch runs out of time, its index lists what is left for `after`. The first
+result of a URL is its first attempt whatever came of it. Repeats are kept apart.
+
+| Artifact | Contents |
+| --- | --- |
+| `sweep-build` | The binaries, their digests, the commit and the batches |
+| `sweep-rows-*` | One row per URL: outcome, time and the first messages |
+| `sweep-raw-*` | All reports, logs and exit codes of a batch, for 90 days |
+| `sweep-merged` | The rows of all batches, and the totals |
+
+A receipt that fails a check is not dropped. Its rows are marked `unverified`, and
+the totals name the shard with the reason.
+
+### Chromium in the sweep
+
+Chromium gets the setup that wptrunner gives Chrome at the pin. That is more than
+`wpt-suite.mjs --chromium` has in the required checks, which keep theirs. Only the
+sweep passes `--wpt-fixtures`, and [wpt-chromium.mjs](../test/wpt-chromium.mjs) has the
+whole list of switches, which every receipt repeats.
+
+- All names of WPT resolve to this machine, and no other name does.
+- The certificate of WPT's server is let through by its key, in HTTPS, WSS and HTTP/2.
+- Files with the `pac` flag get their proxy script. Surf has [its rules](#subdomains-and-proxies).
+- Devices, permissions, FedCM and the address spaces are the fakes that the tests expect.
+- Experimental web platform features are off, as in the released browser. wptrunner turns
+  them on for Chrome's dev channel, so wpt.fyi can show a pass that the sweep does not have.
+
+Both browsers have the same runner, which lacks most commands of `testdriver.js`. Tests
+that need those fail on both. Chromium does not tell the runner of shared and service
+workers, so for those only the results are checked and not that the worker was there.
+Print tests go through the [PDF runner](print-ledger.md), with `--chromium` for Chromium.
+
+### From a sweep to the worklist
+
+```sh
+gh run download 123 -n sweep-merged -D out/sweep
+python3 tools/wpt-worklist.py features out/MANIFEST.json out/sweep out/wpt >out/features.json
+KS_HOST= node tools/wpt-probe.mjs out/wpt out/features.json >out/surf.json
+CHROMIUM=... node tools/wpt-probe.mjs out/wpt out/features.json --chromium >out/chromium.json
+(cd out/wpt && python3 wpt web-features-manifest -p ../web-features.json)
+python3 tools/wpt-worklist.py write out/MANIFEST.json out/sweep out/wpt \
+  --probe out/surf.json --reference out/chromium.json --features out/web-features.json \
+  --repeats out/repeats --test262 out/262-node.json out/262-native.json \
+  --receipts docs/wpt-ledger-{479,487-differences,488-differences,490,489}.json \
+  --reasons docs/wpt-487.tsv docs/wpt-488.tsv
+```
+
+`wpt-probe.mjs` opens one page and asks the browser which interfaces, properties,
+values, selectors and at-rules it knows, out of those that the failing tests use. That
+tells a missing feature from a wrong one. [wpt-causes.json](../tools/wpt-causes.json)
+has the causes that a person wrote down, with what to do about them. Add to it when a
+group in the worklist turns out to have one. `wpt-worklist.py explore` prints the
+groups with examples.
