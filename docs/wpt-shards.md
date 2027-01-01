@@ -98,7 +98,7 @@ python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --r
 ```
 
 The current version-7 size-five plan has SHA-256
-`ceb972da0826461f2e9cdc30e60a859138dd4e5ebfa747fcb625ba96f43efca5`.
+`d54ed842b6502975e75572933a10c8f595996b8347effcaa92bae9c7e80f7dac`.
 The digest includes the runner, scorecard and [site list](../test/wpt-sites.json)
 hashes. Node has 15,350 shards and native 15,356. They cover the same 72,479
 candidates, with zero gaps and zero duplicate variants across the shards and deferrals
