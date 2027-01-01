@@ -59,7 +59,7 @@ const untrusted = createPlain(socket => { handshakes++; socket.on('error', () =>
 
 const child = spawn(process.execPath, [tool, ...hostArgs, '--fixture-origin', origin, ...native ? [] : ['--fixture-origin', `https://127.0.0.1:${secure}`]],
   // Loading settings around the tool do not reach the host: it would not start with these.
-  { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, KS_FIXTURE_CA: '/nonexistent/ca.pem', KS_FIXTURE_PROXY: 'none' } });
+  { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, KS_FIXTURE_CA: '/nonexistent/ca.pem', KS_FIXTURE_H2: 'none', KS_FIXTURE_PROXY: 'none' } });
 const ended = once(child, 'exit');
 const port = await new Promise((resolve, reject) => {
   let said = '';
