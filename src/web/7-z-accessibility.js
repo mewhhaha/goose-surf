@@ -35,10 +35,11 @@ const axRoles = new Set(('alert alertdialog application article banner blockquot
   'menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio radiogroup region row ' +
   'rowgroup rowheader scrollbar search searchbox sectionfooter sectionheader separator slider spinbutton status strong subscript ' +
   'suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem ' +
-  'graphics-document graphics-object graphics-symbol ' + ('abstract acknowledgments afterword appendix backlink biblioentry ' +
-  'bibliography biblioref chapter colophon conclusion cover credit credits dedication endnote endnotes epigraph epilogue errata ' +
-  'example footnote foreword glossary glossref index introduction noteref notice pagebreak pagefooter pageheader pagelist part ' +
-  'preface prologue pullquote qna subtitle tip toc').replace(/\S+/g, 'doc-$&')).split(' '));
+  'graphics-document graphics-object graphics-symbol doc-abstract doc-acknowledgments doc-afterword doc-appendix doc-backlink ' +
+  'doc-biblioentry doc-bibliography doc-biblioref doc-chapter doc-colophon doc-conclusion doc-cover doc-credit doc-credits ' +
+  'doc-dedication doc-endnote doc-endnotes doc-epigraph doc-epilogue doc-errata doc-example doc-footnote doc-foreword ' +
+  'doc-glossary doc-glossref doc-index doc-introduction doc-noteref doc-notice doc-pagebreak doc-pagefooter doc-pageheader ' +
+  'doc-pagelist doc-part doc-preface doc-prologue doc-pullquote doc-qna doc-subtitle doc-tip doc-toc').split(' '));
 const axExplicit = (n, usable) => {
   const value = axAttr(n, 'role');
   if (!value) return '';
@@ -300,8 +301,9 @@ const axOwnRole = (n, tag) => {
   return Object.prototype.hasOwnProperty.call(axTags, tag) ? axTags[tag] : 'generic';
 };
 // An element that takes focus or has a global ARIA attribute can't be presentational.
-const axGlobal = new Set(('atomic braillelabel brailleroledescription busy controls current describedby description details dropeffect ' +
-  'flowto grabbed keyshortcuts label labelledby live owns relevant roledescription').replace(/\S+/g, 'aria-$&').split(' '));
+const axGlobal = new Set(('aria-atomic aria-braillelabel aria-brailleroledescription aria-busy aria-controls aria-current aria-describedby ' +
+  'aria-description aria-details aria-dropeffect aria-flowto aria-grabbed aria-keyshortcuts aria-label aria-labelledby aria-live ' +
+  'aria-owns aria-relevant aria-roledescription').split(' '));
 const axNeeded = (n, tag) => $.attrNames(n).some(name => axGlobal.has(name)) || axMaybeFocusable(n, tag) && focusable(n);
 const axRoleOf = (n, tag, inGroup) => {
   const explicit = axExplicit(n, role => role === 'region' || role === 'form' ? axNamed(n) :
