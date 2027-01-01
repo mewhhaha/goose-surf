@@ -261,7 +261,7 @@ The other 132,793 URLs per host are unrun in this snapshot.
 
 ## Issues #495, #510, #511 and #513 · Tests that need more than one origin
 
-[Build `095cdc14`](https://github.com/mewhhaha/goose-surf/commit/095cdc148e5c31d5d2a32d4266d03ae6521aedff)
+[Build `e04949ce`](https://github.com/mewhhaha/goose-surf/commit/e04949ce75fb88551f6376ca7251bcaf56fab0b3)
 ran the eleven files of these issues on both hosts at WPT
 `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. [Plan version
 7](wpt-shards.md#tests-that-need-names) gives native the names that ten of them need. Node
@@ -295,8 +295,10 @@ and [`test/leaving-requests.mjs`](../test/leaving-requests.mjs) that fail on the
   page above it counts now. Pages on `localhost` keep what they had.
 - `unload` never fired in a document that another process replaced, so `004.html`
   passed without running its handler. It fires now. In a traversal within one origin, a
-  navigation from that handler used to win over the traversal. A page that is being left
-  can't navigate any more.
+  navigation from that handler used to win over the traversal. From when a page hears
+  that it goes away until the next one is there, it can't navigate, stop the navigation,
+  write over it, add to the history or open a window, also not from a timer or a message.
+  A page hears it before the documents in its frames.
 
 The other 59 URLs share a shard with these files or with the eight that do show the
 defects: five in `/secure-contexts/`, `/service-workers/service-worker/data-iframe.html`,
@@ -329,7 +331,7 @@ python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json --current-tree 
 ```
 
 Replay reproduced the coverage, receipts and summary byte for byte. The receipt
-SHA-256 is `2c9bc1e74d8f6c7d111553a468265cdbfbbecd42bbe6e80dd2227c2510c54605`.
+SHA-256 is `69544699be333eb209a4f08ab30cceea0733f203e55af47fe1828679b245283b`.
 The other 133,564 URLs per host are unrun in this snapshot.
 
 ## Issue #495 · Frame globals and opaque XML
