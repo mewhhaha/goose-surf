@@ -463,6 +463,12 @@ try {
   };
   const [plain, shrunk] = [right(await print({})), right(await print({ shrinkToFit: true }))];
   assert(plain > 0 && shrunk > 0 && shrunk < plain, `the page is ${shrunk} wide, and ${plain} without shrinking`);
+  // Body keeps its margins on both sides, so that the sheet is as long as
+  // four blocks here: 1216 by 1610 pixels, where the blocks end at 1608.
+  await page.evaluate("document.body.style.margin = '8px', document.body.innerHTML = '<div style=\"width:1200px;height:400px\">block</div>'.repeat(4)");
+  const inches = { paperWidth: 21.59 / 2.54, paperHeight: 27.94 / 2.54, marginTop: 1 / 2.54, marginBottom: 1 / 2.54, marginLeft: 1 / 2.54, marginRight: 1 / 2.54 };
+  const sheetsOf = async options => Number(/\/Count (\d+)/.exec(await print({ ...inches, ...options }))[1]);
+  assert.deepEqual([await sheetsOf({}), await sheetsOf({ shrinkToFit: true })], [2, 1], 'the sheets of a page with and without shrinking');
   await page.close();
   console.log(`bidi contracts: passed on the ${native ? 'native' : 'Node'} host`);
 } finally {

@@ -2471,6 +2471,14 @@ recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
     dom_touch(es);
 }
 
+// The margin of body past its content. It keeps its place on a sheet that the
+// content is made smaller for.
+fn pdf_end_margin(es: const Es&) -> f64 {
+    var b: i64 = if es.root_box >= 0 { es.boxes[es.root_box].first as i64 } else { -1 };
+    while b >= 0 && !quirk_body(es, b) { b = es.boxes[b].next; }
+    if b < 0 { return 0.0; }
+    return max(0.0, if es.doc_back { bx_ml(es, b) } else { bx_mr(es, b) });
+}
 recursive fn pdf_capture(es: Es&, id: i64, job: Val, settings: PrintSettings, ranges: const i64[:], child: bool, bg: bool) {
     es.page_settings = settings;
     es.page_settings.first_left = es.root_st >= 0 && s_kw(es, es.root_st, X_DIRECTION) == W_RTL;
@@ -2485,7 +2493,7 @@ recursive fn pdf_capture(es: Es&, id: i64, job: Val, settings: PrintSettings, ra
     var pages = pdf_layout(es, child, bg);
     // What is wider than the page is printed smaller, by half at most.
     if settings.shrink && !child && !es.page_settings.invalid && es.doc_w > es.vw + 0.5 {
-        es.page_settings.scale = settings.scale * max(0.5, es.vw / es.doc_w);
+        es.page_settings.scale = settings.scale * max(0.5, es.vw / (es.doc_w + pdf_end_margin(es)));
         es.page_min_h = 0.0;
         pages = pdf_layout(es, child, bg);
     }
