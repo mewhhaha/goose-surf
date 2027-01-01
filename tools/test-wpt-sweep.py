@@ -125,20 +125,46 @@ class Sweep(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no batches'):
             self.merge(4)
 
+    def again(self, *args):
+        out = self.root / 'selection.json'
+        self.call('again', self.root / 'inventory', 'all', self.root / 'merged', *args, '--out', out)
+        # It is a selection that the plan takes.
+        self.sweep.planned(self.root / 'inventory', out)
+        return json.loads(out.read_text())
+
     def test_repeats_take_each_failure_and_a_sample_of_the_rest(self):
         names = self.sweep.units(self.plan, self.files, 'native')
+        theirs = [name for name in self.sweep.units(self.plan, self.files, 'chromium') if not set(
+            json.loads(self.files[name])) & set(json.loads(self.files[names[0]]))]
+        native, reference, lost = (json.loads(self.files[name]) for name in (names[0], *theirs[:2]))
         self.batch(1)
         self.batch(1, 'native', actual='FAIL', names=names[:1])
         self.batch(1, 'native', 1, names=names[1:])
+        self.batch(1, 'chromium', actual='TIMEOUT', names=theirs[:1])
+        # A runner that died has no rows.
+        (self.batch(1, 'chromium', 1, names=theirs[1:2]) / 'rows.jsonl').write_text('')
+        self.batch(1, 'chromium', 2, names=theirs[2:])
         self.merge(1)
-        out = self.root / 'selection.json'
-        failed = json.loads(self.files[names[0]])
-        self.call('again', self.root / 'inventory', 'all', self.root / 'merged', '--sample', 100, '--out', out)
-        chosen = json.loads(out.read_text())
-        self.assertEqual(len(chosen), len(failed) + 1)
-        self.assertLessEqual(set(failed), set(chosen))
-        # It is a selection that the plan takes.
-        self.sweep.planned(self.root / 'inventory', out)
+        chosen = self.again('--sample', 100)
+        self.assertEqual(len(chosen), len(native + reference + lost) + 1)
+        self.assertLessEqual({*native, *reference, *lost}, set(chosen))
+        self.assertEqual(self.again('--engines', 'named'), sorted(native))
+
+    def test_named_gives_every_native_shard_the_names_and_is_no_first_attempt(self):
+        names = self.sweep.units(self.plan, self.files, 'native')
+        self.batch(1)
+        self.batch(1, 'native', actual='FAIL')
+        self.batch(1, 'named', actual='PASS', names=names[:1])
+        _, engines = self.merge(1)
+        self.assertEqual((engines['native']['total'], engines['named']['total']),
+                         ({'FAIL': engines['native']['ran']}, {'PASS': engines['named']['ran']}))
+        seen = []
+        before = self.sweep.shards.named
+        self.addCleanup(setattr, self.sweep.shards, 'named', before)
+        self.run_batch(lambda directory, dest, host, shard, *_, **__: (
+            seen.append((host, self.sweep.shards.named(shard))),
+            self.write(dest, json.loads((directory / shard['tests']).read_bytes()))), 'named')
+        self.assertEqual(set(seen), {('native', True)})
 
     def run_batch(self, execute, engine='node', reconcile=None, prints=()):
         matrix, batches = self.deal('--engines', engine, '--jobs', 1)
@@ -220,6 +246,42 @@ class Sweep(unittest.TestCase):
             (dest / 'summary.json').write_text(json.dumps(good))
             with self.assertRaisesRegex(ValueError, 'incomplete'):
                 self.sweep.check_reference(dest, shard, [*urls, '/other.html'], config, 'v', {})
+
+    def test_print_rows_say_what_differs(self):
+        urls = ['/a-print.html', '/b-print.html']
+        receipt = {'commit': 'c', 'mode': 'chromium', 'selection': urls, 'results': [
+            {'url': urls[0], 'status': 'PASS', 'refs': [], 'comparisons': []},
+            {'url': urls[1], 'status': 'FAIL', 'refs': [['/ref.html', '==']], 'comparisons': [
+                {'pairs': [{'difference': None}, {'difference': '3 pixels'}]}, {'pairs': [], 'reason': 'page count'}]}]}
+        (self.root / 'out').mkdir(exist_ok=True)
+        (self.root / 'raw').mkdir()
+
+        def printed(command, env, **_):
+            self.assertEqual((command, env['KS_HOST']), (['node', 'test/print-wpt.mjs', '--chromium', *urls], ''))
+            (self.root / 'out/print-wpt-chromium-x').mkdir()
+            (self.root / 'out/print-wpt-chromium-x/results.json').write_text(json.dumps(receipt))
+
+        with mock.patch.object(self.sweep.subprocess, 'run', side_effect=printed):
+            rows = list(self.sweep.print_tests(urls, self.root / 'raw/print', 'chromium', 'c'))
+            self.assertEqual(rows, [{'url': urls[0], 'actual': 'PASS'}, {
+                'url': urls[1], 'actual': 'FAIL', 'reason': '3 pixels, no difference, page count', 'links': [['==', '/ref.html']]}])
+            with self.assertRaisesRegex(ValueError, 'incomplete print run'):
+                list(self.sweep.print_tests(urls, self.root / 'raw/other', 'chromium', 'd'))
+
+    def test_an_address_that_chromium_refuses_does_not_stop_the_runner(self):
+        script = '''
+            import { EventEmitter } from 'node:events';
+            import { observeTransport } from './test/wpt-transport.mjs';
+            const connection = Object.assign(new EventEmitter(), { send: async () => ({}), _rawSend() {} });
+            const client = Object.assign(new EventEmitter(), { connection: () => connection });
+            const end = await observeTransport(Object.assign(new EventEmitter(), { _client: () => client }), 'http://a/');
+            for (const [requestId, url] of ['ws://a%20b:1/c', 'ws://a:1/c'].entries()) {
+              client.emit('Network.webSocketCreated', { requestId, url });
+              client.emit('Network.webSocketHandshakeResponseReceived', { requestId, response: { status: 101 } });
+            }
+            console.log(JSON.stringify(end().sockets));'''
+        out = subprocess.check_output(['node', '--input-type=module', '-e', script], cwd=ROOT)
+        self.assertEqual(json.loads(out), [['ws://a%20b:1/c', 101], ['ws://a:1', 101]])
 
     def test_the_workflow_only_runs_when_asked_to(self):
         text = (ROOT / '.github/workflows/wpt-sweep.yml').read_text()

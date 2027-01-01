@@ -445,6 +445,9 @@ class Shards(unittest.TestCase):
         for n in (4, 5, 6):
             with self.assertRaisesRegex(ValueError, 'missing reftest link'):
                 replay(links[:n])
+        # The browser escapes the spaces of its page, and the manifest has them.
+        spaced = dict(actual='PASS', reftest=dict(nested=False, comparisons=[link('/a?b%20c', '/leaf', 1)]))
+        planner.check_reftest('/a?b c', spaced, {'/a?b c': [[['/leaf', '==']], {}]}, 'localhost')
         refs['/shared'][0][0][0] = '/root'
         with self.assertRaisesRegex(ValueError, 'cyclic link'):
             replay(links[:3] + [link('/shared', '/root', 3)])

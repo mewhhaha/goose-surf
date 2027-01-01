@@ -354,20 +354,23 @@ def merge(args):
 
 
 def again(args):
-    """What to repeat, apart from the first attempts: all that failed on either host, to
-    tell what always fails, and a sample of what passed, to see how often that changes.
+    """What to repeat, apart from the first attempts: all that did not pass somewhere, to tell
+    what always fails, and a sample of what passed everywhere, to see how often that changes.
     For named, what only the native host failed."""
-    rows = {engine: {row['url']: row for row in map(json.loads, (args.merged / f'{engine}.jsonl').read_text().splitlines())}
-            for engine in ('node', 'native')}
-    urls = sorted(rows['node'].keys() | rows['native'].keys())
-    good = {engine: {url for url in urls if rows[engine].get(url, {}).get('actual') == 'PASS'} for engine in rows}
+    totals = json.loads((args.merged / 'totals.json').read_bytes())['engines']
+    good, bad = {}, {}
+    for engine, entry in totals.items():
+        rows = {row['url']: row['actual'] for row in map(json.loads, (args.merged / f'{engine}.jsonl').read_text().splitlines())}
+        good[engine] = {url for url, actual in rows.items() if actual == 'PASS'}
+        # A runner that died left no result.
+        bad[engine] = rows.keys() - good[engine] | set(entry['noResult'])
     if args.engines == 'named':
-        chosen = sorted(good['node'] - good['native'])
+        chosen = sorted(good['node'] & bad['native'])
     else:
-        passed = [url for url in urls if url in good['node'] & good['native']]
-        chosen = sorted({*urls} - {*passed} | {*passed[::args.sample]})
+        failed = set().union(*bad.values())
+        chosen = sorted(failed | {*sorted(set().union(*good.values()) - failed)[::args.sample]})
     args.out.write_text(json.dumps(chosen, indent=0) + '\n')
-    print(len(chosen), 'of', len(urls), 'URLs to repeat')
+    print(len(chosen), 'URLs to repeat')
 
 
 def main():

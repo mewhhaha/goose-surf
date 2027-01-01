@@ -596,7 +596,8 @@ def check_reftest(url, result, refs, host):
             link = next(remaining, None)
             check(link is not None, f'{url}: missing reftest link evidence at {source}')
             check(target not in path, f'{url}: cyclic link to {target}')
-            check(link['depth'] == len(path) and link['from'] == origin + source
+            # The manifest has the spaces that the page's own address has escaped.
+            check(link['depth'] == len(path) and link['from'].replace('%20', ' ') == origin + source
                   and link['to'] == urljoin(origin + source, target)
                   and link['rel'] == {'==': 'match', '!=': 'mismatch'}[relation],
                   f'{url}: wrong reference link at {source}')
