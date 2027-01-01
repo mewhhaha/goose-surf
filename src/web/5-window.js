@@ -1304,8 +1304,9 @@ K.dropURL = (navigating = true) => {
   if (navigating) navigationSerial++;
   if (plannedForm) { const drop = plannedForm; plannedForm = null; drop(); }
 };
-// While a document is told that it goes away (K.leaving) it can't choose what
-// follows it: no navigation, no script URL and no new text here.
+// A document that is told that it goes away (K.leaving) can't choose what follows
+// it: no navigation, no script URL and no new text. What is gone (K.left) can be
+// written again, as nothing shows it.
 K.runURL = (url, initial = false) => {
   if (K.leaving) return;
   K.abortNavigation?.();
@@ -3359,7 +3360,7 @@ const clearDocumentListeners = (d, keepWindow = false) => {
 K.open = (d, keepWindow = false) => {
   // Its frame may be loading another document into its place.
   const comingInstead = d === document && K.initialBlank && K.frameParent?.stopInitialFrame(K.framePlace);
-  if (d === document && K.initialBlank && !parser.constructing && !unloading && !K.leaving) {
+  if (d === document && K.initialBlank && !parser.constructing && !unloading && (!K.leaving || K.left)) {
     // What is written into it makes a document of its own.
     K.initialBlank = false;
     $.post('replaceInitial', '{}');
@@ -3368,7 +3369,7 @@ K.open = (d, keepWindow = false) => {
   // What scripts wrote so far goes when one of them opens the document again.
   const again = parser.scripted && parser.on && !parser.busy && !parser.closed;
   const replacing = d === document && (again || parser.between && !parser.level || parser.network && !parser.busy);
-  if (d === document && (unloading || K.leaving || parser.aborted || (parser.on && !replacing) || parser.level)) return;
+  if (d === document && (unloading || K.leaving && !K.left || parser.aborted || (parser.on && !replacing) || parser.level)) return;
   if (replacing && parser.network) {
     $.post('cancelDocument', JSON.stringify({loaderId:parser.network}));
   }
@@ -3416,7 +3417,7 @@ K.write = (d, h) => {
     }
     if (!d[WRITTEN] && !h) return;
     hide(d, WRITTEN, d[WRITTEN] + h); for (const c of $.kids(d, false)) removeNode(c); $.parse(d, null, d[WRITTEN]); if (ONLY_DOCTYPE.test(d[WRITTEN])) for (const c of $.kids(d, false)) if ($.kind(c) === 1) removeNode(c); if (docInfo(d)?.shadows) declareShadows(d); K.openParsed(); for (const s of $.query(d, 'script', true)) $.setState(s, $.state(s) | 16); K.showChoices(d); hide(d, WROTE, $.html(d, false, false)); return; }
-  if (parser.aborted || K.quiet || K.leaving) return; // scripts that load on their own write nothing
+  if (parser.aborted || K.quiet || K.leaving && !K.left) return; // scripts that load on their own write nothing
   if (parser.level) { parseWritten(h); return; }
   if (!parser.on || parser.between || (parser.network && !parser.busy)) K.open(d);
   // A line end can be split between two calls.
