@@ -2,6 +2,7 @@
 // and the frame in it.
 import { randomUUID } from 'node:crypto';
 import { promptHandler } from './capabilities.mjs';
+import { Bidi } from './bidi/bidi.mjs';
 import { WebDriverError } from './errors.mjs';
 import { Tab } from './tab.mjs';
 
@@ -23,10 +24,16 @@ export class Session {
     this.onEnd = onEnd;
     cdp.listen(message => this.#receive(message));
   }
-  static async create(cdp, capabilities, onEnd) {
+  // `handlers` are the user prompt handlers that a BiDi client asked for.
+  static async create(cdp, capabilities, onEnd, handlers) {
     const session = new Session(cdp, capabilities, onEnd);
+    await cdp.send('Kitesurf.setWindowFocus', { exclusive: true });
+    if (handlers) {
+      session.bidi = new Bidi(session, handlers);
+      await session.bidi.start();
+    }
     await cdp.send('Target.setDiscoverTargets', { discover: true, filter: [{ type: 'page' }] });
-    await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }] });
+    await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }, ...session.bidi ? [{ type: 'shared_worker' }, { type: 'service_worker' }] : []] });
     session.#tab = await session.open({ newWindow: true });
     return session;
   }
@@ -39,21 +46,27 @@ export class Session {
   #receive({ method, params, sessionId }) {
     if (method === 'closed') { this.end(); return; }
     if (sessionId) { this.#sessions.get(sessionId)?.receive(method, params); return; }
-    if (method === 'Target.attachedToTarget') {
-      const tab = new Tab(this, params.targetInfo.targetId, params.sessionId);
+    if (method === 'Target.attachedToTarget' && params.targetInfo.type !== 'page') this.bidi.script.employ(params);
+    else if (method === 'Target.attachedToTarget') {
+      const tab = new Tab(this, params.targetInfo, params.sessionId);
       this.#sessions.set(params.sessionId, tab);
       this.tabs.set(tab.id, tab);
+      this.bidi?.attached(tab);
       tab.ready = tab.start().catch(error => { if (!tab.closed) throw error; });
       tab.ready.catch(() => {});
     } else if (method === 'Target.detachedFromTarget' || method === 'Target.targetDestroyed') {
-      const tab = params.sessionId ? this.#sessions.get(params.sessionId) : this.tabs.get(params.targetId);
-      if (!tab) return;
+      const tab = [...this.tabs.values()].find(it => params.sessionId ? it.cdpSession === params.sessionId : it.id === params.targetId);
+      if (!tab) { this.bidi?.script.dismiss(params.sessionId); return; }
+      this.bidi?.detached(tab);
       this.tabs.delete(tab.id);
       this.#sessions.delete(tab.cdpSession);
       tab.close();
-    }
+    } else this.bidi?.told(method, params);
     for (const wait of [...this.#tabWaits]) wait();
   }
+  // What a worker says goes to whoever attached to it.
+  adopt(cdpSession, receive) { this.#sessions.set(cdpSession, { receive }); }
+  release(cdpSession) { this.#sessions.delete(cdpSession); }
   async open(options = {}) {
     const { targetId } = await this.cdp.send('Target.createTarget', { url: 'about:blank', ...options });
     while (!this.tabs.has(targetId)) await new Promise(resolve => { const wait = () => { this.#tabWaits.delete(wait); resolve(); }; this.#tabWaits.add(wait); });
@@ -64,9 +77,11 @@ export class Session {
   }
   async resize(tab, { x, y, width, height } = {}) {
     const rect = { x: x ?? tab.rect.x, y: y ?? tab.rect.y, width: width ?? tab.rect.width, height: height ?? tab.rect.height };
+    const { width: wide, height: high } = tab.viewport ?? rect, screen = tab.screen ?? SCREEN;
     await tab.send('Emulation.setDeviceMetricsOverride', {
-      width: rect.width, height: rect.height, deviceScaleFactor: 1, mobile: false,
-      screenWidth: SCREEN.width, screenHeight: SCREEN.height, positionX: rect.x, positionY: rect.y,
+      width: wide, height: high, deviceScaleFactor: tab.scale ?? 1, mobile: false,
+      screenWidth: screen.width, screenHeight: screen.height, positionX: rect.x, positionY: rect.y,
+      ...tab.orientation && { screenOrientation: tab.orientation },
     });
     tab.rect = rect;
   }
@@ -123,6 +138,7 @@ export class Session {
   end() {
     if (this.ended) return;
     this.ended = true;
+    this.bidi?.end();
     for (const tab of this.tabs.values()) tab.close();
     this.cdp.close();
     this.onEnd(this);

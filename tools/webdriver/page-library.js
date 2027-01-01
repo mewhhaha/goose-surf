@@ -177,8 +177,7 @@
   // The point of an element that the pointer goes to, within the viewport.
   // An inline element around a block begins with an empty line.
   const area = element => { const boxes = from(element.getClientRects()); return boxes.find(b => b.width > 0 && b.height > 0) ?? boxes[0]; };
-  const centre = element => {
-    const box = area(element);
+  const centre = (element, box = area(element)) => {
     if (!box) return null;
     const left = max(0, min(box.x, box.x + box.width)), right = min(view.innerWidth, max(box.x, box.x + box.width));
     const top = max(0, min(box.y, box.y + box.height)), bottom = min(view.innerHeight, max(box.y, box.y + box.height));
@@ -382,6 +381,10 @@
       const box = element.getBoundingClientRect(), css = style(element), n = text => parseFloat(text) || 0;
       return { x: box.x + element.clientLeft + n(css.paddingLeft), y: box.y + element.clientTop + n(css.paddingTop) };
     },
+    // What a BiDi client's own references are asked about. The middle is that
+    // of the very first box, empty or not.
+    centre(element) { if (element.nodeType !== 1) return false; const at = centre(element, element.getClientRects()[0]); return at && { x: at.x, y: at.y }; },
+    takesFiles: element => element.nodeType !== 1 ? {} : { is: html(element, 'input') ? element.type : element.localName, disabled: disabled(element), multiple: !!element.multiple },
     fullscreen: () => doc.documentElement.requestFullscreen(),
     windowed: () => doc.fullscreenElement ? doc.exitFullscreen() : null,
     run,

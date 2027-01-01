@@ -79,11 +79,11 @@ export class Worker {
     this.#engine.onevent = m => this.#event(m);
     this.#engine.onexit = () => this.close();
     this.#engine.commit({
-      url, html: '', ctx: CONTEXT, opts: { mediaCluster: this.mediaCluster, hostIDB: !!this.#origin && this.#origin !== 'null', offline: page.network.offline, crossOriginIsolated: this.crossOriginIsolated, worker: { name, shared:!!shared, service:service?.registration }, userAgent: page.userAgent, emulated: page.emulation.for(this.#origin), origin: this.#origin },
+      url, html: '', ctx: CONTEXT, opts: { mediaCluster: this.mediaCluster, hostIDB: !!this.#origin && this.#origin !== 'null', offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: this.crossOriginIsolated, worker: { name, shared:!!shared, service:service?.registration }, userAgent: page.userAgent, emulated: page.emulation.for(this.#origin), origin: this.#origin },
       metrics: {}, media: {}, fontFamilies: page.fontFamilies, bindings: [], scripts: [], worldScripts: [],
     });
+    page.browser.registerWorker(this);
     if (!service && !shared) {
-      page.browser.registerWorker(this);
       const host = parent || page;
       for (const [session, sub] of host.autoAttach) {
         if (matchesTargetFilter(sub.filter, this.info.type)) page.browser.attach(this, sub.wait, session, true, sub.flat !== false);
@@ -101,12 +101,13 @@ export class Worker {
   get origin() { return this.#origin; }
   get originKey() { return this.#originKey; }
   get page() { return this.#frame.page; }
-  get info() { return { targetId: this.id, type: 'worker', title: this.name || this.url, url: this.url, attached: this.sessions.size > 0, canAccessOpener: false, browserContextId: this.context.id, parentFrameId: this.#frame.id }; }
+  get info() { return { targetId: this.id, type: this.#service ? 'service_worker' : this.#shared ? 'shared_worker' : 'worker', title: this.name || this.url, url: this.url, attached: this.sessions.size > 0, canAccessOpener: false, browserContextId: this.context.id, parentFrameId: this.#service || this.#shared ? this.page.main.id : this.#frame.id }; }
   *allWorkers() {
     yield this;
     for (const child of this.workers.values()) yield* child.allWorkers();
   }
   async #load(text, module, credentials) {
+    if (typeof text === 'string') this.#frame.page.network.tellLocal(this.#frame, { kind: 'worker', url: this.url }, { asker: this.#creatorOrigin }).catch(() => {});
     if (typeof text !== 'string') {
       const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}) });
       if (this.#closed) return;
@@ -171,6 +172,7 @@ export class Worker {
     else if (m.post === 'runtimeScript') this.#runtimeScript(m.data);
     else if (m.post === 'fetch') this.#fetch(m.data);
     else if (m.post === 'ask') this.#ask(m.data);
+    else if (m.post === 'localLoad') this.#frame.page.network.tellLocal(this.#frame, m.data, { worker: true, asker: this.#origin }).catch(() => {});
     else if (/^socket/.test(m.post ?? '')) this.#sockets.post(this.#frame, m.post, m.data, (id, r) => { if (!this.#closed) this.#engine.fetched(id, r); });
     else if (m.post === 'cancel') this.#streams.get(m.data.id)?.control.abort();
     else if (m.post === 'worker') this.workers.set(m.data.id, new Worker(this.#frame, { ...workerWish(m.data), parent: this }));
@@ -213,7 +215,7 @@ export class Worker {
       return;
     }
     this.#refers(o);
-    const load = () => answer(this.#frame.page.network, this.#frame, o, undefined, this.#asker(o));
+    const load = () => answer(this.#frame.page.network, this.#frame, o, undefined, this.#asker(o), true);
     const r = this.#service && o.what === 'load' && o.kind === 'worker'
       ? await this.#service.importScript(o.url,load)
       : o.what === 'opfs' ? this.context.opfs.askFor(this.#engine, this.#origin, this.storageSite, o) : await load();
@@ -224,7 +226,7 @@ export class Worker {
     const r = data.what === 'cacheStorage' ? this.context.cacheStorage.ask(this.#engine, this.#origin, this.storageSite, data)
       : data.what === 'indexedDB' ? await this.context.indexedDB.ask(this.#engine, this.#origin, data)
       : this.#service && data.what === 'service' ? await this.#service.request(data)
-      : await answer(this.#frame.page.network, this.#frame, data, this.#engine, this.#asker(data));
+      : await answer(this.#frame.page.network, this.#frame, data, this.#engine, this.#asker(data), true);
     if (!this.#closed) sendAnswer(this.#engine, data.id, r);
   }
   // Whose request this is, where that isn't the frame's. What a module worker
@@ -235,7 +237,7 @@ export class Worker {
   async #fetch(data) {
     this.#refers(data);
     const tell = r => { if (!this.#closed) this.#engine.fetched(data.id, r); };
-    tell(await this.#frame.page.network.loadForPage(this.#frame, data, { allowCachedBody: true, sourceSite: this.url, asker: this.#asker(data), follow: url => this.#hook('mayFollow', { id: data.id, url }), control: c => this.#streams.set(data.id, { control: c, keepalive: !!data.keepalive }), part: tell }));
+    tell(await this.#frame.page.network.loadForPage(this.#frame, data, { allowCachedBody: true, sourceSite: this.url, asker: this.#asker(data), worker: true, follow: url => this.#hook('mayFollow', { id: data.id, url }), control: c => this.#streams.set(data.id, { control: c, keepalive: !!data.keepalive }), part: tell }));
     this.#streams.delete(data.id);
   }
   close() {
@@ -273,8 +275,8 @@ export class Worker {
     if (!this.#service && !this.#shared) {
       const workers = (this.#parent || this.#frame).workers;
       if (workers.get(this.#number) === this) workers.delete(this.#number);
-      this.#frame.page.browser.unregisterWorker(this);
     }
+    this.#frame.page.browser.unregisterWorker(this);
   }
   async #hook(name, argument) {
     return JSON.parse((await this.#engine.call('Host.call', { name, argument })).json ?? 'null');
@@ -720,6 +722,14 @@ export class SharedWorkers {
   hasClient(controller) {
     for (const {source} of this.#entries.values()) if (source.controller === controller) return true;
     return false;
+  }
+  // Those that a page has a part in. It is the one that speaks for them from
+  // now on.
+  *workersOf(page) {
+    for (const {source,documents,worker} of this.#entries.values()) if ([...documents.keys()].some(f => f.page === page)) {
+      source.page = page;
+      yield worker;
+    }
   }
   broadcast(originKey,from,broadcast,matches) {
     for (const {worker} of this.#entries.values()) if (worker.originKey === originKey && worker.engine !== from && matches(worker.page))

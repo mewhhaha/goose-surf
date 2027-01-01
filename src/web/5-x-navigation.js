@@ -257,7 +257,7 @@
         // Native fragment navigations carry over the navigation state.
         // An explicit navigate() and classic history writes replace it.
         const state = job.fragment && !observer ? previous.navState : job.navState;
-        writeHistory(url,job.classic ? job.state : null,push,state);
+        writeHistory(url,job.classic ? job.state : null,push,state,job.intercepted ? 2 : job.fragment ? 1 : 0);
       }
       changed();
       if (active !== job) return;

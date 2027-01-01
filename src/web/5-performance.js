@@ -199,6 +199,7 @@ const publishResource = (name, initiatorType, startTime, t = OPAQUE) => {
     setTimeout(drainResourceOverflow, 0);
   }
 };
+K.initiatorOf = (kind, o) => o?.initiator || initiators.get(kind);
 K.recordResource = (initiatorType, name, startTime, r) => { if (/^https?:/i.test(name)) publishResource(name, initiatorType, startTime, r?.timed); };
 // A request that a policy held back.
 K.resourceRefused = (kind, name, o) => { if ((o?.initiator || initiators.has(kind)) && /^https?:/i.test(name)) publishResource(name, o?.initiator || initiators.get(kind), K.now()); };

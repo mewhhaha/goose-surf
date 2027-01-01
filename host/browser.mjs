@@ -7,7 +7,7 @@ import { requestFilter } from './url-filter.mjs';
 import { fixtureStores } from './storage-state.mjs';
 import { CacheStore, OpfsStore } from './cache-store.mjs';
 import { IndexedDatabases } from './indexeddb.mjs';
-import { CookieJar, site } from './cookies.mjs';
+import { CookieJar, partitionOf } from './cookies.mjs';
 import { HttpCache, Logins } from './network.mjs';
 import { Page, USER_AGENT } from './page.mjs';
 import { runJsShell } from './jsshell.mjs';
@@ -47,23 +47,43 @@ class Ports {
 
 // A window keeps its tab order when the selection changes. Closing the
 // selected tab chooses its right-hand neighbor, or the last remaining tab.
+// Of the windows of a context, one is the focused one. The others only show it
+// where a client asked for that.
 class Tabs {
   pages = [];
   active = null;
   minimized = false;
-  constructor(id) { this.id = id; }
+  focused = false;
+  #turn = 0;
+  static #turns = 0;
+  constructor(id, windows) { this.id = id; this.windows = windows; }
   add(page) {
     this.pages.push(page);
-    if (!page.background) this.activate(page);
+    if (!page.background) this.#show(page);
   }
-  activate(page) {
+  activate(page) { this.#show(page); this.focus(); return {}; }
+  #show(page) {
     this.minimized = false;
     if (page !== this.active) {
       this.active?.setBackground(true);
       this.active = page;
     }
     page.setBackground(false);
-    return {};
+  }
+  focus() {
+    this.#turn = ++Tabs.#turns;
+    for (const window of this.windows) if (window !== this) window.#focus(false);
+    this.#focus(true);
+  }
+  #focus(focused) {
+    if (this.focused === focused) return;
+    const set = () => { this.focused = focused; };
+    if (this.active) this.active.changeSight(set); else set();
+  }
+  // The window has closed: the one before it has the focus again.
+  close() {
+    this.windows.splice(this.windows.indexOf(this), 1);
+    if (this.focused && this.windows.length) this.windows.reduce((a, b) => b.#turn > a.#turn ? b : a).focus();
   }
   // Not even the active page of a minimized window is in sight.
   minimize(minimized) {
@@ -75,7 +95,7 @@ class Tabs {
     this.pages.splice(index, 1);
     if (this.active === page) {
       this.active = null;
-      if (this.pages.length) this.activate(this.pages[Math.min(index, this.pages.length-1)]);
+      if (this.pages.length) this.#show(this.pages[Math.min(index, this.pages.length-1)]);
     }
   }
 }
@@ -87,7 +107,7 @@ class Context {
   indexedDB = new IndexedDatabases();
   cacheStorage = new CacheStore();
   opfs = new OpfsStore();
-  storageSite(page, url = page.main.site) { return new URL(url).protocol + site(url); }
+  storageSite(page, url = page.main.site) { return partitionOf(url); }
   httpCache = new HttpCache();
   logins = new Logins();
   localStorage = new Map(); // origin -> items
@@ -143,10 +163,12 @@ class Context {
 export class Browser {
   blockRequest = null;
   layoutMode = 'full';
+  oneFocus = false;
   renderer = {enabled:true, active:false, framesRendered:0, partialFramesRendered:0,
     relaunchCount:0, rendererWasmBytes:null, rendererWasmDeltaBytes:null, initialRes:null, partialRaster:true};
   #pages = new Map();
   #workers = new Map();
+  #commonWorkers = new Set();
   #shells = new Set();
   #nextWindow = 1;
   #connectionId = newId();
@@ -204,17 +226,19 @@ export class Browser {
   emit(method, params) {
     for (const [owner, sub] of this.#discover) this.#notifyDiscovery(owner, sub, method, params);
   }
+  // A shared worker or a service worker is a target only for the clients that
+  // name its type in an auto-attach filter. No other client hears of it.
   registerWorker(worker) {
-    this.#workers.set(worker.id, worker);
-    this.emit('Target.targetCreated', { targetInfo: worker.info });
-    for (const [parent, sub] of this.#autoAttach) {
-      if (Array.isArray(sub.filter) && sub.filter.some(e => e?.type === 'worker') && matchesTargetFilter(sub.filter, 'worker')) {
-        this.attach(worker, sub.wait, parent, true, sub.flat !== false);
-      }
-    }
+    const { info } = worker;
+    if (info.type === 'worker') {
+      this.#workers.set(worker.id, worker);
+      this.emit('Target.targetCreated', { targetInfo: info });
+    } else this.#commonWorkers.add(worker);
+    for (const [parent, sub] of this.#autoAttach) if (this.#names(sub.filter, info.type)) this.attach(worker, sub.wait, parent, true, sub.flat !== false);
   }
+  #names(filter, type) { return Array.isArray(filter) && filter.some(e => e?.type === type) && matchesTargetFilter(filter, type); }
   unregisterWorker(worker) {
-    if (!this.#workers.delete(worker.id)) return;
+    if (this.#commonWorkers.delete(worker) || !this.#workers.delete(worker.id)) return;
     this.emit('Target.targetDestroyed', { targetId: worker.id });
   }
   registerJsShell(cleanup) { this.#shells.add(cleanup); }
@@ -379,9 +403,11 @@ export class Browser {
   }
   #create(context, url, opening = {}) {
     const windows = context.windows;
-    const tabs = opening.tabs || windows[windows.length-1] || new Tabs(this.#nextWindow++);
+    const tabs = opening.tabs || !opening.newWindow && windows[windows.length-1] || new Tabs(this.#nextWindow++, windows);
     if (!tabs.pages.length) windows.push(tabs);
     const background = !!opening.background && tabs.pages.length > 0;
+    // One that opens behind another window has no focus.
+    if (!tabs.focused && !(opening.background && windows.some(w => w.focused))) tabs.focus();
     const page = new Page(this, context, { ...opening, tabs, background });
     const navigate = url && !(opening.popup ? isBlank(url) : url === 'about:blank');
     if (opening.opener && navigate) page.main.opening = true;
@@ -425,10 +451,7 @@ export class Browser {
     page.close();
     page.tabs.remove(page);
     page.context.services?.pageClosed(page);
-    if (!page.tabs.pages.length) {
-      const windows = page.context.windows;
-      windows.splice(windows.indexOf(page.tabs), 1);
-    }
+    if (!page.tabs.pages.length) page.tabs.close();
     for (const id of [...page.sessions.keys()]) this.detach(id);
     this.emit('Target.targetDestroyed', { targetId: page.id });
     return true;
@@ -538,12 +561,13 @@ export class Browser {
     this.cookiesChanged(context);
     return {};
   }
-  async download(page, url, name, bytes) {
+  // Without bytes, the file could not be had.
+  async download({ id: frameId, page }, url, name, bytes) {
     const guid = newId().toLowerCase();
     const to = page.context.downloads ?? this.#default.downloads;
-    this.send({ method: 'Browser.downloadWillBegin', params: { frameId: page.id, guid, url, suggestedFilename: name } });
+    this.send({ method: 'Browser.downloadWillBegin', params: { frameId, guid, url, suggestedFilename: name } });
     let state = 'canceled', filePath;
-    if (to?.downloadPath && to.behavior !== 'deny') {
+    if (bytes && to?.downloadPath && to.behavior !== 'deny') {
       try {
         await mkdir(to.downloadPath, { recursive: true });
         // a name from the network must stay inside the directory
@@ -558,7 +582,7 @@ export class Browser {
         state = 'completed';
       } catch {}
     }
-    this.send({ method: 'Browser.downloadProgress', params: { guid, totalBytes: bytes.length, receivedBytes: bytes.length, state, filePath } });
+    this.send({ method: 'Browser.downloadProgress', params: { guid, totalBytes: bytes?.length ?? 0, receivedBytes: bytes?.length ?? 0, state, filePath } });
   }
 
   // ------------------------------------------------------------ messages
@@ -774,6 +798,12 @@ export class Browser {
           return {ok:true};
         } catch (e) { return {ok:false,error:e.message}; }
       case 'Kitesurf.setStorageState': return this.#importStores(p);
+      // Like Chrome's, every window here has the focus. A client may have it
+      // that one of a context's does.
+      case 'Kitesurf.setWindowFocus':
+        if (this.#pages.size) throw new Error('A page is open already');
+        this.oneFocus = !!p.exclusive;
+        return {};
       case 'Kitesurf.getRendererInfo': return {...this.renderer};
       case 'Kitesurf.setPartialRaster':
         this.renderer.partialRaster = p.enabled !== false;
@@ -903,9 +933,7 @@ export class Browser {
           if (this.#matchesPageAutoAttach(sub.filter)) {
             for (const q of this.#pages.values()) attachExisting(q, true);
           }
-          if (Array.isArray(sub.filter) && sub.filter.some(e => e?.type === 'worker') && matchesTargetFilter(sub.filter, 'worker')) {
-            for (const w of this.#workers.values()) attachExisting(w, true);
-          }
+          for (const w of [...this.#workers.values(), ...this.#commonWorkers]) attachExisting(w, this.#names(sub.filter, w.info.type));
         }
         return {};
       }
@@ -951,7 +979,7 @@ export class Browser {
         return {};
       }
       case 'Target.createTarget': return { targetId: this.#create(this.#context(p.browserContextId), p.url, {
-        background:p.background, tabs:p.newWindow ? new Tabs(this.#nextWindow++) : undefined
+        background:p.background, newWindow:!!p.newWindow
       }).id };
       case 'Target.closeTarget': {
         const page = this.#page(p.targetId), close = () => ({ success: this.closePage(page) });

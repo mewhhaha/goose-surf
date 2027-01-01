@@ -30,6 +30,9 @@ const SEED_KEPT: i64 = 0x7FFFFFFF;
 fn prelude_runs(es: const Es&) -> bool {
     return es.fp > 0 && es.page_view != es.fp && clean_side(es, es.frames[es.fp - 1].tmpl);
 }
+// The prelude does not see what scripts declare with let, const or class. An
+// isolated world sees its own declarations, which have a key of their own.
+fn sees_lex(es: const Es&, world: i64) -> bool { return world_off(world) != 0 || !prelude_runs(es); }
 // Lists, styles and the like are proxies with traps in the prelude. When the
 // page asks one for a property, it has to find what it put on the prototype
 // itself. So call trap_enter before and trap_leave after a trap. While it runs,

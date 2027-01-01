@@ -1,7 +1,7 @@
 // What a controller makes pages believe: where they are, their language, their time zone,
-// their screen, and what the user has allowed. Documents and workers get it all as one plain
-// object, when they start (opts.emulated) and at each change (the hook 'emulate').
-// The platform reads it as K.emulated.
+// their screen and how it is turned, their user agent and touch points, and what the user has
+// allowed. Documents and workers get it all as one plain object, when they start
+// (opts.emulated) and at each change (the hook 'emulate'). The platform reads it as K.emulated.
 
 import { answer } from './encoding.mjs';
 
@@ -12,6 +12,7 @@ const PERMISSION_NAMES = {
   midiSysex:['midi'], wakeLockScreen:['screen-wake-lock'], wakeLockSystem:['system-wake-lock'],
 };
 const webNames = name => PERMISSION_NAMES[name] ?? [name.replace(/[A-Z]/g, c => '-' + c.toLowerCase())];
+const TURNED = { portraitPrimary:'portrait-primary', portraitSecondary:'portrait-secondary', landscapePrimary:'landscape-primary', landscapeSecondary:'landscape-secondary' };
 const invalid = message => Object.assign(new Error(message), { code:-32602 });
 const within = (value, low = -Infinity, high = Infinity) => value === undefined || typeof value === 'number' && value >= low && value <= high;
 
@@ -76,10 +77,13 @@ export class Emulation {
       case 'Emulation.clearGeolocationOverride': return this.#set({ geolocation:undefined });
     }
   }
-  setAcceptLanguage(value) { return this.#set({ acceptLanguage:value || undefined }); }
+  setUserAgent(userAgent, language) { return this.#set({ userAgent, acceptLanguage:language || undefined }); }
+  setTouch(touch) { return this.#set({ touch }); }
+  get screen() { return this.#values.screen; }
   setScreen(p) {
-    const { screenWidth:width, screenHeight:height, positionX:x, positionY:y } = p;
-    return this.#set({ screen:width > 0 && height > 0 ? { width, height } : undefined, place:x || y ? { x:x || 0, y:y || 0 } : undefined });
+    const { screenWidth:width, screenHeight:height, positionX:x, positionY:y, screenOrientation:turned } = p;
+    if (turned && (!Object.hasOwn(TURNED, turned.type) || !within(turned.angle, 0, 359))) throw invalid('Invalid screen orientation');
+    return this.#set({ orientation:turned ? { type:TURNED[turned.type], angle:turned.angle ?? 0 } : undefined, screen:width > 0 && height > 0 ? { width, height } : undefined, place:x || y ? { x:x || 0, y:y || 0 } : undefined });
   }
   // The host's locale data knows which names are real.
   async #knows(question) {
@@ -100,10 +104,12 @@ export class Emulation {
   async tell() {
     const told = [];
     for (const f of this.#page.main.tree()) {
-      if (f.engine?.isLazy) f.engine.updateLazy(c => { c.opts.emulated = this.for(f.origin); });
+      if (f.engine?.isLazy) f.engine.updateLazy(c => { c.opts.emulated = this.for(f.origin); c.opts.userAgent = this.#page.userAgent; c.opts.touch = this.#page.touch; });
       else if (f.base) told.push(f.hook('emulate', this.for(f.origin)));
       for (const w of f.workers.values()) for (const n of w.allWorkers()) told.push(n.emulate(this.for(n.origin)));
     }
+    const { context } = this.#page;
+    for (const kept of [context.shared, context.services]) for (const w of kept?.workersOf(this.#page) ?? []) for (const n of w.allWorkers()) told.push(n.emulate(this.for(n.origin)));
     await Promise.all(told.map(t => t.catch(() => {})));
   }
 }

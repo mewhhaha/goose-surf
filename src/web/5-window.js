@@ -791,7 +791,9 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
     popupPlaces.set(slot,{id, gone:made.gone});
     K.realms = K.docs = true;
   }
-  $.post('open', JSON.stringify({ url: slot && !isBlank(url) && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size, ...sent, ...(by ? {link:true} : {}), policy, gesture:K.userActive(), features:f === undefined ? '' : str(f), ...(lc(t) !== '_blank' && t !== '' ? { name:t } : {}), ...askedBy(true) }));
+  const gesture = K.userActive();
+  K.consumeActivation();
+  $.post('open', JSON.stringify({ url: slot && !isBlank(url) && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size, ...sent, ...(by ? {link:true} : {}), policy, gesture, features:f === undefined ? '' : str(f), ...(lc(t) !== '_blank' && t !== '' ? { name:t } : {}), ...askedBy(true) }));
   if (slot) {
     const inner = made.make(size?.[0], size?.[1]);
     inner.start(isBlank(url) ? url : 'about:blank','',{opener:K.url,csp:K.policyList(),...(lc(t) !== '_blank' ? { windowName:t } : {}),tabHistory:K.tabHistory,referrer:/^https?:/.test(K.url) ? K.url : ''});
@@ -1053,17 +1055,33 @@ K.meta = (n, parsed) => {
     scheduleRefresh($.attr(n, 'content'), 'metaTagRefresh');
 };
 let unloading = false;
-// The documents in its frames are asked after a document itself.
+// The documents in its frames are asked after a document itself. Gives the
+// one that wants the user to be asked. Only a page that they used may do so.
 K.askBeforeUnload = () => {
-  if (hasWinListener('beforeunload')) fireDocument(K.newBeforeUnloadEvent('beforeunload', { cancelable:true }));
-  K.askFrames();
+  let wants = null;
+  if (hasWinListener('beforeunload')) {
+    const ev = K.newBeforeUnloadEvent('beforeunload', { cancelable:true });
+    fireDocument(ev);
+    if ((ev.defaultPrevented || ev.returnValue !== '') && mayAsk() && K.everActive()) wants = K;
+  }
+  return K.askFrames(wants);
+};
+K.askToLeave = () => dialog('beforeunload', '', '') !== null;
+const mayLeave = () => {
+  const wants = K.askBeforeUnload();
+  return !K.left && (!wants || wants.askToLeave()) && !K.left;
+};
+// Whether a client that wants another document here gets it.
+K.mayLeave = () => {
+  if (unloading) return true;
+  unloading = true;
+  try { return mayLeave(); } finally { unloading = false; }
 };
 K.beforeUnload = () => {
   if (unloading) return false;
   unloading = true;
   try {
-    K.askBeforeUnload();
-    if (K.left) return false;
+    if (!mayLeave()) return false;
     cancelRefresh();
     flushHistoryScroll();
     if (!K.left && K.tabHistory && K.loadComplete) { const kept = K.controlsToKeep(); if (kept) saveHistoryScroll(hist[histAt], kept); }
@@ -1236,7 +1254,9 @@ const sameDoc = (url, state, push) => {
   if (K.navigate) return K.navigate({url, type:push ? 'push' : 'replace', classic:true, state});
   writeHistory(url,state,push);
 };
-const writeHistory = (url, state, push, navState) => {
+// `kind` says what wrote it: 0 is a call of the History interface, 1 a
+// navigation to a fragment and 2 one that the page intercepted.
+const writeHistory = (url, state, push, navState, kind = 0) => {
   if (K.initialBlank) push = false;
   const h = hist[histAt], entry = historyEntry(url, state, h.restoration);
   currentState = null;
@@ -1256,7 +1276,7 @@ const writeHistory = (url, state, push, navState) => {
     hist[histAt] = entry;
   }
   K.url = fragmentURL(url);
-  $.sameDocument(url, push ? 1 : 0);
+  $.sameDocument(url, (push ? 1 : 0) + kind * 4);
   scrollDirty = false;
   if (K.tabHistory) {
     const scroll = entry.x || entry.y || entry.restoration === 'manual' ? scrollState(entry) : undefined;
@@ -1409,7 +1429,7 @@ const hashTo = (href, replace, source = null, user = false, explicit = false) =>
 // which only popstate tells.
 const changeFragment = (href, replace) => {
   const old = K.url;
-  writeHistory(href, null, !replace, hist[histAt].navState);
+  writeHistory(href, null, !replace, hist[histAt].navState, 1);
   if (hasWinListener('popstate')) fire(G, new PopStateEvent('popstate', { state:null }));
   if (K.left) return;
   K.revealFragment(updateFragmentTarget(href));
@@ -3336,7 +3356,9 @@ K.open = (d, keepWindow = false) => {
     $.post('replaceInitial', '{}');
   }
   if (d === document && parser.constructing) fail('InvalidStateError', 'The parser is constructing a custom element');
-  const replacing = d === document && (parser.between && !parser.level || parser.network && !parser.busy);
+  // What scripts wrote so far goes when one of them opens the document again.
+  const again = parser.scripted && parser.on && !parser.busy && !parser.closed;
+  const replacing = d === document && (again || parser.between && !parser.level || parser.network && !parser.busy);
   if (d === document && (unloading || parser.aborted || (parser.on && !replacing) || parser.level)) return;
   if (replacing && parser.network) {
     $.post('cancelDocument', JSON.stringify({loaderId:parser.network}));
@@ -3356,6 +3378,7 @@ K.open = (d, keepWindow = false) => {
       K.base = null;
     }
   }
+  if (!keepWindow) $.post('documentOpened', JSON.stringify({ url: K.url }));
   if (K.navigating || comingInstead) K.stopLoading();
   if (comingInstead) K.stopRequests();
   cancelRefresh();
@@ -3363,7 +3386,7 @@ K.open = (d, keepWindow = false) => {
   look = newLook();
   for (const c of $.kids(d, false)) removeNode(c);
   $.focus(null);
-  Object.assign(parser, { on: true, busy: false, between: false, closing: false, cr: false, lines: 0, rest: '', later: [], written: '', closed: false, network: null, wait: null, style: null, deferred: [], shadows: new Set() });
+  Object.assign(parser, { on: true, busy: false, between: false, closing: false, cr: false, lines: 0, rest: '', later: [], written: '', closed: false, network: null, scripted: true, wait: null, style: null, deferred: [], shadows: new Set() });
   $.parseOpen(d, replacing, K.srcdoc);
   loadGeneration++;
   K.dropURL(false);
@@ -3455,6 +3478,7 @@ const finishLoad = () => {
   // Nothing is worked out for this alone, since most pages have no use for it.
   K.lookForSwap(true);
   if (!K.watchLeave && !K.left && hasWinListener('pagehide')) K.watchForLeave();
+  if (!K.watchStay && !K.left && hasWinListener('beforeunload')) K.watchForStay();
   if (K.loaded) armRefresh();
 };
 // One resource finished; fire load when nothing is outstanding.
@@ -3546,7 +3570,7 @@ K.start = (url, html, o) => {
     delete G.ImageTrackList;
     delete G.Worklet;
   }
-  K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.emulated = o.emulated ?? embedder?.emulated ?? {}; for (const changed of K.emulationWatchers) changed(K.emulated, {}); K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; }
+  K.offline = !!o.offline; K.tellsLocal = !!o.tellsLocal; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.emulated = o.emulated ?? embedder?.emulated ?? {}; for (const changed of K.emulationWatchers) changed(K.emulated, {}); K.touchPoints = o.touch || 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; }
   if (o.frame) K.enterFrame(o.frame);
   if (o.worker) { K.enterWorker(o); return; }
   if (o.jsshell) { K.enterJsShell(o); return; }

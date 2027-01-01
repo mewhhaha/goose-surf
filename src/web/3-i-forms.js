@@ -649,7 +649,7 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
   get width() { checkInputReceiver(this); return this.type === 'image' ? imgBoxDim(this, true) : 0; }, set width(v) { checkInputReceiver(this); v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
   get height() { checkInputReceiver(this); return this.type === 'image' ? imgBoxDim(this, false) : 0; }, set height(v) { checkInputReceiver(this); v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
   get willValidate() { checkInputReceiver(this); return validates(this); },
-  stepUp(n = 1) { checkInputReceiver(this); stepBy(this, toLong(n), 'stepUp'); }, stepDown(n = 1) { checkInputReceiver(this); stepBy(this, -toLong(n), 'stepDown'); }, showPicker() { checkInputReceiver(this); const t = this.type; checkPicker(this, t !== 'file' && t !== 'color', $.attr(this, 'readonly') !== null && WITH_READONLY.has(t)); },
+  stepUp(n = 1) { checkInputReceiver(this); stepBy(this, toLong(n), 'stepUp'); }, stepDown(n = 1) { checkInputReceiver(this); stepBy(this, -toLong(n), 'stepDown'); }, showPicker() { checkInputReceiver(this); const t = this.type; checkPicker(this, t !== 'file' && t !== 'color', $.attr(this, 'readonly') !== null && WITH_READONLY.has(t)); if (t === 'file') $.fileChooser(this, $.attr(this, 'multiple') !== null); },
 });
 // A list of files; the same one while the files are.
 // FileList instances can cross same-origin frames, so brand them with a
@@ -856,7 +856,8 @@ K.choiceParsed = n => {
 };
 el('HTMLSelectedContentElement', 'selectedcontent', '');
 const WITH_READONLY = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number']);
-// The pickers of inputs aren't shown, but a page can tell when it may ask for one.
+// The pickers of inputs aren't shown, but a page can tell when it may ask for
+// one, and a client hears of a file picker.
 const checkPicker = (n, sameOrigin, readonly) => {
   const no = (name, why) => fail(name, `Failed to execute 'showPicker' on '${n.constructor.name}': ${why}`);
   if ($.disabled(n) || readonly) no('InvalidStateError', 'The control is not mutable.');

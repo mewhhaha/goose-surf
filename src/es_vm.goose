@@ -789,7 +789,12 @@ fn lex_writable(es: Es&, lk: i64, slot: i64, name: i64) -> bool {
 fn world_prop(es: Es&, w: i64, name: i64) -> i64 {
     if world_off(w) == 0 { return -1; }
     let iso = world_iso(es, w);
-    return if iso < 0 { -1 } else { own_prop(es, iso, name) };
+    return if iso < 0 || world_declares(es, w, name) { -1 } else { own_prop(es, iso, name) };
+}
+// Whether an isolated world declared `name` with let, const or class. That
+// hides the world's own global of the name, a built-in one for instance.
+fn world_declares(es: const Es&, w: i64, name: i64) -> bool {
+    return world_off(w) != 0 && es.global_lex.count > 0 && es.global_lex.contains(lex_key(w, name));
 }
 // Get with receiver; obj is an object id.
 recursive fn get_from(es: Es&, obj: i64, key: i64, receiver: Val) -> Val, bool {
@@ -4188,7 +4193,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 let v, read = get(es, v_obj(world_iso(es, world)), name);
                 if read { push(es, v_str(typeof_atom(es, v))); } else { ok = false; }
             }
-            else if gl && !prelude_runs(es) {
+            else if gl && sees_lex(es, world) {
                 let v = val_unpack(es.env_vals[gl]);
                 if v.k == VK_TDZ { ok = throw_tdz(es, name); }
                 else { push(es, v_str(typeof_atom(es, v))); }
@@ -4539,7 +4544,8 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
         }
     }
     let iso = if world_off(world) != 0 { world_iso(es, world) } else { -1 };
-    let wp = if iso >= 0 { own_prop(es, iso, name) } else { -1 };
+    let declared = world_declares(es, world, name);
+    let wp = if iso >= 0 && !declared { own_prop(es, iso, name) } else { -1 };
     if wp >= 0 {
         if (es.props[wp].flags & PF_ACCESSOR) != 0 {
             let v, read = get(es, v_obj(iso), name);
@@ -4552,7 +4558,7 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
         if for_call { push(es, v_undef()); }
         return true;
     }
-    let kept = kept_global(es, global, name);
+    let kept = if declared { -1 } else { kept_global(es, global, name) };
     if kept >= 0 {
         let v, read = get_from(es, kept, name, v_obj(global));
         if !read { return false; }
@@ -4561,7 +4567,7 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
         return true;
     }
     var gl_slot: i64 = -1;
-    if es.global_lex.count > 0 && !prelude_runs(es) {
+    if es.global_lex.count > 0 && sees_lex(es, world) {
         let gl = es.global_lex.get(lex_key(world, name));
         if gl { gl_slot = gl; }
     }
@@ -6320,7 +6326,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let lk = lex_key(world, name);
                 let gl = es.global_lex.get(lk);
                 let alone = world_iso(es, world);
-                if world_off(world) != 0 && (mode == 2 || own_prop(es, alone, name) >= 0 || (!es.global_lex.contains(lk) && own_prop(es, global, name) < 0)) {
+                if world_off(world) != 0 && !es.global_lex.contains(lk) && (mode == 2 || own_prop(es, alone, name) >= 0 || own_prop(es, global, name) < 0) {
                     let wp = own_prop(es, alone, name);
                     if wp >= 0 && (es.props[wp].flags & PF_ACCESSOR) != 0 {
                         es.frames[fi].pc = pc;
