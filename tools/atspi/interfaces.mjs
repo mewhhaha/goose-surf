@@ -25,7 +25,7 @@ const page = async (node, functionDeclaration, ...args) => {
 // The box of an object in its window. Null when it has none.
 const box = async node => {
   const { tab } = node.view, { width, height } = tab.viewport ?? tab.rect;
-  if (!node.parent?.parent || !node.parent.parent.parent) return { x: 0, y: 0, width, height };
+  if (!node.backend || node.parent === node.view.frame) return { x: 0, y: 0, width, height };
   // A frame's document is where the element that holds it has its content.
   const inner = node.role === 'RootWebArea', { model } = await tab.send('DOM.getBoxModel', { backendNodeId: inner ? node.parent.backend : node.backend }).catch(() => ({}));
   if (!model) return null;
@@ -37,7 +37,7 @@ const origin = async (node, type) => {
   if (type === SCREEN) { const { x, y } = node.view.tab.rect; return { x: -x, y: -y }; }
   if (type === WINDOW) return { x: 0, y: 0 };
   if (type !== PARENT) throw invalid(`no such coordinates: ${type}`);
-  return node.parent?.parent ? await box(node.parent) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
+  return node.parent.view && await box(node.parent) || { x: 0, y: 0 };
 };
 const extents = async (node, type) => {
   if (!node.view) throw unknown('an application has no place on the screen');
@@ -168,8 +168,7 @@ export const INTERFACES = {
       Contains: ['b', async (node, from, x, y, type) => { const [left, top, width, height] = await extents(node, type); return [x >= left && y >= top && x < left + width && y < top + height]; }],
       GetAccessibleAtPoint: ['(so)', async (node, from, x, y, type) => {
         if (!node.view) throw unknown('an application has no place on the screen');
-        const offset = await origin(type === PARENT ? { ...node, parent: node } : node, type);
-        const hit = await node.view.tab.send('DOM.getNodeForLocation', { x: Math.round(x + offset.x), y: Math.round(y + offset.y) }).catch(() => null);
+        const offset = await origin(node, type), hit = await node.view.tab.send('DOM.getNodeForLocation', { x: Math.round(x + offset.x), y: Math.round(y + offset.y) }).catch(() => null);
         let at = node.view.tree.near.get(hit?.backendNodeId);
         for (let n = at; n !== node; n = n.parent) if (!n) { at = undefined; break; }
         return [from.ref(at)];

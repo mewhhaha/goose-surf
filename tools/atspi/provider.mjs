@@ -71,15 +71,15 @@ export class Provider {
     clearTimeout(this.#timer);
     const look = async () => {
       const begun = performance.now();
-      await this.#pages().catch(() => {});
+      await this.#pages(ROOT).catch(() => {});
       if (this.#listening && !this.#closed) this.#timer = setTimeout(look, Math.max(LIFE, 2 * (performance.now() - begun))).unref();
     };
     if (on) look();
   }
 
-  // The views of the pages that are open now, each read.
-  async #pages() {
-    const open = this.tabs().filter(tab => !tab.closed);
+  // Follows which pages are open, and reads those that a path is for.
+  async #pages(path) {
+    const open = this.tabs().filter(tab => tab.started && !tab.closed);
     for (const [tab, view] of this.#views) if (!open.includes(tab)) {
       const at = this.root.children.indexOf(view.frame);
       this.#views.delete(tab);
@@ -96,7 +96,7 @@ export class Provider {
       this.#emit(this.root, 'Object', 'ChildrenChanged', 'add', this.root.children.length - 1, 0, new Variant('(so)', this.ref(view.frame)));
       this.#emit(view, 'Window', 'Create');
     }
-    await Promise.all([...this.#views.values()].map(view => this.#fresh(view)));
+    await Promise.all([...this.#views.values()].filter(view => path === ROOT || path.startsWith(view.path)).map(view => this.#fresh(view)));
   }
   // Reads a page unless what is known of it is from after the last thing that
   // the driver did and not older than LIFE. What can't be read stays as it was:
@@ -164,7 +164,7 @@ export class Provider {
   }
 
   async #find(path) {
-    await this.#pages();
+    await this.#pages(path);
     if (path === ROOT) return this.root;
     for (const view of this.#views.values()) {
       if (path === view.path) return view.frame;

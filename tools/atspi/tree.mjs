@@ -8,22 +8,28 @@ const REFERENCES = ['labelledby', 'describedby', 'controls', 'details', 'errorme
 
 // Reads the page that `send` goes to. `loading` tells whether a frame is.
 export const read = async (send, loading) => {
-  const { nodes } = await send('Accessibility.getFullAXTree');
-  const { node: dom } = await send('DOM.describeNode', { backendNodeId: nodes[0].backendDOMNodeId, depth: -1, pierce: true });
-  const frames = new Map([[dom.backendNodeId, { nodes, dom, frame: nodes[0].frameId }]]), elements = new Map();
-  const index = async node => {
+  // The page may change between the two questions, and then they don't fit.
+  for (let i = 2; ; i--) {
+    const { frames, elements, main, whole } = await ask(send);
+    if (whole || !i) return build(frames, elements, main, loading);
+  }
+};
+const ask = async send => {
+  const { nodes } = await send('Accessibility.getFullAXTree'), main = nodes[0].backendDOMNodeId;
+  const { node: dom } = await send('DOM.describeNode', { backendNodeId: main, depth: -1, pierce: true });
+  const frames = new Map([[main, { nodes, dom, frame: nodes[0].frameId }]]), elements = new Map(), holders = [];
+  const index = node => {
     elements.set(node.backendNodeId, node);
-    for (const child of [...node.children ?? [], ...node.shadowRoots ?? [], ...node.pseudoElements ?? []]) await index(child);
-    if (node.contentDocument && node.frameId) {
-      const inner = await send('Accessibility.getFullAXTree', { frameId: node.frameId }).catch(() => null);
-      // The frame may have gone to another document in the meantime.
-      if (inner?.nodes[0]?.backendDOMNodeId !== node.contentDocument.backendNodeId) return;
-      frames.set(node.backendNodeId, { nodes: inner.nodes, dom: node.contentDocument, frame: node.frameId });
-      await index(node.contentDocument);
-    }
+    for (const list of [node.children, node.shadowRoots, node.pseudoElements]) list?.forEach(index);
+    if (node.contentDocument && node.frameId) { holders.push(node); index(node.contentDocument); }
   };
-  await index(dom);
-  return build(frames, elements, dom.backendNodeId, loading);
+  index(dom);
+  for (const { backendNodeId, frameId, contentDocument } of holders) {
+    const inner = await send('Accessibility.getFullAXTree', { frameId }).catch(() => null);
+    if (inner?.nodes[0]?.backendDOMNodeId === contentDocument.backendNodeId) frames.set(backendNodeId, { nodes: inner.nodes, dom: contentDocument, frame: frameId });
+  }
+  const whole = frames.size === holders.length + 1 && [...frames.values()].every(f => f.nodes.every(node => elements.has(node.backendDOMNodeId)));
+  return { frames, elements, main, whole };
 };
 
 const build = (frames, elements, main, loading) => {
