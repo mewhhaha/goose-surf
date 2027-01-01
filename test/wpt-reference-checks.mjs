@@ -11,6 +11,7 @@ export async function checkReferences(dir, upstream) {
   const file = join(dir, 'wpt-exec.mjs');
   for (const name of ['wpt-exec.mjs','wpt-ref-cache.mjs','wpt-shared.mjs'])
     copyFileSync(join(upstream,'scripts',name), join(dir,name));
+  symlinkSync(join(ROOT,'test/wpt-transport.mjs'), join(dir,'wpt-transport.mjs'));
   symlinkSync(resolve(upstream,'node_modules'), join(dir,'node_modules'));
   execFileSync('git',['apply','--no-index',join(ROOT,'test/wpt-exec.patch')],{cwd:dir});
 
