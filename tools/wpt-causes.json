@@ -531,9 +531,37 @@
   {
    "id": "user-activation",
    "where": "browser",
-   "title": "User activation outlives navigations",
-   "fix": "Reset it in the document that a navigation makes, and consume it when window.open() and the like use it.",
+   "title": "User activation is not consumed by what uses it, and outlives navigations",
+   "fix": "Consume it in all frames when window.open() and the like use it, and start a new document without it.",
    "url": "^/html/user-activation/"
+  },
+  {
+   "id": "web-locks",
+   "where": "browser",
+   "title": "Web Locks do not check their options, and shared locks wait",
+   "fix": "Refuse steal with ifAvailable, signal or mode shared, grant shared locks together, and abort by signal.",
+   "url": "^/web-locks/(?!idlharness|storage-buckets|non-secure)"
+  },
+  {
+   "id": "coalesced-events",
+   "where": "browser",
+   "title": "Pointer moves have no coalesced events, and pointerrawupdate does not come",
+   "fix": "Keep the moves between two frames for getCoalescedEvents(), and send pointerrawupdate for each.",
+   "url": "^/pointerevents/.*(?:coalesced|pointerrawupdate)"
+  },
+  {
+   "id": "policy-reports",
+   "where": "browser",
+   "title": "No reports of permissions policy violations",
+   "fix": "Queue permissions-policy-violation reports for the Reporting API, report-only too.",
+   "url": "^/permissions-policy/reporting/"
+  },
+  {
+   "id": "storage-partitioning",
+   "where": "browser",
+   "title": "Storage of third-party frames is not partitioned by the top site",
+   "fix": "Key localStorage, sessionStorage, IndexedDB, blob URLs, channels and workers by the top-level site, too.",
+   "url": "^/(?!cookies|service-workers).*partition(?:ed|ing)"
   }
  ],
  "titles": {
@@ -604,10 +632,6 @@
   "test262:canonical-tz": [
    "Time zone names are canonicalized",
    "Keep the identifier that was given."
-  ],
-  "web-locks: behaves otherwise": [
-   "Web Locks do not check their options, and shared locks wait",
-   "Refuse steal with ifAvailable, signal or mode shared, grant shared locks together, and abort by signal."
   ],
   "editing/other: behaves otherwise": [
    "Editing makes other markup than the tests want",
