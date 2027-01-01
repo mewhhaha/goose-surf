@@ -220,15 +220,20 @@ export class ContextModule {
   #downloads = new Map();
   told(method, p) {
     if (method === 'Browser.downloadWillBegin') {
-      const frame = this.bidi.tabs.flatMap(tab => [...tab.frames.values()]).find(it => it.id === p.frameId);
-      if (!frame) return;
+      const frames = this.bidi.tabs.flatMap(tab => [...tab.frames.values()]), known = id => frames.find(it => it.id === id);
+      const into = known(p.frameId);
+      if (!into) return;
+      // A window that opened for a file has nothing to show. The page with the
+      // link is the one that loads the file, and that hears of it.
+      const { pending, tab } = into, frame = !into.parent && pending && into.shown?.quiet && known(tab.opener) || into;
+      if (frame !== into) this.#tell('navigationStarted', frame, pending);
       // A link to a file to keep is no navigation, but an answer that is one
       // ends the navigation that asked for it.
-      const { pending } = frame, download = { frame, id: p.guid, url: p.url, navigation: pending?.id ?? null };
+      const download = { frame, id: p.guid, url: p.url, navigation: pending?.id ?? null };
       this.#downloads.set(p.guid, download);
       this.#end(pending, 'download');
       this.#download('WillBegin', download, { suggestedFilename: p.suggestedFilename });
-      frame.tab.changed();
+      tab.changed();
     } else if (method === 'Browser.downloadProgress' && p.state !== 'inProgress') {
       const download = this.#downloads.get(p.guid);
       if (!download) return;

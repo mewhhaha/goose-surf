@@ -257,6 +257,9 @@ try {
   await client.heard('log.entryAdded', e => e.type === 'javascript');
   assert.deepEqual(client.take('log.entryAdded').map(e => [e.type, e.level, e.text, e.method, e.args?.length, e.source.context]),
     [['console', 'warn', 'early Object(1)', 'warn', 2, context], ['javascript', 'error', 'RangeError: late', undefined, undefined, context]]);
+  // A script finds it in the documents that it makes at once.
+  client.events.length = 0;
+  assert.equal(await run('{ const f = document.createElement("iframe"), w = open("about:blank"); document.body.append(f); const found = [f.contentWindow.before, w.before].join(); f.remove(); w.close(); found }', { userActivation: true }), 'complete,complete');
   await ok('script.removePreloadScript', { script });
   await no('no such script', 'script.removePreloadScript', { script });
   await ok('session.unsubscribe', { subscriptions: [logs] });
@@ -382,6 +385,14 @@ try {
   assert.deepEqual([saved.status, saved.context, readFileSync(saved.filepath, 'utf8')], ['complete', context, 'saved']);
   client.events.length = 0;
   await ok('browser.setDownloadBehavior', { downloadBehavior: { type: 'denied' } });
+  // A window that opens only for a file is no place to look for it.
+  const { subscription: starts } = await ok('session.subscribe', { events: ['browsingContext.navigationStarted'], contexts: [context] });
+  await run('{ const a = document.body.appendChild(document.createElement("a")); a.href = "/file"; a.target = "_blank"; a.click(); a.remove(); }', { userActivation: true });
+  const filed = await client.heard('browsingContext.downloadWillBegin'), [began] = client.take('browsingContext.navigationStarted');
+  assert.deepEqual([filed.context, filed.navigation, filed.url, (await client.heard('browsingContext.downloadEnd')).context], [context, began.navigation, began.url, context]);
+  await ok('session.unsubscribe', { subscriptions: [starts] });
+  for (const { context: id } of (await ok('browsingContext.getTree', {})).contexts) if (id !== context) await ok('browsingContext.close', { context: id });
+  client.events.length = 0;
   await run('document.querySelector("a").click()');
   assert.equal((await client.heard('browsingContext.downloadEnd')).status, 'canceled');
   await ok('input.performActions', { context, actions: [{ type: 'pointer', id: 'mouse', actions: [{ type: 'pointerMove', x: 10, y: 10 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
