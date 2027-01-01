@@ -59,7 +59,8 @@ const showOrder = shown => {
   return { times, order, place };
 };
 // What a track's pictures are made with, from its sample table. H.264 has
-// parameter sets apart from the pictures, and lengths before each part.
+// parameter sets apart from the pictures, and lengths before each part. AV1
+// films may have their sequence header only there.
 const videoEntry = (bytes, {box,u16,u32,check}, table, timingOnly = false) => {
   const desc = box(table,'stsd',8);
   check(u32(desc.at+4) === 1);
@@ -73,7 +74,10 @@ const videoEntry = (bytes, {box,u16,u32,check}, table, timingOnly = false) => {
   let prefix = 0;
   if (codec !== 3) {
     const config = box(sample,codec === 2 ? 'vpcC' : 'av1C',4,78);
-    if (codec === 4) check(bytes[config.at] === 0x81);
+    if (codec === 4) {
+      check(bytes[config.at] === 0x81);
+      if (config.end > config.at+4) headers.push(bytes.subarray(config.at+4,config.end));
+    }
   } else {
     const config = box(sample,'avcC',7,78);
     check(bytes[config.at] === 1 && [66,77,100].includes(bytes[config.at+1]));
@@ -127,6 +131,15 @@ const annexB = (bytes, at, end, prefix, headers) => {
     data.set(part,at+4);
     at += 4+part.length;
   }
+  return data.buffer;
+};
+// What the decoder gets for a picture, `headers` only where it starts.
+const filmPacket = (codec, bytes, at, end, prefix, headers) => {
+  if (codec === 3) return annexB(bytes,at,end,prefix,headers);
+  if (!headers.length) return bytes.slice(at,end).buffer;
+  const [head] = headers, data = new Uint8Array(head.length+end-at);
+  data.set(head);
+  data.set(bytes.subarray(at,end),head.length);
   return data.buffer;
 };
 const videoMP4 = (bytes, picture = false, timingOnly = false) => {
@@ -278,8 +291,7 @@ const videoMP4 = (bytes, picture = false, timingOnly = false) => {
   // decoding can't start at them.
   if (codec === 3) for (let i = 1; i < keys.length; i++) if (keys[i]) keys[i] = startsAnew(bytes,offsets[i],offsets[i]+sizes[i],prefix);
 
-  const packet = (i,restart) => codec !== 3 ? bytes.slice(offsets[i],offsets[i]+sizes[i]).buffer :
-    annexB(bytes,offsets[i],offsets[i]+sizes[i],prefix,restart ? headers : []);
+  const packet = (i,restart) => filmPacket(codec,bytes,offsets[i],offsets[i]+sizes[i],prefix,restart ? headers : []);
   return {w,h,times,order,place,keys,duration:until || ticks/scale,packet,codec};
 };
 
@@ -469,6 +481,7 @@ const webmPushBlock = (bytes, at, end, base, film, group) => {
 };
 const videoWebM = bytes => {
   const { segment, seconds, duration, entries } = webmFile(bytes);
+  const headers = [];
   let track, codec, w, h;
   for (let ei = 0; ei < entries.length; ei++) {
     const fields = entries[ei];
@@ -476,8 +489,10 @@ const videoWebM = bytes => {
     webmCheck(!track && !webmFind(fields, 0x6d80));
     track = webmUint(bytes, webmField(fields, 0xd7));
     const name = webmLabel(bytes, webmField(fields, 0x86));
-    codec = name === 'V_VP8' ? 1 : name === 'V_VP9' ? 2 : 0;
+    codec = name === 'V_VP8' ? 1 : name === 'V_VP9' ? 2 : name === 'V_AV1' ? 4 : 0;
     webmCheck(codec && ($.videoCodec() & (1 << codec)));
+    const made = codec === 4 && webmFind(fields, 0x63a2);
+    if (made && made.end > made.at + 4) headers.push(bytes.subarray(made.at + 4, made.end));
     const videoEl = webmField(fields, 0xe0);
     const video = webmChildren(bytes, videoEl.at, videoEl.end);
     w = webmUint(bytes, webmField(video, 0xb0));
@@ -542,7 +557,7 @@ const videoWebM = bytes => {
     }
   }
   const { table } = film, count = state[FILM_COUNT];
-  const packet = i => bytes.slice(table[i * 4 + 2], table[i * 4 + 3]).buffer;
+  const packet = (i, restart) => filmPacket(codec, bytes, table[i * 4 + 2], table[i * 4 + 3], 0, restart ? headers : []);
   webmCheck(count && table[1]);
   if ($.filmTimes) {
     const times = new Float64Array(count), place = new Int32Array(count), keys = new Uint8Array(count);
@@ -560,16 +575,19 @@ const videoWebM = bytes => {
 };
 
 const MOVIE = $.symbol('media state');
+// Any profile, with 8 or 10 bits, or 12 in the last one.
+const AV1_FILMS = /^av01\.(?:[01]\.\d{2}[MH]\.(?:08|10)|2\.\d{2}[MH]\.(?:08|10|12))(?:\.[01]\.\d{3}(?:\.\d{2}\.\d{2}\.\d{2}\.[01])?)?$/;
 const videoCanPlay = type => {
   const mime = parseMime(type);
   if (!mime || !$.video()) return '';
   const codecs = mime.params.get('codecs');
   const mask = $.videoCodec();
   if (mime.essence === 'video/webm') {
-    if (!codecs) return mask & 6 ? 'maybe' : '';
+    if (!codecs) return mask & 22 ? 'maybe' : '';
     const name = codecs.trim();
     if ((name === 'vp8' || name === 'vp8.0') && (mask & 2)) return 'probably';
     if ((name === 'vp9' || name === 'vp9.0' || /^vp09\.00\.\d{2}\.08$/.test(name)) && (mask & 4)) return 'probably';
+    if (AV1_FILMS.test(name) && (mask & 16)) return 'probably';
     return '';
   }
   if (mime.essence !== 'video/mp4') return '';
@@ -577,7 +595,7 @@ const videoCanPlay = type => {
   const label = codecs.trim();
   if (/^avc1\.(?:42|4[dD]|64)[0-9a-fA-F]{4}$/.test(label) && (mask & 8)) return 'probably';
   if (/^vp09\.00\.\d{2}\.08$/.test(label) && (mask & 4)) return 'probably';
-  if (/^av01\.[01]\.\d{2}M\.08$/.test(label) && (mask & 16)) return 'probably';
+  if (AV1_FILMS.test(label) && (mask & 16)) return 'probably';
   return '';
 };
 if (K._prejit) K._prejit.push(showOrder, webmCheck, webmVint, webmChildren, webmFind, webmField, webmUintRange, webmUint, webmLabel, filmState, walkBlocks, webmPushBlock, webmFile, webmTracks, videoWebM, videoMP4, videoCanPlay);
