@@ -77,5 +77,11 @@ for [#480](https://github.com/mewhhaha/goose-surf/issues/480). Its owner chose
 to add it for local fixtures while this review is pending, so no independent
 reviewer has seen it. Include the certificate checks, record handling,
 [denial tests](../test/native-https.mjs) and the
-[policy text](loading-policy.md#https-fixtures) in the review. New packets run
-those tests too.
+[policy text](loading-policy.md#https-fixtures) in the review.
+
+It also predates the [names and proxies](loading-policy.md#names-and-proxies-for-fixtures)
+added for [#486](https://github.com/mewhhaha/goose-surf/issues/486) in the same
+way. No independent reviewer has seen those either. Include how the transport
+decides on a name, a rule and a tunnel, and the
+[denial and teardown tests](../test/native-sites.mjs). New packets run the tests
+of both.

@@ -301,7 +301,10 @@ invocations. The Node adapter only supports the four child settings.
 engine slots and the factory. The [Goose transport](../src/ks_http1.goose)
 connects only to loopback fixtures. To restrict it to specific origins, set
 `KS_FIXTURE_ORIGINS=http://127.0.0.1:8080,http://localhost:9000`.
-Use a comma-separated list of exact loopback origins.
+Use a comma-separated list of exact origins on loopback. A list can also have names
+under `.test` and `.localhost`, which stand for `127.0.0.1`, and
+`KS_FIXTURE_PROXY` can send some hosts to a listed proxy. See
+[names and proxies](loading-policy.md#names-and-proxies-for-fixtures).
 The transport checks redirects and worker requests and matches WebSockets
 against the corresponding HTTP origin. An HTTPS entry cannot authorize
 plain HTTP or WS. It takes effect only together with
@@ -522,21 +525,24 @@ The [loading policy](loading-policy.md) applies to workers as well as pages.
 
 ## Local video
 
-The browser decodes [VP8](../src/ks_vp8.goose), [VP9](../src/ks_vp9.goose)
-and [H.264](../src/ks_h264.goose), all written in Goose and part of every
-build. AV1 isn't there yet: a `<source>` with such a film is skipped.
-VP9 is profile 0 only: 8 bits, and one colour sample for four pixels. H.264
+The browser decodes [VP8](../src/ks_vp8.goose), [VP9](../src/ks_vp9.goose),
+[H.264](../src/ks_h264.goose) and [AV1](../src/ks_av1.goose), all written in
+Goose and part of every build. VP9 is profile 0 only: 8 bits, and one colour sample for four pixels. H.264
 covers the Baseline, Main and High profiles with the same limits, and grey
 films. Interlaced films, slice groups and data partitions are missing, and
-fail like damaged ones. Pictures of valid films match libvpx 1.12.0 and FFmpeg
-6.1 bit for bit. One core takes about 10 ms for a picture of 1280 × 720. The
-page starts decoding only after process confinement. Both hosts use the same
+fail like damaged ones. AV1 covers all three profiles, with 8, 10 and 12 bits,
+any kind of colour samples and film grain. Films with layers show what their
+first way to play them says, and large-scale tiles are missing. The screen
+gets 8 bits and one colour sample for four pixels, and HDR films aren't
+adapted to it. Pictures of valid films match libvpx 1.12.0, FFmpeg 6.1 and dav1d
+1.5.5 bit for bit. One core takes about 10 ms for a VP9 or H.264 picture of
+1280 × 720, and about 20 ms for AV1. The page starts decoding only after process confinement. Both hosts use the same
 engine.
 
 [The media element](../src/web/3-n-media.js) chooses sources, keeps the
 clock and reads a bounded response into memory. For MP4, fragmented or not,
 it indexes sample times, byte ranges and sync samples. It also reads WebM
-files with VP8 or VP9 and a single video track.
+files with VP8, VP9 or AV1 and a single video track.
 A file without a duration ends where its last block starts. Lacing and
 encrypted tracks are unsupported. It passes one
 access unit at a time to the decoder,
@@ -548,9 +554,10 @@ eight WebCodecs slots. Pausing releases a slot and the last image remains visibl
 
 Use short local clips up to 16 MiB, 36,000 frames, 2,048 pixels per
 axis and 4 MiB per access unit. The MP4 reader needs 32-bit chunk offsets.
-VP9 and H.264 films say whether their colours are BT.601 or BT.709, and which
+VP9, H.264 and AV1 films say whether their colours are BT.601 or BT.709, and which
 range they use. An H.264 film that doesn't, or not completely, is taken for
-limited-range BT.709 from 720 rows on, as in Chromium. Everything else is
+limited-range BT.709 from 720 rows on, as in Chromium. BT.2020 films in AV1 are
+shown with BT.709's factors. Everything else is
 taken for limited-range BT.601. The `colr` box of MP4 isn't read.
 Playback is silent. The media element does not implement audio
 decoding, streaming or visible caption layout.
@@ -640,7 +647,7 @@ full color management for arbitrary transfer functions remain open.
 Secure pages and dedicated workers can use [VideoEncoder and
 VideoDecoder](../src/web/4-media-z-codecs.js). Ask
 `isConfigSupported()` about the desired configuration. VP8, VP9
-profile 0 and H.264 can be decoded. There is no encoder and no AV1. Raw frame
+profile 0, H.264 and AV1 with 8 bits can be decoded. There is no encoder. Raw frame
 and chunk operations work with every codec.
 
 The decoders use software and 8-bit 4:2:0. Pictures come in the order of the
@@ -655,9 +662,10 @@ For interactive pages, move the work to a dedicated worker.
 With `CHROMIUM` pointing to the reference executable, run
 `node test/video-codecs.mjs`. It encodes three frames in Chromium and
 checks colors, dimensions and timestamps after decoding them here. It also
-decodes small [VP9](../test/fixtures/vp9.json) and
-[H.264](../test/fixtures/h264.json) films with unusual features and
-compares every picture with libvpx and FFmpeg, and checks frame delivery between
+decodes small [VP9](../test/fixtures/vp9.json),
+[H.264](../test/fixtures/h264.json) and [AV1](../test/fixtures/av1.json) films
+with unusual features and compares every picture with libvpx, FFmpeg and
+dav1d, and checks frame delivery between
 windows in the same and different agent clusters.
 
 ## Image decoding
@@ -665,8 +673,7 @@ windows in the same and different agent clusters.
 On secure contexts such as loopback, pages and dedicated workers can
 use [`ImageDecoder`](../src/web/4-media-z-image.js) with a buffer or a
 readable stream. The engine shares its PNG, JPEG, GIF and WebP decoders
-with page images. For AVIF, build the optional video module with libaom.
-Use `ImageDecoder.isTypeSupported('image/avif')` to check availability.
+with page images, and its AV1 decoder with films. Page images can't be AVIF.
 
 The decoder exposes complete GIF frames as they arrive. It buffers other
 formats through the end of the stream. Inputs are limited to 64 MiB.

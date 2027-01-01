@@ -192,7 +192,8 @@ const webmStream = () => {
       if (kind === 1) {
         const video = kids(field(list, 0xe0)), w = uint(field(video, 0xb0)), h = uint(field(video, 0xba));
         if (!($.videoCodec() & 1 << codec) || !w || !h || w > 2048 || h > 2048) streamError();
-        made = { codec, w, h, prefix: 0, headers: [] };
+        const head = codec === 4 && find(list, 0x63a2);
+        made = { codec, w, h, prefix: 0, headers: head && head.end > head.at + 4 ? [rest.slice(head.at + 4, head.end)] : [] };
       }
       const each = find(list, 0x23e383);
       tracks.set(id, { id, video: kind === 1, codec: lc(name.slice(2)), made, each: each ? Math.floor(uint(each) / 1e9 / unit + 1e-6) * unit : 0, usual: 0, held: null });
@@ -342,7 +343,7 @@ const streamType = type => {
     if ((m[2] === 'webm' ? /^(?:opus|vorbis)$/i : /^(?:mp4a\.(?:40\.0?(?:2|5|29|42)|6[67])|opus|flac|iamf\.\d{3}\.\d{3}\.(?:opus|mp4a\.40\.2|flac|ipcm))$/i).test(c)) continue;
     if (m[1] === 'audio') return null;
     const made = m[2] === 'mp4' ? /^avc1\.(?:42|4d|64)[0-9a-f]{4}$/i.test(c) ? 3 : 0 : c === 'vp8' ? 1 : c === 'vp9' ? 2 : 0;
-    const kind = made || (/^vp09\.00\.\d{2}\.08(?:\.|$)/.test(c) ? 2 : /^av01\.[01]\.\d{2}[MH]\.08(?:\.|$)/.test(c) ? 4 : 0);
+    const kind = made || (/^vp09\.00\.\d{2}\.08(?:\.|$)/.test(c) ? 2 : AV1_FILMS.test(c) ? 4 : 0);
     if (!kind || !$.video() || !($.videoCodec() & 1 << kind)) return null;
   }
   return { reader: m[2] === 'mp4' ? mp4Stream : webmStream, codecs: codecs.map(codecFamily), generates: false };

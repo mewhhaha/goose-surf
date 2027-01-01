@@ -1,10 +1,10 @@
 // One page of the browser: its frames and their documents, the prompt that it
 // shows, and the calls into its documents.
-import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { InputState } from './actions.mjs';
 import { CdpError } from './cdp.mjs';
 import { WebDriverError } from './errors.mjs';
+import { ELEMENT, plain, readSharedId } from './nodes.mjs';
 
 const LIBRARY = readFileSync(new URL('./page-library.js', import.meta.url), 'utf8');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -16,7 +16,7 @@ export class Tab {
   closed = false;
   // Whether it still shows the empty document that the driver opened it with.
   initial = false;
-  #watchers = new Set();
+  #watchers = new Set(); #groups = 0;
   constructor(session, { targetId, browserContextId, openerId, openerFrameId }, cdpSession) {
     this.session = session;
     this.id = targetId;
@@ -151,40 +151,57 @@ export class Tab {
     }
     const { context } = frame;
     if (frame.document?.context !== context) {
-      const token = randomUUID().slice(0, 24), document = { token, context, frame, tab: this };
-      frame.document = document;
-      this.session.documents.set(token, document);
-      document.library = this.send('Runtime.evaluate', { expression: `${LIBRARY}(${JSON.stringify(token)})`, contextId: context })
+      const document = frame.document = { context };
+      document.library = this.send('Runtime.evaluate', { expression: `${LIBRARY}()`, contextId: context })
         .then(({ result, exceptionDetails }) => {
           if (exceptionDetails) throw new WebDriverError('unknown error', exceptionDetails.exception?.description ?? exceptionDetails.text);
           return result.objectId;
         });
       document.library.catch(() => { if (frame.document === document) frame.document = null; });
     }
-    const { document } = frame;
-    return { document, objectId: await document.library };
+    return frame.document.library;
   }
-  alive(document) { return !this.gone(document.frame) && document.frame.context === document.context; }
 
-  // Calls a function whose `this` is the library.
-  async run(frame, functionDeclaration, args = [], more = {}) {
-    const { objectId } = await this.library(frame);
-    const { result, exceptionDetails } = await this.send('Runtime.callFunctionOn', { objectId, functionDeclaration, arguments: args, returnByValue: true, awaitPromise: false, ...more });
-    if (exceptionDetails) throw new WebDriverError('javascript error', exceptionDetails.exception?.description ?? exceptionDetails.text);
-    return result;
+  // The object for a node, as an argument for the document that a frame shows.
+  async resolve(frame, backendNodeId, objectGroup) {
+    const { object: { objectId } } = await this.send('DOM.resolveNode', { backendNodeId, executionContextId: frame.context, objectGroup });
+    return { objectId };
   }
-  // Asks the library something. Undefined when a prompt opened meanwhile.
-  async ask(frame, name, args = {}) {
+  // The same for one that a client has a reference to.
+  async node(frame, id, shadow, objectGroup) {
+    const it = readSharedId(id), gone = () => new WebDriverError(shadow ? 'detached shadow root' : 'stale element reference', 'the document has gone');
+    if (it?.frame !== frame.id) throw new WebDriverError(shadow ? 'no such shadow root' : 'no such element', `unknown reference: ${id}`);
+    if (it.loader !== frame.loader) throw gone();
+    try { return await this.resolve(frame, it.backendNodeId, objectGroup); } catch (error) { throw error instanceof CdpError ? gone() : error; }
+  }
+  // Calls a function whose `this` is the library. Objects among its arguments
+  // come from a function that gets a group for them, to be let go of after it.
+  async run(frame, functionDeclaration, args = [], more = {}) {
+    const objectId = await this.library(frame), objectGroup = `webdriver ${++this.#groups}`;
+    try {
+      const { result: { deepSerializedValue }, exceptionDetails } = await this.send('Runtime.callFunctionOn', {
+        objectId, functionDeclaration, arguments: typeof args === 'function' ? await args(objectGroup) : args, objectGroup, serializationOptions: { serialization: 'deep' }, ...more,
+      });
+      if (exceptionDetails) throw new WebDriverError('javascript error', exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return plain(deepSerializedValue, context => this.session.tabs.has(context));
+    } finally { this.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => {}); }
+  }
+  // Asks the library something, maybe about an element or a shadow root.
+  // Undefined when a prompt opened meanwhile.
+  async ask(frame, name, { element, shadow, ...args } = {}) {
+    const reference = element ?? shadow;
     for (let attempt = 0; ; attempt++) {
       try {
-        const result = await this.race(this.run(frame, 'function (name, args) { return this.call(name, args); }', [{ value: name }, { value: args }]));
-        return result && this.read(result.value);
+        const result = await this.race(this.run(frame, 'function (name, args, node, shadow) { return this.call(name, args, node, shadow); }', async group => [
+          { value: name }, { value: args }, ...reference === undefined ? [] : [await this.node(frame, reference, element === undefined, group), { value: element === undefined }],
+        ]));
+        return result && this.read(result);
       } catch (error) {
         // The document went away as it was asked: ask the next, unless the
         // question was about one of its nodes.
         if (!(error instanceof CdpError) || !error.gone) throw error;
         if (this.gone(frame)) throw new WebDriverError('no such window', 'the frame or window has gone');
-        if (args.id || args.element || args.shadow) throw new WebDriverError(args.shadow ? 'detached shadow root' : 'stale element reference', 'the document has gone');
+        if (reference !== undefined) throw new WebDriverError(element === undefined ? 'detached shadow root' : 'stale element reference', 'the document has gone');
         if (attempt >= 20) throw error;
         await pause(20);
       }
@@ -192,32 +209,27 @@ export class Tab {
   }
   read(result) {
     if (!result.error) return result.value;
-    const error = new WebDriverError(result.error, result.message, result.data);
+    const error = new WebDriverError(result.error, result.message);
     if (result.stack) error.stacktrace = result.stack;
     throw error;
   }
-  // The object that stands for something in a document.
-  async object(frame, functionDeclaration, args) {
-    return (await this.run(frame, functionDeclaration, args, { returnByValue: false })).objectId;
-  }
-  async frameOf(objectId) {
-    const { node } = await this.send('DOM.describeNode', { objectId });
+  // The frame that an element holds.
+  async frameOf(id) {
+    const { node } = await this.send('DOM.describeNode', { backendNodeId: readSharedId(id).backendNodeId });
     return this.frames.get(node.frameId ?? node.contentDocument?.frameId) ?? null;
   }
   // The frame at a place in the list of its parent's frames.
   async childAt(frame, index) {
-    const objectId = await this.object(frame, 'function (index) { return this.owner({ index }); }', [{ value: index }]);
-    return objectId ? this.frameOf(objectId) : null;
+    const owner = await this.run(frame, 'function (index) { return this.owner(index); }', [{ value: index }]);
+    return owner ? this.frameOf(owner[ELEMENT]) : null;
   }
   // Where a frame's content begins, in the viewport of the whole page.
   async offset(frame) {
     let x = 0, y = 0;
     for (let f = frame; f.parent; f = f.parent) {
       const { backendNodeId } = await this.send('DOM.getFrameOwner', { frameId: f.id });
-      const { objectId: library } = await this.library(f.parent);
-      const { object } = await this.send('DOM.resolveNode', { backendNodeId, executionContextId: f.parent.context });
-      const { result } = await this.send('Runtime.callFunctionOn', { objectId: library, functionDeclaration: 'function (owner) { return this.offset(owner); }', arguments: [{ objectId: object.objectId }], returnByValue: true });
-      x += result.value.x; y += result.value.y;
+      const at = await this.run(f.parent, 'function (owner) { return this.offset(owner); }', async group => [await this.resolve(f.parent, backendNodeId, group)]);
+      x += at.x; y += at.y;
     }
     return { x, y };
   }

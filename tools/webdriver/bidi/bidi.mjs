@@ -37,7 +37,9 @@ export class Bidi {
   #subscriptions = new Map();
   constructor(session, handlers) {
     this.session = session;
-    this.handlers = handlers;
+    // One word for all prompts, as Classic has it, leaves out what a page says
+    // as it is left. https://w3c.github.io/webdriver/#dfn-get-the-prompt-handler
+    this.handlers = typeof handlers === 'string' ? { default: handlers, beforeUnload: 'accept' } : handlers;
     this.browser = new BrowserModule(this);
     this.context = new ContextModule(this);
     this.emulation = new EmulationModule(this);

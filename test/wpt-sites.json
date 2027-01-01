@@ -1,0 +1,49 @@
+{
+  "host": "web-platform.test",
+  "names": [
+    "web-platform.test",
+    "www.web-platform.test",
+    "www1.web-platform.test",
+    "www2.web-platform.test",
+    "xn--n8j6ds53lwwkrqhv28a.web-platform.test",
+    "xn--lve-6lad.web-platform.test",
+    "not-web-platform.test",
+    "www.not-web-platform.test",
+    "www1.not-web-platform.test",
+    "www2.not-web-platform.test",
+    "xn--n8j6ds53lwwkrqhv28a.not-web-platform.test",
+    "xn--lve-6lad.not-web-platform.test"
+  ],
+  "pac": {
+    "/common/proxy-all.sub.pac": {
+      "sha256": "77dfb038eb87ec7f557496c8c057ea29e23566e69672a642d4624d6c3a3f2714",
+      "proxy": "http://web-platform.test:8000",
+      "hosts": [
+        "*.test",
+        "*.wpt"
+      ]
+    },
+    "/fedcm/support/proxy.sub.pac": {
+      "sha256": "1d160c413a562b5ebefd16dd64a0d42df7cc21060c1e43a934e57eed0ccc0091",
+      "proxy": "http://127.0.0.1:8000",
+      "hosts": [
+        "*.test"
+      ]
+    },
+    "/infrastructure/server/resources/proxy.sub.pac": {
+      "sha256": "427ae36911fe077fd922ccde8f59e41bf7aab27b6e4823c4d37ccd6a735b2436",
+      "proxy": "http://127.0.0.1:8000",
+      "hosts": [
+        "*.wpt.test",
+        "web-platform.test:99"
+      ]
+    },
+    "/websockets/resources/https-proxy.sub.pac": {
+      "sha256": "6901b2c4718283e88253619e7a4cdab6ede93c9ca4d9a31c4869b0c0e9dbe64c",
+      "proxy": "https://web-platform.test:8443",
+      "hosts": [
+        "*.wpt"
+      ]
+    }
+  }
+}

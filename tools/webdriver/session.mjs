@@ -12,7 +12,6 @@ const WINDOW = { width: 1280, height: 720 };
 export class Session {
   id = randomUUID();
   tabs = new Map();
-  documents = new Map();
   files = new Map();
   windowSize = WINDOW;
   ended = false;
@@ -106,19 +105,8 @@ export class Session {
     this.switchFrame(parent);
   }
 
-  // Checks a reference to a node before a document is asked for it.
-  known(id, code = 'no such element', gone = 'stale element reference') {
-    const document = this.documents.get(String(id).slice(0, -12));
-    if (!document || document.frame !== this.frame) throw new WebDriverError(code, `unknown reference: ${id}`);
-    if (!document.tab.alive(document)) throw new WebDriverError(gone, 'its document has gone');
-    return document;
-  }
-  // Asks the current document; `id` and `element` are elements in it.
-  async ask(name, args = {}) {
-    for (const key of ['id', 'element']) if (args[key] !== undefined) this.known(args[key]);
-    if (args.shadow !== undefined) this.known(args.shadow, 'no such shadow root', 'detached shadow root');
-    return this.tab.ask(this.frame, name, args);
-  }
+  // Asks the current document; `element` and `shadow` are references into it.
+  ask(name, args) { return this.tab.ask(this.frame, name, args); }
 
   // What the user prompt handler does before most commands.
   async prompts(tab = this.tab) {

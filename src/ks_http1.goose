@@ -192,20 +192,59 @@ fn header_pair(out: u8[>..]&, key: const u8[:], value: const u8[:]) {
 const IPV4: i64 = 1;
 const IPV6: i64 = 2;
 const LOCAL: i64 = 3;
+const NAMED: i64 = 4; // from here on, a place in `names`
 struct Origin { host: i64 = 0, port: i64 = 80, secure: bool = false }
 var allowed: Origin[>..] = [];
 var filtered = false;
+// The names of KS_FIXTURE_ORIGINS and KS_FIXTURE_PROXY. Nothing looks them up:
+// the server of a listed name is always at 127.0.0.1.
+var names: Span[>..] = [];
+var names_text: u8[>..] = [];
+fn text_of(name: Span) -> const u8[:] { return names_text[name.start..name.end]; }
+fn remember(name: const u8[:]) -> Span {
+    let start = names_text.len;
+    names_text.append(name);
+    return Span { start, names_text.len };
+}
+fn host_of(o: Origin) -> const u8[:] {
+    if o.host >= NAMED { return text_of(names[o.host - NAMED]); }
+    if o.host == IPV6 { return "[::1]"; }
+    if o.host == LOCAL { return "localhost"; }
+    return "127.0.0.1";
+}
+// The number of a host in an Origin, or 0 when it isn't on this machine or the list.
+fn host_number(name: const u8[:]) -> i64 {
+    if name == "127.0.0.1" { return IPV4; }
+    if name == "localhost" { return LOCAL; }
+    if name == "[::1]" { return IPV6; }
+    for n, i in names { if text_of(n) == name { return NAMED + i; } }
+    return 0;
+}
+// Whether a name can't be anyone's. RFC 6761 keeps `test` and `localhost` for
+// that. Behind a proxy it may also be under `wpt`, as some web-platform-tests are.
+fn made_up(name: const u8[:], proxied: bool) -> bool {
+    if name.len > ks_tls::MAX_NAME { return false; }
+    var reserved = false;
+    for label in split(name, '.') {
+        if label.len == 0 || label[0] == '-' || label[label.len-1] == '-' { return false; }
+        for ch in label { if !ascii::is_alnum(ch) && ch != '-' && ch != '_' { return false; } }
+        reserved = label == "test" || label == "localhost" || (proxied && label == "wpt");
+    }
+    return reserved;
+}
 // A secure origin never stands for the plain one at the same port, or back.
 fn same(a: Origin, b: Origin) -> bool { return a.host == b.host && a.port == b.port && a.secure == b.secure; }
 fn usual_port(o: Origin) -> i64 { return if o.secure { 443 } else { 80 }; }
 fn permitted(origin: Origin) -> bool {
+    if origin.host == 0 { return false; }
     // HTTPS needs both a list that names the origin and an authority to check it with.
     if origin.secure && (!filtered || !ks_tls::trusted()) { return false; }
     if !filtered { return true; }
     for a in allowed { if same(a, origin) { return true; } }
     return false;
 }
-fn parse_url(url: const u8[:], ws: bool, setting: bool, dest: Origin&, target: u8[>..]&) -> bool {
+// Leaves dest.host at 0 for a name that isn't listed. Only a setting adds names.
+fn parse_url(url: const u8[:], ws: bool, setting: bool, dest: Origin&, host: u8[>..]&, target: u8[>..]&) -> bool {
     for b in url { if b <= 32 || b == 127 { return false; } }
     let scheme, rest, ok = split_once(url, "://");
     if !ok { return false; }
@@ -217,17 +256,24 @@ fn parse_url(url: const u8[:], ws: bool, setting: bool, dest: Origin&, target: u
     while end < rest.len && !contains("/?#", rest[end]) { end += 1; }
     let auth = lower(rest[..end]);
     var i = 0;
-    if starts_with(auth[..], "[::1]") { dest.host = IPV6; i = 5; }
-    else if starts_with(auth[..], "127.0.0.1") { dest.host = IPV4; i = 9; }
-    else if starts_with(auth[..], "localhost") { dest.host = LOCAL; i = 9; }
-    else { return false; }
+    if starts_with(auth[..], "[::1]") { i = 5; }
+    else { while i < auth.len && auth[i] != ':' { i += 1; } }
+    host.append(auth[..i]);
+    dest.host = host_number(host[..]);
     if i < auth.len {
         if auth[i] != ':' { return false; }
         dest.port = number(auth[i + 1..], 10);
         if dest.port < 1 || dest.port > 65535 { return false; }
     }
     let path, _, fragment = split_once(rest[end..], '#');
-    if setting && (fragment || (path.len > 0 && path != "/")) { return false; }
+    if setting {
+        if fragment || (path.len > 0 && path != "/") { return false; }
+        if dest.host == 0 {
+            if !made_up(host[..], false) { return false; }
+            dest.host = NAMED + names.len;
+            names.push(remember(host[..]));
+        }
+    }
     if path.len == 0 || path[0] == '?' { target.push('/'); }
     target.append(path);
     return true;
@@ -242,24 +288,67 @@ fn set_allowed_origins(env_val: const u8[:]) -> bool {
         if trim(group).len == 0 { allowed.clear(); return false; }
         for entry in words(group) {
             var a = Origin {};
+            var host: u8[>..] = [];
             var path: u8[>..] = [];
-            if !parse_url(entry, false, true, a, path) { allowed.clear(); return false; }
+            if !parse_url(entry, false, true, a, host, path) { allowed.clear(); return false; }
             allowed.push(a);
         }
     }
     return true;
 }
 
+// KS_FIXTURE_PROXY names hosts that are asked for through a proxy. The proxy is
+// at a listed origin, so the host still connects to nothing outside the list.
+struct Rule { name: Span, below: bool, port: i64, proxy: Origin }
+var rules: Rule[>..] = [];
+// HOST=ORIGIN or *.HOST=ORIGIN, with :PORT after the host when only that one counts.
+fn add_rule(entry: const u8[:]) -> bool {
+    let pattern, url, ok = split_once(entry, '=');
+    var proxy = Origin {};
+    var host: u8[>..] = [];
+    var path: u8[>..] = [];
+    if !ok || !parse_url(url, false, true, proxy, host, path) || !permitted(proxy) { return false; }
+    let text = lower(pattern);
+    let place, digits, numbered = split_once(text[..], ':');
+    let port = if numbered { number(digits, 10) } else { 0 };
+    if numbered && (port < 1 || port > 65535) { return false; }
+    let below = starts_with(place, "*.");
+    let name = if below { place[2..] } else { place };
+    if !made_up(name, true) && (below || name != "127.0.0.1") { return false; }
+    rules.push(Rule { remember(name), below, port, proxy });
+    return true;
+}
+// Like set_allowed_origins. Both other settings come first.
+fn set_proxy(env_val: const u8[:]) -> bool {
+    for group in split(env_val, ',') {
+        if trim(group).len == 0 { return false; }
+        for entry in words(group) { if !add_rule(entry) { return false; } }
+    }
+    return true;
+}
+// The first rule for a host, or -1.
+fn rule_for(host: const u8[:], port: i64) -> i64 {
+    for r, i in rules {
+        let name = text_of(r.name);
+        if r.port != 0 && r.port != port { continue; }
+        if !r.below {
+            if host == name { return i; }
+        } else if host.len > name.len && ends_with(host, name) && host[host.len - name.len - 1] == '.' && made_up(host, true) { return i; }
+    }
+    return -1;
+}
+
 const QUEUED: i64 = 0;
 const CONNECTING: i64 = 1;
-const SECURING: i64 = 2;
-const WRITING: i64 = 3;
-const HEAD: i64 = 4;
-const PAUSED: i64 = 5;
-const READING: i64 = 6;
-const OPEN: i64 = 7;
-const CLOSING: i64 = 8;
-const DEAD: i64 = 9;
+const TUNNELING: i64 = 2;
+const SECURING: i64 = 3;
+const WRITING: i64 = 4;
+const HEAD: i64 = 5;
+const PAUSED: i64 = 6;
+const READING: i64 = 7;
+const OPEN: i64 = 8;
+const CLOSING: i64 = 9;
+const DEAD: i64 = 10;
 
 struct Socket {
     fd: i64 = -1, watch: i64 = 0, serial: i64 = 0, v6: bool = false,
@@ -283,6 +372,8 @@ struct Conn {
     bucket: i64 = -1, next_wait: i64 = -1,
     output: Buf = Buf {}, sent: i64 = 0, input: Buf = Buf {}, scanned: i64 = 0,
     request: Buf = Buf {},
+    // The server that a proxy is to connect to, until it has, and whether that speaks TLS.
+    tunnel: Buf = Buf {}, sealed_within: bool = false,
     request_headers: Buf = Buf {}, head_only: bool = false, interim: i64 = 0,
     left: i64 = 0, chunked: bool = false, separator: bool = false,
     trailers: bool = false, budget: i64 = MAX_HEAD, eof_mode: bool = false,
@@ -479,14 +570,25 @@ fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bo
     if c.ws { method.append("GET"); }
     if !token(method[..]) { return false; }
     var target: u8[>..] = [];
-    if !parse_url(url[..], c.ws, false, c.sock.origin, target) || !permitted(c.sock.origin) { return false; }
-    let a = c.sock.origin;
+    var a = Origin {};
     var authority: u8[>..] = [];
-    if a.host == IPV6 { authority.append("[::1]"); }
-    else if a.host == LOCAL { authority.append("localhost"); }
-    else { authority.append("127.0.0.1"); }
+    if !parse_url(url[..], c.ws, false, a, authority, target) { return false; }
+    let rule = rule_for(authority[..], a.port);
+    c.sock.origin = if rule < 0 { a } else { rules[rule].proxy };
+    if !permitted(c.sock.origin) { return false; }
+    if rule >= 0 && (a.secure || c.ws) {
+        // No fixture needs TLS inside of TLS.
+        if a.secure && (c.sock.origin.secure || !ks_tls::trusted()) { return false; }
+        c.sealed_within = a.secure;
+        add(c.tunnel, str(authority[..], ":", a.port));
+        // Another server's requests can't share this connection.
+        context.append(if a.secure { "\nhttps " } else { "\nhttp " });
+        context.append(bytes(c.tunnel));
+    }
     if a.port != usual_port(a) { authority.push(':'); format(authority, a.port); }
-    var req = str(method[..], " ", target[..], " HTTP/1.1\r\n");
+    var req = str(method[..], " ");
+    if rule >= 0 && c.tunnel.len == 0 { req.append("http://"); req.append(authority[..]); }
+    req.append(target[..]); req.append(" HTTP/1.1\r\n");
     var pairs = str("[");
     if !has_host { host.append(authority[..]); }
     header(req, pairs, "Host", host[..]);
@@ -601,6 +703,7 @@ fn retire(c: Conn&) {
     release(c.sock.context);
     release(c.output);
     release(c.request);
+    release(c.tunnel);
     release(c.request_headers);
     release(c.input);
     release(c.payload);
@@ -654,19 +757,56 @@ fn seal(c: Conn&, from: i64) -> bool {
 }
 const HERE4: u8[4] = [127, 0, 0, 1];
 const HERE6: u8[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-// The other end is there. On HTTPS the request waits until it has shown who it is.
-fn connected(c: Conn&) {
-    if !c.sock.origin.secure { c.state = WRITING; return; }
-    var name: const u8[:] = "localhost";
-    if c.sock.origin.host == IPV4 { name = HERE4[..]; }
-    if c.sock.origin.host == IPV6 { name = HERE6[..]; }
+// Starts TLS with a host. The certificate has to be for that name or address.
+fn begin_tls(c: Conn&, host: const u8[:]) {
     var hello: u8[>..] = [];
-    c.sock.tls = ks_tls::start(name, c.sock.origin.host != LOCAL, hello);
+    if host == "127.0.0.1" { c.sock.tls = ks_tls::start(HERE4[..], true, hello); }
+    else if host == "[::1]" { c.sock.tls = ks_tls::start(HERE6[..], true, hello); }
+    else { c.sock.tls = ks_tls::start(host, false, hello); }
     if c.sock.tls < 0 { fail(c, "ERR_SSL_CLIENT"); return; }
-    c.request = c.output;
-    c.output = Buf {};
     add(c.output, hello[..]);
     c.state = SECURING;
+}
+// The other end is there. The request waits until a proxy has gone on to the
+// server, and on HTTPS until that has shown who it is.
+fn connected(c: Conn&) {
+    if !c.sock.origin.secure && c.tunnel.len == 0 { c.state = WRITING; return; }
+    c.request = c.output;
+    c.output = Buf {};
+    if c.sock.origin.secure { begin_tls(c, host_of(c.sock.origin)); } else { proceed(c); }
+}
+// Nothing else has to come before this: the request, or the one for a tunnel.
+fn proceed(c: Conn&) {
+    let from = c.output.len;
+    c.state = WRITING;
+    var data: u8[>..] = [];
+    if c.tunnel.len > 0 {
+        c.state = TUNNELING;
+        data = str("CONNECT ", bytes(c.tunnel), " HTTP/1.1\r\nHost: ", bytes(c.tunnel), "\r\n\r\n");
+    } else {
+        data.append(bytes(c.request));
+        release(c.request);
+    }
+    if !fits(c.output, data.len) { fail(c, ""); return; }
+    add(c.output, data[..]);
+    if !seal(c, from) { fail(c, ""); }
+}
+// What the proxy says about the tunnel. The server behind it waits for us, so
+// more than one head is as wrong as a refusal.
+fn tunnel(c: Conn&) {
+    let n = receive(c);
+    if n == ks_linux::EAGAIN { return; }
+    let said = bytes(c.input);
+    let end = find(said, "\r\n\r\n");
+    if n > 0 && end < 0 && said.len < MAX_HEAD { return; }
+    if n <= 0 || end < 12 || end + 4 != said.len || !starts_with(said, "HTTP/1.") || said[8] != ' ' ||
+       number(said[9..12], 10) / 100 != 2 { fail(c, "ERR_TUNNEL"); return; }
+    release(c.input);
+    let host, _, _ = split_once(bytes(c.tunnel), ':');
+    if c.sealed_within { begin_tls(c, host); }
+    release(c.tunnel);
+    if !c.sealed_within { proceed(c); }
+    if c.state != DEAD { flush(c); }
 }
 // Names that Node has for the same errors, where it has one.
 fn insecure(c: Conn&, error: i64) {
@@ -692,13 +832,10 @@ fn secure(c: Conn&) {
     consume(c.sock.sealed, used);
     if !ks_tls::ready(c.sock.tls) { return; }
     if plain.len > 0 { insecure(c, ks_tls::BROKEN); return; }
-    if !fits(c.output, reply.len + c.request.len) { fail(c, ""); return; }
+    if !fits(c.output, reply.len) { fail(c, ""); return; }
     add(c.output, reply[..]);
-    add(c.output, bytes(c.request));
-    release(c.request);
-    if !seal(c, reply.len) { fail(c, ""); return; }
-    c.state = WRITING;
-    flush(c);
+    proceed(c);
+    if c.state != DEAD { flush(c); }
 }
 
 fn flush(c: Conn&) {
@@ -1710,7 +1847,8 @@ fn ready(idx: i64) {
         if err != 0 { connect_error(idx, abs(err)); return; }
         connected(active[idx]);
     }
-    if active[idx].state == WRITING || (active[idx].state == SECURING && active[idx].output.len > 0) { flush(active[idx]); }
+    if active[idx].state == WRITING || (active[idx].state <= SECURING && active[idx].output.len > 0) { flush(active[idx]); }
+    else if active[idx].state == TUNNELING { tunnel(active[idx]); }
     else if active[idx].state == SECURING { secure(active[idx]); }
     else if active[idx].state == HEAD { read_head(active[idx]); }
     else if active[idx].state == READING { pull(active[idx]); }

@@ -36,8 +36,8 @@ This audit predates the stock runs of the
 [Classic and infrastructure URLs](webdriver-classic.md#results)
 ([#487](https://github.com/mewhhaha/goose-surf/issues/487)) and of the
 [BiDi URLs](webdriver-bidi.md#results)
-([#488](https://github.com/mewhhaha/goose-surf/issues/488)). The 6
-interoperability URLs have not run
+([#488](https://github.com/mewhhaha/goose-surf/issues/488)), and of the 6
+[interoperability URLs](webdriver-bidi.md#both-protocols-in-one-session)
 ([#490](https://github.com/mewhhaha/goose-surf/issues/490)).
 
 The [browser field pilot](../test/a11y-mapping-pilot.mjs) matched Chromium
@@ -129,5 +129,5 @@ KS_HOST=out/ks-serve node test/a11y-mapping-pilot.mjs
 - [x] Run the 199 Classic files that need HTTPS on the native host (#480, #488).
 - [x] Cover frame and window switching, closed-frame errors and prompt handling through standard commands (#487).
 - [x] Validate BiDi sessions and events separately before attempting interoperability fixtures (#488).
-- [ ] Run the 6 interoperability files (#490).
+- [x] Run the 6 interoperability files (#490).
 - [ ] Require independent review before enabling platform providers or new host capabilities. Keep unsupported cases visible pending that work.

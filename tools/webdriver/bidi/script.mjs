@@ -3,8 +3,9 @@
 // https://w3c.github.io/webdriver-bidi/#module-script
 import { randomUUID } from 'node:crypto';
 import { CdpError } from '../cdp.mjs';
+import { readSharedId } from '../nodes.mjs';
 import { BidiError, any, boolean, either, fail, invalid, isObject, list, maybe, object, one, places, string } from './protocol.mjs';
-import { BUILD, channel, depths, local, ownership, plainly, readSharedId, remote, serialization } from './values.mjs';
+import { BUILD, channel, depths, local, ownership, plainly, remote, serialization } from './values.mjs';
 
 const REALMS = { worker: 'dedicated-worker', shared_worker: 'shared-worker', service_worker: 'service-worker' };
 const TYPES = ['window', 'dedicated-worker', 'shared-worker', 'service-worker', 'worker', 'paint-worklet', 'audio-worklet', 'worklet'];

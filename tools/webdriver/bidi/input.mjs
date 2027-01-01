@@ -2,8 +2,8 @@
 // page opens.
 // https://w3c.github.io/webdriver-bidi/#module-input
 import { InputState, Player, bidi as dialect } from '../actions.mjs';
+import { sharedId } from '../nodes.mjs';
 import { any, fail, list, object, string } from './protocol.mjs';
-import { sharedId } from './values.mjs';
 
 export class InputModule {
   constructor(bidi) { this.bidi = bidi; }
@@ -15,12 +15,12 @@ export class InputModule {
     return new Player({
       get tab() { return bidi.frame(context).tab; },
       get frame() { return bidi.frame(context); },
-      ask: (name, { id }) => this.#centre(bidi.frame(context), id),
+      ask: (name, { element }) => this.#centre(bidi.frame(context), element),
     }, tab.input, dialect);
   }
   async #centre(frame, id) {
     const objectId = await this.bidi.script.object(this.bidi.script.main(frame) ?? fail('no such node', `no node ${id}`), { sharedId: id });
-    const { value } = await frame.tab.run(frame, 'function (element) { return this.centre(element); }', [{ objectId }]);
+    const value = await frame.tab.run(frame, 'function (element) { return this.centre(element); }', [{ objectId }]);
     return value === false ? fail('no such element', `the node ${id} is not an element`) : value;
   }
   // A page gets the actions of one command after those of another.
@@ -46,7 +46,7 @@ export class InputModule {
   async setFiles({ context, element, files }) {
     const frame = this.bidi.frame(context), { tab } = frame, realm = await this.bidi.script.realm({ context });
     const objectId = await this.bidi.script.object(realm, element);
-    const { value: { is, disabled, multiple } } = await tab.run(frame, 'function (element) { return this.takesFiles(element); }', [{ objectId }]);
+    const { is, disabled, multiple } = await tab.run(frame, 'function (element) { return this.takesFiles(element); }', [{ objectId }]);
     if (!is) fail('no such element', 'the node is not an element');
     if (is !== 'file' || disabled || files.length > 1 && !multiple) fail('unable to set file input', `the element does not take ${files.length} files`);
     await tab.race(tab.send('DOM.setFileInputFiles', { files, objectId }));

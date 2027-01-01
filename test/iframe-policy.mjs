@@ -7,31 +7,38 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const deps = resolve(process.env.KITESURF_TEST_DEPS || 'examples');
 const { chromium } = createRequire(deps + '/')('playwright-core');
 const files = new Map(), servers = [], requests = [];
-let near, far, browser, host;
-const serve = async () => {
+let near, far, unsafe, browser, host;
+const serve = async (ports = [0]) => {
   const server = createServer((req, res) => {
     requests.push(req.url);
     const file = files.get(req.url);
     if (!file) return res.writeHead(404).end();
-    const [body, headers] = file;
-    res.writeHead(200, { 'content-type':'text/html', 'origin-agent-cluster':'?0', ...headers });
-    res.end(body);
+    const [body, headers, status = 200] = file;
+    res.writeHead(status, { 'content-type':'text/html', 'origin-agent-cluster':'?0', ...headers });
+    if (!Array.isArray(body)) return res.end(body);
+    res.write(body[0]);
+    setTimeout(() => res.end(body[1]), 100);
   });
   servers.push(server);
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  for (const port of ports) {
+    server.listen(port, '127.0.0.1');
+    if (await once(server, 'listening').then(() => true, e => { if (e.code !== 'EADDRINUSE') throw e; })) break;
+  }
   return 'http://127.0.0.1:' + server.address().port;
 };
 before(async () => {
   near = await serve();
   far = await serve();
+  // Chromium reaches none of these, and this list lets the host connect to it.
+  unsafe = await serve([6667, 6668, 6669, 10080]);
   files.set('/child', ['<!doctype html><title>child</title>']);
   files.set('/done', ['<!doctype html><title>done</title>']);
-  const env = { ...process.env, KS_FIXTURE_ORIGINS:[near,far].join(',') };
+  const env = { ...process.env, KS_FIXTURE_ORIGINS:[near,far,unsafe].join(',') };
   const args = ['--port','0'];
   if (!env.KS_HOST) args.unshift('host/ks-serve.mjs');
   host = spawn(env.KS_HOST || process.execPath, args, {env, stdio:['ignore','pipe','inherit']});
@@ -379,4 +386,53 @@ test('matching document.domain does not expose a foreign listener target or chan
     return [await reply, denied];
   });
   assert.deepEqual(result, [[true, far, true], Array(3).fill('SecurityError')]);
+});
+
+test('an opaque response is kept from a page only when it says something', async t => {
+  const types = ['text/html', 'text/plain', 'application/json'], bodies = ['', ' \n', '<html>x', '{"a":1}'];
+  for (const [i, type] of types.entries()) for (const [j, body] of bodies.entries()) files.set(`/orb-${i}-${j}`, [body, { 'content-type':type }]);
+  files.set('/orb-nosniff', ['', { 'x-content-type-options':'nosniff' }]);
+  const page = await open(t, '');
+  const ask = path => page.evaluate(url => fetch(url, { mode:'no-cors' }).then(r => r.type, () => 'blocked'), far + path);
+  for (const i of types.keys()) for (const j of bodies.keys()) assert.equal(await ask(`/orb-${i}-${j}`), j < 2 ? 'opaque' : 'blocked', `${types[i]} ${bodies[j]}`);
+  assert.equal(await ask('/orb-nosniff'), 'blocked');
+  // A blank start is no answer while there is more to come.
+  for (const [i, type] of types.entries()) {
+    files.set(`/orb-late-${i}`, [[' '.repeat(2000), bodies[3]], { 'content-type':type }]);
+    assert.equal(await ask(`/orb-late-${i}`), 'blocked', type);
+    assert.equal(await page.evaluate(url => new Promise(done => {
+      const script = document.head.appendChild(document.createElement('script'));
+      script.onload = () => done('loaded'); script.onerror = () => done('blocked'); script.src = url;
+    }), far + `/orb-late-${i}`), 'blocked', type);
+  }
+});
+
+test('nothing loads from an unsafe port', async t => {
+  files.set('/unsafe', ['<title>unsafe</title>', { 'access-control-allow-origin':'*' }]);
+  const page = await open(t, '<title>own</title>');
+  requests.length = 0;
+  assert.deepEqual(await page.evaluate(url => {
+    const element = (name, set) => new Promise(done => {
+      const e = document.createElement(name);
+      e.onload = () => done('loaded'); e.onerror = () => done('blocked');
+      set(e); document.body.append(e);
+    });
+    return Promise.all([fetch(url, { mode:'no-cors' }).then(() => 'loaded', () => 'blocked'),
+      element('script', e => { e.src = url; }), element('script', e => { e.type = 'module'; e.src = url; }),
+      element('img', e => { e.src = url; }), element('link', e => { e.rel = 'stylesheet'; e.href = url; })]);
+  }, unsafe + '/unsafe'), Array(5).fill('blocked'));
+  // A frame ends its load with an error page of an origin of its own.
+  assert.equal(await page.evaluate(url => new Promise(done => {
+    const frame = document.createElement('iframe');
+    frame.onload = () => done(frame.contentDocument);
+    frame.src = url; document.body.append(frame);
+  }), unsafe + '/unsafe'), null);
+  await assert.rejects(page.goto(unsafe + '/unsafe'), /net::ERR_UNSAFE_PORT/);
+  files.set('/moved', [' ', { location:unsafe + '/unsafe' }, 302]);
+  await assert.rejects(page.goto(near + '/moved'), /net::ERR_UNSAFE_PORT/);
+  // Nor can a page go there itself.
+  await page.evaluate(url => { location.href = url; }, unsafe + '/unsafe');
+  await delay(300);
+  assert.notEqual(await page.title(), 'unsafe');
+  assert.deepEqual(requests.filter(path => path === '/unsafe'), []);
 });

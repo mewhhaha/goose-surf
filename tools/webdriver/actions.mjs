@@ -180,7 +180,7 @@ export class Player {
     // A pointer that has not been anywhere is at the corner of the document.
     if (from === 'pointer') at = source.moved ? { x: source.x - offset.x + x, y: source.y - offset.y + y } : { x, y };
     else if (from.element) {
-      const centre = await session.ask('centre', { id: from.element });
+      const centre = await session.ask('centre', { element: from.element });
       if (!centre) throw new WebDriverError('move target out of bounds', 'the element has no place in the page');
       at = { x: centre.x + x, y: centre.y + y };
     }

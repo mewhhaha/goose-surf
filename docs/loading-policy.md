@@ -20,8 +20,12 @@ corresponding WS endpoints. HTTPS entries do not authorize plain HTTP or WS,
 and they authorize nothing until you also name a
 [fixture authority](#https-fixtures). Redirect targets and
 worker loads must also qualify. Omitting the list permits
-other loopback ports. Do not rely on the Node adapter for enforcement.
-Keep other local services separate from the fixtures.
+other loopback ports. A list can also give fixtures
+[names of their own](#names-and-proxies-for-fixtures).
+Do not rely on the Node adapter for enforcement.
+Keep other local services separate from the fixtures. As in Chromium, both hosts
+refuse every load from a port on the Fetch standard's list of bad ports, such as
+6667, whatever the list allows.
 
 ## HTTPS fixtures
 
@@ -40,8 +44,8 @@ KS_FIXTURE_ORIGINS=https://localhost:8443 KS_FIXTURE_CA=./ca.pem \
 | Both | The listed origins. WSS follows the matching HTTPS entry. |
 | `KS_FIXTURE_CA` alone, or a file without exactly one authority | The host does not start. |
 
-The same limits apply as for HTTP. Only `localhost`, `127.0.0.1` and `[::1]`
-qualify, and redirects, frames, workers, subresources and sockets are each
+The same limits apply as for HTTP. Only `localhost`, `127.0.0.1`, `[::1]` and
+[listed fixture names](#names-and-proxies-for-fixtures) qualify, and redirects, frames, workers, subresources and sockets are each
 checked against the list. An HTTPS origin and an HTTP origin on the same port
 are different entries.
 
@@ -68,6 +72,60 @@ KS_HOST=out/ks-serve node test/native-https.mjs
 
 This is a facility for local fixtures. Independent review of the isolation
 boundary is [still pending](isolation-review-packet.md) and has not covered it.
+
+## Names and proxies for fixtures
+
+Some tests need several sites, such as `www.web-platform.test` next to
+`web-platform.test`, or a proxy. Both are off by default.
+
+```sh
+KS_FIXTURE_ORIGINS=http://example.test:8000,http://www.example.test:8000 \
+KS_FIXTURE_PROXY='*.away.test=http://example.test:8000' \
+  tools/limited-browser --port 0
+```
+
+An entry of `KS_FIXTURE_ORIGINS` can have a name under `.test` or `.localhost`,
+which [RFC 6761](https://www.rfc-editor.org/rfc/rfc6761) reserves so that they
+belong to nobody. The host does not look names up. It connects to `127.0.0.1`
+for every listed one and refuses all others, including subdomains of a listed
+name. A name outside of those two domains stops the host from starting. An HTTPS
+certificate must carry the exact name.
+
+`KS_FIXTURE_PROXY` holds rules separated by commas. The first rule that fits a
+request applies, even if the list has its origin.
+
+| Rule | Requests that go through the proxy |
+| --- | --- |
+| `away.test=ORIGIN` | Those to `away.test` on any port |
+| `*.away.test=ORIGIN` | Those to any name below `away.test`, but not to itself |
+| `away.test:99=ORIGIN` | Those to port 99 of `away.test` |
+
+`ORIGIN` must be in `KS_FIXTURE_ORIGINS`, so a proxy never adds a place that the
+host connects to. What the proxy connects to is up to the proxy, so use one that
+answers from fixtures. The proxied host must be `127.0.0.1` or a name under
+`.test`, `.localhost` or `.wpt`. Those names need no entry in the list. A rule
+that breaks these limits stops the host from starting.
+
+HTTP requests go to the proxy itself. For HTTPS and sockets the host asks it for
+a tunnel with `CONNECT`. The proxied server still needs a certificate for its
+own name from the authority in `KS_FIXTURE_CA`, and the proxy cannot vouch for it.
+A failed tunnel is `net::ERR_TUNNEL_CONNECTION_FAILED`. HTTPS through a
+proxy that is itself reached over HTTPS is refused.
+
+The settings hold for the whole life of the host, and no page or CDP command can
+change them. Connections, tunnels and rules end with the process. There is no
+support for proxy scripts (PAC), proxy credentials or the usual `http_proxy`
+variables. The Node adapter reads neither setting.
+
+[The regression test](../test/native-sites.mjs) covers the loads, each denial and
+what is left after the host stops.
+
+```sh
+KS_HOST=out/ks-serve node test/native-sites.mjs
+```
+
+The review that is [still pending](isolation-review-packet.md) has not covered
+this either.
 
 ## Local HTML files
 

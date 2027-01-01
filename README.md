@@ -176,7 +176,7 @@ sudo apt install git curl clang python3 pkg-config libsoup-3.0-dev libjson-c-dev
   libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
 ```
 
-VP8, VP9 and H.264 video work in every build. For [compressed audio](docs/native.md#audio-codecs),
+VP8, VP9, H.264 and AV1 video work in every build. For [compressed audio](docs/native.md#audio-codecs),
 start with the optional Opus development package.
 See [video support and limits](docs/native.md#local-video).
 
