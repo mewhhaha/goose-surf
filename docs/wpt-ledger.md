@@ -865,6 +865,43 @@ Replay reproduced the original coverage, receipts and summary byte for byte.
 The normalized receipt SHA-256 is
 `22487c3388bf30b5b0ebdbccd8527b3da4be992b60f679fbfa94b74d627e3338`.
 
+### WebDriver Classic after its differences were fixed (#487)
+
+[Build `d7b76da2`](https://github.com/mewhhaha/goose-surf/commit/d7b76da2ad928073c454e6582f4461c371631b10)
+(tree `d67528a053c4efeadfdcfe219dde6412592e0213`) ran the 254 URLs again, with the same
+names for WPT's servers on both hosts and with Global Privacy Control. The
+[508 normalized receipts](wpt-ledger-487-differences.json) are the only full run at this
+build. [`d289a784`](https://github.com/mewhhaha/goose-surf/commit/d289a7841cc2b8e06f0a5676ce98e40cc65e26b3),
+before main's HTTP/2 was merged, had run them all too, and each of the 3,891 tests had the
+same result on both hosts. A still earlier build ran 95 of the native URLs to try the names.
+
+| Host | URLs | Pass | Fail | Setup error | Unsupported | Timeout | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | 254 | 231 | 17 | 6 | 0 | 0 | 0 |
+| Native | 254 | 231 | 17 | 6 | 0 | 0 | 0 |
+
+Each of the 199 URLs that native left out at first has an outcome here: 192 pass and 7
+fail. Compared with [the run for #488](#webdriver-classic-on-both-hosts-488), two URLs on
+Node and six on native went from fail to pass, and no other outcome changed. The
+[URL table](wpt-487.tsv) gives the reason for each of the 23 that did not pass.
+The same build also ran the 438 BiDi, 6 interoperability and 301 accessibility mapping URLs
+once per host. Each had the outcome recorded for it here. The load average was between 15 and
+53 on 16 threads.
+
+Both hosts used engine
+`1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2`. The host
+digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
+(Node) and `dff575c870ba6d1fbbb4b6e44650513af87bffbb7dded15bda103cd2b8ee1b4a`
+(native).
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-487-differences \
+  --receipts docs/wpt-ledger-487-differences.json
+```
+
+This replay is byte for byte the same too. The SHA-256 is
+`835182739e78caf1b9f5ba3c70bfa8829e7c5e21268b6ac8591064d99dfca7e9`.
+
 ## WebDriver BiDi first attempts (#488)
 
 [Build `c13095db`](https://github.com/mewhhaha/goose-surf/commit/c13095db9e83f6a36b5ebedf94322fa03ad9b376)

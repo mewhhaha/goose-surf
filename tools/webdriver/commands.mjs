@@ -432,3 +432,10 @@ command('POST', 'permissions', {}, async (session, body) => {
   try { await tab.send('Browser.setPermission', { origin, permission: descriptor, setting: state }); } catch (error) { throw invalid(`the permission ${descriptor.name} cannot be set: ${error.message}`); }
   return null;
 });
+
+// ------------------------------------------------- https://w3c.github.io/gpc/
+command('GET', 'privacy', { none: true }, session => session.cdp.send('Browser.getGlobalPrivacyControl'));
+command('POST', 'privacy', { none: true }, (session, { gpc }) => {
+  if (typeof gpc !== 'boolean') throw invalid('gpc is not a boolean');
+  return session.cdp.send('Browser.setGlobalPrivacyControl', { gpc });
+});

@@ -164,6 +164,7 @@ export class Browser {
   blockRequest = null;
   layoutMode = 'full';
   oneFocus = false; clientEvals = false;
+  gpc = false; // whether the user asks sites not to sell or share data: Global Privacy Control
   renderer = {enabled:true, active:false, framesRendered:0, partialFramesRendered:0,
     relaunchCount:0, rendererWasmBytes:null, rendererWasmDeltaBytes:null, initialRes:null, partialRaster:true};
   #pages = new Map();
@@ -884,6 +885,12 @@ export class Browser {
         else context.permissions.reset();
         return Promise.all([...this.#pages.values()].filter(q => q.context === context).map(q => q.emulation.tell())).then(() => ({}));
       }
+      // Each page goes by what this was when its document began to load.
+      case 'Browser.setGlobalPrivacyControl':
+        if (typeof p.gpc !== 'boolean') throw Object.assign(new Error('Invalid parameters'), { code: -32602 });
+        this.gpc = p.gpc;
+        return { gpc: this.gpc };
+      case 'Browser.getGlobalPrivacyControl': return { gpc: this.gpc };
       case 'Browser.setDownloadBehavior': this.#context(p.browserContextId).downloads = p; return {};
       case 'Browser.cancelDownload': return {};
       case 'Target.setDiscoverTargets': {

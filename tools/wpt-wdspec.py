@@ -11,7 +11,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 
 import manual_wpt
 
@@ -22,9 +21,6 @@ MANIFEST_SHA256 = 'eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482b
 TOTALS = {'classic': {'classic': 253, 'infrastructure': 1}, 'bidi': {'bidi': 438}, 'interop': {'interoperability': 6}}
 FOLDERS = {'classic': 'classic', 'bidi': 'bidi', 'interop': 'interoperability'}
 INFRASTRUCTURE = '/infrastructure/webdriver/tests/test_load_file.py'
-# The tool gives the native host loopback names only, so there WPT's servers have these
-# in place of web-platform.test and not-web-platform.test.
-LOOPBACK = dict(browser_host='localhost', alternate_hosts=dict(alt='127.0.0.1'))
 WDSPEC = {'PASS': 'pass', 'FAIL': 'fail', 'ERROR': 'error', 'SKIP': 'skip', 'TIMEOUT': 'timeout', 'NOTRUN': 'notrun'}
 NOTHING = 'no tests ran'
 require = manual_wpt.require
@@ -113,16 +109,6 @@ def verify_checkout(wpt, pin):
     require(not git(wpt, 'status', '--porcelain'), 'the WPT checkout has changes')
 
 
-def certificates(host, wpt, folder):
-    """The authority, key and certificate of WPT's servers for one host."""
-    if host == 'node':
-        pinned = wpt / 'tools/certs'
-        return pinned / 'cacert.pem', pinned / 'web-platform.test.key', pinned / 'web-platform.test.pem'
-    # Nobody but this run has the authority that signs for loopback names.
-    subprocess.run(['node', PRODUCT / 'fixture_certificate.mjs', folder], check=True)
-    return tuple(Path(folder) / name for name in ('ca.pem', 'host.key', 'host.pem'))
-
-
 def run(args, wpt, urls, output, kind='wdspec', driver=(), environment=None):
     """The wptrunner report of some URLs. `driver` has more options for the WebDriver tool."""
     config = wpt / 'config.json'
@@ -136,20 +122,19 @@ def run(args, wpt, urls, output, kind='wdspec', driver=(), environment=None):
     metadata.mkdir()
     start = ('import sys; sys.path.insert(0, sys.argv.pop(1)); import tools.localpaths; from wptrunner import wptrunner; '
              'sys.exit(wptrunner.main())')
-    with tempfile.TemporaryDirectory() as folder:
-        authority, key, certificate = certificates(args.host, wpt, folder)
-        command = [args.python, '-c', start, str(wpt), '--product=goose_surf', f'--webdriver-binary={ROOT / "tools/webdriver.mjs"}',
-                   *(f'--webdriver-arg={a}' for a in ('--host', args.host, *driver)), f'--tests={wpt}', f'--metadata={metadata}',
-                   f'--manifest={args.manifest}', '--no-manifest-update', f'--test-types={kind}', '--processes=1', '--no-pause-after-test',
-                   '--no-fail-on-unexpected', '--ssl-type=pregenerated', f'--ca-cert-path={authority}',
-                   f'--host-key-path={key}', f'--host-cert-path={certificate}', f'--log-wptreport={report}',
-                   f'--log-mach={output / "run.log"}', '--log-mach-level=info', *(f'--include={url}' for url in urls)]
-        try:
-            config.write_text(json.dumps(dict(ports=ports(args.port), **(LOOPBACK if args.host == 'native' else {}))))
-            with (output / 'console.log').open('w') as console:
-                subprocess.run(command, cwd=output, env=environment, stdout=console, stderr=subprocess.STDOUT)
-        finally:
-            config.unlink(missing_ok=True)
+    pinned = wpt / 'tools/certs'
+    command = [args.python, '-c', start, str(wpt), '--product=goose_surf', f'--webdriver-binary={ROOT / "tools/webdriver.mjs"}',
+               *(f'--webdriver-arg={a}' for a in ('--host', args.host, *driver)), f'--tests={wpt}', f'--metadata={metadata}',
+               f'--manifest={args.manifest}', '--no-manifest-update', f'--test-types={kind}', '--processes=1', '--no-pause-after-test',
+               '--no-fail-on-unexpected', '--ssl-type=pregenerated', f'--ca-cert-path={pinned / "cacert.pem"}',
+               f'--host-key-path={pinned / "web-platform.test.key"}', f'--host-cert-path={pinned / "web-platform.test.pem"}', f'--log-wptreport={report}',
+               f'--log-mach={output / "run.log"}', '--log-mach-level=info', *(f'--include={url}' for url in urls)]
+    try:
+        config.write_text(json.dumps(dict(ports=ports(args.port))))
+        with (output / 'console.log').open('w') as console:
+            subprocess.run(command, cwd=output, env=environment, stdout=console, stderr=subprocess.STDOUT)
+    finally:
+        config.unlink(missing_ok=True)
     require(report.exists(), f'wptrunner wrote no report: see {output / "console.log"}')
     return json.loads(report.read_text())
 

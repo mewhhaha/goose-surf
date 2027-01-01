@@ -22,6 +22,7 @@ for (const origin of ['http://example.org:80', 'https://192.0.2.1:443', 'http://
   assert.match(stderr, /not a loopback fixture origin/, origin);
 }
 assert.match(spawnSync(process.execPath, [tool, ...hostArgs], { encoding: 'utf8', timeout: 20000 }).stderr, /name at least one --fixture-origin/);
+if (native) assert.match(spawnSync(process.execPath, [tool, ...hostArgs, '--fixture-origin', 'http://site.test:80,http://*.site.test:80'], { encoding: 'utf8', timeout: 20000 }).stderr, /exact names only: \*\.site\.test/);
 
 // -------------------------------------------------------------------- fixtures
 const pages = {
@@ -52,12 +53,12 @@ const fixture = createServer((req, res) => {
   res.writeHead(page ? 200 : 404, { 'content-type': 'text/html', ...req.url.startsWith('/form') && { 'set-cookie': 'plain=1; Expires=Wed, 09 Jun 2100 10:18:14' } });
   res.end(page ?? '');
 });
-const origin = `http://127.0.0.1:${await listen(fixture)}`;
+const origin = `http://127.0.0.1:${await listen(fixture)}`, named = ['site.test', 'www.site.test'].map(name => origin.replace('127.0.0.1', name));
 // Says a TLS alert to whatever comes, so no handshake with it can end well.
 let handshakes = 0;
 const untrusted = createPlain(socket => { handshakes++; socket.on('error', () => {}); socket.end(Buffer.from([0x15, 3, 1, 0, 2, 2, 40])); }), secure = await listen(untrusted);
 
-const child = spawn(process.execPath, [tool, ...hostArgs, '--fixture-origin', origin, ...native ? [] : ['--fixture-origin', `https://127.0.0.1:${secure}`]],
+const child = spawn(process.execPath, [tool, ...hostArgs, '--fixture-origin', [origin, ...named].join(), ...native ? [] : ['--fixture-origin', `https://127.0.0.1:${secure}`]],
   // Loading settings around the tool do not reach the host: it would not start with these.
   { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, KS_FIXTURE_CA: '/nonexistent/ca.pem', KS_FIXTURE_H2: 'none', KS_FIXTURE_PROXY: 'none' } });
 const ended = once(child, 'exit');
@@ -133,9 +134,26 @@ try {
   await go('/reach');
   assert.deepEqual(await until(async () => { const list = await script('return window.said'); return list.length && list; }, 'the fetch did not end'), ['refused']);
   assert.equal(forbidden, 0, 'a page reached a server that is no fixture');
+  // The listed names are this machine, and no name next to them is.
+  for (const own of named) {
+    await go(own + '/form');
+    assert.deepEqual([await get('/url'), (await get('/cookie')).map(it => it.domain)], [own + '/form', [new URL(own).hostname]]);
+  }
+  seen.length = 0;
+  for (const name of ['other.site.test', 'www.www.site.test', 'site.test.example.org', 'localhost'])
+    await no('unknown error', 500, 'POST', `${path}/url`, { url: origin.replace('127.0.0.1', name) + '/form' });
+  await no('unknown error', 500, 'POST', `${path}/url`, { url: `http://site.test:${foreign}/` });
+  assert.deepEqual([seen, forbidden], [[], 0]);
   // Certificates are checked, whatever a client asks for.
   await no('unknown error', 500, 'POST', `${path}/url`, { url: `https://127.0.0.1:${secure}/` });
   if (native) assert.equal(handshakes, 0);
+
+  // --------------------------------------------------- Global Privacy Control
+  assert.deepEqual(await get('/privacy'), { gpc: false });
+  for (const gpc of [undefined, null, 1, 'true', [], {}]) await no('invalid argument', 400, 'POST', `${path}/privacy`, { gpc });
+  assert.deepEqual([await post('/privacy', { gpc: true }), await get('/privacy')], [{ gpc: true }, { gpc: true }]);
+  await go('/next');
+  assert.equal(await script('return navigator.globalPrivacyControl'), true);
 
   // ---------------------------------------------------- documents and elements
   await go('/form');
@@ -272,7 +290,9 @@ try {
   assert.equal((await ok('GET', '/status')).ready, true);
   await start({ unhandledPromptBehavior: 'ignore' });
   assert.equal(await get('/url'), 'about:blank');
+  assert.deepEqual(await get('/privacy'), { gpc: false }, 'a session kept the setting of another');
   await go('/next');
+  assert.equal(await script('return navigator.globalPrivacyControl'), false);
   assert.deepEqual(await get('/cookie'), [], 'a session kept the cookies of another');
   assert.deepEqual(await remove('/window'), []);
   await no('invalid session id', 404, 'GET', `${path}/url`);

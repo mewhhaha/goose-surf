@@ -133,6 +133,15 @@ As in headless Chrome, every window has the focus.
 `Kitesurf.setWindowFocus` with `exclusive: true`, sent before the first page
 opens, gives it to one window of each browser context: the last one activated.
 
+`Browser.setGlobalPrivacyControl` with `gpc: true` turns
+[Global Privacy Control](https://w3c.github.io/gpc/) on for all pages of the
+connection, and `Browser.getGlobalPrivacyControl` tells what it is. It is off by
+default. While it is on, `navigator.globalPrivacyControl` is `true` in pages and
+workers, and every request has `Sec-GPC: 1`. As the draft asks, a page keeps the
+setting from when it began to load until the next navigation, and WebSocket
+handshakes and CORS preflights have the header too. Chromium 161 changes open
+pages at once and leaves the header out of those two.
+
 `Network.setExtraHTTPHeaders` can set `Host` and `Connection` on both hosts. They
 change what requests say, not where they go: the address, the
 [policy](docs/loading-policy.md) and the certificate are those of the URL. A page

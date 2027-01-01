@@ -528,6 +528,7 @@ getters(Navigator.prototype, {
   mediaSession: navObject('mediaSession', () => navMade(MediaSession)),
   credentials: navObject('credentials', () => navMade(CredentialsContainer)),
   deviceMemory: function () { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return 8; },
+  globalPrivacyControl: function () { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return !!K.emulated.gpc; },
   pdfViewerEnabled: function () { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return false; },
   productSub: function () { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return '20030107'; },
   vendorSub: function () { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return ''; },
@@ -1243,6 +1244,7 @@ K.setupWorkerNavigator = secure => {
     get onLine() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return !K.offline; }
     get hardwareConcurrency() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return 4; }
     get deviceMemory() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return 8; }
+    get globalPrivacyControl() { if (!(this instanceof WorkerNavigator)) throw new TypeError('Illegal invocation'); return !!K.emulated.gpc; }
   }
   const extra = {
     connection: navObject('connection', () => navMade(NetworkInformation, {}, Object.setPrototypeOf(new EventTarget(), NetworkInformation.prototype)), WorkerNavigator),

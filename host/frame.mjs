@@ -138,6 +138,7 @@ export class Frame {
   _fastReqRp = '';
   _fastReqUa = '';
   _fastReqLanguage = '';
+  _fastReqGpc = false;
   _fastReqOrig = '';
   _fastReqRef = null;
   _fastLastProf = undefined;
@@ -1238,7 +1239,7 @@ export class Frame {
     }
     if (this._closed || this._detached) return {loaderId,errorText:'net::ERR_ABORTED'};
     if (history !== null && !source) referer ??= this.history[history]?.referrer || undefined;
-    const start = performance.now();
+    const start = performance.now(), gpc = this.main ? page.browser.gpc : page.gpc;
     this.#swapped?.('');
     this.#coming = n;
     page.network.cancel(this);
@@ -1283,7 +1284,7 @@ export class Frame {
       const ready = performance.now();
       this.#pendingNavigation = null;
       committed(loaderId);
-      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, times:times && {...times, begun:start}, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, embedderPolicy, originAgentCluster, gesture, status, endpoints, required });
+      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, times:times && {...times, begun:start}, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, embedderPolicy, originAgentCluster, gesture, status, endpoints, required, gpc });
       this._navigationStart = start;
       this.navigationPhases = {responseMs:ready - start, commitMs:performance.now() - ready};
     };
@@ -1445,7 +1446,7 @@ export class Frame {
       this.#pendingNavigation = {id:n, browserInitiated};
       const r = await page.network.load(this, { kind:'document', url, method, headers, body: body && bytesOf(body),
         navigation: history === null ? '' : history === this.at && !this.#restored ? 'reload' : 'history',
-        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, progress:object || framing || formed ? undefined : progress });
+        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, gpc, progress:object || framing || formed ? undefined : progress });
       const saved = !object && !r.error && !displayable(r); // a download isn't the frame's
       if (timed && !saved && n === this._navigation && !this._closed) this.parent?.engine?.fetched(-1, {frameTimed:[this.key, r.timed ?? null]});
       if (swapping) await swapping;
@@ -1572,7 +1573,7 @@ export class Frame {
     return engine === this.engine && text || null;
   }
   // Replaces the document.
-  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], times, streaming = false, crossed = false, crossOriginIsolated = false, embedderPolicy = '', originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null }) {
+  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], times, streaming = false, crossed = false, crossOriginIsolated = false, embedderPolicy = '', originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null, gpc = this.page.browser.gpc }) {
     this.#coming = 0;
     this.policies = csp;
     this.required = required;
@@ -1681,6 +1682,7 @@ export class Frame {
       page.network.committed(loaderId);
       page.emit('Runtime', 'Runtime.executionContextsCleared', {});
       page.emit('DOM', 'DOM.documentUpdated', {});
+      if (page.gpc !== gpc) { page.gpc = gpc; page.emulation.tellKept(); }
     }
     page.emit('Page', 'Page.frameNavigated', { frame: this.describe(), type: 'Navigation' });
     page.announceContexts(this);

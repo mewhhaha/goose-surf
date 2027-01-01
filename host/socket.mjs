@@ -32,7 +32,7 @@ export class PageSocket {
     const login = username || password ? 'Basic ' + Buffer.from(safeDecode(username) + ':' + safeDecode(password)).toString('base64') : null;
     target.username = target.password = '';
     const cookie = jar.header(href, /^https?:/.test(frame.site) ? frame.site : null);
-    const headers = { ...network.extraHeaders, Origin: frame.origin, 'User-Agent': page.userAgent, ...(cookie ? { Cookie: cookie } : {}), ...(login ? { Authorization: login } : {}) };
+    const headers = { ...network.extraHeaders, Origin: frame.origin, 'User-Agent': page.userAgent, ...(cookie ? { Cookie: cookie } : {}), ...(login ? { Authorization: login } : {}), ...(page.gpc ? { 'Sec-GPC': '1' } : {}) };
     this.#emit('WillSendHandshakeRequest', { timestamp: now(), wallTime: Date.now() / 1000, request: { headers } });
     const choice = socketDispatcher(target);
     if (!choice) { this.#connect(frame, target.href, { protocols, headers }); return; }
