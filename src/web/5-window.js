@@ -140,6 +140,8 @@ getter('screenX', windowX); getter('screenY', windowY); getter('screenLeft', win
 getter('event', () => K.currentEvent);
 getter('origin', () => K.originHere());
 const secureContext = () => {
+  // The host knows all the pages above this one.
+  if (K.secure !== undefined) return K.secure;
   if (embedder && !localPopup && !embedder.secureContext()) return false;
   let url = K.url;
   if (/^(about|blob|data):/.test(url)) {
@@ -3543,6 +3545,7 @@ K.start = (url, html, o) => {
   K.hostIDB = !!o.hostIDB;
   K.hostCache = o.hostIDB !== undefined || !!embedder?.hostCache;
   K.crossOriginIsolated = !!o.crossOriginIsolated;
+  K.secure = o.secure;
   K.hidden = o.hidden === undefined && o.frame && embedder ? !!embedder.hidden : !!o.hidden;
   K.tabBlurred = o.tabBlurred === undefined && o.frame && embedder ? !!embedder.tabBlurred : !!o.tabBlurred;
   // Time begins where the navigation did.

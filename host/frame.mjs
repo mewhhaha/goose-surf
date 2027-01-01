@@ -10,7 +10,7 @@ import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mj
 import { ancestorsRefuse, frameOptionsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld, embedderPolicyOf } from './policy.mjs';
 import { Sockets } from './socket.mjs';
 import { basename } from 'node:path';
-import { bytesOf, isBlank, newId, now, safeDecode } from './common.mjs';
+import { bytesOf, isBlank, newId, now, safeDecode, trustworthy } from './common.mjs';
 
 const CONTEXT_STEP = 1000;
 const EARLY = 256, HANDLES = 2 ** 24; // see context_id in ks_page.goose
@@ -171,6 +171,12 @@ export class Frame {
     return u.charCodeAt(0) === 97 && u.startsWith('about:') ? (this.parent?.site ?? this.page.popup?.site ?? u) : u;
   }
   allows(what) { return !this.sandbox || this.sandbox.includes('allow-' + what); }
+  // https://html.spec.whatwg.org/#secure-context
+  // Every document around this one counts too, and an empty one is as secure as its maker.
+  get secure() {
+    if (/^about:/.test(this.url)) return (this.parent ?? this.page.popup)?.secure ?? true;
+    return trustworthy(this.url) && (!this.parent || this.parent.secure);
+  }
   // Is its document of an origin of its own?
   get opaque() { return !!(this.sandbox && !this.sandbox.includes('allow-same-origin')); }
   _originSite = '';
@@ -1335,7 +1341,7 @@ export class Frame {
         lang = header('content-language')[0] || '';
         permPolicy = header('permissions-policy');
         const coop = (header('cross-origin-opener-policy').pop() || '').split(';')[0].trim().toLowerCase();
-        const secure = /^(https|file):|^http:\/\/(localhost|127\.|\[::1\]|[^/:]*\.localhost[:/])/.test(final);
+        const secure = trustworthy(final) && (this.main || this.parent.secure);
         embedderPolicy = secure ? embedderPolicyOf(header('cross-origin-embedder-policy')) : '';
         // https://html.spec.whatwg.org/#check-a-navigation-response's-adherence-to-its-embedder-policy
         if (!this.main && this.parent.embedderPolicy && !embedderPolicy && /^https?:/.test(r.url)) {
@@ -1688,7 +1694,7 @@ export class Frame {
         ...(page.debugMask !== undefined ? { debugMask: page.debugMask } : {}),
         ...(page.asyncDepth ? { asyncDepth: page.asyncDepth } : {}),
         ...(page.violationLimits ? { violationLimits: page.violationLimits } : {}),
-        hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: !!this.crossOriginIsolated, fullscreenAllowed: !!this.fullscreenAllowed,
+        hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: !!this.crossOriginIsolated, secure: this.secure, fullscreenAllowed: !!this.fullscreenAllowed,
         type: mime, charset, originAgentCluster, mediaCluster: this.mediaCluster,
         blockHiddenPlayback: this.blockHiddenPlayback,
         referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, emulated: page.emulation.for(this.origin), touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
