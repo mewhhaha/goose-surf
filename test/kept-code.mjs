@@ -242,6 +242,54 @@ try {
     await page.close();
   }
   {
+    // What a function of the page makes is the page's, whoever calls it: compiled
+    // or not, it must not keep the frame that called it when that is gone.
+    const {page, collect} = await open();
+    const [made, foreign] = await page.evaluate(async () => {
+      const foreign = [], list = [3, 1, 2], text = 'a,b', plain = {a: 1, b: 2}, add = function (a, b) { return a + b; };
+      class Entry { constructor(i) { this.i = i; } }
+      const makers = {
+        'object': () => ({}), 'object with values': i => ({i, twice: i * 2}), 'nested': i => ({list: [i, {i}]}),
+        'array': () => [], 'array with values': i => [i, i + 1], 'rest': (...all) => all, 'instance': i => new Entry(i),
+        'class': () => class { m() {} }, 'bound': i => add.bind(null, i), 'map': () => list.map(x => x + 1),
+        'filter': () => list.filter(x => x > 1), 'slice': () => list.slice(1), 'split': () => text.split(','),
+        'keys': () => Object.keys(plain), 'call from a built-in': i => [i].map(x => ({x}))[0],
+        'JSON': () => JSON.parse('{"a":[1]}'), 'iterator result': () => list.values().next(), 'map entry': () => new Map([[1, 2]]).entries().next(),
+        'regular expression': () => /a(b)/, 'match': () => /a(b)/.exec('ab'), 'split by one': () => 'a1b'.split(/\d/), 'prototype': () => (function () {}).prototype,
+      };
+      // And these the frame asks for itself.
+      const own = {'new': 'new page.Entry', 'Reflect.construct': 'Reflect.construct(page.Entry, [])', 'bind': 'page.add.bind(null)', 'JSON': 'page.JSON.parse("{}")'};
+      Object.assign(window, {Entry, add});
+      window.kept = []; window.marks = [];
+      for (const [name, make] of Object.entries(makers)) for (const hot of [false, true]) {
+        for (let i = 0; hot && i < 20000; i++) make(i);
+        for (const times of [1, 4000]) {
+          const what = `${name}${hot ? ', compiled' : ''}, ${times} times`, frame = document.body.appendChild(document.createElement('iframe'));
+          // Each caller is a text of its own: one that has called them all calls in a slower way.
+          const call = frame.contentWindow.eval(`(make, times) => { let last; for (let i = 0; i < times; i++) last = make(i); return last; } // ${what}`);
+          kept.push(call(make, times));
+          if (!(kept.at(-1) instanceof Object)) foreign.push(what);
+          marks.push([what, new WeakRef(frame.contentWindow.mark = {})]);
+          frame.remove();
+        }
+      }
+      for (const [name, code] of Object.entries(own)) for (const times of [1, 4000]) {
+        const what = `${name} by the frame, ${times} times`, frame = document.body.appendChild(document.createElement('iframe'));
+        kept.push(frame.contentWindow.eval(`(page, times) => { let last; for (let i = 0; i < times; i++) last = ${code}; return last; } // ${what}`)(window, times));
+        if (!(kept.at(-1) instanceof Object)) foreign.push(what);
+        marks.push([what, new WeakRef(frame.contentWindow.mark = {})]);
+        frame.remove();
+      }
+      return [marks.length, foreign];
+    });
+    assert.deepEqual(foreign, [], 'what the page makes has the prototypes of the frame that called it');
+    for (let i = 0; i < 5; i++) { await new Promise(done => setTimeout(done, 20)); await collect(); }
+    const left = await page.evaluate(() => marks.filter(([, mark]) => mark.deref()).map(([name]) => name));
+    assert.deepEqual(left, [], `frames that are kept by what a function of the page made (of ${made})`);
+    console.log('ok   what the page makes does not keep the frame that called it');
+    await page.close();
+  }
+  {
     // Places that a debugger knows stay right when code goes from under them.
     const {page, collect, cdp} = await open();
     const scripts = [], hits = [];

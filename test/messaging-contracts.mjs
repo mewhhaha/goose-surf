@@ -316,10 +316,18 @@ export async function channelNames({page}, base) {
         };
         return c;
       });
-      postMessage('ready');
+      const ready = new BroadcastChannel('ready');
+      ready.onmessage = () => ready.postMessage('ready');
     `], { type: 'text/javascript' }));
+    // Chromium connects a worker's channels later than it delivers what the worker posts,
+    // in the order they were made. So only an answer by the last one says that all can hear.
+    const ready = new BroadcastChannel('ready');
+    const connected = new Promise(resolve => { ready.onmessage = resolve; });
     const worker = new Worker(wUrl);
-    await new Promise(resolve => { worker.addEventListener('message', e => { if (e.data === 'ready') resolve(); }, { once: true }); });
+    const ask = setInterval(() => ready.postMessage('ready?'), 5);
+    await connected;
+    clearInterval(ask);
+    ready.close();
     const workerSeen = new Promise(resolve => { worker.addEventListener('message', e => { if (Array.isArray(e.data)) resolve(e.data); }); });
     const done = new Promise(resolve => {
       const last = receivers[receivers.length - 1];
