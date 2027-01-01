@@ -103,7 +103,7 @@ export class ServiceWorkers {
     const script = new URL(url), root = new URL(scope);
     if (!/^https?:$/.test(script.protocol) || !/^https?:$/.test(root.protocol))
       return failure('Service workers require HTTP or HTTPS URLs');
-    if (script.origin !== origin || root.origin !== origin ||
+    if (script.origin !== origin || root.origin !== origin || frame.secure === false ||
         (script.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(script.hostname)) ||
         script.username || script.password)
       return failure('Service workers require a secure same-origin script and scope','SecurityError');

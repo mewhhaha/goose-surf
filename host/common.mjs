@@ -12,3 +12,6 @@ export const bytesOf = text => {
 export const safeDecode = s => { try { return decodeURIComponent(s); } catch { return s; } };
 // The empty document, with whatever its address says besides.
 export const isBlank = url => /^about:blank(?:[?#]|$)/.test(url);
+// https://w3c.github.io/webappsec-secure-contexts/#is-url-trustworthy
+export const trustworthy = url =>
+  /^(?:https|file|data|blob|about):|^http:\/\/(?:(?:[^/:]+\.)?localhost\.?|127(?:\.\d+){3}|\[::1\])(?:[:/]|$)/.test(url.replace(/^blob:(?=http)/, ''));

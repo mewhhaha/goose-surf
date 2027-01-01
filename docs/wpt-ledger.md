@@ -259,9 +259,84 @@ jq -c '[.hosts | to_entries[] | .key as $host | .value.results | to_entries[]
 
 The other 132,793 URLs per host are unrun in this snapshot.
 
+## Issues #495, #510, #511 and #513 · Tests that need more than one origin
+
+[Build `e04949ce`](https://github.com/mewhhaha/goose-surf/commit/e04949ce75fb88551f6376ca7251bcaf56fab0b3)
+ran the eleven files of these issues on both hosts at WPT
+`ed5a113c628a2fe255aad1861b2b6e6c230b1817`. [Plan version
+7](wpt-shards.md#tests-that-need-names) gives native the names that ten of them need. Node
+had them before. The [140 receipts](wpt-ledger-510.json) hold one first attempt per URL
+and host for 70 URLs, with a 31-second deadline and no retries.
+
+| Issue | File | Node | Native | Chromium 159 |
+|---|---|---|---|---|
+| [#510](https://github.com/mewhhaha/goose-surf/issues/510) | `/WebCryptoAPI/historical.any.worker.html` | PASS 3/3 | PASS 3/3 | PASS 3/3 |
+| [#511](https://github.com/mewhhaha/goose-surf/issues/511) | `/webmessaging/Transferred_objects_unusable.sub.htm` | PASS 2/2 | PASS 2/2 | PASS 2/2 |
+| #511 | `/webmessaging/event.ports.sub.htm` | PASS 2/2 | PASS 2/2 | PASS 2/2 |
+| #511 | `/webmessaging/postMessage_CryptoKey_insecure.sub.html` | PASS 1/1 | PASS 1/1 | PASS 1/1 |
+| #511 | `/webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm` | PASS 3/3 | PASS 3/3 | PASS 3/3 |
+| #511 | `/webmessaging/without-ports/020.html` | PASS 1/1 | PASS 1/1 | PASS 1/1 |
+| [#513](https://github.com/mewhhaha/goose-surf/issues/513) | `/html/browsers/browsing-the-web/navigating-across-documents/004.html` | PASS 1/1 | PASS 1/1 | PASS 1/1 |
+| [#495](https://github.com/mewhhaha/goose-surf/issues/495) | `/dom/events/EventListener-incumbent-global-1.sub.html` | TIMEOUT 0/1 | TIMEOUT 0/1 | PASS 1/1 |
+| #495 | `/domparsing/innerhtml-05.xhtml` | FAIL 0/1 | FAIL 0/1 | FAIL 0/1 |
+| #495 | `/webmessaging/multi-globals/broadcastchannel-current.sub.html` | FAIL 0/1 | FAIL 0/1 | PASS 1/1 |
+| #495 | `/webmessaging/multi-globals/broadcastchannel-incumbent.sub.html` | FAIL 0/1 | FAIL 0/1 | PASS 1/1 |
+
+The Chromium column comes from a separate run with the same server and names, outside of
+the receipts. The four files of #495 stay as they were. [Their analysis](wpt-495.md) has
+the reasons.
+
+Seven files pass. While reading them, two defects turned up that both hosts had and
+that these files don't show. Both are fixed, with checks in [`test/fixture-origins.mjs`](../test/fixture-origins.mjs)
+and [`test/leaving-requests.mjs`](../test/leaving-requests.mjs) that fail on the build before.
+
+- A page counted as a secure context for its own address alone. An `https:` or
+  `localhost` frame in an `http:` page had `crypto.subtle`, and so did its workers. Every
+  page above it counts now. Pages on `localhost` keep what they had.
+- `unload` never fired in a document that another process replaced, so `004.html`
+  passed without running its handler. It fires now. In a traversal within one origin, a
+  navigation from that handler used to win over the traversal. From when a page hears
+  that it goes away until the next one is there, it can't navigate, stop the navigation,
+  write over it, add to the history or open a window, also not from a timer or a message.
+  A page hears it before the documents in its frames.
+
+The other 59 URLs share a shard with these files or with the eight that do show the
+defects: five in `/secure-contexts/`, `/service-workers/service-worker/data-iframe.html`,
+and `ignore-opens-during-unload.window.html` and
+`bailout-side-effects-ignore-opens-during-unload.window.html` in
+`/html/webappapis/dynamic-markup-insertion/opening-the-input-stream/`. A comparison
+outside of the receipts gave both hosts WPT's names. There the build before the fixes
+failed all eight on both, and the fixed one passed them. Three of eight runs of
+`ignore-opens-during-unload.window.html` met the 12-second deadline of that comparison
+after nine of its twelve assertions had passed.
+
+| 70 URLs | Pass | Fail | Timeout | Harness error |
+|---|---:|---:|---:|---:|
+| Node | 61 | 4 | 5 | 0 |
+| Native | 45 | 7 | 17 | 1 |
+
+- The sixteen that pass only on Node ran from `localhost` on native. That is a secure
+  context even over HTTP, and has no subdomains. They stay in their shards, and
+  their results stay as they are.
+- Three more fail on both hosts because a page reaches into one of another origin
+  after both set the same `document.domain`, as in #495.
+- The two `nested-data-url-iframe` files time out on both hosts. They wait for a popup
+  from a `data:` frame that never answers, as before.
+
+```sh
+python3 -B tools/wpt-ledger.py out/MANIFEST.json out/ledger-510 \
+  --receipts docs/wpt-ledger-510.json
+python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json --current-tree \
+  --ledger out/ledger-510 >out/conformance-510.json
+```
+
+Replay reproduced the coverage, receipts and summary byte for byte. The receipt
+SHA-256 is `69544699be333eb209a4f08ab30cceea0733f203e55af47fe1828679b245283b`.
+The other 133,564 URLs per host are unrun in this snapshot.
+
 ## Issue #495 · Frame globals and opaque XML
 
-[First attempts](wpt-ledger-495.json) on [`b1cf4d59`](https://github.com/mewhhaha/goose-surf/commit/b1cf4d59c75102e666b53f92251a39a3dfc25304) retain one TIMEOUT (#206 ID 34) and three FAIL (40, 174–175) on each Surf host. Chromium 1259 passed 34 and 174–175. All three denied the opaque XML document read in 40. The [four-URL analysis](wpt-495.md) separates the #95/#486 gates from the two fixed same-origin channel defects. The 31-second runs had no retries. The other 133,630 URLs per host are unrun in this snapshot.
+[First attempts](wpt-ledger-495.json) on [`b1cf4d59`](https://github.com/mewhhaha/goose-surf/commit/b1cf4d59c75102e666b53f92251a39a3dfc25304) retain one TIMEOUT (#206 ID 34) and three FAIL (40, 174–175) on each Surf host. Chromium 1259 passed 34 and 174–175. All three denied the opaque XML document read in 40. The [four-URL analysis](wpt-495.md) separates the #95/#486 gates from the two fixed same-origin channel defects. A [later run](#issues-495-510-511-and-513--tests-that-need-more-than-one-origin) with WPT's names on native has the same four outcomes. The 31-second runs had no retries. The other 133,630 URLs per host are unrun in this snapshot.
 
 ## Issue #508 · HTML/DOM IDL first attempts
 

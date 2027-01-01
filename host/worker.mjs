@@ -70,6 +70,7 @@ export class Worker {
     this.#origin = isData ? 'null' : creator.origin;
     this.#creatorOrigin = shared ? frame.creatorOrigin : creator.origin;
     this.crossOriginIsolated = !isData && !!creator.crossOriginIsolated;
+    this.secure = !!service || creator.secure;
     if (!service && !shared && this.crossOriginIsolated && this.#origin === creator.origin)
       this.sharedMemory = creator.sharedMemory;
     this.#originKey = isData ? 'opaque:' + this.id : (creator.originKey ?? creator.origin);
@@ -79,7 +80,7 @@ export class Worker {
     this.#engine.onevent = m => this.#event(m);
     this.#engine.onexit = () => this.close();
     this.#engine.commit({
-      url, html: '', ctx: CONTEXT, opts: { mediaCluster: this.mediaCluster, hostIDB: !!this.#origin && this.#origin !== 'null', offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: this.crossOriginIsolated, worker: { name, shared:!!shared, service:service?.registration }, userAgent: page.userAgent, emulated: page.emulation.for(this.#origin), origin: this.#origin },
+      url, html: '', ctx: CONTEXT, opts: { mediaCluster: this.mediaCluster, hostIDB: !!this.#origin && this.#origin !== 'null', offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: this.crossOriginIsolated, secure: this.secure, worker: { name, shared:!!shared, service:service?.registration }, userAgent: page.userAgent, emulated: page.emulation.for(this.#origin), origin: this.#origin },
       metrics: {}, media: {}, fontFamilies: page.fontFamilies, clientEvals: page.browser.clientEvals, bindings: [], scripts: [], worldScripts: [],
     });
     page.browser.registerWorker(this);
@@ -684,7 +685,7 @@ export class SharedWorkers {
     const key = JSON.stringify([storageSite,frame.originKey,name,url]);
     const notify = (f,id,event) => f.engine?.fetched(-1,{worker:{id,...event}});
     let shared = this.#entries.get(key);
-    if (shared ? ['module','credentials','extended'].some(k => shared[k] !== data[k]) : data.gone) {
+    if (shared ? shared.source.secure !== frame.secure || ['module','credentials','extended'].some(k => shared[k] !== data[k]) : data.gone) {
       notify(frame,id,{type:'error',plain:true});
       return;
     }
@@ -694,7 +695,7 @@ export class SharedWorkers {
       const sourceId = newId();
       const origin = isData ? 'null' : frame.origin;
       const originKey = isData ? 'opaque:' + sourceId : frame.originKey;
-      const source = {page,origin,creatorOrigin:frame.origin,originKey,storageSite,url,site:url,id:sourceId,loaderId:newId(),charset:'UTF-8',
+      const source = {page,origin,creatorOrigin:frame.origin,originKey,storageSite,url,site:url,secure:frame.secure,id:sourceId,loaderId:newId(),charset:'UTF-8',
         controller:page.context.services?.controllerFor(url,storageSite),networkChanged() {},console:(...args)=>source.page.main.console(...args)};
       shared = {source,module:data.module,credentials:data.credentials,extended:data.extended,documents:new Map(),timer:undefined};
       this.#entries.set(key,shared);

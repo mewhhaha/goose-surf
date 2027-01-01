@@ -444,8 +444,8 @@ jobs:
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |
-          KS_HOST= timeout 60s node test/leaving-requests.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/leaving-requests.mjs
+          KS_HOST= timeout 120s node test/leaving-requests.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/leaving-requests.mjs
       - &window_find
         name: Check window.find() on both hosts
         env:
@@ -3276,6 +3276,8 @@ jobs:
           timeout 180s node test/playwright-frames.mjs
           timeout 60s node test/iframe-policy.mjs
           KS_HOST=out/ks-serve timeout 60s node test/iframe-policy.mjs
+          timeout 60s node test/fixture-origins.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/fixture-origins.mjs
           timeout 60s node test/responsive-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/responsive-frames.mjs
           timeout 60s node test/many-frames.mjs
