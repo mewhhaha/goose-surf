@@ -14191,6 +14191,45 @@ T.accessibilityTree = async ({page, context}) => {
   await page.goto(base + '/form');
   assert.deepEqual(late, []);
 };
+// The roles, states and relations of HTML-AAM and MathML-AAM, which Chromium has too.
+T.accessibilityMappings = async ({page, context}) => {
+  const client = await context.newCDPSession(page);
+  const cases = {
+    '<aside id=t>x</aside>':'complementary', '<article><aside id=t>x</aside></article>':'generic', '<article><aside id=t aria-label=n>x</aside></article>':'complementary "n"',
+    '<header id=t>x</header>':'banner', '<main><header id=t>x</header></main>':'sectionheader', '<section><footer id=t>x</footer></section>':'sectionfooter',
+    '<section id=t>x</section>':'generic', '<section id=t aria-label=n>x</section>':'region "n"', '<search id=t>x</search>':'search', '<hgroup id=t>x</hgroup>':'group',
+    '<dl id=t><dt>a<dd>b</dl>':'DescriptionList', '<dl><dt>a<dd id=t>b</dl>':'definition', '<menu id=t><li>x</menu>':'list',
+    '<ins id=t>x</ins>':'insertion', '<del id=t>x</del>':'deletion', '<mark id=t>x</mark>':'mark', '<sub id=t>x</sub>':'subscript', '<time id=t>x</time>':'time', '<code id=t>x</code>':'code',
+    '<em id=t>x</em>':'emphasis', '<strong id=t>x</strong>':'strong', '<abbr id=t title=n>x</abbr>':'Abbr "n"', '<figure>x<figcaption id=t>c</figcaption></figure>':'Figcaption',
+    '<table id=t><caption>c<tr><td>x</table>':'table "c"', '<table><caption id=t>c<tr><td>x</table>':'caption', '<table><tr><th id=t>h<td>x</table>':'rowheader "h"', '<table><tr><th id=t>h<tr><td>x</table>':'columnheader "h"',
+    '<table role=grid><tr><td id=t>x</table>':'gridcell "x"', '<fieldset id=t><legend>l</legend></fieldset>':'group "l"', '<fieldset><legend id=t>l</legend></fieldset>':'Legend',
+    '<input type=date id=t>':'Date', '<input type=time id=t>':'InputTime', '<input type=color id=t>':'ColorWell', '<input type=number id=t value=5 min=1 max=9>':'spinbutton valuemin=1 valuemax=9',
+    '<input id=t list=l><datalist id=l><option>x</datalist>':'combobox autocomplete=list hasPopup=listbox', '<select id=t size=4><option>x</select>':'listbox multiselectable=false orientation=vertical',
+    '<math id=t><mi>x</mi></math>':'MathMLMath', '<math><mfrac id=t><mn>1</mn><mn>2</mn></mfrac></math>':'MathMLFraction', '<math><msqrt id=t><mn>1</mn></msqrt></math>':'MathMLSquareRoot', '<math><mtable id=t><mtr><mtd>x</mtd></mtr></mtable></math>':'MathMLTable',
+    '<div role=heading id=t aria-level=3>x</div>':'heading "x" level=3', '<div role=checkbox id=t aria-checked=mixed>x</div>':'checkbox "x" checked=mixed', '<button id=t aria-pressed=true>x</button>':'button "x" pressed=true',
+    '<button id=t aria-haspopup=true aria-keyshortcuts=Alt+X aria-roledescription=r>x</button>':'button "x" hasPopup=menu keyshortcuts=Alt+X roledescription=r', '<input id=t aria-invalid=true>':'textbox invalid=true',
+    '<div role=dialog id=t aria-modal=true>x</div>':'dialog modal=true', '<div id=t role=status>x</div>':'status live=polite atomic=true relevant=additions text',
+    '<button id=t aria-controls="a b">x</button><p id=a>a<p id=b>b':'button "x" controls=#a #b', '<div id=t role=img aria-details=a>x</div><p id=a>a':'image details=#a',
+    '<input id=t aria-invalid=true aria-errormessage=a><p id=a>a':'textbox errormessage=#a', '<div id=t role=note aria-flowto=a>x</div><p id=a>a':'note flowto=#a', '<div id=t role=list aria-owns=a>x</div><p role=listitem id=a>a':'list owns=#a',
+    '<div role=none tabindex=0 id=t>x</div>':'generic', '<h1 role=none aria-label=n id=t>x</h1>':'heading "n" level=1', '<nav role=banana id=t>x</nav>':'navigation', '<div role="banana note" id=t>x</div>':'note',
+  };
+  for (const [html, expected] of Object.entries(cases)) {
+    await page.setContent(html);
+    const {result} = await client.send('Runtime.evaluate', {expression:'document.getElementById("t")'});
+    const {nodes:[node]} = await client.send('Accessibility.getPartialAXTree', {objectId:result.objectId, fetchRelatives:false});
+    const wanted = [...expected.matchAll(/ (\w+)=/g)].map(m => m[1]);
+    const said = wanted.map(name => {
+      const {value} = node.properties.find(p => p.name === name) ?? {};
+      return ` ${name}=${value?.relatedNodes ? value.relatedNodes.map(n => '#' + n.idref).join(' ') : value?.value}`;
+    });
+    assert.equal(node.role.value + (node.name.value && ` "${node.name.value}"`) + said.join(''), expected, html);
+  }
+  // A closed details element only shows its summary.
+  await page.setContent('<details><summary>More</summary>secret</details><details open><summary>Less</summary>told</details>');
+  const {nodes} = await client.send('Accessibility.getFullAXTree');
+  assert.deepEqual(nodes.filter(n => n.role.value === 'StaticText').map(n => n.name.value).sort(), ['Less', 'More', 'told']);
+  await client.detach();
+};
 T.aria = async ({ page }) => {
   await page.goto(base + '/form');
   assert.match(await page.locator('form').ariaSnapshot(), /textbox "Name"/);

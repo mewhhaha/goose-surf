@@ -534,7 +534,11 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
         if ((anc & 2) === 0 && tag === 'label' && $.ns(n) === 0) nextAnc |= 2;
         if (r === 'grid' || r === 'treegrid') nextAnc = axAttr(n, 'aria-readonly') === 'true' ? nextAnc | 4 : nextAnc & ~4;
       }
-      if (!hasShadows && !(kind === 1 && (tag === 'slot' || (isPermissionTag(tag) && $.ns(n) === 0)))) {
+      if (tag === 'details' && $.attr(n, 'open') === null && $.ns(n) === 0) {
+        // Closed, it shows only its summary.
+        const summary = $.kids(n, false).find(c => $.kind(c) === 1 && $.name(c) === 'summary');
+        if (summary) queue.push(summary, node, nextAnc);
+      } else if (!hasShadows && !(kind === 1 && (tag === 'slot' || (isPermissionTag(tag) && $.ns(n) === 0)))) {
         for (let c = $.first(n); c; c = $.next(c)) queue.push(c, node, nextAnc);
       } else {
         for (const child of axChildren(n)) queue.push(child, node, nextAnc);
