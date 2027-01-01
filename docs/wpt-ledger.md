@@ -223,6 +223,16 @@ deadline, on the development builds that led to these fixes. Since the last of t
 the outcome changed for four URLs on native and eight on Node, most of them between a
 timeout and a pass.
 
+[Build `87b74d2a`](https://github.com/mewhhaha/goose-surf/commit/87b74d2ad2def669a87113913acbaddcc08b01f0) adds a merge of
+`main` with a new compiler. A repeat there, in one batch per host and outside of these
+receipts, also passed 714 on each host. Two outcomes differed on native and four on Node:
+
+- Three timeouts under load became passes.
+- `cookies.any.serviceworker.html` failed on native, because of a cookie that an earlier
+  file of the batch had left. It passes alone.
+- Both variants of `third-param-ignored.any.serviceworker.html` failed on Node. They pass
+  only sometimes there, and the Node host of `main` does the same.
+
 ```sh
 python3 -B tools/wpt-ledger.py out/MANIFEST.json out/ledger-485 \
   --receipts docs/wpt-ledger-485.json
