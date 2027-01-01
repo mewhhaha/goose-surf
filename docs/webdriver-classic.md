@@ -43,6 +43,13 @@ names is not passed on.
 `acceptInsecureCerts: true` gives `session not created`. `file:` URLs keep
 failing to load.
 
+### Accessibility bus
+
+`--accessibility-bus ADDRESS` shows the browser's pages to assistive technology
+on that AT-SPI bus. It is off by default and takes only the address of a Unix
+socket. The pinned [`aamtest` files](wpt-accessibility-mappings.md#the-at-spi-provider)
+need it, and the page says what it can and can't tell.
+
 ### Commands
 
 The server has every endpoint of the

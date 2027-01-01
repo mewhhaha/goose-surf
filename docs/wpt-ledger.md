@@ -774,3 +774,39 @@ python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-490 \
 Replay reproduced the original coverage, receipts and summary byte for byte.
 The normalized receipt SHA-256 is
 `e910db7a3d980a90e9cfc0de7d8b4e771e2bab5a7e2d2ed44039cd46db86c476`.
+
+## Accessibility mappings over AT-SPI (#489)
+
+[Build `652453ba`](https://github.com/mewhhaha/goose-surf/commit/652453ba558ba83721ae5d6c77529de28628d8f2)
+(tree `68ab4be771c48b2a18d133255c1e1aec63beccc7`) ran the 301 `aamtest` URLs
+through [stock wptrunner](wpt-accessibility-mappings.md#run-the-pinned-tests)
+at the pinned WPT revision, with WPT's own deadlines. The assertions read a
+real AT-SPI bus through libatspi 2.62. The [602 normalized receipts](wpt-ledger-489.json)
+are the only attempts at this build. The same files ran on earlier builds while the
+provider was being written. Before it, none could run.
+
+| Host | URLs | Pass | Fail | Unavailable platform API | Retries |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Node | 301 | 295 | 5 | 1 | 0 |
+| Native | 301 | 295 | 5 | 1 | 0 |
+
+The one without a provider is `/mathml-aam/aamtests/attribute/mmultiscripts.py`,
+which only asserts macOS. A pass here is for AT-SPI alone. The 97 passing
+or failing URLs that also assert other platforms have no result for those.
+The [mappings page](wpt-accessibility-mappings.md#results) gives the reasons
+for the failures. The load average was about 5 on 16 threads.
+
+Both hosts used engine
+`1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2`. The host
+digests are `d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081`
+(Node) and `dda74e3d7cc3882d26a67f43b7b9d9d9ba381735840f32889128cc254043f695`
+(native).
+
+```sh
+python3 -B tools/wpt-ledger.py "$MANIFEST" out/ledger-489 \
+  --receipts docs/wpt-ledger-489.json
+```
+
+Replay reproduced the original coverage, receipts and summary byte for byte.
+The normalized receipt SHA-256 is
+`a1567bd3e2f5a2b24d3b9447883ba8556ac81d0fe79db2629505dbde47de7083`.
