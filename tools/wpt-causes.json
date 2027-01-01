@@ -1,0 +1,359 @@
+[
+ {
+  "id": "native-webcrypto",
+  "where": "browser",
+  "title": "Web Crypto operations that only the Node host has",
+  "fix": "Add the operations to ks_asym_crypto.goose and its neighbours.",
+  "hosts": "native",
+  "says": "Unsupported native Web Crypto operation|Web ?Crypto"
+ },
+ {
+  "id": "native-webcrypto",
+  "where": "browser",
+  "title": "Web Crypto operations that only the Node host has",
+  "fix": "",
+  "hosts": "native",
+  "url": "^/WebCryptoAPI/"
+ },
+ {
+  "id": "native-names",
+  "where": "plan",
+  "title": "Native shards run as localhost, without WPT's other names",
+  "fix": "Give every native shard WPT's names, as the plan does for the files in test/wpt-sites.json.",
+  "hosts": "native",
+  "source": "get[-_]host[-_]info|\\{\\{(?:hosts|domains|ports|host|location)|HTTPS?_REMOTE|security-features|web-platform\\.test|SCHEME_DOMAIN_PORT|/websockets/constants|cross-origin|remote"
+ },
+ {
+  "id": "reference-loops",
+  "where": "runner",
+  "title": "The runner rejects references that lead back to the test",
+  "fix": "Skip a pair that was compared before, as wptrunner does.",
+  "says": "reftest \\[cycle\\]"
+ },
+ {
+  "id": "driver",
+  "where": "runner",
+  "title": "The test driver has only click, send_keys and actions, in the top page",
+  "fix": "Send testdriver.js commands to Surf's own WebDriver server, or add them to the runner's bridge.",
+  "says": "\\w+\\(\\) is not implemented by testdriver-vendor\\.js"
+ },
+ {
+  "id": "driver",
+  "where": "runner",
+  "title": "The test driver has only click, send_keys and actions, in the top page",
+  "fix": "",
+  "outcomes": "TT[TF]",
+  "source": "testdriver-vendor\\.js"
+ },
+ {
+  "id": "bfcache",
+  "where": "browser",
+  "title": "No back/forward cache",
+  "fix": "Keep a page that is left and bring it back, with persisted pagehide and pageshow.",
+  "says": "BFCached but actually|BFCache not supported"
+ },
+ {
+  "id": "speculation-rules",
+  "where": "browser",
+  "title": "No speculation rules: prefetch and prerender",
+  "fix": "Take <script type=speculationrules> and the Speculation-Rules header.",
+  "says": "speculationrules"
+ },
+ {
+  "id": "speculation-rules",
+  "where": "browser",
+  "title": "No speculation rules: prefetch and prerender",
+  "fix": "",
+  "url": "^/speculation-rules/"
+ },
+ {
+  "id": "csp-own-eval",
+  "where": "browser",
+  "title": "Surf's own code breaks the page's policy against eval",
+  "fix": "Find what evaluates a string while media loads, and keep it out of the policy of the page.",
+  "says": "EvalError: Refused to evaluate a string"
+ },
+ {
+  "id": "worklet-paint",
+  "where": "browser",
+  "title": "No CSS Painting API",
+  "fix": "Add CSS.paintWorklet, registerPaint() and paint().",
+  "url": "^/css/css-paint-api/|/worklet-paint"
+ },
+ {
+  "id": "worklet-layout",
+  "where": "browser",
+  "title": "No CSS Layout API",
+  "fix": "Add CSS.layoutWorklet, registerLayout() and display: layout().",
+  "url": "^/css/css-layout-api/|/worklet-layout"
+ },
+ {
+  "id": "worklet-animation",
+  "where": "browser",
+  "title": "No Animation Worklet",
+  "fix": "Add CSS.animationWorklet and WorkletAnimation.",
+  "url": "^/animation-worklet/|/worklet-animation"
+ },
+ {
+  "id": "worklet-audio",
+  "where": "browser",
+  "title": "No AudioWorklet",
+  "fix": "Add BaseAudioContext.audioWorklet, AudioWorkletNode and its global scope.",
+  "url": "^/webaudio/the-audio-api/the-audioworklet-interface/|/worklet-audio"
+ },
+ {
+  "id": "mathml-links",
+  "where": "browser",
+  "title": "MathML elements are no links",
+  "fix": "Give MathML elements href, and the interface of the <a> element.",
+  "url": "mathml-a-tag|^/mathml/relations/html5-tree/"
+ },
+ {
+  "id": "referrer-sharedworker",
+  "where": "browser",
+  "title": "The script of a shared worker is requested with the worker itself as referrer",
+  "fix": "Use the document that makes the worker.",
+  "url": "^/referrer-policy/.*sharedworker",
+  "says": "document\\.referrer value"
+ },
+ {
+  "id": "referrer-length",
+  "where": "browser",
+  "title": "A referrer of more than 4,096 characters is sent whole",
+  "fix": "Cut it to its origin.",
+  "url": "^/referrer-policy/4K\\+1/"
+ },
+ {
+  "id": "referrer-policy",
+  "where": "browser",
+  "title": "The referrer policy is not applied to scripts, frames and workers",
+  "fix": "Apply the policy of the document or the element to these requests, as to fetch().",
+  "url": "^/referrer-policy/",
+  "says": "document\\.referrer value"
+ },
+ {
+  "id": "mixed-content",
+  "where": "browser",
+  "title": "Mixed content is upgraded where it must be blocked, and the reverse",
+  "fix": "Upgrade images, audio and video only. Block the rest, in data: frames and workers too.",
+  "url": "^/mixed-content/"
+ },
+ {
+  "id": "upgrade-insecure-requests",
+  "where": "browser",
+  "title": "upgrade-insecure-requests does not reach workers, WebSocket and XMLHttpRequest",
+  "fix": "Apply it to all requests of the page and its workers.",
+  "url": "^/upgrade-insecure-requests/|^/https-upgrades/"
+ },
+ {
+  "id": "coop",
+  "where": "browser",
+  "title": "A popup keeps its opener across Cross-Origin-Opener-Policy",
+  "fix": "Switch the browsing context group when the policies differ.",
+  "url": "/cross-origin-opener-policy/|opener-policy"
+ },
+ {
+  "id": "coep",
+  "where": "browser",
+  "title": "Cross-Origin-Embedder-Policy is not enforced everywhere",
+  "fix": "Check frames, workers and redirects against require-corp and credentialless, and report.",
+  "url": "/cross-origin-embedder-policy/"
+ },
+ {
+  "id": "credentialless-frames",
+  "where": "browser",
+  "title": "No credentialless frames",
+  "fix": "Add HTMLIFrameElement.credentialless, with storage of its own.",
+  "url": "^/html/anonymous-iframe/"
+ },
+ {
+  "id": "document-isolation",
+  "where": "browser",
+  "title": "No Document-Isolation-Policy",
+  "fix": "Read the header, and isolate such a document.",
+  "url": "/document-isolation-policy/"
+ },
+ {
+  "id": "origin-keyed",
+  "where": "browser",
+  "title": "Origin-Agent-Cluster is not followed",
+  "fix": "Key the agent of a document by the first answer that its origin gave.",
+  "url": "/origin-keyed-agent-clusters/"
+ },
+ {
+  "id": "cookie-prefixes",
+  "where": "browser",
+  "title": "Cookie name prefixes are not enforced",
+  "fix": "Check __Host-, __Secure-, __Http- and __Host-Http- for headers and document.cookie.",
+  "url": "^/cookies/prefix/"
+ },
+ {
+  "id": "cookie-events",
+  "where": "browser",
+  "title": "No change events of the Cookie Store",
+  "fix": "Send change and cookiechange when a cookie changes.",
+  "url": "^/cookiestore/"
+ },
+ {
+  "id": "passive-events",
+  "where": "browser",
+  "title": "Touch and wheel events stay cancelable when all listeners are passive",
+  "fix": "Make them not cancelable then.",
+  "url": "/non-cancelable-when-passive/"
+ },
+ {
+  "id": "early-hints",
+  "where": "browser",
+  "title": "No early hints",
+  "fix": "Preload and preconnect what a 103 response names.",
+  "url": "^/loading/early-hints/"
+ },
+ {
+  "id": "signature-integrity",
+  "where": "browser",
+  "title": "No integrity by signatures",
+  "fix": "Check Signature, Signature-Input and ed25519 in integrity=.",
+  "url": "^/subresource-integrity/signatures/"
+ },
+ {
+  "id": "signed-exchange",
+  "where": "browser",
+  "title": "No signed exchanges",
+  "fix": "Load application/signed-exchange.",
+  "url": "^/signed-exchange/"
+ },
+ {
+  "id": "network-error-logging",
+  "where": "browser",
+  "title": "No Network Error Logging",
+  "fix": "Send the reports of NEL.",
+  "url": "^/network-error-logging/"
+ },
+ {
+  "id": "fetch-metadata",
+  "where": "browser",
+  "title": "Sec-Fetch headers differ",
+  "fix": "Compare the headers of each kind of request.",
+  "url": "^/fetch/metadata/"
+ },
+ {
+  "id": "canvas-layers",
+  "where": "browser",
+  "title": "No canvas layers",
+  "fix": "Add beginLayer() and endLayer() with filters.",
+  "url": "^/html/canvas/.*/layers/"
+ },
+ {
+  "id": "canvas-html",
+  "where": "browser",
+  "title": "No HTML in canvas",
+  "fix": "Add drawElementImage() and layoutsubtree.",
+  "url": "^/html/canvas/.*draw-element-image/"
+ },
+ {
+  "id": "jpegxl",
+  "where": "browser",
+  "title": "No JPEG XL images",
+  "fix": "Add a decoder.",
+  "url": "^/jpegxl/"
+ },
+ {
+  "id": "webvtt",
+  "where": "browser",
+  "title": "WebVTT cues are placed or styled otherwise",
+  "fix": "Compare the layout of cues and ::cue with the standard.",
+  "url": "^/webvtt/rendering/"
+ },
+ {
+  "id": "webcodecs-encoders",
+  "where": "browser",
+  "title": "WebCodecs encodes and decodes few codecs",
+  "fix": "Add encoders for VP8, VP9, AV1 and H.264 and the missing profiles.",
+  "url": "^/webcodecs/",
+  "says": "Unsupported|unsupported|not supported"
+ },
+ {
+  "id": "appearance-base",
+  "where": "browser",
+  "title": "No appearance: base for form controls",
+  "fix": "Add the base appearance of css-forms-1.",
+  "url": "^/css/css-forms/"
+ },
+ {
+  "id": "fit-content-function",
+  "where": "browser",
+  "title": "No fit-content() as a size",
+  "fix": "Take fit-content(<length-percentage>) in width, height and flex-basis.",
+  "url": "fit-content"
+ },
+ {
+  "id": "gap-decorations",
+  "where": "browser",
+  "title": "Gap decorations differ",
+  "fix": "Draw rules in the gaps as css-gaps-1 says.",
+  "url": "^/css/css-gaps/"
+ },
+ {
+  "id": "run-in",
+  "where": "browser",
+  "title": "No display: run-in",
+  "fix": "Add run-in boxes.",
+  "url": "^/css/css-display/run-in/"
+ },
+ {
+  "id": "mixins",
+  "where": "browser",
+  "title": "No CSS mixins",
+  "fix": "Add @mixin, @apply, @contents and @private.",
+  "url": "^/css/css-mixins/"
+ },
+ {
+  "id": "hyphenation",
+  "where": "browser",
+  "title": "Hyphenation of languages other than English",
+  "fix": "Add dictionaries and the rules of each language.",
+  "url": "^/css/css-text/hyphens/"
+ },
+ {
+  "id": "interest-for",
+  "where": "browser",
+  "title": "No ::interest-button",
+  "fix": "Add the pseudo-element of interestfor.",
+  "url": "^/html/semantics/interestfor/"
+ },
+ {
+  "id": "animation-trigger",
+  "where": "browser",
+  "title": "No animation triggers",
+  "fix": "Add animation-trigger and timeline-trigger.",
+  "url": "^/scroll-animations/animation-trigger/"
+ },
+ {
+  "id": "soft-navigations",
+  "where": "browser",
+  "title": "No soft navigations and interaction paints",
+  "fix": "Report InteractionContentfulPaint and soft-navigation entries.",
+  "url": "^/soft-navigation-heuristics/"
+ },
+ {
+  "id": "focus-reset",
+  "where": "browser",
+  "title": "No focusreset event",
+  "fix": "Fire it when the focused element goes away.",
+  "url": "/focusreset/"
+ },
+ {
+  "id": "partial-updates",
+  "where": "browser",
+  "title": "No out-of-order HTML streaming",
+  "fix": "Add <template for> and the streaming methods.",
+  "url": "/partial-updates/"
+ },
+ {
+  "id": "class-prefix",
+  "where": "browser",
+  "title": "No class prefix selectors",
+  "fix": "Match .name-*.",
+  "url": "/class-prefix-selector"
+ }
+]

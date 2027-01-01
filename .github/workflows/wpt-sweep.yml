@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs: &inputs
       engines:
-        description: Comma-separated engines out of node, native and chromium
+        description: Comma-separated engines out of node, native and chromium, or named for a repeat
         type: string
         default: node,native,chromium
       jobs:
@@ -66,6 +66,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EARLIER: ${{ inputs.after }} ${{ inputs.repeat_of }}
+          REPEAT_OF: ${{ inputs.repeat_of }}
         run: |
           set -euo pipefail
           read -r -a runs <<< "$EARLIER"
@@ -78,7 +79,13 @@ jobs:
           commit="$(cat "$RUNNER_TEMP/build/commit")"
           [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
           git fetch --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$commit"
-          git checkout --detach "$commit"
+          # A repeat may have newer tools, but nothing else may have changed since the build.
+          if [ -n "$REPEAT_OF" ] && ! git diff --name-only "$commit" HEAD |
+              grep -vE '^(docs|\.github)/|^tools/(test-)?wpt-|^test/(wpt|print-wpt)'; then
+            echo "The repeat has the tools of $(git rev-parse HEAD)"
+          else
+            git checkout --detach "$commit"
+          fi
           mkdir -p out
           cp -R "$RUNNER_TEMP/build/out/." out/
           chmod +x out/ks-engine out/ks-serve
@@ -135,7 +142,7 @@ jobs:
           selection=all
           if [ "${#again[@]}" -gt 0 ]; then
             python3 -B tools/wpt-sweep.py merge out/MANIFEST.json all "${again[@]/#/$RUNNER_TEMP/earlier/}" --out out/first
-            python3 -B tools/wpt-sweep.py again out/MANIFEST.json all out/first --out out/selection.json
+            python3 -B tools/wpt-sweep.py again out/MANIFEST.json all out/first --engines "$ENGINES" --out out/selection.json
             selection=out/selection.json
           fi
           python3 -B tools/wpt-sweep.py batches out/MANIFEST.json "$selection" --engines "$ENGINES" --jobs "$JOBS" \

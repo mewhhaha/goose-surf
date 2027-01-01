@@ -4,11 +4,13 @@
     batches INVENTORY SELECTION --out DIR [--engines E,...] [--jobs N] [--every N] [--after DIR ...]
     run     INVENTORY SELECTION DIR/batches.json ENGINE BATCH --out DIR
     merge   INVENTORY SELECTION DIR ... --out DIR
-    again   INVENTORY SELECTION MERGED --out SELECTION.json
+    again   INVENTORY SELECTION MERGED [--engines E,...] --out SELECTION.json
 
 The shards, their setup and the checks of each receipt are those of tools/wpt-shards.py.
 Chromium takes the shards of the Node host, which have WPT's names and every protocol.
 The print tests, which no shard has, go through test/print-wpt.mjs as one more.
+The engine named is the native host with WPT's names for every shard, which the plan gives to
+some only. It tells what fails for want of them, and is no first attempt of anything.
 """
 
 import argparse
@@ -31,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('wpt_shards', ROOT / 'tools/wpt-shards.py')
 shards = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shards)
-ENGINES = {'node': 'node', 'native': 'native', 'chromium': 'node'}
+ENGINES = {'node': 'node', 'native': 'native', 'chromium': 'node', 'named': 'native'}
 SIZE = 5
 # Five pages at once take the deadline of one, and the runner waits for a stuck host by itself.
 LIMIT = 420
@@ -218,6 +220,8 @@ def run(args):
     for key in ('WPT_SRC', 'KITESURF_SRC'):
         dirty = subprocess.check_output(['git', 'status', '--porcelain'], cwd=os.environ[key])
         shards.check(not dirty, f'{key} needs a clean checkout')
+    if args.engine == 'named':
+        shards.named = lambda item: True
     commit, tree, builds = shards.current_builds({host})
     out = args.out / f'{args.engine}-{args.batch:03}'
     out.mkdir(parents=True)
@@ -351,12 +355,17 @@ def merge(args):
 
 def again(args):
     """What to repeat, apart from the first attempts: all that failed on either host, to
-    tell what always fails, and a sample of what passed, to see how often that changes."""
+    tell what always fails, and a sample of what passed, to see how often that changes.
+    For named, what only the native host failed."""
     rows = {engine: {row['url']: row for row in map(json.loads, (args.merged / f'{engine}.jsonl').read_text().splitlines())}
             for engine in ('node', 'native')}
     urls = sorted(rows['node'].keys() | rows['native'].keys())
-    passed = [url for url in urls if all(rows[e].get(url, {}).get('actual') == 'PASS' for e in rows)]
-    chosen = sorted({*urls} - {*passed} | {*passed[::args.sample]})
+    good = {engine: {url for url in urls if rows[engine].get(url, {}).get('actual') == 'PASS'} for engine in rows}
+    if args.engines == 'named':
+        chosen = sorted(good['node'] - good['native'])
+    else:
+        passed = [url for url in urls if url in good['node'] & good['native']]
+        chosen = sorted({*urls} - {*passed} | {*passed[::args.sample]})
     args.out.write_text(json.dumps(chosen, indent=0) + '\n')
     print(len(chosen), 'of', len(urls), 'URLs to repeat')
 
@@ -390,6 +399,7 @@ def main():
     sub.add_argument('--out', type=Path, required=True)
     sub = action('again', again)
     sub.add_argument('merged', type=Path)
+    sub.add_argument('--engines', default='node,native,chromium', help='what will repeat them')
     sub.add_argument('--sample', type=int, default=20, help='one of so many that passed')
     sub.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
