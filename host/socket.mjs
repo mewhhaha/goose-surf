@@ -1,6 +1,7 @@
 // A page's WebSocket: Node's client, the page's cookies, CDP Network events.
 import { subscribe } from 'node:diagnostics_channel';
 import { bytesOf, now } from './common.mjs';
+import { socketDispatcher } from './http2.mjs';
 
 const handshakes = new WeakMap();
 subscribe('undici:websocket:open', ({ websocket, handshakeResponse }) => handshakes.set(websocket, handshakeResponse));
@@ -12,6 +13,7 @@ export class PageSocket {
   #id;
   #tell;
   #over = false;
+  #waiting = false;
 
   constructor(frame, { id, url, protocols }, tell) {
     const { page } = frame, { network } = page;
@@ -28,17 +30,27 @@ export class PageSocket {
     const cookie = jar.header(href, /^https?:/.test(frame.site) ? frame.site : null);
     const headers = { ...network.extraHeaders, Origin: frame.origin, 'User-Agent': page.userAgent, ...(cookie ? { Cookie: cookie } : {}) };
     this.#emit('WillSendHandshakeRequest', { timestamp: now(), wallTime: Date.now() / 1000, request: { headers } });
+    const choice = socketDispatcher(new URL(href));
+    if (!choice) { this.#connect(frame, url, href, { protocols, headers }); return; }
+    this.#waiting = true;
+    const then = act => value => { if (this.#waiting) { this.#waiting = false; act(value); } };
+    choice.then(then(dispatcher => this.#connect(frame, url, href, { protocols, headers, ...(dispatcher ? { dispatcher } : {}) })),
+      then(e => this.#fail(e.message)));
+  }
+  #connect(frame, url, href, options) {
+    const jar = this.#page.context.cookies;
     let ws;
-    try { ws = new WebSocket(url, { protocols, headers }); } catch (e) { this.#fail(e.message); return; }
+    try { ws = new WebSocket(url, options); } catch (e) { this.#fail(e.message); return; }
     this.#ws = ws;
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => {
+    // Node tells of the handshake right after this event.
+    ws.onopen = () => queueMicrotask(() => {
       const r = handshakes.get(ws), list = r?.headers ?? {};
       const cookies = [list['set-cookie'] ?? []].flat();
       for (const c of cookies) jar.setHeader(href, c);
       this.#emit('HandshakeResponseReceived', { timestamp: now(), response: { status: r?.status ?? 101, statusText: r?.statusText ?? '', headers: Object.fromEntries(Object.entries(list).map(([k, v]) => [k, [v].flat().join('\n')])) } });
       this.#tell({ more: true, opened: { protocol: ws.protocol, extensions: ws.extensions }, cookies: cookies.length ? jar.forScript(frame.site) : undefined });
-    };
+    });
     ws.onmessage = ({ data }) => {
       const text = typeof data === 'string';
       this.#frame('Received', text, data);
@@ -59,12 +71,16 @@ export class PageSocket {
     this.#tell({ more: true, sent: isText ? Buffer.byteLength(text) : data.length });
   }
   close({ code, reason } = {}) {
-    if (code === undefined) this.#ws?.close();
+    if (this.#waiting) {
+      this.#waiting = false;
+      this.#fail('WebSocket is closed before the connection is established.');
+    } else if (code === undefined) this.#ws?.close();
     else this.#ws?.close(code, reason);
   }
   // The document that opened it is gone.
   drop() {
     this.#tell = () => {};
+    this.#waiting = false;
     this.#ws?.close();
   }
   #emit(name, params) { this.#page.emit('Network', 'Network.webSocket' + name, { requestId: this.#id, ...params }); }

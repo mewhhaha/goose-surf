@@ -17,10 +17,11 @@
       "expectationsFile": "tests/wpt-expectations.json",
       "expectationsSha256": "f12c4b3478bc9f49830f5de3e0f5b6627a824b4d3cf3a8f7e031f7def41a0969",
       "patches": {
-        "test/wpt-exec.patch": "f283ef487496d45cb33291fe7683edb6bdba8d99578153d5ac190aec48bcd5f2",
+        "test/wpt-exec.patch": "b8cc460b6fbc893ba5b590d268ef4708749b7bc12402cd65d04daa67f85c6cc2",
         "test/wpt-fresh-context.patch": "47868a546c9c9fdf16cfa7fe2c034d0cff008736a26a6df4ab78f899dda503de",
         "test/wpt-testdriver.patch": "6e18d6c9cbe2256f9e53124d17997147f919df486e6fe63c804073f3ee425120",
-        "test/wpt-hosts.mjs": "60ebdc3ef9e3172242c6bb3d15f34939157c29c0d4050db009d5e9aa2c3b4fc1"
+        "test/wpt-hosts.mjs": "60ebdc3ef9e3172242c6bb3d15f34939157c29c0d4050db009d5e9aa2c3b4fc1",
+        "test/wpt-transport.mjs": "17abfb6f0850e30a742401ea2c4f79fe08bdd761f4e0c2ae956514c01d3a222c"
       },
       "defaultWorkers": 5,
       "defaultTimeoutMs": 31000,

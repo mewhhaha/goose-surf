@@ -493,6 +493,8 @@ async function readFile(path) {
   return atob(bytes);
 }
 
+// The transport picks the protocol of a socket by itself.
+const socketDispatcher = () => null;
 // Page sockets share the native HTTP session. The JS network module still
 // decides which cookies and request headers accompany each handshake.
 const channels = new Map();
@@ -518,10 +520,10 @@ class WebSocket {
     switch (kind) {
       case 9: {
         if (this.readyState !== 0) return;
-        const {protocol, headers} = JSON.parse(text);
+        const {protocol, headers, status = 101} = JSON.parse(text);
         this.protocol = protocol;
         this.readyState = 1;
-        handshake({websocket:this, handshakeResponse:{status:101, headers:Object.fromEntries(headers)}});
+        handshake({websocket:this, handshakeResponse:{status, headers:Object.fromEntries(headers)}});
         this.onopen();
         return;
       }

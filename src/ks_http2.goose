@@ -89,7 +89,7 @@ const SYMBOLS: u16[257] = [
 fn number(src: const u8[:], pos: i64&, bits: i64) -> i64 {
     if pos < 0 || pos >= src.len { pos = -1; return 0; }
     let most = (1 << bits) - 1;
-    var n = (src[pos] as i64) & most;
+    var n = src[pos] & most;
     pos += 1;
     if n < most { return n; }
     var shift = 0;
@@ -191,34 +191,34 @@ fn proper(name: const u8[:], value: const u8[:]) -> bool {
 }
 // Reads the fields of a response, or those after its body, as lines of text.
 // Returns the status, 0 after a body, or -1. A session never goes on after that.
-fn read_fields(s: Session&, block: const u8[:], trailers: bool, lines: u8[>..]&) -> i64 {
+fn read_fields(s: Session&, coded: const u8[:], trailers: bool, lines: u8[>..]&) -> i64 {
     var pos = 0;
     var status = 0;
     var size = 0;
-    while pos < block.len {
-        let b = block[pos];
+    while pos < coded.len {
+        let b = coded[pos];
         var field: u8[>..] = [];
         var cut = 0;
         if b >= 128 {
-            cut = recall(s, number(block, pos, 7), field);
+            cut = recall(s, number(coded, pos, 7), field);
             if pos < 0 || cut < 0 { return -1; }
         } else if b >= 32 && b < 64 {
-            let limit = number(block, pos, 5);
+            let limit = number(coded, pos, 5);
             if pos < 0 || limit > TABLE || size > 0 { return -1; }
             s.limit = limit;
             forget(s, limit);
             continue;
         } else {
-            let index = number(block, pos, if b >= 64 { 6 } else { 4 });
+            let index = number(coded, pos, if b >= 64 { 6 } else { 4 });
             if index == 0 {
-                read_text(block, pos, field);
+                read_text(coded, pos, field);
                 cut = field.len;
             } else {
                 cut = recall(s, index, field);
                 if cut < 0 { return -1; }
                 field.resize(cut);
             }
-            read_text(block, pos, field);
+            read_text(coded, pos, field);
             if pos < 0 { return -1; }
             if b >= 64 { remember(s, field[..], cut); }
         }
@@ -307,26 +307,26 @@ fn request(i: i64, text: const u8[:], socket: bool, last: bool, out: u8[>..]&) {
     let path, _, _ = split_once(more, ' ');
     let host, fields, _ = split_once(rest, "\r\n");
     let _, authority, _ = split_once(host, ' ');
-    var block: u8[>..] = [];
-    write_field(block, ":method", if socket { "CONNECT" } else { method });
-    if socket { write_field(block, ":protocol", "websocket"); }
-    write_field(block, ":scheme", "https");
-    write_field(block, ":authority", authority);
-    write_field(block, ":path", path);
+    var coded: u8[>..] = [];
+    write_field(coded, ":method", if socket { "CONNECT" } else { method });
+    if socket { write_field(coded, ":protocol", "websocket"); }
+    write_field(coded, ":scheme", "https");
+    write_field(coded, ":authority", authority);
+    write_field(coded, ":path", path);
     for row in split(fields, "\r\n") {
         let key, value, found = split_once(row, ": ");
         if !found { continue; }
         let name = lower(key);
         if name[..] == "sec-websocket-key" || (name[..] == "te" && value != "trailers") || !proper(name[..], value) { continue; }
-        write_field(block, name[..], value);
+        write_field(coded, name[..], value);
     }
     var at = 0;
     loop {
-        let n = min(block.len - at, MAX_FRAME);
-        let whole = at + n == block.len;
+        let n = min(coded.len - at, MAX_FRAME);
+        let whole = at + n == coded.len;
         let flags: u8 = (if whole { WHOLE } else { 0 }) | (if last && at == 0 { LAST } else { 0 });
         head(out, n, if at == 0 { HEADERS } else { MORE_HEADERS }, flags, s.stream);
-        out.append(block[at..at + n]);
+        out.append(coded[at..at + n]);
         at += n;
         if whole { break; }
     }
@@ -444,8 +444,8 @@ fn receive(i: i64, data: const u8[:], text: u8[>..]&, out: u8[>..]&) -> i64 {
         } else if kind == HEADERS {
             let part, good = inside(sent, flags, true);
             if !good || stream != s.stream || s.ended { return -1; }
-            var block: u8[>..] = [];
-            block.append(part);
+            var coded: u8[>..] = [];
+            coded.append(part);
             // Nothing else may come before the rest of the fields.
             var whole = flags & WHOLE != 0;
             while !whole {
@@ -454,13 +454,13 @@ fn receive(i: i64, data: const u8[:], text: u8[>..]&, out: u8[>..]&) -> i64 {
                 let m = length24(data, next);
                 if data[next + 3] != MORE_HEADERS || (word(data, next + 5) & MAX_WINDOW) != stream || m > MAX_FRAME { return -1; }
                 if next + 9 + m > data.len { return at; }
-                block.append(data[next + 9..next + 9 + m]);
+                coded.append(data[next + 9..next + 9 + m]);
                 whole = data[next + 4] & WHOLE != 0;
                 next += 9 + m;
             }
             var lines: u8[>..] = [];
             let last = flags & LAST != 0;
-            let status = read_fields(s, block[..], s.headed, lines);
+            let status = read_fields(s, coded[..], s.headed, lines);
             if status < 0 || (!last && s.headed) || (last && status > 0 && status < 200) { return -1; }
             if !s.headed {
                 text.append(str("HTTP/2 ", status, "\r\n", lines[..], "\r\n"));

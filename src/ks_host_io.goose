@@ -2513,6 +2513,13 @@ fn start_host() -> i64 {
             return -1;
         }
     }
+    var choosers: u8[>..] = [];
+    if ks_linux::getenv("KS_FIXTURE_H2", choosers) {
+        if !ks_http1::filtered || !ks_http1::set_choosers(choosers[..]) {
+            write_stderr("KS_FIXTURE_H2 requires KS_FIXTURE_CA and comma-separated HTTPS origins listed in KS_FIXTURE_ORIGINS\n");
+            return -1;
+        }
+    }
     var proxy: u8[>..] = [];
     if ks_linux::getenv("KS_FIXTURE_PROXY", proxy) {
         if !ks_http1::filtered || !ks_http1::set_proxy(proxy[..]) {
