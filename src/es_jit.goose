@@ -16212,6 +16212,14 @@ recursive fn jit_exec(
                 var this_u = es.jit_regs[cb + 1];
                 let arr_o: i64 = pv_r(es.jit_regs[cb + 2]);
                 var argc: i64 = es.objs[arr_o].el_len;
+                if !args_fit(es, argc) {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    let _ = throw_range(es, "Maximum call stack size exceeded");
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
+                    jit_unwind(es, base_jfp, base_jsp, init_top);
+                    return JIT_DONE_EXC, PV_UNDEF, cur_bc;
+                }
                 var sp_off: i64 = 0;
                 var a0_u: u64 = PV_UNDEF;
                 var a1_u: u64 = PV_UNDEF;
@@ -16722,9 +16730,10 @@ recursive fn jit_exec(
                 let nt_u = es.jit_regs[cb + 1];
                 let arr_u = es.jit_regs[cb + 2];
                 let parent: i64 = if self_u >= PV_TAG && ((self_u >> 32) & 0xFFFF) == VK_OBJ { es.objs[pv_r(self_u)].proto } else { -1 };
-                if parent < 0 || !es.objs[parent].ctor {
+                let fits = args_fit(es, es.objs[pv_r(arr_u)].el_len);
+                if !fits || parent < 0 || !es.objs[parent].ctor {
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
-                    let _ = throw_type(es, "Super constructor is not a constructor");
+                    let _ = if fits { throw_type(es, "Super constructor is not a constructor") } else { throw_range(es, "Maximum call stack size exceeded") };
                     jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                     if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; }
                     jit_unwind(es, base_jfp, base_jsp, init_top);
@@ -16908,7 +16917,7 @@ recursive fn jit_try_call(es: Es&, f: i64, argbase: i64, argc: i64) -> bool, boo
     let fn_id = jit_get_fn_for_call(es, f);
     if fn_id < 0 { return false, true; }
     if es.jit_fns[fn_id].short { return false, true; }
-    if es.fp >= MAX_JS_FRAMES || es.depth + es.jit_depth >= MAX_RUNS { return false, true; }
+    if es.fp >= MAX_JS_FRAMES || es.depth + es.jit_depth >= MAX_RUNS || es.sp > MAX_STACKED { return false, true; }
 
     let jf = es.jit_fns[fn_id];
     let flags: i64 = jf.flags;

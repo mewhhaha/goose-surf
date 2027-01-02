@@ -69,8 +69,21 @@ try {
     Object.prototype[2] = 'theirs';
     out.push(Reflect.apply(function () { return [...arguments]; }, null, {length: 3}));
     delete Object.prototype[2];
+    // Spread into a call, and those of calls inside calls, which are all there at once.
+    const wide = Array(3e6), list = Array(1e6).fill(1);
+    class Sub extends Array { constructor(a) { super(...a); } }
+    for (const f of [() => count(...wide), () => new count(...wide), () => new Sub(wide), () => count.bind(null, ...list).bind(null, ...list)(),
+      () => count.bind(null, ...list).apply(null, list)]) out.push(tries(f));
+    out.push(count(...list), new Sub(list).length);
+    for (const call of [f => f.apply(null, list), f => Reflect.apply(f, null, list), f => f(...list), f => Reflect.construct(f, list), f => new f(...list), f => [1].map(() => f.apply(null, list)),
+      f => f.bind(null, ...list)()]) {
+      let deepest = 0;
+      const down = function () { deepest++; call(down); };
+      out.push(tries(() => down()), deepest < 401);
+    }
     return out;
-  }), [1e6, 1e6, 1e6, 1e6, true, ...Array(6).fill('RangeError'), [null, 'b', null], [null, null, 'theirs']]);
+  }), [1e6, 1e6, 1e6, 1e6, true, ...Array(6).fill('RangeError'), [null, 'b', null], [null, null, 'theirs'],
+    ...Array(5).fill('RangeError'), 1e6, 1e6, ...Array(7).fill(['RangeError', true]).flat()]);
 
   await check('buffers', page => page.evaluate(() => {
     const tries = f => { try { return f(); } catch (e) { return String(e); } };
@@ -80,8 +93,12 @@ try {
     // The page goes on, and has room for what does fit.
     const big = new Uint8Array(3e8);
     big[big.length - 1] = 7;
-    return [...out, big.at(-1), memory.grow(1)];
-  }), [...Array(3).fill('RangeError: Array buffer allocation failed'), 'RangeError: WebAssembly.Memory.grow(): Maximum memory size exceeded', 65536, 'RangeError: WebAssembly.Memory(): could not allocate memory', 7, 1]);
+    out.push(big.at(-1), memory.grow(1));
+    // Copies take as much as the first one did.
+    const copies = [], copy = f => tries(() => { for (let n = 0; n < 12; n++) copies.push(f()); return 'taken'; });
+    out.push(copy(() => structuredClone(big.buffer)), copy(() => big.slice()), copy(() => big.buffer.slice(0)), copy(() => new Uint8Array(big)));
+    return [...out, big.at(-1), copies.every(c => c.byteLength === 3e8)];
+  }), [...Array(3).fill('RangeError: Array buffer allocation failed'), 'RangeError: WebAssembly.Memory.grow(): Maximum memory size exceeded', 65536, 'RangeError: WebAssembly.Memory(): could not allocate memory', 7, 1, ...Array(4).fill('RangeError: Array buffer allocation failed'), 7, true]);
 
   // A box with borders at the end of a long page, whose picture is made in strips, and one in a round clip.
   await check('borders', async page => {

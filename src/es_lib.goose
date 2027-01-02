@@ -680,11 +680,15 @@ recursive fn len_of(es: Es&, o: Val) -> i64, bool {
 // The most arguments of a call that come from a list. Other engines stop sooner. Without a
 // limit, {length: 2 ** 32} would take all the memory of the page.
 const MAX_ARGS: i64 = 1048576;
+// Whether n more arguments fit on the stack. Calls inside calls share it, so they have
+// room for a few lists of that size, and not for one each.
+const MAX_STACKED: i64 = 4194304;
+fn args_fit(es: const Es&, n: i64) -> bool { return n <= MAX_ARGS && es.sp + n <= MAX_STACKED; }
 // Puts the items of an array-like on the stack as arguments, and returns how many they are.
 recursive fn push_list(es: Es&, list: Val) -> i64, bool {
     let len, ok = len_of(es, list);
     if !ok { return 0, false; }
-    if len > MAX_ARGS { return 0, throw_range(es, "Maximum call stack size exceeded"); }
+    if !args_fit(es, len) { return 0, throw_range(es, "Maximum call stack size exceeded"); }
     // {length: n} has no items. Looking for each of them would also keep its name.
     let o = es.objs[list.r];
     if o.cls == OC_PLAIN && !es.kept_any && plain_object_proto_for(es, o.proto) && !indexed_properties(es, list.r) {
@@ -2128,7 +2132,7 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
                 if arr.k != VK_OBJ { throw_type(es, "CreateListFromArrayLike called on non-object"); return v_undef(), false; }
                 let ao = arr.r;
                 if es.objs[ao].cls == OC_ARRAY && es.objs[ao].count == 0 && es.objs[ao].seed_idx < 0 &&
-                   es.objs[ao].el_len <= es.objs[ao].el_cap && es.objs[ao].el_len <= MAX_ARGS &&
+                   es.objs[ao].el_len <= es.objs[ao].el_cap && args_fit(es, es.objs[ao].el_len) &&
                    plain_array_proto_for(es, es.objs[ao].proto) {
                     n = es.objs[ao].el_len;
                     if base + 2 + n > es.stack.len { es.stack.resize(base + 2 + n + 16, Val {}); }
