@@ -1717,6 +1717,7 @@ export class Frame {
         referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, emulated: page.emulation.for(this.origin), touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
         // The window of an initial empty document stays for the next one.
         ...(this.windowName !== undefined ? { windowName: this.windowName } : {}),
+        ...(page.popupChain ? { popupChain: page.popupChain } : {}),
         initialWindow:!this.rewritten && (this.main ? wasInitial && this._doc === 2 : this._doc === 1) && !this.object && this.engine instanceof Seat &&
           this.origin !== 'null' && this.origin === (this.main ? page.popup?.origin : this.parent.origin),
         tabHistory:true, histLen:page.tabHistory.steps.length, histIndex:page.tabHistory.at, session,

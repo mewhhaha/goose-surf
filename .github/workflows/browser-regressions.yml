@@ -3242,6 +3242,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/effect-extremes.mjs
           KS_HOST=out/ks-serve timeout 90s node test/effect-extremes.mjs
+      - &page_limits
+        name: Fill storage, argument lists, buffers and chains of popups on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 120s node test/page-limits.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/page-limits.mjs
       - &hostile_files
         name: Open damaged and oversized files on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3760,6 +3768,7 @@ jobs:
       - *canvas_drawing
       - *canvas_extremes
       - *effect_extremes
+      - *page_limits
       - *hostile_files
       - *report_attempt
       - *send_report

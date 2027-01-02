@@ -724,6 +724,8 @@ const localAncestor = t => {
   if (K.sandbox && (k.inFrame || !mayNavigateTop(K))) return null;
   return k;
 };
+// Popups that open popups would go on until there is no memory for any page.
+const POPUP_CHAIN = 20;
 // `by` is the link or form that asks for it, and `sent` what comes along.
 const openWindow = (url, t, f, by = null, sent = null, user = false, entries = null) => {
   const noopener = by ? opensAlone(by, t) : /\bno(opener|referrer)\b/.test(str(f === undefined ? '' : f));
@@ -765,6 +767,8 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
   if (!K.sandbox) while (holder && (holder.left || !holder.frameNamed(t))) holder = holder.frameParent;
   if (holder?.frameNamed(t, url, sent, by, user, entries)) return holder.frameWindow(holder.frameNamed(t));
   if (!K.may('popups') || going()) return null;
+  const gesture = K.userActive();
+  if (!gesture && K.popupChain >= POPUP_CHAIN) return null;
   // A new named window has no document to cancel an earlier form for it.
   if (t && lc(t) !== '_blank' && !url.startsWith('javascript:')) plannedForms.delete(t);
   // Features with a size ask for a window apart, of that size.
@@ -793,12 +797,11 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
     popupPlaces.set(slot,{id, gone:made.gone});
     K.realms = K.docs = true;
   }
-  const gesture = K.userActive();
   K.consumeActivation();
   $.post('open', JSON.stringify({ url: slot && !isBlank(url) && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size, ...sent, ...(by ? {link:true} : {}), policy, gesture, features:f === undefined ? '' : str(f), ...(lc(t) !== '_blank' && t !== '' ? { name:t } : {}), ...askedBy(true) }));
   if (slot) {
     const inner = made.make(size?.[0], size?.[1]);
-    inner.start(isBlank(url) ? url : 'about:blank','',{opener:K.url,csp:K.policyList(),...(lc(t) !== '_blank' ? { windowName:t } : {}),tabHistory:K.tabHistory,referrer:/^https?:/.test(K.url) ? K.url : ''});
+    inner.start(isBlank(url) ? url : 'about:blank','',{opener:K.url,popupChain:gesture ? 0 : K.popupChain + 1,csp:K.policyList(),...(lc(t) !== '_blank' ? { windowName:t } : {}),tabHistory:K.tabHistory,referrer:/^https?:/.test(K.url) ? K.url : ''});
     inner.boot();
     inner.readyState = 'complete';
     const starts = K.starts?.popup;
@@ -3573,6 +3576,7 @@ K.start = (url, html, o) => {
   K.secure = o.secure;
   K.hidden = o.hidden === undefined && o.frame && embedder ? !!embedder.hidden : !!o.hidden;
   K.tabBlurred = o.tabBlurred === undefined && o.frame && embedder ? !!embedder.tabBlurred : !!o.tabBlurred;
+  K.popupChain = o.popupChain ?? (o.frame && embedder?.popupChain || 0);
   // Time begins where the navigation did.
   const ago = o.times?.ago ?? 0;
   originTicks = $.clockTicks() - Math.round(ago * 10);
