@@ -366,3 +366,62 @@ export const mediaReceivers = async ({ page }) => {
   });
   assert.deepEqual(said, Array(4).fill([...Array(4).fill('TypeError'), 'rejected TypeError']).flat());
 };
+
+// The cues of a showing track are over the video, where their settings and those before them
+// leave room. ::cue and the STYLE blocks of their file say how they look, and nothing else does.
+export const cuesOverVideo = async ({ page }) => {
+  const width = 400, height = 240, green = '0,128,0', blue = '0,0,255', red = '255,0,0';
+  await page.setViewportSize({ width, height });
+  await page.setContent(`<!doctype html><style>
+    body { margin: 0 } video { display: block; width: 320px; height: 180px; padding: 10px; background: white }
+    ::cue { font: 20px/20px monospace; color: rgb(${green}); background: rgb(${green}); padding: 50px; border: 9px solid red }
+    ::cue(b) { color: rgb(${blue}); background: rgb(${blue}) } ::cue(.other) { background: rgb(${red}) } div b { background: red }
+  </style><video id=v muted></video>`);
+  // Where a colour shows: its left, top, right and bottom, in the coordinates of the video's picture.
+  const seen = async colour => {
+    const shot = colors(await page.screenshot({ clip: { x: 0, y: 0, width, height } }), width, height), box = [Infinity, Infinity, -1, -1];
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const at = (y * width + x) * 3;
+      if ([...shot.subarray(at, at + 3)].join() !== colour) continue;
+      box[0] = Math.min(box[0], x - 10); box[1] = Math.min(box[1], y - 10); box[2] = Math.max(box[2], x - 9); box[3] = Math.max(box[3], y - 9);
+    }
+    return box[2] < 0 ? null : box;
+  };
+  const show = (...cues) => page.evaluate(async cues => {
+    const t = v.textTracks[0];
+    while (t.cues.length) t.removeCue(t.cues[0]);
+    for (const [text, more] of cues) t.addCue(Object.assign(new VTTCue(0, 60, text), more));
+    for (let i = 0; i < 3; i++) await new Promise(r => requestAnimationFrame(r));
+  }, cues);
+  await page.evaluate(async src => {
+    v.addTextTrack('subtitles').mode = 'showing';
+    v.src = src;
+    await v.play();
+    v.pause();
+  }, sound(70));
+  const near = (got, want, what) => assert(got && got.every((n, i) => want[i] === null || Math.abs(n - want[i]) <= 2), `${what}: ${got} is not near ${want}`);
+  await show(['XXXXX']);
+  const one = await seen(green), wide = one[2] - one[0];
+  near(one, [160 - wide / 2, 160, 160 + wide / 2, 180], 'at the bottom, in the middle');
+  // The page sees none of it.
+  assert.deepEqual(await page.evaluate(() => [v.childNodes.length, document.elementFromPoint(170, 180).id, document.querySelectorAll('b').length]), [0, 'v', 0]);
+  await show(['XXXXX', { line: 0, align: 'left' }], ['XX<b>XX</b>', { line: 0, align: 'left' }]);
+  near(await seen(green), [0, 0, wide, 40], 'two from the top');
+  near(await seen(blue), [wide * 2 / 5, 20, wide * 4 / 5, 40], 'the second has made room');
+  await show(['<c.other>X</c>', { snapToLines: false, line: 50, position: 100, positionAlign: 'line-right' }]);
+  near(await seen(red), [320 - wide / 5, 90, 320, 110], 'at its place in percent');
+  await page.evaluate(() => { v.textTracks[0].cues[0].line = 0; });
+  near(await seen(red), [320 - wide / 5, 0, 320, 20], 'moved by a script');
+  // A file says how its own cues look, and no others.
+  await show(['XXXXX', { line: 0 }]);
+  await page.evaluate(src => new Promise(done => {
+    const t = Object.assign(document.createElement('track'), { kind: 'captions', src, onload: done });
+    v.append(t);
+    t.track.mode = 'showing';
+  }), 'data:text/vtt,' + encodeURIComponent(`WEBVTT\n\nSTYLE\n@import "/none.css";\n::cue { background: rgb(${red})\n\nSTYLE\n::cue { color: rgb(${red}) }\nvideo { display: none }\n\n00:00.000 --> 00:60.000\nX\n\n00:00.000 --> 01:00.000\nXXX`));
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  near(await seen(red), [160 - wide * 3 / 10, null, 160 + wide * 3 / 10, 180], 'by its own file');
+  near(await seen(green), [160 - wide / 2, 0, 160 + wide / 2, 20], 'not by that of another');
+  for (const t of [0, 1]) await page.evaluate(t => { v.textTracks[t].mode = 'hidden'; }, t);
+  assert.deepEqual([await seen(red), await seen(green)], [null, null]);
+};
