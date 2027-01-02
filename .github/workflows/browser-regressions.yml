@@ -3393,6 +3393,46 @@ jobs:
       - *deps
       - *build_script
       - *compile_browser
+      - name: Check out the DOM comparison baseline
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 183c8dc1fbbe486b50a01dfecab9912a81f481b2
+          path: .dom-base
+          persist-credentials: false
+      - name: Compare hot DOM access on this runner
+        run: |
+          (cd .dom-base && KS_NATIVE_HOST=0 bash build.sh --browser)
+          if perf stat -e instructions:u -- true; then
+            python3 tools/count-script-work.py .dom-base/out out --dom --repeat 5
+          fi
+          python3 - <<'PY'
+          import json, runpy, statistics, subprocess
+          w = runpy.run_path("tools/count-script-work.py")
+          median = statistics.median
+          def measure(out, call):
+              expr = """(() => { %s
+              const run = n => { for (let i=0; i<n; i++) { %s; } };
+              for (let i=0; i<30; i++) run(30);
+              const t = performance.now(); run(30000); return performance.now() - t;
+              })()""" % (w["SETUP"], call)
+              lines = [{"t":"commit", "url":"https://fixture.invalid/", "html":w["PAGE"],
+                        "metrics":{"width":1280, "height":800, "deviceScaleFactor":1}},
+                       {"t":"cdp", "id":1, "method":"Runtime.evaluate", "params":{"returnByValue":True,"expression":expr}}]
+              r = subprocess.run([out+"/ks-engine",out+"/assets"], check=True, timeout=30,
+                                 input="".join(json.dumps(x)+"\n" for x in lines), text=True, stdout=subprocess.PIPE)
+              result = next(m["result"] for m in map(json.loads,r.stdout.splitlines()) if m.get("id")==1)
+              assert "exceptionDetails" not in result, result
+              return round(result["result"]["value"], 3)
+          for call in ["x = document", "x = window", "x = customElements", "x = location", "x = location.href", "x = d.readyState", "focus()", "w.focus()", "x = d.hasFocus()", "x = history", "x = navigator"]:
+              pairs = []
+              for i in range(7):
+                  builds = [".dom-base/out","out"][::(-1 if i%2 else 1)]
+                  t = {out:measure(out,call) for out in builds}
+                  pairs.append([t[".dom-base/out"],t["out"]])
+              print("DOM timing",call,"ms",pairs,"medians",list(map(median,zip(*pairs))),"ratio",round(median([b/a for a,b in pairs if a>0]),3),flush=True)
+          PY
+          VERBOSE=1 KS_HOST=out/ks-serve node test/dom-call-steps.mjs
+          KS_HOST=out/ks-serve node test/html-dom-idl.mjs
       - name: Package the exact build for this run
         id: publish
         env:

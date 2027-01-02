@@ -59,7 +59,7 @@ const weakSet = Function.prototype.call.bind(WeakMap.prototype.set);
 // A getter here that only has to give something checks nothing but its receiver.
 // What it gives is kept apart, for when the receiver is already known.
 const givenBy = new Map();
-const realmMembers = (proto, type, names = Object.getOwnPropertyNames(proto)) => {
+const realmMembers = (proto, type, names = Object.getOwnPropertyNames(proto), fixed = null) => {
   const local = { type, ops: [], own: null, bare: undefined };
   const foreign = (slot, receiver, args) => {
     const owner = weakGet(treeState.bindings, receiver);
@@ -67,6 +67,26 @@ const realmMembers = (proto, type, names = Object.getOwnPropertyNames(proto)) =>
     // Inert documents and isolated globals use the normal receiver checks.
     if (type === 'Document' || type === 'Window') return applyMember(local.ops[slot], receiver, args);
     throw new TypeError('Illegal invocation');
+  };
+  // Choose the short path once, when installing the descriptor. Keep the
+  // original operation in its slot for borrowed calls and invalid receivers.
+  const direct = (name, key, slot) => {
+    if (type === 'Window' && key === 'value' && name === 'focus') {
+      // focus ignores extra arguments. A bare call targets this window too.
+      return { focus() {
+        if (this === G || this === undefined || this === null) return K.focusWindow();
+        return foreign(slot, this, []);
+      } }.focus;
+    }
+    if (key !== 'get') return;
+    const value = fixed?.[name];
+    if (value) return { [name]() { return this === G ? value : foreign(slot, this, []); } }[name];
+    // These values change during navigation. Read live state only for the
+    // current object. A replaced document goes through its original getter.
+    if (type === 'Document' && name === 'readyState')
+      return { [name]() { return this === K.document ? K.readyState : foreign(slot, this, []); } }[name];
+    if (type === 'Location' && name === 'href')
+      return { [name]() { return this === location ? K.url : foreign(slot, this, []); } }[name];
   };
   for (const name of names) {
     if (name === 'constructor') continue;
@@ -78,7 +98,7 @@ const realmMembers = (proto, type, names = Object.getOwnPropertyNames(proto)) =>
       const given = givenBy.get(op);
       // Nearly every call is for the object of this window. It needs no list of
       // arguments and nothing to be looked up.
-      const fn = (given ? { [name]() { return this === local.own ? given() : foreign(slot, this, []); } } :
+      const fn = direct(name, key, slot) || (given ? { [name]() { return this === local.own ? given() : foreign(slot, this, []); } } :
         key === 'get' ? { [name]() { return this === local.own ? op.call(this) : foreign(slot, this, []); } } :
         key === 'set' ? { [name](v) { return this === local.own ? op.call(this, v) : foreign(slot, this, [v]); } } :
         { [name](...args) { return (this ?? local.bare) === local.own ? op.apply(this, args) : foreign(slot, this, args); } })[name];
