@@ -1,21 +1,61 @@
-index 17ba520..0cb69e6 100644
 --- a/wpt-testdriver.mjs
 +++ b/wpt-testdriver.mjs
-@@ -219,10 +219,10 @@ export const TESTDRIVER_HOOK_SOURCE =
+@@ -210,20 +210,38 @@ export function resolveKey(value) {
+
+ export const TESTDRIVER_BINDING = "__ks_testdriver";
+
++const TESTDRIVER_COMMANDS = {
++  set_permission: 1,
++  delete_all_cookies: 0, get_all_cookies: 0, get_named_cookie: 1,
++  generate_test_report: 1,
++  minimize_window: 0, set_window_rect: 1, get_window_rect: 0,
++  set_global_privacy_control: 1, get_global_privacy_control: 0,
++  add_virtual_authenticator: 1, remove_virtual_authenticator: 1,
++  add_credential: 2, get_credentials: 1, remove_credential: 2, remove_all_credentials: 1, set_user_verified: 2,
++  set_spc_transaction_mode: 1,
++  create_virtual_pressure_source: 2, update_virtual_pressure_source: 3, remove_virtual_pressure_source: 1,
++};
++
+ export const TESTDRIVER_HOOK_SOURCE =
+   String.raw`
+ (() => {
+   const td = (globalThis.__ks_td = globalThis.__ks_td ||
+     { seq: 0, queue: [], pending: {} });
+
++  // Another window than this one, marked for the runner to look for. As in
++  // wptrunner, it has to be one whose properties are accessible.
++  const windowId = (window) => !window || window === globalThis ? null
++    : (window.__ks_td_window ??= Math.random().toString(36).slice(2));
++
    // Park a resolver, queue the request, ring the doorbell. The
    // binding may be absent (never registered) or refuse to send at
    // module-init scope — wpt-exec's poll drains the same queue.
 -  const request = (action, args) => {
-+  const request = (action, args, element) => {
++  const request = (action, args, element, context) => {
      const id = ++td.seq;
      return new Promise((resolve, reject) => {
 -      td.pending[id] = { resolve, reject };
+-      td.queue.push({ id, action, args });
++      const window = windowId(context ?? element?.ownerDocument?.defaultView);
 +      td.pending[id] = { resolve, reject, element };
-       td.queue.push({ id, action, args });
++      td.queue.push({ id, action, args, window });
        try {
          const ring = globalThis.` +
-@@ -291,6 +291,33 @@ export const TESTDRIVER_HOOK_SOURCE =
- 
+   TESTDRIVER_BINDING +
+@@ -245,8 +263,9 @@ export const TESTDRIVER_HOOK_SOURCE =
+       if (!rect && el.getBoundingClientRect) rect = el.getBoundingClientRect();
+     } catch (e) { rect = null; }
+     if (!rect) return null;
+-    const w = globalThis.innerWidth || 0;
+-    const h = globalThis.innerHeight || 0;
++    const view = el.ownerDocument?.defaultView ?? globalThis;
++    const w = view.innerWidth || 0;
++    const h = view.innerHeight || 0;
+     const left = Math.max(0, Math.min(rect.x, rect.x + rect.width));
+     const right = Math.min(w, Math.max(rect.x, rect.x + rect.width));
+     const top = Math.max(0, Math.min(rect.y, rect.y + rect.height));
+@@ -291,11 +310,38 @@ export const TESTDRIVER_HOOK_SOURCE =
+
    const install = (v) => {
      if (!v || typeof v !== "object") return;
 +    // Current-window console events only. The runner receives the actual
@@ -48,25 +88,196 @@ index 17ba520..0cb69e6 100644
      v.click = function (element, coords) {
        return request("click", {
          x: coords ? coords.x : 0,
-@@ -369,7 +396,7 @@ function buttonMask(button) {
+         y: coords ? coords.y : 0,
+-      });
++      }, element);
+     };
+     v.send_keys = function (element, keys) {
+       // WebDriver's Element Send Keys focuses the element first. We
+@@ -304,7 +350,7 @@ export const TESTDRIVER_HOOK_SOURCE =
+       try {
+         if (element && typeof element.focus === "function") element.focus();
+       } catch (e) {}
+-      return request("send_keys", { keys: String(keys) });
++      return request("send_keys", { keys: String(keys) }, element);
+     };
+     v.action_sequence = function (actions, context) {
+       let resolved;
+@@ -313,8 +359,14 @@ export const TESTDRIVER_HOOK_SOURCE =
+       } catch (e) {
+         return Promise.reject(e);
+       }
+-      return request("actions", { sources: resolved });
++      return request("actions", { sources: resolved }, null, context);
+     };
++    // What these take before the window that they are for.
++    for (const [name, count] of Object.entries(` +
++  JSON.stringify(TESTDRIVER_COMMANDS) +
++  String.raw`)) {
++      v[name] = (...values) => request("command", { name, values: values.slice(0, count) }, null, values[count]);
++    }
+   };
+
+   try {
+@@ -363,13 +415,106 @@ function buttonMask(button) {
+   }
+ }
+
++const fromBase64Url = (text) => Buffer.from(text, "base64url").toString("base64");
++const toBase64Url = (text) => Buffer.from(text, "base64").toString("base64url");
++
++// testdriver.js's commands by their names there, in terms of Chromium's protocol, as its own
++// driver has them. What a browser does not have is refused, and the test hears of it.
++// `url` is that of the window that the command is for and `top` that of the page around it.
++const COMMANDS = {
++  async set_permission({ send, url, top }, { descriptor, state }) {
++    await send("Browser.setPermission", {
++      permission: descriptor, setting: state, origin: new URL(top).origin, embeddedOrigin: new URL(url).origin,
++    });
++  },
++  async delete_all_cookies({ send, url }) {
++    const { cookies } = await send("Network.getCookies", { urls: [url] });
++    for (const { name, domain, path, partitionKey } of cookies)
++      await send("Network.deleteCookies", { name, domain, path, ...(partitionKey && { partitionKey }) });
++  },
++  async get_all_cookies({ send, url }) {
++    const { cookies } = await send("Network.getCookies", { urls: [url] });
++    return cookies.map(({ name, value, path, domain, secure, httpOnly, expires, sameSite }) => ({
++      name, value, path, domain, secure, httpOnly,
++      ...(expires > 0 && { expiry: Math.floor(expires) }), ...(sameSite && { sameSite }),
++    }));
++  },
++  async get_named_cookie(target, name) {
++    const cookie = (await COMMANDS.get_all_cookies(target)).find((c) => c.name === name);
++    if (!cookie) throw new Error(`no such cookie: ${name}`);
++    return cookie;
++  },
++  generate_test_report: ({ send }, message) => send("Page.generateTestReport", { message }),
++  async get_window_rect({ send }) {
++    const { bounds } = await send("Browser.getWindowForTarget");
++    return { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height };
++  },
++  async set_window_rect(target, rect) {
++    const { windowId } = await target.send("Browser.getWindowForTarget");
++    // Chromium only takes a size or a place once the window is a normal one.
++    await target.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
++    const { x: left, y: top, width, height } = rect;
++    await target.send("Browser.setWindowBounds", { windowId, bounds: { left, top, width, height } });
++    return COMMANDS.get_window_rect(target);
++  },
++  // The test gets what the window was before, to put it back with set_window_rect().
++  async minimize_window(target) {
++    const before = await COMMANDS.get_window_rect(target);
++    const { windowId } = await target.send("Browser.getWindowForTarget");
++    await target.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
++    return before;
++  },
++  set_global_privacy_control: ({ send }, gpc) => send("Browser.setGlobalPrivacyControl", { gpc }),
++  get_global_privacy_control: ({ send }) => send("Browser.getGlobalPrivacyControl"),
++  async add_virtual_authenticator({ send }, config) {
++    await send("WebAuthn.enable");
++    const { protocol = "ctap2", isUserConsenting, ...options } = config;
++    const { authenticatorId } = await send("WebAuthn.addVirtualAuthenticator", { options: {
++      ...options,
++      protocol: protocol.startsWith("ctap2") ? "ctap2" : "u2f",
++      ...(protocol === "ctap2_1" && { ctap2Version: "ctap2_1" }),
++      automaticPresenceSimulation: isUserConsenting ?? true,
++    } });
++    return authenticatorId;
++  },
++  remove_virtual_authenticator: ({ send }, authenticatorId) =>
++    send("WebAuthn.removeVirtualAuthenticator", { authenticatorId }),
++  add_credential: ({ send }, authenticatorId, credential) => {
++    const copy = { ...credential };
++    for (const key of ["credentialId", "privateKey", "userHandle", "largeBlob"])
++      if (copy[key] !== undefined) copy[key] = fromBase64Url(copy[key]);
++    return send("WebAuthn.addCredential", { authenticatorId, credential: copy });
++  },
++  async get_credentials({ send }, authenticatorId) {
++    const { credentials } = await send("WebAuthn.getCredentials", { authenticatorId });
++    return credentials.map((credential) => {
++      const copy = { ...credential };
++      for (const key of ["credentialId", "privateKey", "userHandle", "largeBlob"])
++        if (copy[key] !== undefined) copy[key] = toBase64Url(copy[key]);
++      return copy;
++    });
++  },
++  remove_credential: ({ send }, authenticatorId, credentialId) =>
++    send("WebAuthn.removeCredential", { authenticatorId, credentialId: fromBase64Url(credentialId) }),
++  remove_all_credentials: ({ send }, authenticatorId) => send("WebAuthn.clearCredentials", { authenticatorId }),
++  set_user_verified: ({ send }, authenticatorId, { isUserVerified }) =>
++    send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified }),
++  set_spc_transaction_mode: ({ send }, mode) => send("Page.setSPCTransactionMode", { mode }),
++  create_virtual_pressure_source: ({ send }, source, { supported = true } = {}) =>
++    send("Emulation.setPressureSourceOverrideEnabled", { enabled: true, source, metadata: { available: supported } }),
++  update_virtual_pressure_source: ({ send }, source, state, ownContributionEstimate) =>
++    send("Emulation.setPressureDataOverride", { source, state, ...(ownContributionEstimate != null && { ownContributionEstimate }) }),
++  remove_virtual_pressure_source: ({ send }, source) =>
++    send("Emulation.setPressureSourceOverrideEnabled", { enabled: false, source }),
++};
++
+ /** @typedef {{
+  * page: import("puppeteer-core").Page,
+  * session: import("puppeteer-core").CDPSession
   * }} BridgeArgs */
- 
+
  /** @param {BridgeArgs} args
 - * @returns {{drain: () => Promise<void>, reset: () => void}} */
-+ * @returns {{drain: () => Promise<void>, reset: () => Promise<void>}} */
++ * @returns {{drain: () => Promise<void>, reset: () => Promise<void>, adopt: (popup: import("puppeteer-core").Page) => void}} */
  export function createTestdriverBridge({ page, session }) {
    const state = {
      x: 0,
-@@ -382,7 +409,7 @@ export function createTestdriverBridge({ page, session }) {
+@@ -382,16 +527,55 @@ export function createTestdriverBridge({ page, session }) {
      lastClickX: 0,
      lastClickY: 0,
    };
 -  let draining = false;
 +  let draining = null;
    let pendingWake = false;
- 
++  // Input goes to the page that has the window of a command, from where that window is in it.
++  let io = session;
++  let left = 0, top = 0;
++  const popups = new Map(); // page -> its session
++  let permitted = false;
++
++  // A frame without a document of its own could keep the runner waiting.
++  const soon = (promise) => Promise.race([
++    promise,
++    new Promise((_, fail) => setTimeout(fail, 1000, new Error("no answer from the frame"))),
++  ]);
++  const places = () => [page, ...popups.keys()].flatMap((tab) =>
++    tab.isClosed?.() ? [] : (tab.frames?.() ?? [tab]).map((frame) => ({ tab, frame })));
++
++  async function locate(window, place) {
++    if (!window) return place;
++    for (const other of places()) {
++      try {
++        if (await soon(other.frame.evaluate((id) => globalThis.__ks_td_window === id, window))) return other;
++      } catch { /* It may be on its way to another document. */ }
++    }
++    throw new Error("the window of the command is gone");
++  }
++
++  async function aim({ tab, frame }) {
++    io = tab === page ? session : await popups.get(tab);
++    left = top = 0;
++    for (; frame.parentFrame?.(); frame = frame.parentFrame()) {
++      const element = await frame.frameElement();
++      const [x, y] = await element.evaluate((e) => {
++        const { x, y } = e.getBoundingClientRect(), style = getComputedStyle(e);
++        return [x + e.clientLeft + parseFloat(style.paddingLeft), y + e.clientTop + parseFloat(style.paddingTop)];
++      });
++      await element.dispose();
++      left += x;
++      top += y;
++    }
++  }
+
    async function mouse(type, extra) {
-@@ -392,6 +419,7 @@ export function createTestdriverBridge({ page, session }) {
+-    await session.send("Input.dispatchMouseEvent", {
++    await io.send("Input.dispatchMouseEvent", {
+       type,
+       x: state.x,
        y: state.y,
        modifiers: state.modifiers,
        buttons: state.buttons,
@@ -74,9 +285,9 @@ index 17ba520..0cb69e6 100644
        ...extra,
      });
    }
-@@ -442,10 +470,14 @@ export function createTestdriverBridge({ page, session }) {
+@@ -442,13 +626,17 @@ export function createTestdriverBridge({ page, session }) {
    }
- 
+
    async function keyDown(value) {
 -    const k = resolveKey(value);
 +    const k = { ...resolveKey(value) };
@@ -89,10 +300,23 @@ index 17ba520..0cb69e6 100644
 +    if (!bit) state.lastClickAt = 0;
      if (bit) state.modifiers |= bit;
      const mods = state.modifiers | (k.shifted ? MOD_SHIFT : 0);
-     await session.send("Input.dispatchKeyEvent", {
-@@ -473,7 +505,8 @@ export function createTestdriverBridge({ page, session }) {
+-    await session.send("Input.dispatchKeyEvent", {
++    await io.send("Input.dispatchKeyEvent", {
+       type: "keyDown",
+       key: k.key,
+       code: k.code,
+@@ -460,7 +648,7 @@ export function createTestdriverBridge({ page, session }) {
+     });
+     const suppressed = (mods & (MOD_CTRL | MOD_META)) !== 0;
+     if (k.text && !suppressed) {
+-      await session.send("Input.dispatchKeyEvent", {
++      await io.send("Input.dispatchKeyEvent", {
+         type: "char",
+         key: k.key,
+         code: k.code,
+@@ -473,7 +661,8 @@ export function createTestdriverBridge({ page, session }) {
    }
- 
+
    async function keyUp(value) {
 -    const k = resolveKey(value);
 +    const k = { ...resolveKey(value) };
@@ -100,10 +324,19 @@ index 17ba520..0cb69e6 100644
      const bit = MODIFIER_BIT[k.key];
      state.heldKeys.delete(value);
      if (bit) {
-@@ -526,14 +559,42 @@ export function createTestdriverBridge({ page, session }) {
+@@ -486,7 +675,7 @@ export function createTestdriverBridge({ page, session }) {
+       }
+       if (!stillHeld) state.modifiers &= ~bit;
+     }
+-    await session.send("Input.dispatchKeyEvent", {
++    await io.send("Input.dispatchKeyEvent", {
+       type: "keyUp",
+       key: k.key,
+       code: k.code,
+@@ -526,14 +715,42 @@ export function createTestdriverBridge({ page, session }) {
      await pointerUp(0);
    }
- 
+
 +  const touches = new Map();
 +  let nextTouchId = 0;
 +
@@ -121,8 +354,8 @@ index 17ba520..0cb69e6 100644
 +          if (action.type === "pause") { if (action.duration > maxPause) maxPause = action.duration; continue; }
 +          if (action.type === "pointerMove") {
 +            const origin = action.origin ?? "viewport";
-+            t.x = origin === "pointer" ? t.x + (action.x ?? 0) : (action.x ?? 0);
-+            t.y = origin === "pointer" ? t.y + (action.y ?? 0) : (action.y ?? 0);
++            t.x = (origin === "pointer" ? t.x : left) + (action.x ?? 0);
++            t.y = (origin === "pointer" ? t.y : top) + (action.y ?? 0);
 +            if (t.down) touchMoves.push({ id: t.id, x: Math.round(t.x), y: Math.round(t.y) });
 +          } else if (action.type === "pointerDown") {
 +            t.down = true;
@@ -136,17 +369,36 @@ index 17ba520..0cb69e6 100644
 +        state.pen = source.parameters?.pointerType === "pen";
          await runAction(source, action);
        }
-+      if (touchStarts.length) await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touchStarts });
-+      if (touchMoves.length) await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touchMoves });
-+      if (touchEnds.length) await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: touchEnds });
++      if (touchStarts.length) await io.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touchStarts });
++      if (touchMoves.length) await io.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touchMoves });
++      if (touchEnds.length) await io.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: touchEnds });
 +      if (maxPause > 0) await new Promise(r => setTimeout(r, Math.min(maxPause, 200)));
      }
    }
- 
-@@ -562,9 +623,58 @@ export function createTestdriverBridge({ page, session }) {
+
+@@ -547,8 +764,8 @@ export function createTestdriverBridge({ page, session }) {
+         return pointerUp(action.button ?? 0);
+       case "pointerMove": {
+         const origin = action.origin ?? "viewport";
+-        const x = origin === "pointer" ? state.x + (action.x ?? 0) : (action.x ?? 0);
+-        const y = origin === "pointer" ? state.y + (action.y ?? 0) : (action.y ?? 0);
++        const x = (origin === "pointer" ? state.x : left) + (action.x ?? 0);
++        const y = (origin === "pointer" ? state.y : top) + (action.y ?? 0);
+         return pointerMove(x, y, action.duration ?? 0);
+       }
+       case "keyDown":
+@@ -556,21 +773,80 @@ export function createTestdriverBridge({ page, session }) {
+       case "keyUp":
+         return keyUp(action.value);
+       case "scroll":
+-        return wheelScroll(action.x ?? 0, action.y ?? 0, action.deltaX ?? 0, action.deltaY ?? 0);
++        return wheelScroll(left + (action.x ?? 0), top + (action.y ?? 0), action.deltaX ?? 0, action.deltaY ?? 0);
+       default:
+         throw new Error(`unsupported action type: ${action.type}`);
      }
    }
- 
+
+-  async function perform(item) {
 +  let logging = false;
 +  session.on("Runtime.consoleAPICalled", ({ type, args, executionContextId }) => {
 +    if (!logging) return;
@@ -174,8 +426,10 @@ index 17ba520..0cb69e6 100644
 +    }).catch(() => {}); // Navigation can discard the source execution context.
 +  });
 +
-   async function perform(item) {
++  async function perform(item, place) {
      const args = item.args || {};
++    const target = await locate(item.window, place);
++    await aim(target);
      switch (item.action) {
 +      case "console":
 +        logging = !!args.enabled;
@@ -183,6 +437,7 @@ index 17ba520..0cb69e6 100644
 +      case "label":
 +      case "role": {
 +        if (!Number.isSafeInteger(item.id)) throw new Error("invalid request id");
++        if (place.frame.parentFrame?.() || place.tab !== page) throw new Error("only for elements of the test's own window");
 +        const { result } = await session.send("Runtime.evaluate", {
 +          expression: `globalThis.__ks_td.pending[${item.id}].element`,
 +        });
@@ -200,12 +455,26 @@ index 17ba520..0cb69e6 100644
 +        }
 +      }
        case "click":
-         return click(args.x ?? 0, args.y ?? 0);
+-        return click(args.x ?? 0, args.y ?? 0);
++        return click(left + (args.x ?? 0), top + (args.y ?? 0));
        case "send_keys":
-@@ -582,8 +692,8 @@ export function createTestdriverBridge({ page, session }) {
+         return sendKeys(args.keys ?? "");
+       case "actions":
+         return runActions(args.sources || []);
++      case "command": {
++        if (args.name === "set_permission") permitted = true;
++        const result = await COMMANDS[args.name]({
++          send: (method, params) => io.send(method, params), url: target.frame.url(), top: target.tab.url(),
++        }, ...args.values);
++        return result ?? null;
++      }
+       default:
+         throw new Error(`unknown testdriver action: ${item.action}`);
+     }
+@@ -582,8 +858,8 @@ export function createTestdriverBridge({ page, session }) {
      return JSON.stringify(t.queue.splice(0));
    })()`;
- 
+
 -  function settleSource(id, error) {
 -    const tail = error ? `p.reject(new Error(${JSON.stringify(error)}))` : "p.resolve()";
 +  function settleSource(id, error, result) {
@@ -213,7 +482,7 @@ index 17ba520..0cb69e6 100644
      return `(() => {
        const t = globalThis.__ks_td;
        const p = t && t.pending[${id}];
-@@ -597,7 +707,8 @@ export function createTestdriverBridge({ page, session }) {
+@@ -597,54 +873,71 @@ export function createTestdriverBridge({ page, session }) {
        pendingWake = true;
        return;
      }
@@ -223,25 +492,53 @@ index 17ba520..0cb69e6 100644
      try {
        do {
          pendingWake = false;
-@@ -615,9 +726,9 @@ export function createTestdriverBridge({ page, session }) {
-           continue;
-         }
-         for (const item of items) {
+-        let raw;
+-        try {
+-          raw = await page.evaluate(TAKE_QUEUE);
+-        } catch {
+-          return;
+-        }
+-        if (!raw) continue;
+-        let items;
+-        try {
+-          items = JSON.parse(raw);
+-        } catch {
+-          continue;
+-        }
+-        for (const item of items) {
 -          let error = null;
-+          let error = null, result;
++        for (const place of places()) {
++          const inner = place.tab !== page || place.frame.parentFrame?.();
++          let items;
            try {
 -            await perform(item);
-+            result = await perform(item);
-           } catch (err) {
-             error = `testdriver ${item.action} failed: ${String((err && err.message) || err).slice(
-               0,
-@@ -625,19 +736,26 @@ export function createTestdriverBridge({ page, session }) {
-             )}`;
+-          } catch (err) {
+-            error = `testdriver ${item.action} failed: ${String((err && err.message) || err).slice(
+-              0,
+-              200,
+-            )}`;
++            if (inner && !(await soon(place.frame.evaluate("!!globalThis.__ks_td?.queue.length")))) continue;
++            items = JSON.parse(await place.frame.evaluate(TAKE_QUEUE));
++          } catch {
++            continue;
++          }
++          for (const item of items ?? []) {
++            let error = null, result;
++            try {
++              result = await perform(item, place);
++            } catch (err) {
++              error = `testdriver ${item.args?.name ?? item.action} failed: ${String((err && err.message) || err).slice(
++                0,
++                200,
++              )}`;
++            }
++            try {
++              await place.frame.evaluate(settleSource(item.id, error, result));
++            } catch {}
            }
-           try {
+-          try {
 -            await page.evaluate(settleSource(item.id, error));
-+            await page.evaluate(settleSource(item.id, error, result));
-           } catch {}
+-          } catch {}
          }
        } while (pendingWake);
      } finally {
@@ -250,13 +547,17 @@ index 17ba520..0cb69e6 100644
 +      finish();
      }
    }
- 
+
 -  function reset() {
 +  async function reset() {
 +    // A binding can still be dispatching actions when a test reports
 +    // its result. Finish those actions on the document that sent them.
 +    if (draining) await draining;
 +    logging = false;
++    popups.clear();
++    // What a test was allowed is nothing to the next one.
++    if (permitted) await session.send("Browser.resetPermissions").catch(() => {});
++    permitted = false;
 +    touches.clear();
      state.x = 0;
      state.y = 0;
@@ -265,3 +566,19 @@ index 17ba520..0cb69e6 100644
      state.modifiers = 0;
      state.heldKeys.clear();
      state.clickCount = 0;
+     state.lastClickAt = 0;
+   }
+
+-  return { drain, reset };
++  // A window that the test has opened can send commands, too, and be sent some.
++  function adopt(popup) {
++    popups.set(popup, popup.createCDPSession());
++    popups.get(popup).catch(() => popups.delete(popup));
++    // Only some browsers give a popup the scripts of the page that opened it.
++    popup.evaluateOnNewDocument(TESTDRIVER_HOOK_SOURCE).catch(() => {});
++  }
++
++  return { drain, reset, adopt };
+ }
+
+ /** @param {import("puppeteer-core").CDPSession} session

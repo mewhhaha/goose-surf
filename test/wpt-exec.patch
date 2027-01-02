@@ -1136,7 +1136,7 @@
 -    /-crash(?:\.[\w-]+)*\.x?html?$/.test(testPath) || testPath.includes("/crashtests/");
 +  const { wantsPrintMedia, isCrashTest, isPrintCrashTest } = routing;
 
-@@ -822,18 +1482,87 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -822,18 +1482,89 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    page.on("pageerror", onPageError);
 +  const marker = isCrashTest ? crypto.randomUUID() : null;
 +  let departed = false, original = null;
@@ -1161,7 +1161,8 @@
 +      for (const frame of popup.frames()) {
 +        try {
 +          const button = await frame.evaluateHandle(() => {
-+            if (globalThis.test_driver_internal?.in_automation !== false) return null;
++            // With the hook, the bridge has this click.
++            if (globalThis.__ks_td || globalThis.test_driver_internal?.in_automation !== false) return null;
 +            return document.querySelector('button[id^="wpt-test-driver-bless-"]');
 +          });
 +          try {
@@ -1172,6 +1173,7 @@
 +    };
 +    popups.set(popup, click);
 +    popup.on("load", click);
++    bridge?.adopt(popup);
 +  };
 +  page.on("popup", onPopup);
    let outcome;
@@ -1234,7 +1236,7 @@
 +      });
 +      if (hook) await page.removeScriptToEvaluateOnNewDocument(hook.identifier);
        lap("gotoMs");
-@@ -849,3 +1578,39 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -849,3 +1580,39 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        if (isCrashTest) {
 -        const crashTestResult = await runCrashTest(page, testPath, t0 + timeoutMs);
 +        if (!navigated && isTimeoutError(navError)) {
@@ -1275,7 +1277,7 @@
 +          setMedia,
 +        });
          lap("crashPollMs");
-@@ -855,9 +1620,45 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -855,9 +1622,45 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        let reftest = null;
 -      try {
 -        reftest = await detectReftest(page);
@@ -1326,12 +1328,12 @@
          reftest.testPath = testPath;
 -        reftest.href = referenceUrlForVariant(reftest.href, testPath);
          reftest.media = wantsPrintMedia ? "print" : "";
-@@ -867,2 +1668,4 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -867,2 +1670,4 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 +      // A failed navigation can leave the preceding variant's harness in the page.
 +      if (navError) throw navError;
        const scrapeDeadline = t0 + timeoutMs;
-@@ -882,4 +1685,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -882,4 +1687,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
            lap("pathCheckMs");
 -          // Reused pages may retain an old #log; reject readable pathname mismatches only.
 -          if (livePath && livePath !== testUrlPath) {
@@ -1339,7 +1341,7 @@
 +          // installed on this test's original path can attest to that.
 +          if (livePath && livePath !== testUrlPath && scraped.value.initialPath !== testUrlPath) {
            } else {
-@@ -902,2 +1706,17 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -902,2 +1708,17 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    } finally {
 +    finished = true;
 +    if (mediaSession) {
@@ -1357,13 +1359,13 @@
 +    popups.clear();
 +    page.off("console", onConsole);
      page.off("pageerror", onPageError);
-@@ -905,2 +1724,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -905,2 +1726,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 +  if (crashed) {
 +    return withProf({ actual: "CRASH", reason: String(crashed.message || crashed), subtests: [] });
 +  }
    if (outcome.kind === "deadline") {
-@@ -912,5 +1734,13 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -912,5 +1736,13 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    }
 +  if (cleanupFailure) {
 +    let actual = "TIMEOUT";
@@ -1378,7 +1380,7 @@
 -      actual: "CRASH",
 +      actual: failureStatus(outcome.err),
        reason: String((outcome.err && outcome.err.message) || outcome.err),
-@@ -947,5 +1777,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -947,5 +1779,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 +  let reason = null;
 +  if (harnessStatus === "OK" && !subtests.length && !Object.keys(counts ?? {}).length)
@@ -1388,7 +1390,7 @@
 -    reason: null,
 +    reason,
      source,
-@@ -969,2 +1802,13 @@ async function main() {
+@@ -969,2 +1804,13 @@ async function main() {
    }
 +  if (MANIFEST_TYPES.byPath) {
 +    const missingTypes = filtered.filter((t) => !MANIFEST_TYPES.byPath.has(t));
@@ -1402,14 +1404,14 @@
 +    }
 +  }
 
-@@ -1224,4 +2068,5 @@ async function main() {
+@@ -1224,4 +2070,5 @@ async function main() {
        inFlight.set(laneTag, { testPath, idx, startedAt: t0, engine });
 -      let r;
 +      let r, observed;
        try {
 +        observed = await observeTransport(page, WPT_BASE + testPath).catch(() => null);
          r =
-@@ -1261,3 +2106,7 @@ async function main() {
+@@ -1261,3 +2108,7 @@ async function main() {
          unexpected,
 +        ...(r.source ? { source: r.source } : {}),
 +        ...(r.manifestType ? { manifestType: r.manifestType } : {}),
@@ -1417,12 +1419,12 @@
          ...(r.profile ? { profile: r.profile } : {}),
 +        ...(observed ? { transport: observed() } : {}),
        };
-@@ -1269,3 +2118,3 @@ async function main() {
+@@ -1269,3 +2120,3 @@ async function main() {
 
 -      if ((r.actual === "TIMEOUT" || r.actual === "CRASH") && !r.synthetic) {
 +      if ((r.recyclePage || r.actual === "TIMEOUT" || r.actual === "CRASH") && !r.synthetic) {
          const alive = await probeKitesurf(engine, 2000);
-@@ -1481,2 +2330,5 @@ async function main() {
+@@ -1481,2 +2332,5 @@ async function main() {
                originalActual: old.actual,
 +              ...(r.source ? { source: r.source } : {}),
 +              ...(r.manifestType ? { manifestType: r.manifestType } : {}),

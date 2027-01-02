@@ -881,7 +881,7 @@ export class Browser {
       case 'Browser.grantPermissions': case 'Browser.resetPermissions': case 'Browser.setPermission': {
         const context = this.#context(p.browserContextId);
         if (method === 'Browser.grantPermissions') context.permissions.grant(p.origin, p.permissions);
-        else if (method === 'Browser.setPermission') context.permissions.set(p.origin, p.permission, p.setting);
+        else if (method === 'Browser.setPermission') context.permissions.set(p.origin && p.embeddedOrigin || p.origin, p.permission, p.setting);
         else context.permissions.reset();
         return Promise.all([...this.#pages.values()].filter(q => q.context === context).map(q => q.emulation.tell())).then(() => ({}));
       }
