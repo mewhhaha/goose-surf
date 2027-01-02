@@ -2417,7 +2417,7 @@ root struct Es {
     top_neg: f64 = 0.0,       // what negative margins took away from the last collapsed_top
     top_laid: bool = false, top_from: i64 = -1, // is it of boxes that are laid out? If not, the box around the one that is asked about
     top_memos: dictionary<i64, TopMemo> = dictionary<i64, TopMemo> {}, // by box * 2, and one more for whether they meet
-    vts: VtTree[>..] = [], vt_shots: VtShot[>..] = [], vt_now: i64 = -1, vt_wanted: bool = false, vt_ghost: bool = false, cue_only: bool = false, vt_types: dictionary<i64, i64> = dictionary<i64, i64> {}, vt_sized: dictionary<i64, VtSize> = dictionary<i64, VtSize> {},
+    vts: VtTree[>..] = [], vt_shots: VtShot[>..] = [], vt_now: i64 = -1, vt_wanted: bool = false, vt_ghost: bool = false, cue_only: i64 = 0, vt_types: dictionary<i64, i64> = dictionary<i64, i64> {}, vt_sized: dictionary<i64, VtSize> = dictionary<i64, VtSize> {},
     vt_whole: bool = false, vt_tight: bool = false,
     // Elements drawn in canvases: whether there may be any, the canvases, which
     // one an element is of, its own transform (with the number of that in

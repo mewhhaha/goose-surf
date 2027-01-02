@@ -9438,7 +9438,7 @@ fn css_match_rules(es: Es&, n: i64, pe: i64) {
         var region = false;
         while video >= 0 && es.nodes[video].ns == NS_CUE { if str_eq_ascii(es, es.nodes[video].name, "cue-region") { region = true; } video = es.nodes[video].parent; }
         if video >= 0 {
-            es.vt_now = n;
+            es.vt_now = if cue_part(es, n) == CUE_BACK { es.nodes[n].parent as i64 } else { n };
             css_match_collect(es, video, atom(es, if region && str_eq_ascii(es, es.nodes[n].name, "cue-region") { "cue-region" } else { "cue" }));
             es.vt_now = -1;
         }
@@ -10285,15 +10285,30 @@ fn highlight_property(p: i64) -> bool {
         p == X_TEXT_DECORATION_THICKNESS || p == X_TEXT_UNDERLINE_OFFSET ||
         p == X_FILL || p == X_STROKE || p == X_STROKE_WIDTH;
 }
+// What of a cue a rule is applied to: the box of all of it has no background, and what is
+// behind its text has nothing else.
+const CUE_BOX: i64 = 1;
+const CUE_BACK: i64 = 2;
+const CUE_OTHER: i64 = 3;
+fn cue_part(es: const Es&, n: i64) -> i64 {
+    if n < 0 || es.nodes[n].ns != NS_CUE { return 0; }
+    return if str_eq_ascii(es, es.nodes[n].name, "cue") { CUE_BOX } else if str_eq_ascii(es, es.nodes[n].name, "cue-back") { CUE_BACK } else { CUE_OTHER };
+}
 // What ::cue and ::cue-region can change.
-fn cue_property(p: i64) -> bool {
+fn cue_property(p: i64, part: i64) -> bool {
+    let back = p == X_BACKGROUND_COLOR || p == X_BACKGROUND_IMAGE || p == X_BACKGROUND_POSITION || p == X_BACKGROUND_SIZE ||
+        p == X_BACKGROUND_REPEAT || p == X_BACKGROUND_ORIGIN || p == X_BACKGROUND_CLIP || p == X_BACKGROUND_ATTACHMENT;
+    if part == CUE_BACK { return back; }
+    if back { return part != CUE_BOX; }
     return p == X_COLOR || p == X_OPACITY || p == X_VISIBILITY || p == X_WHITE_SPACE || p == X_TEXT_SHADOW ||
         p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE ||
-        p == X_TEXT_DECORATION_THICKNESS || p == X_TEXT_UNDERLINE_OFFSET || p == X_BACKGROUND_COLOR ||
-        p == X_BACKGROUND_IMAGE || p == X_BACKGROUND_POSITION || p == X_BACKGROUND_SIZE || p == X_BACKGROUND_REPEAT ||
-        p == X_BACKGROUND_ORIGIN || p == X_BACKGROUND_CLIP || p == X_BACKGROUND_ATTACHMENT ||
+        p == X_TEXT_DECORATION_THICKNESS || p == X_TEXT_UNDERLINE_OFFSET ||
         p == X_OUTLINE_COLOR || p == X_OUTLINE_STYLE || p == X_OUTLINE_WIDTH || p == X_OUTLINE_OFFSET ||
-        p == X_FONT_FAMILY || p == X_FONT_SIZE || p == X_FONT_STYLE || p == X_FONT_WEIGHT || p == X_FONT_VARIANT || p == X_LINE_HEIGHT;
+        p == X_FONT_FAMILY || p == X_FONT_SIZE || p == X_FONT_STYLE || p == X_FONT_WEIGHT || p == X_FONT_VARIANT || p == X_LINE_HEIGHT ||
+        part == CUE_OTHER && (p == X_ANIMATION_NAME || p == X_ANIMATION_DURATION || p == X_ANIMATION_DELAY ||
+            p == X_ANIMATION_TIMING_FUNCTION || p == X_ANIMATION_ITERATION_COUNT || p == X_ANIMATION_DIRECTION ||
+            p == X_ANIMATION_FILL_MODE || p == X_ANIMATION_PLAY_STATE || p == X_TRANSITION_PROPERTY || p == X_TRANSITION_DURATION ||
+            p == X_TRANSITION_DELAY || p == X_TRANSITION_TIMING_FUNCTION || p == X_TRANSITION_BEHAVIOR);
 }
 // The same for a declaration that is kept as text.
 fn cue_keeps(es: const Es&, name: i64) -> bool {
@@ -11415,7 +11430,7 @@ fn style_apply(es: Es&, st: i64, inl: i64) {
         }
         var hinted = es.hints.len == 0;
         var inline_pending = inl > 0;
-        let cue = es.styles[st].node >= 0 && es.nodes[es.styles[st].node].ns == NS_CUE;
+        let cue = cue_part(es, es.styles[st].node);
         for i in es.mlist.len {
             // Normal outer-tree ::part rules outrank even an inline
             // declaration in the shadow tree. Important order reverses.
@@ -11434,7 +11449,7 @@ fn style_apply(es: Es&, st: i64, inl: i64) {
             let r = es.rules[es.mlist[i]];
             es.cue_only = cue;
             style_decls(es, st, r.d0, r.dn, pass, false);
-            es.cue_only = false;
+            es.cue_only = 0;
         }
         es.cur_root = -1;
         es.cur_host = -1;
@@ -11453,7 +11468,7 @@ fn style_apply(es: Es&, st: i64, inl: i64) {
                 es.cur_imp = true;
                 es.cue_only = cue;
                 style_decls(es, st, r.d0, r.dn, pass, true);
-                es.cue_only = false;
+                es.cue_only = 0;
                 es.cur_imp = false;
             }
             es.cur_root = -1;
@@ -11855,7 +11870,7 @@ fn style_decls(es: Es&, st: i64, d0: i64, dn: i64, pass: i64, imp: bool) {
 fn keep_pass(es: const Es&, name: i64) -> i64 { return if dict_or(es.keep_bits, name, 0) == KEEP_FONT_FEATURE { 3 } else { 4 }; }
 // Keep a declaration that layout doesn't use, beside the custom properties.
 fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
-    if es.cue_only && !cue_keeps(es, name) { return; }
+    if es.cue_only != 0 && (es.cue_only == CUE_BACK || !cue_keeps(es, name)) { return; }
     // Layout reads the picture of a float's shape.
     if text >= 0 && str_eq_ascii(es, name, "shape-outside") { css_want(es, text, source, IMG_MASK); }
     if text >= 0 && str_starts_ascii(es, name, "marker") { filter_want(es, text, source, IMG_SERVER); }
@@ -13415,7 +13430,15 @@ fn line_source(es: const Es&, st: i64) -> i64 {
 // Compute a specified value into the style.
 // Calculations may come out beyond what a property allows.
 recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
-    if es.cue_only && !cue_property(p) { return; }
+    if es.cue_only != 0 {
+        if !cue_property(p, es.cue_only) { return; }
+        if es.cue_only != CUE_OTHER && v.k == CV_KW && v.s == W_INHERIT {
+            // A cue inherits from its video. The boxes in between are only there for its place.
+            var up = es.styles[st].node as i64;
+            while up >= 0 && es.nodes[up].ns == NS_CUE { up = es.nodes[up].parent as i64; }
+            if up >= 0 && es.nodes[up].style >= 0 { es.cvals[es.styles[st].values + p] = es.cvals[es.styles[es.nodes[up].style].values + p]; return; }
+        }
+    }
     if es.cq_self {
         if !highlight_property(p) { return; }
         // All of them are inherited, from the same highlight of the parent.
