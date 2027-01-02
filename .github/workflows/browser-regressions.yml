@@ -1851,7 +1851,7 @@ jobs:
         run: |
           set -o pipefail
           checks=(liveNavigationTiming debuggerSessionBreakpoints inspectorDetachedSubtree browserCapabilities moduleAttributeOrder mediaCapabilityReporting webglBufferTransfer)
-          checks+=(timedTextEvents mediaTrackLifecycle)
+          checks+=(timedTextEvents mediaTrackLifecycle cuesOverVideo)
           checks+=(resourceTiming timingAcrossGlobals frameHistoryEvents)
           checks+=(optionalPlatformApis)
           checks+=(digests hkdf symmetricCrypto aesModes cryptoCapabilities webCryptoGlobals webCryptoProviders)
