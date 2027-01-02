@@ -4007,9 +4007,9 @@ the Goose host ignores stale acknowledgements and stops sending frames.
 
 <!-- benchmarks:measured -->
 
-At `8c51057c` the scripted 500-row page took **128.94 ms** and
-**47.19 MiB** of browser-tree PSS. Against saved Chromium and Kitesurf results, Goose Surf was fastest on **7 of 24 local tasks** and used the least
-memory on **all 24**. See the [complete table](docs/benchmarks.md#chart-data)
+At `b50cee72` the scripted 500-row page took **19.12 ms**, and
+**47.19 MiB** of browser-tree PSS at `8c51057c`. Goose Surf was faster than Chromium on **23 of 24 tasks** and used the least
+memory on **all 24**. Chromium was fastest on WebAssembly validation. See the [complete table](docs/benchmarks.md#chart-data)
 and [individual samples](docs/local-workloads.json).
 
 <!-- /benchmarks:measured -->
@@ -4434,9 +4434,8 @@ acknowledged each PNG and checked the frame counter and progress bar.
 CPU per image is the median of each trial’s CPU time divided by the
 number of distinct images in that trial.
 
-Goose Surf `8c51057c` was measured on 2026-12-28.
-Chromium and Kitesurf use saved results from 2026-12-18 (`addcda0`). The reference machine differs from the current one.
-The median one-minute system load before each task was 43.8 for Goose Surf and 13.4 for the saved trials. Differences in load can affect timing.
+Goose Surf `8c51057c` ran on Linux x86-64, AMD Ryzen 7 3800X, 16 logical CPUs, and the others earlier on Linux x86-64, AMD Ryzen 7 7800X3D, 16 logical CPUs.
+The machines and their loads differ, so the rows don’t compare the browsers.
 
 | Browser | Distinct images | Images/s | 95th percentile gap | CPU per image | PSS |
 | --- | ---: | ---: | ---: | ---: | ---: |

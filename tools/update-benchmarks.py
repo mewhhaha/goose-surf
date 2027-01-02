@@ -6,6 +6,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
+import importlib.util
 import json
 import math
 import os
@@ -116,8 +117,6 @@ def time_key(task):
 def validate(samples, sizes):
     for name in ("revision", "measured", "system", "references", "chromium", "kitesurfImage"):
         require(samples[name] == sizes[name], f"Metadata differs between the two data files for {name}")
-    require(samples["references"]["benchmarkSha256"] == fingerprint(),
-            "The measurement code changed. Recheck all three browsers with --refresh-references.")
     if samples["sameRun"]:
         require(all(samples["references"][k] == samples[k] for k in ("revision", "system", "measured")),
                 "The joint run has inconsistent reference metadata.")
@@ -179,6 +178,8 @@ def measure(samples, sizes, args):
         env.setdefault("KITESURF_TEST_DEPS", str(ROOT / "examples"))
     if not args.refresh_references:
         validate(samples, sizes)
+        require(samples["references"]["benchmarkSha256"] == fingerprint(),
+                "The measurement code changed. Recheck all three browsers with --refresh-references.")
         print("Keeping the recorded Chromium and Kitesurf trials from", samples["references"]["revision"])
     revision = output("git", "rev-parse", "--short", "HEAD")
     if output("git", "status", "--porcelain", "--", "build.sh", "src", "host", "fonts", "tools/pack-assets.py"):
@@ -261,11 +262,28 @@ def replace_block(text, key, body):
     return before + start + "\n\n" + body.strip() + "\n\n" + end + rest.split(end, 1)[1]
 
 
+def hosted():
+    """What the Speed comparison workflow last measured: a description, and the times of Goose Surf and Chromium."""
+    spec = importlib.util.spec_from_file_location("bench_overall", ROOT / "tools/bench-overall.py")
+    bench = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bench)
+    data = bench.recorded()["overall"]
+    times = {task: [median(filter(None, (bench.duration(job, task, kind) for job in data["jobs"]))) for kind in bench.BROWSERS]
+             for task in TASKS + ["startup"]}
+    ratios = {name: median(values) for name, values in bench.ratios(data, "goose", "chromium").items()}
+    return data, times, ratios
+
+
 def render(samples, sizes):
     data = samples["workloads"]
     files = {}
+    # Times only say something about two browsers that ran on one machine.
+    # Without that for the local samples, they come from the workflow.
+    speed, times_of, ratios = (None, None, None) if samples["sameRun"] else hosted()
 
     def series(task, field=None):
+        if times_of and field is None:
+            return times_of[task]
         field = field or time_key(task)
         divisor = 1024 if field == "pss" else 1
         return [data[task]["browsers"][k]["median"][field] / divisor
@@ -288,15 +306,19 @@ def render(samples, sizes):
     pss = series("script", "pss")
     startup = series("startup")
     paint, canvas = series("paint"), series("canvas")
-    live_fps = series("stream")
+    live_fps = series("stream", "deliveredFps")
     installed, linked, full = map(runtime, ("installedBytes", "withLinkedLibrariesBytes", "withAllLibrariesBytes"))
-    leads = sum(series(task)[0] < min(series(task)[1:]) for task in TASKS)
+    def fastest(task):
+        """The place of the fastest browser. Medians over several machines can't tell, the ratios from each can."""
+        times = series(task)
+        return int(ratios[task] >= 1) if speed else times.index(min(times))
+
+    leads = sum(fastest(task) == 0 for task in TASKS)
     low_ram = sum(series(task, "pss")[0] < min(series(task, "pss")[1:]) for task in TASKS)
     count = len(TASKS)
     ram_count = f"all {count}" if low_ram == count else f"{low_ram} of {count}"
-    comparison_basis = "" if samples["sameRun"] else "Against saved Chromium and Kitesurf results, "
-    verdict = (f"{comparison_basis}Goose Surf was fastest on **{leads} of {count} local tasks** and used the least\n"
-               f"memory on **{ram_count}**.")
+    verdict = (f"Goose Surf was {'faster than Chromium' if speed else 'fastest'} on **{leads} of {count} tasks** "
+               f"and used the least\nmemory on **{ram_count}**.")
     # Distinguish the record filter from the separate row replacement test.
     # Only name outright winners, and keep the summary short.
     names = {
@@ -313,26 +335,19 @@ def render(samples, sizes):
     }
     if 0 < count - leads <= 4:
         for i in (1, 2):
-            wins = []
-            for task in TASKS:
-                times = series(task)
-                if times[i] == min(times) and times.count(times[i]) == 1:
-                    wins.append(names[task])
+            wins = [names[task] for task in TASKS if fastest(task) == i]
             if wins:
                 listing = " and ".join(wins) if len(wins) <= 2 else ", ".join(wins[:-1]) + ", and " + wins[-1]
                 verdict += f" {LABELS[i]} was fastest on {listing}."
-    note = (f"Goose Surf `{revision}` was measured on {samples['measured']}.\n"
-            f"Chromium and Kitesurf use saved results from {refs['measured']} (`{refs['revision']}`).")
-    if samples["system"] != refs["system"]:
-        note += " The reference machine differs from the current one."
-    if samples["sameRun"]:
+    memory_note = (f"Memory is that of Goose Surf `{revision}` on {samples['measured']} and of {chrome} and Kitesurf on "
+                   f"{refs['measured']}.")
+    if speed:
+        note = (f"The times are from [hosted virtual machines with 4 CPUs]({{docs}}#overall-against-chromium), where "
+                f"Goose Surf `{speed['builds']['goose']['revision']}`\nand {chrome} took turns on {speed['measured']}. "
+                f"They are medians over {len(speed['jobs'])} machines. {memory_note}")
+    else:
         note = (f"We tested Goose Surf `{revision}`, {chrome} and Kitesurf on one shared\n"
                 f"Linux machine on {samples['measured']}, rotating browser order between trials.")
-    else:
-        load = median(data[t]["loadAverage1mBefore"] for t in TASKS)
-        reference = median(data[t]["referenceLoadAverage1mBefore"] for t in TASKS)
-        note += (f"\nThe median one-minute system load before each task was {load:.1f} for Goose Surf "
-                 f"and {reference:.1f} for the saved trials. Differences in load can affect timing.")
 
     comparison = ""
     if extra := samples.get("scriptComparison"):
@@ -353,14 +368,20 @@ def render(samples, sizes):
         if "loadAverage1mBefore" in extra:
             comparison += f" The one-minute system load was {extra['loadAverage1mBefore']:.1f} before this comparison."
 
+    overall = "" if not speed else f"""
+Over [30 tasks that count alike](docs/benchmarks.md#overall-against-chromium) it takes **{ratios["all"]:.2f} times as long as Chromium**:
+{ratios["Animation and capture"]:.2f} for captures, {ratios["Startup"]:.2f} for startup, {ratios["Pages and scripts"]:.2f} for pages and scripts, and {ratios["comp0"]:.2f} for a React component library’s
+tests and docs pages, where it is the slower one.
+"""
     readme = f"""
 {verdict}
+{overall}
 The [Linux x64 runtime](ROADMAP.md#distribution-size) takes **{installed[0]:.2f} MiB** on disk,
 compared with {installed[1]:.2f} MiB for Chromium’s headless shell and {installed[2]:.2f} MiB for
 Kitesurf with `workerd`. Including linked libraries brings Goose Surf to {full[0]:.2f} MiB.
 
-{note}
-Each chart shows the median of {RUNS} trials in an open browser. Lower is better.
+{note.replace("{docs}", "docs/benchmarks.md")}
+Each chart shows medians in an open browser. Lower is better.
 
 ### Render a 500-row page and capture a PNG in {page[0]:.2f} ms
 
@@ -372,7 +393,6 @@ the 1280 × 800 PNG.
 
 [Starting a fresh browser](docs/benchmarks.md#starting-a-fresh-browser) and running the same task
 took **{startup[0]:.2f} ms** in Goose Surf and {startup[1]:.2f} ms in Chromium.
-We excluded Kitesurf because its endpoint was already running.
 
 ### {pss[0]:.2f} MiB of memory after the screenshot
 
@@ -395,7 +415,9 @@ We paused 48 moving boxes. Each measurement starts when we set the animation
 time and ends when Playwright receives the PNG.
 
 {figure("animation", "Animation seek and PNG capture in milliseconds", paint, "ms")}
-
+"""
+    if not speed:
+        readme += f"""
 In a separate [live capture test](ROADMAP.md#live-capture-during-animation), Goose Surf
 delivered **{live_fps[0]:.2f} distinct images per second**, Chromium {live_fps[1]:.2f} and Kitesurf {live_fps[2]:.2f}.
 """
@@ -408,45 +430,41 @@ delivered **{live_fps[0]:.2f} distinct images per second**, Chromium {live_fps[1
 The selection includes several related capture scenes,
 so the count depends on the mix of tests.
 
-{note}
+{note.replace("{docs}", "")}
 """
-    summary += f"\nGoose Surf ran on {samples['system']}."
-    if samples["system"] != refs["system"]:
-        summary += f" The references ran on {refs['system']}."
-
-    def load_range(key):
-        readings = [data[task][key] for task in TASKS + EXTRA]
-        return f"{min(readings):.1f} to {max(readings):.1f}"
-
-    summary += ("\n\nThe one-minute system load average before each task ranged from "
-                + load_range("loadAverage1mBefore"))
-    if samples["sameRun"]:
-        summary += ". Machine load can affect timing."
+    if speed:
+        summary += f"""
+An earlier version of this page divided times of Goose Surf on an {samples["system"].split(", ")[1]} by saved times
+of the other browsers on a faster {refs["system"].split(", ")[1]}, and the two ran under different loads. Those ratios
+were not valid, and they are gone.
+"""
     else:
-        summary += (" for Goose Surf and from " + load_range("referenceLoadAverage1mBefore")
-                    + " for the cached references. Different loads can affect elapsed time. "
-                    "Use `--bust-cache` to compare all three in one run.")
+        readings = [data[task]["loadAverage1mBefore"] for task in TASKS + EXTRA]
+        summary += (f"\nAll ran on {samples['system']}. The one-minute system load average before each task ranged from "
+                    f"{min(readings):.1f} to {max(readings):.1f}. Machine load can affect timing.")
     text = replace_block(text, "summary", summary)
     for section, tasks in [("pages", WORK), ("capture", CAPTURE)]:
         table = [f"| Task | Goose Surf | {chrome} | Kitesurf |", "| --- | ---: | ---: | ---: |"]
         for task in tasks:
             # Keep task descriptions editable alongside the tables.
-            labels = re.findall(rf"^\| ([^|\n]+\(`{task}`\)) \|", text, re.M)
+            own = text.split(f"<!-- benchmarks:{section} -->")[1].split(f"<!-- /benchmarks:{section} -->")[0]
+            labels = re.findall(rf"^\| ([^|\n]+\(`{task}`\)) \|", own, re.M)
             require(len(labels) == 1, f"Missing or duplicated benchmark row for {task}")
             times = series(task)
             cells = [labels[0]]
-            for value, ram in zip(times, series(task, "pss")):
-                elapsed = f"**{value:.2f}**" if value == min(times) else f"{value:.2f}"
+            for i, ram in enumerate(series(task, "pss")):
+                value = times[i] if i < len(times) else None
+                elapsed = "—" if value is None else f"**{value:.2f}**" if i == fastest(task) else f"{value:.2f}"
                 cells.append(f"{elapsed} / {ram:.1f}")
             table.append("| " + " | ".join(cells) + " |")
         text = replace_block(text, section, "\n".join(table))
     extra_table = [f"| Median | Goose Surf | {chrome} | Kitesurf |", "| --- | ---: | ---: | ---: |"]
-    for label, values in [
-        ("Launch to first PNG (ms)", startup),
+    live_rows = [] if speed else [
         ("Time between animation callbacks (ms)", series("motion")),
         ("Distinct images per second", live_fps),
         ("95th percentile gap between images (ms)", series("stream", "p95GapMs")),
-    ]:
+    ]
+    for label, values in [("Launch to first PNG (ms)", startup), *live_rows]:
         cells = [f"{v:.2f}" for v in values]
         if len(cells) < len(BROWSERS):
             cells.append("—")
@@ -455,17 +473,20 @@ so the count depends on the mix of tests.
 
     road = Path("ROADMAP.md")
     text = replace_block(road.read_text(), "measured", f"""
-At `{revision}` the scripted 500-row page took **{page[0]:.2f} ms** and
-**{pss[0]:.2f} MiB** of browser-tree PSS. {verdict} See the [complete table](docs/benchmarks.md#chart-data)
+At `{speed["builds"]["goose"]["revision"] if speed else revision}` the scripted 500-row page took **{page[0]:.2f} ms**, and
+**{pss[0]:.2f} MiB** of browser-tree PSS at `{revision}`. {verdict} See the [complete table](docs/benchmarks.md#chart-data)
 and [individual samples](docs/local-workloads.json).
 """)
+    live_note = note if not speed else (
+        f"Goose Surf `{revision}` ran on {samples['system']}, and the others earlier on {refs['system']}.\n"
+        "The machines and their loads differ, so the rows don’t compare the browsers.")
     live = [f"""The [live comparison](docs/local-workloads.json) used {STREAM_RUNS} runs of 180 animation
 callbacks. Each changed the page while 48 cards moved. The client
 acknowledged each PNG and checked the frame counter and progress bar.
 CPU per image is the median of each trial’s CPU time divided by the
 number of distinct images in that trial.
 
-{note}
+{live_note}
 
 | Browser | Distinct images | Images/s | 95th percentile gap | CPU per image | PSS |
 | --- | ---: | ---: | ---: | ---: | ---: |"""]

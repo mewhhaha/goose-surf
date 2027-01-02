@@ -1,0 +1,228 @@
+name: Speed comparison
+
+# Times Goose Surf against Chromium, and one commit of it against another.
+# docs/benchmarks.md says how to read the result. Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to measure
+        type: string
+        required: true
+        default: main
+      against:
+        description: Optional second branch, tag or commit to compare it with (the same one shows the noise)
+        type: string
+        default: ''
+      group:
+        description: Tasks to measure. Only all of them give an overall ratio
+        type: choice
+        default: all
+        options: [all, pages, capture, startup, comp0]
+      repeats:
+        description: Independent jobs, from 1 to 12. A result needs at least 5
+        type: string
+        default: '5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speed-comparison
+  cancel-in-progress: false
+
+env:
+  CHROMIUM_VERSION: 159.0.8154.112
+  CHROMIUM_SHA256: 698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
+  COMP0_PIN: bbc0d6c9be968b6ca7ea8a886681b0c2cf3692f9
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.plan.outputs.ref }}
+      against: ${{ steps.plan.outputs.against }}
+      commits: ${{ steps.plan.outputs.commits }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      group: ${{ steps.plan.outputs.group }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Check the inputs and find the commits
+        id: plan
+        env:
+          REF: ${{ inputs.ref }}
+          AGAINST: ${{ inputs.against }}
+          GROUP: ${{ inputs.group }}
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          commit() {
+            [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ && "$1" != *..* ]] || { echo "Not a branch, tag or commit." >&2; return 1; }
+            local name
+            for name in "refs/remotes/origin/$1" "refs/tags/$1" "$1"; do
+              git rev-parse --quiet --verify --end-of-options "$name^{commit}" && return
+            done
+            echo "No such commit in this repository." >&2
+            return 1
+          }
+          case "$GROUP" in all|pages|capture|startup|comp0) ;; *) echo "Unknown group." >&2; exit 1 ;; esac
+          [[ "$REPEATS" =~ ^([1-9]|1[0-2])$ ]] || { echo "Repeats go from 1 to 12." >&2; exit 1; }
+          ref="$(commit "$REF")"
+          against=
+          if [[ -n "$AGAINST" ]]; then against="$(commit "$AGAINST")"; fi
+          {
+            echo "ref=$ref"
+            echo "against=$against"
+            echo "group=$GROUP"
+            echo "commits=$(printf '%s\n' "$ref" $against | sort -u | jq -Rnc '[inputs]')"
+            echo "jobs=$(jq -nc "[range($REPEATS)]")"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      matrix:
+        commit: ${{ fromJSON(needs.plan.outputs.commits) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ matrix.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Build Goose Surf
+        env:
+          COMMIT: ${{ matrix.commit }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils liblz4-1
+          bash build.sh --browser
+          tar -czf build.tar.gz -C out ks-serve ks-engine assets
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: speed-build-${{ matrix.commit }}
+          path: build.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  # Every job measures all browsers on its own machine. Times from different
+  # machines are never divided by each other.
+  measure:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install the client and Chromium ${{ env.CHROMIUM_VERSION }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-liberation libasound2t64 libgbm1 libnss3 unzip
+          npm ci --prefix examples
+          curl --fail --location --silent --show-error --retry 3 --output "$RUNNER_TEMP/chromium.zip" \
+            "https://storage.googleapis.com/chrome-for-testing-public/$CHROMIUM_VERSION/linux64/chrome-headless-shell-linux64.zip"
+          echo "$CHROMIUM_SHA256  $RUNNER_TEMP/chromium.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/chromium.zip" -d "$RUNNER_TEMP/chromium"
+          sudo mv "$RUNNER_TEMP/chromium/chrome-headless-shell-linux64" /opt/goose-surf-ci-chromium
+          # Launching it with its own sandbox needs user namespaces.
+          profile="$RUNNER_TEMP/goose-surf-ci-chromium"
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {' '  userns,' '}' > "$profile"
+          sudo apparmor_parser -r "$profile"
+          /opt/goose-surf-ci-chromium/chrome-headless-shell --version | grep -F "$CHROMIUM_VERSION"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: needs.plan.outputs.group == 'all' || needs.plan.outputs.group == 'comp0'
+        with:
+          repository: mewhhaha/comp0
+          ref: ${{ env.COMP0_PIN }}
+          path: comp0
+          persist-credentials: false
+      - name: Install and build comp0
+        if: needs.plan.outputs.group == 'all' || needs.plan.outputs.group == 'comp0'
+        working-directory: comp0
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: speed-build-*
+          path: builds
+      - name: Measure
+        env:
+          REF: ${{ needs.plan.outputs.ref }}
+          AGAINST: ${{ needs.plan.outputs.against }}
+          GROUP: ${{ needs.plan.outputs.group }}
+          JOB: ${{ matrix.job }}
+        run: |
+          build() {
+            mkdir -p "builds/$2"
+            tar -xzf "builds/speed-build-$1/build.tar.gz" -C "builds/$2"
+          }
+          build "$REF" ref
+          export KS_REVISION="${REF:0:8}" KS_HOST=builds/ref/ks-serve KS_ENGINE=builds/ref/ks-engine KS_ASSETS=builds/ref/assets
+          if [[ -n "$AGAINST" ]]; then
+            build "$AGAINST" against
+            export BASE_REVISION="${AGAINST:0:8}" BASE_HOST=builds/against/ks-serve BASE_ENGINE=builds/against/ks-engine BASE_ASSETS=builds/against/assets
+          fi
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell KITESURF_TEST_DEPS="$PWD/examples"
+          if [[ -d comp0 ]]; then export COMP0="$PWD/comp0"; fi
+          export BLOCKS="$PWD/out/speed-$JOB.jsonl"
+          lscpu
+          # The rule for a block that counts was set before the first run.
+          python3 -u tools/bench-overall.py measure --group "$GROUP" --job "$JOB" --runs 6 \
+            --limit 0.5 --steal 3 --tries 3 --wait 15
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: speed-raw-${{ matrix.job }}
+          path: out/speed-*.jsonl
+          if-no-files-found: warn
+          retention-days: 90
+
+  report:
+    needs: [plan, measure]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: speed-raw-*
+          path: raw
+          merge-multiple: true
+      - name: Combine the jobs
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 tools/bench-overall.py collect raw/*.jsonl --output speed-result.json --url "$RUN_URL"
+          python3 tools/bench-overall.py summary speed-result.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: speed-result
+          path: speed-result.json
+          if-no-files-found: error
+          retention-days: 90
