@@ -512,9 +512,14 @@ export class Frame {
     child.close(reason);
     if (told) this.page.dropContexts(child);
   }
-  // The page crashed, and the documents in it are gone with it. Clients drop
-  // its frames when they hear of that, so they hear nothing more about them.
-  crashed() { for (const c of [...this.children.values()]) this.#remove(c, 'page closed'); }
+  // The page crashed, and the documents in it are gone with it. As in Chromium
+  // clients hear of each frame that goes, then of the crash, and nothing more.
+  crashed() {
+    for (const c of [...this.children.values()]) {
+      for (const f of [...c.tree()]) this.page.emit('Page', 'Page.frameDetached', { frameId: f.id, reason: 'remove' });
+      this.#remove(c, 'page closed');
+    }
+  }
 
   // ------------------------------------------------------------ events
   _event(m) {

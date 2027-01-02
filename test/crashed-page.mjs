@@ -1,6 +1,6 @@
-// A page whose process ends tells its clients once. The frames in it go with
-// it: a client drops them when it hears of the crash, and Playwright ends with
-// "Frame has been detached" when it hears about one of them after that.
+// A page whose process ends tells its clients that its frames are gone, and
+// then once of the crash. Playwright ends with "Frame has been detached" when
+// it hears about one of them after that.
 // KS_HOST names a native host; without it the Node host runs. With --chromium
 // CHROMIUM has to do the same.
 import assert from 'node:assert/strict';
@@ -14,8 +14,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 
 const native = process.env.KS_HOST || undefined, reference = process.argv.includes('--chromium');
 const profile = reference && mkdtempSync(join(tmpdir(), 'crashed-page-'));
-// One frame shares the page's process and has just loaded, so its network is
-// about to be idle. The other is of another site, with a process of its own,
+// One frame shares the page's process, as does the one in it. It has just
+// loaded, so its network is about to be idle. The other is of another site, with a process of its own,
 // and has something to tell all the time.
 const server = createServer((request, response) => {
   response.setHeader('content-type', 'text/html');
@@ -25,7 +25,7 @@ const server = createServer((request, response) => {
     let n = 0;
     setInterval(() => { history.replaceState(0, '', '#' + ++n); console.log(n); fetch('/more').catch(() => {}); }, 20);
   </script>`);
-  else response.end('near');
+  else response.end(request.url === '/near' ? 'near<iframe src="/deep"></iframe>' : 'deep');
 }).listen(0, '127.0.0.1');
 await once(server, 'listening');
 const url = `http://127.0.0.1:${server.address().port}/`;
@@ -103,10 +103,13 @@ try {
     const crash = events.findIndex(e => e.method === 'Inspector.targetCrashed');
     const sent = new Set(events.slice(0, crash).filter(e => e.method === 'Network.requestWillBeSent').map(e => e.params.requestId));
     const after = events.slice(crash + 1).filter(e => !(e.method.startsWith('Network.') && e.method !== 'Network.requestWillBeSent' && sent.has(e.params.requestId)));
-    const before = events.slice(0, crash).map(e => e.method).filter(m => m === 'Page.frameDetached');
-    console.log(`round ${round}: ${crashes.join(', ')}; before it ${before.length} frames detached`);
+    const attached = events.filter(e => e.method === 'Page.frameAttached').map(e => e.params);
+    const detached = events.slice(0, crash).filter(e => e.method === 'Page.frameDetached').map(e => e.params);
+    const inner = attached.find(f => attached.some(x => x.frameId === f.parentFrameId)).frameId;
+    console.log(`round ${round}: ${detached.map(f => f.frameId === inner ? 'inner frame' : 'frame').join(', ')}, ${crashes.join(', ')}`);
     assert.deepEqual(after, [], `round ${round}, after the crash`);
-    assert.deepEqual(before, [], `round ${round}, before the crash`);
+    assert.deepEqual(detached.map(f => [f.frameId, f.reason]).sort(), attached.map(f => [f.frameId, 'remove']).sort(), `round ${round}, the frames`);
+    assert.equal(attached.length, 3);
     assert.deepEqual(crashes.toSorted(), ['Inspector.targetCrashed', 'Target.targetCrashed'], `round ${round}, each once`);
     if (!reference) await until('end of the other process', () => family().length <= idle);
   }
