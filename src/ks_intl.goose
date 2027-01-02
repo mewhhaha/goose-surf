@@ -5,6 +5,7 @@ import std;
 import json;
 import ks_json_parse;
 import ks_intl_data;
+import ks_intl_ranges;
 
 fn field(o: json::Node?, key: const u8[:], fallback: const u8[:] = "") -> const u8[:] {
     let node = json::member(o, key);
@@ -902,38 +903,16 @@ fn result(p: const Parts&, split_parts: bool, out: u8[>..]&, unit: const u8[:] =
 fn same(a: const Parts&, i: i64, b: const Parts&, j: i64) -> bool {
     return kind(a,i) == kind(b,j) && value(a,i) == value(b,j);
 }
-fn interval(a: const Parts&, b: const Parts&, date: bool, split_parts: bool, out: u8[>..]&) {
+fn interval(a: const Parts&, b: const Parts&, split_parts: bool, out: u8[>..]&) {
     var p = Parts {};
     let n = a.spans.len;
     let m = b.spans.len;
     var left = 0;
     var right = 0;
     var sep: const u8[:] = "–";
-    if date { sep = " – "; }
     if a.text[..] == b.text[..] {
-        if !date { part(p, "approximatelySign", "~", 3); }
+        part(p, "approximatelySign", "~", 3);
         left = n;
-    } else if date {
-        var named = false;
-        var time = false;
-        var date_diff = false;
-        for i in n {
-            let k = kind(a,i);
-            if k == "month" && value(a,i).len > 0 && ascii::is_alpha(value(a,i)[0]) { named = true; }
-            if has("hour minute second",k) { time = true; }
-            if has("year month day",k) && (i >= m || !same(a,i,b,i)) { date_diff = true; }
-        }
-        if (!time && named) || (time && !date_diff) {
-            while left < min(n,m) && same(a,left,b,left) {
-                let k = kind(a,left);
-                if has("hour minute second",k) || (k == "month" && !time && kind(a,n-1) == "year" && value(a,n-1) != value(b,m-1)) { break; }
-                left += 1;
-            }
-            while right+left < min(n,m) && same(a,n-right-1,b,m-right-1) {
-                if !has("year era literal dayPeriod month",kind(a,n-right-1)) { break; }
-                right += 1;
-            }
-        }
     } else {
         if n > 0 && m > 0 && has("unit percentSign",kind(a,n-1)) && same(a,n-1,b,m-1) {
             right = 1;
@@ -1352,6 +1331,224 @@ fn render_date(tag: const u8[:], tz: const u8[:], pattern: const u8[:], input: c
     return !quote && pattern.len > 0;
 }
 
+// The next letters of a pattern that stand for a field, from `i` on: which
+// letter (0 at the end) and how many.
+fn next_field(pattern: const u8[:], i: i64&) -> u8, i64 {
+    var quote = false;
+    while i < pattern.len {
+        let c = pattern[i];
+        let start = i;
+        i += 1;
+        if c == '\'' { quote = !quote; }
+        if quote || !ascii::is_alpha(c) { continue; }
+        while i < pattern.len && pattern[i] == c { i += 1; }
+        return c, i-start;
+    }
+    return 0 as! u8, 0;
+}
+
+// One letter for all those of the same field.
+fn field_kind(c: u8) -> u8 {
+    if contains("Yu",c) { return 'y'; }
+    if c == 'L' { return 'M'; }
+    if contains("ec",c) { return 'E'; }
+    if contains("HkK",c) { return 'h'; }
+    if contains("bB",c) { return 'a'; }
+    if contains("OvVXx",c) { return 'z'; }
+    return c;
+}
+// How small the field is, from years (0) to fractions of a second.
+fn field_level(c: u8) -> i64 {
+    var kind = field_kind(c);
+    if kind == 'E' { kind = 'd'; }
+    if kind == 'a' { kind = 'h'; }
+    return position("yMdhmsS",kind);
+}
+
+// The largest field that differs between two dates, or 0.
+fn first_difference(tz: const u8[:], a: const u8[:], b: const u8[:]) -> u8 {
+    let from,_ = parse_int(head(a,'.'));
+    let to,_ = parse_int(head(b,'.'));
+    let from_offset,_ = zone(tz,from);
+    let to_offset,_ = zone(tz,to);
+    let x = from+from_offset*1000;
+    let y = to+to_offset*1000;
+    let from_year,from_month,from_day = civil(floordiv(x,86400000));
+    let to_year,to_month,to_day = civil(floordiv(y,86400000));
+    if from_year != to_year { return 'y'; }
+    if from_month != to_month { return 'M'; }
+    if from_day != to_day { return 'd'; }
+    if floordiv(x,43200000) != floordiv(y,43200000) { return 'a'; }
+    if floordiv(x,3600000) != floordiv(y,3600000) { return 'h'; }
+    if floordiv(x,60000) != floordiv(y,60000) { return 'm'; }
+    if floordiv(x,1000) != floordiv(y,1000) { return 's'; }
+    if x != y { return 'S'; }
+    return 0 as! u8;
+}
+
+// Does a pattern have a field of that level?
+fn shows(pattern: const u8[:], level: i64) -> bool {
+    var i = 0;
+    while true {
+        let c,_ = next_field(pattern,i);
+        if c == 0 { return false; }
+        if field_level(c) == level { return true; }
+    }
+}
+
+// Where the time in a pattern starts, or the zone if that comes first.
+fn first_clock(pattern: const u8[:]) -> i64 {
+    var i = 0;
+    while true {
+        let c,w = next_field(pattern,i);
+        if c == 0 { return pattern.len; }
+        if field_level(c) >= 3 || field_kind(c) == 'z' { return i-w; }
+    }
+}
+
+// What a pattern shows, as the rows of range_patterns() are named.
+fn range_key(pattern: const u8[:], key: u8[>..]&) {
+    var letters: u8[128] = [0; 128];
+    var widths: i64[128] = [0; 128];
+    var i = 0;
+    while true {
+        let c,w = next_field(pattern,i);
+        if c == 0 { break; }
+        letters[field_kind(c)] = c;
+        widths[field_kind(c)] = w;
+    }
+    for c in "GyMEdhmsSz" {
+        if letters[c] == 0 { continue; }
+        if c == 'M' && widths[c] == 4 { key.append("MMMM"); }
+        else if c == 'M' && widths[c] >= 3 { key.append("MMM"); }
+        else if c == 'E' && widths[c] == 4 { key.append("EEEE"); }
+        else if c == 'h' && contains("Hk",letters[c]) { key.push('H'); }
+        else { key.push(c); }
+    }
+}
+
+// Adds one side of a range (`source` 1 or 2), or what both share (3).
+fn range_side(tag: const u8[:], tz: const u8[:], pattern: const u8[:], input: const u8[:], source: i64, p: Parts&) -> bool {
+    if pattern.len == 0 { return true; }
+    var side = Parts {};
+    if !render_date(tag,tz,pattern,input,side) { return false; }
+    for i in side.spans.len {
+        // Text around the fields is of neither side.
+        var of = source;
+        if (i == 0 || i == side.spans.len-1) && kind(side,i) == "literal" { of = 3; }
+        part(p,kind(side,i),value(side,i),of);
+    }
+    return true;
+}
+
+// Adds one whole date after the other.
+fn range_whole(tag: const u8[:], tz: const u8[:], loc: const u8[:], pattern: const u8[:], a: const u8[:], b: const u8[:], p: Parts&) -> bool {
+    if !range_side(tag,tz,pattern,a,1,p) { return false; }
+    part(p,"literal",lookup2(range_patterns(),loc,":-"," – "),3);
+    return range_side(tag,tz,pattern,b,2,p);
+}
+
+// How the language writes a range for dates that first differ in `diff`. The
+// pattern for one date tells the fields, and what a row leaves open about them.
+fn range_row(loc: const u8[:], single: const u8[:], diff: u8, out: u8[>..]&) {
+    var key: u8[>..] = [];
+    key.push(':');
+    range_key(single,key);
+    key.push('.');
+    key.push(if diff == 'S' { 's' } else { diff });
+    let row = lookup2(range_patterns(),loc,key[..]);
+    var i = 0;
+    var done = 0;
+    while true {
+        let c,w = next_field(row,i);
+        if c == 0 { break; }
+        out.append(row[done..i-w]);
+        done = i;
+        var letter = c;
+        var width = w;
+        var j = 0;
+        while true {
+            let d,n = next_field(single,j);
+            if d == 0 { break; }
+            if field_kind(d) != field_kind(c) { continue; }
+            if contains("GyazS",c) || n == 5 { width = n; }
+            if contains("azhH",c) { letter = d; }
+            break;
+        }
+        repeat_char(out,letter,width);
+    }
+    out.append(row[done..]);
+}
+
+// The pattern for each of two whole dates, or the one for a single date.
+fn range_one(loc: const u8[:], single: const u8[:], diff: u8, out: u8[>..]&) {
+    var row: u8[>..] = [];
+    range_row(loc,single,diff,row);
+    let before,first,_ = split_once(row[..],'{');
+    let fields,_,sides = split_once(first,'}');
+    out.append(before);
+    out.append(fields);
+    if sides { out.append(row[rfind(row[..],"}")+1..]); }
+    if row.len == 0 { out.append(single); }
+}
+
+fn date_range(tag: const u8[:], tz: const u8[:], pattern: const u8[:], a: const u8[:], b: const u8[:], p: Parts&) -> bool {
+    var loc = date_locale(tag);
+    if lookup2(range_patterns(),loc,":-").len == 0 { loc = "en"; }
+    let diff = first_difference(tz,a,b);
+    let level = field_level(diff);
+    var smallest = -1;
+    var date_end = 0;
+    let clock = first_clock(pattern);
+    var i = 0;
+    while true {
+        let c,_ = next_field(pattern,i);
+        if c == 0 { break; }
+        smallest = max(smallest,field_level(c));
+        if i <= clock { date_end = i; }
+    }
+    if level < 0 || level > smallest { return range_side(tag,tz,pattern,a,3,p); }
+    var rest = pattern;
+    var row: u8[>..] = [];
+    if clock < pattern.len && date_end > 0 {
+        let between = pattern[date_end..clock];
+        var glue = 0;
+        while glue < between.len && between[between.len-1-glue] == ' ' { glue += 1; }
+        for style in split("yMd yMMMMd yMMMd",' ') {
+            let known = lookup2(date_glue(),loc,style);
+            if known.len > glue && ends_with(between,known) { glue = known.len; }
+        }
+        // The date comes with the month or the year that differs.
+        var day: u8[>..] = [];
+        if level < 3 && !shows(pattern,level) { range_one(loc,pattern[..clock-glue],diff,day); }
+        else { range_one(loc,pattern[..clock-glue],'t',day); }
+        if level < 3 {
+            var time: u8[>..] = [];
+            range_one(loc,pattern[clock..],'d',time);
+            day.append(pattern[clock-glue..clock]);
+            day.append(time[first_clock(time[..])..]);
+            return range_whole(tag,tz,loc,day[..],a,b,p);
+        }
+        if !range_side(tag,tz,day[..],a,3,p) { return false; }
+        part(p,"literal",lookup2(range_patterns(),loc,":,",", "),3);
+        rest = pattern[clock..];
+    }
+    if clock < pattern.len && level < 3 {
+        // Times of different days come with their dates, whichever part of those differs.
+        range_row(loc,rest,'d',row);
+    } else if !(keyword(tag,"ca") == "iso8601" && starts_with(rest,"y")) {
+        // That calendar has an order of its own, which the rows don't know.
+        range_row(loc,rest,diff,row);
+    }
+    if row.len == 0 { return range_whole(tag,tz,loc,rest,a,b,p); }
+    let before,first,_ = split_once(row[..],'{');
+    let from,middle,_ = split_once(first,'}');
+    let between,last,_ = split_once(middle,'{');
+    let to,after,_ = split_once(last,'}');
+    return range_side(tag,tz,before,a,3,p) && range_side(tag,tz,from,a,1,p) && range_side(tag,tz,between,a,3,p) &&
+        range_side(tag,tz,to,b,2,p) && range_side(tag,tz,after,a,3,p);
+}
+
 fn dates(op: const u8[:], tag: const u8[:], o: json::Node?, a: const u8[:], b: const u8[:], out: u8[>..]&) -> bool {
     var pattern: u8[>..] = [];
     pattern.append(field(o,"pattern"));
@@ -1368,45 +1565,11 @@ fn dates(op: const u8[:], tag: const u8[:], o: json::Node?, a: const u8[:], b: c
     }
     let tz = field(o,"timeZone","UTC");
     let parts = field(o,"parts") == "true";
-    if op == "dateRange" && a != b {
-        if keyword(tag,"ca") == "iso8601" {
-            let sk = field(o,"skeleton");
-            let greg = lookup2(patterns(), "en:", sk);
-            if sk == "yMMdd" { pattern.clear(); pattern.append("M/d/y"); }
-            else if greg.len > 0 { pattern.clear(); pattern.append(greg); }
-        }
-        let date,clock,combined = split_once(pattern[..]," 'at' ");
-        if combined {
-            var joined: u8[>..] = [];
-            joined.append(date); joined.append(", "); joined.append(clock);
-            pattern.clear(); pattern.append(joined[..]);
-        }
-        if starts_with(pattern[..],"H:") { insert_at(pattern,0,'H'); }
-    }
-    if op == "dateRange" && !contains(pattern[..],'y') {
-        let start_ms,_ = parse_int(a);
-        let end_ms,_ = parse_int(b);
-        let ao,_ = zone(tz,start_ms);
-        let bo,_ = zone(tz,end_ms);
-        let ad = floordiv(start_ms+ao*1000,86400000);
-        let bd = floordiv(end_ms+bo*1000,86400000);
-        let ay,am,_ = civil(ad);
-        let by,bm,_ = civil(bd);
-        if ad != bd && !contains(pattern[..],'d') && (contains(pattern[..],'h') || contains(pattern[..],'H') || contains(pattern[..],'k') || contains(pattern[..],'K')) {
-            let short_date = lookup2(patterns(), date_locale(tag), ":yMd", "M/d/y");
-            var combined: u8[>..] = [];
-            combined.append(short_date); combined.append(", "); combined.append(pattern[..]);
-            pattern.clear(); pattern.append(combined[..]);
-        } else if pattern[..] == "d" && ay != by { pattern.clear(); pattern.append("M/d/y"); }
-        else if pattern[..] == "d" && am != bm { pattern.clear(); pattern.append("M/d"); }
-    }
-    var left = Parts {};
-    if !render_date(tag,tz,pattern[..],a,left) { return false; }
+    var p = Parts {};
     if op == "dateRange" {
-        var right = Parts {};
-        if !render_date(tag,tz,pattern[..],b,right) { return false; }
-        interval(left,right,true,parts,out);
-    } else { result(left,parts,out); }
+        if !date_range(tag,tz,pattern[..],a,b,p) { return false; }
+    } else if !render_date(tag,tz,pattern[..],a,p) { return false; }
+    result(p,parts,out);
     return true;
 }
 
@@ -1859,7 +2022,7 @@ fn numbers(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?, 
             if has("ru uk pl cs sk",l) { json::format_string(out,value(right,0)); }
             else if has("fr pt",l) && value(left,0) == "one" && value(right,0) == "one" { json::format_string(out,"one"); }
             else { json::format_string(out,"other"); }
-        } else { interval(left,right,false,parts,out); }
+        } else { interval(left,right,parts,out); }
     }
     return true;
 }

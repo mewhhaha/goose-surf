@@ -1406,7 +1406,7 @@ const bindWindow = realmMembers(G, 'Window', [
   'window', 'location', 'top', 'customElements', 'originAgentCluster',
   'onmouseenter', 'onmouseleave', 'history', 'navigation', 'navigator', 'external', 'close', 'stop', 'focus', 'blur',
   'open', 'alert', 'confirm', 'prompt', 'print', 'postMessage', 'captureEvents', 'releaseEvents',
-]);
+], { __proto__: null, window: G, location, customElements: defaultRegistry, history: historyObj, navigator: navigatorObj });
 const bindNavigator = realmMembers(Navigator.prototype, 'Navigator', [
   'userAgent', 'appVersion', 'platform', 'vendor', 'language', 'languages', 'onLine',
   'cookieEnabled', 'hardwareConcurrency', 'maxTouchPoints', 'webdriver', 'product', 'appName',
