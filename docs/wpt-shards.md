@@ -98,7 +98,7 @@ python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --r
 ```
 
 The current version-8 size-five plan has SHA-256
-`DIGEST8`.
+`01314f194351aea94fe55c1081c295525b77de625392c83fe05f8764d798c4e4`.
 The digest includes the runner, scorecard and [site list](../test/wpt-sites.json)
 hashes. Each host has 15,350 shards with the same numbers and tests. They cover 72,479
 candidates, with zero gaps and zero duplicate variants across the shards and deferrals
