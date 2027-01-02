@@ -3,6 +3,7 @@ import { textOf, extractMime, isNoSniff, shaBase64, sniffBom, decodeAs, inHeader
 import { partitionOf, site } from './cookies.mjs';
 import { bytesOf } from './common.mjs';
 import { transportFetch } from './raw-http.mjs';
+import { prohibitsMixedContent } from './policy.mjs';
 
 // Ports no page may reach.
 const BAD_PORTS = new Set([0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
@@ -17,7 +18,7 @@ const TYPES = { document: 'Document', stylesheet: 'Stylesheet', image: 'Image', 
 // What a request is for, in the web's words. Modules and the scripts of workers are for more than one
 // thing, and say so in `dest`.
 const destinationOf = (kind, dest) => kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? dest || 'script' :
-  kind === 'worker' ? dest || 'worker' : kind === 'cspreport' ? 'report' : kind === 'image' || kind === 'script' || kind === 'font' ? kind : '';
+  kind === 'worker' ? dest || 'worker' : kind === 'cspreport' ? 'report' : kind === 'image' ? dest || 'image' : kind === 'script' || kind === 'font' ? kind : '';
 // The mode that goes with it. importScripts() asks like a <script>.
 const fetchModeOf = (kind, dest, mode, script) => script || kind === 'font' ? mode : kind === 'worker' && dest !== 'script' ? 'same-origin' : 'no-cors';
 const ACCEPT = {
@@ -1888,7 +1889,10 @@ export class PageNetwork {
     try {
       if (!frame.serviceWorker && !bypassWorkers && method === 'GET' && !body && headers.length === 0 &&
           !stream && !integrity && !referer && !required && !policy && !freshFont && !sourceSite &&
-          !bodySourceNull && asker === undefined && cache === 'default') {
+          !bodySourceNull && asker === undefined && cache === 'default' &&
+          !options.workerObj && !options.navInitiator && options.upgradeInsecure === undefined &&
+          options.prohibitsMixed === undefined && !options.imageset &&
+          !(frame.upgradeInsecureRequests && url.startsWith('http:'))) {
         prep = this._tryFastPrep(page, frame, id, loaderId, type, url, kind, mode, dest, credentials, referrer, startedMs);
       }
       if (prep) {
@@ -1935,7 +1939,7 @@ export class PageNetwork {
       return Promise.reject(e);
     }
   }
-  async _loadSlow(frame, id, type, startedMs, control, fastResumed, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker, initiator, worker, gpc = this._page.gpc }) {
+  async _loadSlow(frame, id, type, startedMs, control, fastResumed, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker, initiator, worker, workerObj = null, navInitiator = null, creator = false, imageset = false, upgradeInsecure, prohibitsMixed: prohibitsMixedArg, gpc = this._page.gpc }) {
     const page = this._page;
     const started = startedMs / 1000;
     const quietSW = !!(frame.serviceWorker || bypassWorkers), detailed = this.detailed && !quietSW;
@@ -1988,11 +1992,32 @@ export class PageNetwork {
           ?? extraKeys.find(x => x.toLowerCase() === low)
           ?? CASES.get(low) ?? k;
       };
+      const hostUpgrades = kind === 'document'
+        ? (!frame.main && !!(navInitiator?.upgradeInsecureRequests || frame.parent?.upgradeInsecureRequests))
+        : (workerObj ? !!(creator ? workerObj.outsideUpgradeInsecure : workerObj.upgradeInsecureRequests) : !!frame.upgradeInsecureRequests);
+      const upgrades = hostUpgrades || !!upgradeInsecure;
+      const navUpgradeSet = kind === 'document' && frame.main ? navInitiator?.upgradeNavigations ?? null : null;
+      const prohibitsMixed = prohibitsMixedArg ?? (kind === 'document' ? (!frame.main && prohibitsMixedContent(frame.parent)) : prohibitsMixedContent(frame, workerObj));
+      // Mixed Content Level 2 §3.2: autoupgrade only audio, video, and non-imageset images.
+      const mixedUpgradeable = kind === 'media' || (kind === 'image' && !imageset && dest !== 'object' && dest !== 'embed' && initiator !== 'object' && initiator !== 'embed');
+      const maybeUpgrade = u => {
+        if (u.protocol !== 'http:') return false;
+        if (upgrades || (navUpgradeSet !== null && navUpgradeSet.has(u.hostname)) || (prohibitsMixed && !isTrustworthy(u) && mixedUpgradeable)) {
+          u.protocol = 'https:';
+          if (u.port === '80') u.port = '';
+          return true;
+        }
+        return false;
+      };
       let hop = url, redirected = null, redirectHasExtraInfo = false, crossed = false, droppedBody = false, prevInterceptionId = null;
       const firstFrom = kind === 'document' ? frame.navigationSource : (sourceSite || frame.site);
       let fetchSite = kind === 'document' && (!firstFrom || !(firstFrom.startsWith('http:') || firstFrom.startsWith('https:'))) ? 'none' : 'same-origin';
       for (let n = 0; n <= MAX_REDIRECTS; n++) {
         const target = new URL(hop);
+        if (maybeUpgrade(target)) {
+          hop = target.href;
+          if (n === 0) timed.url = hop;
+        }
         if (isBadPortObj(target)) return fail('net::ERR_UNSAFE_PORT');
         const isHttp = target.protocol === 'http:' || target.protocol === 'https:';
         const from = kind === 'document' ? frame.navigationSource : (sourceSite || frame.site);
@@ -2118,8 +2143,7 @@ export class PageNetwork {
         }
         // What keeps a request from being sent at all.
         const kept = this.offline && target.protocol !== 'data:' ? ['net::ERR_INTERNET_DISCONNECTED']
-          : kind !== 'document' && target.protocol === 'http:' && !isTrustworthy(target) && /^https:/i.test(frame.site || frame.url) &&
-            ['font','script','module','stylesheet','worker','xhr','fetch','eventsource'].includes(kind) ? ['', 'mixed-content']
+          : target.protocol === 'http:' && !isTrustworthy(target) && prohibitsMixed ? ['', 'mixed-content']
           : isHttp && page.browser.blockRequest?.(hop,type) || this.blocked.length > 0 && this.blocked.some(p => globToRegExp('*' + p + '*').test(hop)) ? ['net::ERR_BLOCKED_BY_CLIENT'] : null;
         // An event stream's headers are the browser's own.
         const unsafeOf = () => kind === 'eventsource' ? [] : unsafeHeaders(request.headers.filter(([k]) => headers.some(([x]) => x.toLowerCase() === k.toLowerCase())));
@@ -2591,6 +2615,7 @@ export class PageNetwork {
           try { next = new URL(location.replace(/[\x80-\xff]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), hop); }
           catch { return fail('net::ERR_FAILED'); }
           if ((script || kind === 'document') && !/^https?:$/.test(next.protocol)) return fail('net::ERR_UNSAFE_REDIRECT');
+          maybeUpgrade(next);
           if (script && mode === 'cors' && (next.username || next.password) && (tainted || next.origin !== origin)) return refuse(hop, 'the redirect has credentials in its URL.');
           redirected = makeDescribed();
           redirectHasExtraInfo = hasExtraInfo;
@@ -2670,7 +2695,7 @@ export class PageNetwork {
           'the server responded with a status of ' + response.status + ' (' + response.statusText + ')');
         const howLong = (encoded, decoded) => {
           const readable = kind === 'document' ? !navTainted : !tainted || shared;
-          return { pass:timed.pass, readable, hops:timed.hops, from:timed.from, asked:Math.max(timed.from, timed.asked), headers:timed.headers, end:sinceStart(),
+          return { pass:timed.pass, readable, hops:timed.hops, from:timed.from, asked:Math.max(timed.from, timed.asked), headers:timed.headers, end:sinceStart(), ...(timed.url ? { url:timed.url } : {}),
             ...(timed.pass || readable ? { encoded, decoded, kept:response.fromDiskCache ? 1 : response.revalidated ? 2 : 0,
               protocol:wire?.protocol ?? response.protocol ?? 'http/1.1', status:response.status, mime, encoding:get('content-encoding'), server:get('server-timing'), secure:target.protocol === 'https:' } : {}) };
         };
@@ -2684,7 +2709,7 @@ export class PageNetwork {
         };
         let bytes = response.bytes;
         const cleanHeaders = response._entry ? response.headers : response.headers.filter(([k]) => !/^set-cookie/i.test(k));
-        const last = { status: response.status, statusText: response.statusText, headers: cleanHeaders, url: hop, bytes, type: meta ? meta.contentType : get('content-type'), mime, disposition: meta ? meta.disposition : get('content-disposition'), redirected: hop !== url, crossed, cors: script && tainted && mode !== 'no-cors', opaque: script && tainted && mode === 'no-cors', muted: kind === 'script' && tainted && mode === 'no-cors' };
+        const last = { status: response.status, statusText: response.statusText, headers: cleanHeaders, url: hop, bytes, type: meta ? meta.contentType : get('content-type'), mime, disposition: meta ? meta.disposition : get('content-disposition'), redirected: timed.hops > 0, crossed, cors: script && tainted && mode !== 'no-cors', opaque: script && tainted && mode === 'no-cors', muted: kind === 'script' && tainted && mode === 'no-cors' };
         // A sandboxed frame cannot instantiate a PDF viewer. Check the
         // incoming frame flags even on its first load, before any download.
         if (kind === 'document' && frame.parent && frame.flags && mime === 'application/pdf' &&
@@ -2866,6 +2891,7 @@ export class PageNetwork {
     if (urlStatus === 0) return null;
     const oInfo = fastOriginInfo(origin);
     if (!oInfo.ok) return null;
+    if (!oInfo.trustworthy && prohibitsMixedContent(frame)) return null;
     const prof = fastReqProfile(frame, page, origin, oInfo, kind, mode, dest);
     const resolvedRef = prof.hasSiteRef ? fastSameOriginRef(referrer, origin, frame.referrerPolicy, frame._fastReqRef) : null;
     if (resolvedRef === undefined) return null;
@@ -3676,6 +3702,7 @@ export class PageNetwork {
     if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font' && kind !== 'image' && kind !== 'fetch' && kind !== 'xhr') return false;
     if (data.policed || data.body || data.stream || data.integrity || data.referer || data.required ||
         data.policy || data.freshFont || data.sourceSite || data.bodySourceNull || data.asker !== undefined ||
+        data.imageset || data.upgradeInsecure || (frame.upgradeInsecureRequests && data.url.startsWith('http:')) ||
         (data.method !== undefined && data.method !== 'GET') ||
         (data.headers !== undefined && data.headers.length !== 0) ||
         (data.cache !== undefined && data.cache !== 'default') ||
@@ -3693,6 +3720,7 @@ export class PageNetwork {
     if (url.indexOf('#') >= 0) return false;
     const oInfo = fastOriginInfo(origin);
     if (!oInfo.ok) return false;
+    if (!oInfo.trustworthy && prohibitsMixedContent(frame)) return false;
     const mode = data.mode !== undefined ? data.mode : (kind === 'stylesheet' ? 'no-cors' : 'cors');
     const dest = data.dest;
     const prof = fastReqProfile(frame, page, origin, oInfo, kind, mode, dest);
@@ -4295,7 +4323,7 @@ export class PageNetwork {
   // which are always text.
   // `part` gets the pieces of a response that streams, and `control` the
   // means to abort it.
-  async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite, follow, asker, worker = false }) {
+  async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite, follow, asker, worker = false, workerObj = null }) {
     // Documents are for the host to load. Their text goes to their own site.
     if (o.kind === 'document' || !Object.hasOwn(TYPES,o.kind)) return {error:'net::ERR_ABORTED'};
     // Without CORS another site gets no more than a form could send it. The page
@@ -4324,7 +4352,7 @@ export class PageNetwork {
     control(abort);
     // Where redirects led, for a page whose policies may have a say in it.
     const hops = o.policed ? [] : undefined;
-    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, worker, hops, follow:hops && follow, required:undefined,
+    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, worker, workerObj, navInitiator: undefined, prohibitsMixed: undefined, upgradeInsecure: o.upgradeInsecure ? true : undefined, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body && bytesOf(o.body) });
     return this._finishLoadForPage(frame, o, r, allowCachedBody, hops);

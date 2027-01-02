@@ -179,3 +179,49 @@ export const letsBeHeld = (allow, origin) => allow.trim() === '*' || (URL.canPar
 const PARAMETER = '; *[a-z*][a-z0-9_.*-]*(?:=(?:"(?:[^"\\\\\\x00-\\x1f\\x7f]|\\\\["\\\\])*"|\\?[01]|:[a-zA-Z0-9+/=]*:|-?\\d+(?:\\.\\d+)?|[a-zA-Z*][\\w!#$%&\'*+.^`|~:/-]*))?';
 const EMBEDDER = new RegExp(`^[ \\t]*(require-corp|credentialless)(?:${PARAMETER})*[ \\t]*$`);
 export const embedderPolicyOf = values => EMBEDDER.exec(values.join(','))?.[1] ?? '';
+
+// Upgrade Insecure Requests §3.2: enforced `upgrade-insecure-requests` only
+// (Content-Security-Policy-Report-Only is a no-op).
+export const hasUpgradeInsecureRequests = policies => {
+  if (!policies?.length) return false;
+  for (const p of policies) {
+    if (p.report) continue;
+    for (const one of p.text.split(',')) {
+      if (directive(one, 'upgrade-insecure-requests') !== null) return true;
+    }
+  }
+  return false;
+};
+
+// Upgrade Insecure Requests §4.1: upgrade http:/ws: to https:/wss:, clearing
+// explicit port 80 while preserving non-default ports.
+export const upgradeInsecureUrl = url => {
+  let u;
+  try { u = new URL(url); } catch { return url; }
+  if (u.protocol === 'http:') {
+    u.protocol = 'https:';
+    if (u.port === '80') u.port = '';
+    return u.href;
+  }
+  if (u.protocol === 'ws:') {
+    u.protocol = 'wss:';
+    if (u.port === '80') u.port = '';
+    return u.href;
+  }
+  return url;
+};
+
+// Mixed Content §3.1: does a document/worker context prohibit mixed security
+// contexts? True when the context or any ancestor/creator has an https: URL.
+export const prohibitsMixedContent = (frame, worker = null) => {
+  if (worker) {
+    if (typeof worker.url === 'string' && /^https:/i.test(worker.url)) return true;
+    if (worker.prohibitsMixedContent) return true;
+  }
+  for (let f = frame; f; f = f.parent) {
+    if (f.prohibitsMixedContent) return true;
+    if (/^https:/i.test(f.url || '')) return true;
+    if (/^about:/i.test(f.url || '') && /^https:/i.test(f.site || '')) return true;
+  }
+  return false;
+};

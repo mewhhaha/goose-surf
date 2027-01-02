@@ -3117,6 +3117,14 @@ jobs:
             KS_HOST= timeout 60s node "test/$check.mjs"
             KS_HOST=out/ks-serve timeout 60s node "test/$check.mjs"
           done
+      - &secure_requests
+        name: Check mixed content and upgrade-insecure-requests rules on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/mixed-content-upgrade.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/mixed-content-upgrade.mjs
       - &private_file_bytes
         name: Check JSON quoting and the bytes of private files on both hosts
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -3652,6 +3660,7 @@ jobs:
       - *page_replies
       - *js_shell
       - *request_metadata
+      - *secure_requests
       - *private_file_bytes
       - *huge_replies
       - *unheard_messages

@@ -42,6 +42,21 @@ K.setPolicies = (list, endpoints) => {
   guardStrings();
 };
 const addMetaPolicy = text => { const more = readPolicies(text, { meta: true }); if (!more.length) return; policies.push(...more); policiesChanged(); };
+const policyUpgrades = list => list.some(p => !p.report && p.said.has('upgrade-insecure-requests'));
+K.upgradesInsecure = (useOutside = false) => !K.bypassCSP && (useOutside
+  ? (!!K.outsideUpgradeInsecure || (!!outside && policyUpgrades(outside)))
+  : (!!K.inheritedUpgradeInsecure || policyUpgrades(policies)));
+K.upgradeInsecureURL = (url, useOutside = false) => {
+  if (!K.upgradesInsecure(useOutside) || !/^(?:http|ws):/i.test(url)) return url;
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'http:') u.protocol = 'https:';
+    else if (u.protocol === 'ws:') u.protocol = 'wss:';
+    else return url;
+    if (u.port === '80') u.port = '';
+    return u.href;
+  } catch { return url; }
+};
 
 // ---- where a source leads
 const HTTP_LIKE = { http: ['http', 'https', 'ws', 'wss'], https: ['https', 'wss'], ws: ['ws', 'wss', 'http', 'https'], wss: ['wss', 'https'] };
@@ -215,6 +230,7 @@ const REFUSED = { style: 'stylesheet', img: 'image' };
 // Does every policy let the URL be loaded? The node is the one that asks, if any.
 // o: parsed, nonce, integrity, and for a redirect the URL that was `asked` for.
 const mayLoad = (kind, url, n = null, o = {}) => {
+  if (kind !== 'base-uri' && kind !== 'form-action') url = K.upgradeInsecureURL(url, !!o.useOutside);
   let ok = true, u;
   for (const p of policies) {
     const name = chainOf(p, kind);
@@ -336,10 +352,10 @@ const outsideAllows = (url, asked) => {
   const own = policies;
   try {
     policies = outside.map(p => ({ ...p, report: false }));
-    if (mayLoad('worker', url, null, { asked, silent: true })) return true;
+    if (mayLoad('worker', url, null, { asked, silent: true, useOutside: true })) return true;
     $.post('workerPolicy', JSON.stringify({ url, asked }));
     policies = outside;
-    return mayLoad('worker', url, null, { asked, silent: true });
+    return mayLoad('worker', url, null, { asked, silent: true, useOutside: true });
   } finally { policies = own; }
 };
 K.outside = list => { outside = list?.length ? list.flatMap(p => readPolicies(p.text, { ...p, origin: p.origin ?? undefined })) : null; };

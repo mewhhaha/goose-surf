@@ -1,7 +1,8 @@
 // A page's WebSocket: Node's client, the page's cookies, CDP Network events.
 import { subscribe } from 'node:diagnostics_channel';
-import { bytesOf, now, safeDecode } from './common.mjs';
+import { bytesOf, now, safeDecode, trustworthy } from './common.mjs';
 import { socketDispatcher } from './http2.mjs';
+import { prohibitsMixedContent, upgradeInsecureUrl } from './policy.mjs';
 
 // Node tells of the handshake right after the open event, and before any message.
 const openings = new WeakMap();
@@ -16,9 +17,10 @@ export class PageSocket {
   #over = false;
   #waiting = false;
 
-  constructor(frame, { id, url, protocols }, tell) {
+  constructor(frame, { id, url, protocols }, tell, owner = frame) {
     const { page } = frame, { network } = page;
-    const href = url.replace(/^ws/, 'http'), jar = page.context.cookies;
+    if (owner?.upgradeInsecureRequests && /^ws:/i.test(url)) url = upgradeInsecureUrl(url);
+    const href = url.replace(/^ws/i, 'http'), jar = page.context.cookies;
     this.#page = page;
     this.#id = `${page.id}.ws${id}`;
     this.#tell = m => {
@@ -26,6 +28,10 @@ export class PageSocket {
       tell(m);
     };
     this.#emit('Created', { url, initiator: { type: 'script' } });
+    if (/^ws:/i.test(url) && !trustworthy(href) && prohibitsMixedContent(frame, owner === frame ? null : owner)) {
+      this.#fail(`Mixed Content: The page at '${frame.url}' was loaded over HTTPS, but attempted to connect to the insecure WebSocket endpoint '${url}'.`);
+      return;
+    }
     if (page.browser.blockRequest?.(url,'WebSocket')) { this.#fail('net::ERR_BLOCKED_BY_CLIENT'); return; }
     if (network.unreachable(href)) { this.#fail('net::ERR_FAILED'); return; }
     const target = new URL(href), { username, password } = target;
@@ -109,9 +115,9 @@ export class PageSocket {
 export class Sockets {
   #all = new Map();
   // Answers a post from the document; `tell(id, message)` reaches it.
-  post(frame, what, data, tell) {
+  post(frame, what, data, tell, owner = frame) {
     if (what === 'socket') {
-      this.#all.set(data.id, new PageSocket(frame, data, m => { if (m.closed) this.#all.delete(data.id); tell(data.id, m); }));
+      this.#all.set(data.id, new PageSocket(frame, data, m => { if (m.closed) this.#all.delete(data.id); tell(data.id, m); }, owner));
       return;
     }
     const s = this.#all.get(data.id);

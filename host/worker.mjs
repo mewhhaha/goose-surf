@@ -6,6 +6,7 @@ import { waitTimeout } from './shared-memory.mjs';
 import { Sockets } from './socket.mjs';
 import { answer, scriptHash } from './encoding.mjs';
 import { referrerPolicyOf } from './network.mjs';
+import { hasUpgradeInsecureRequests, prohibitsMixedContent } from './policy.mjs';
 
 const CONTEXT = 1;
 // What a process may say about a worker that it wants. Whose it is and what
@@ -20,6 +21,9 @@ export class Worker {
   sharedMemory = null;
   closedSharedWorkers = null;
   autoAttach = new Map(); // worker session -> pause new nested workers
+  prohibitsMixedContent = false;
+  upgradeInsecureRequests = false;
+  outsideUpgradeInsecure = false;
   #frame;
   #parent = null;
   #origin;
@@ -94,6 +98,9 @@ export class Worker {
     this.policies = csp ?? [];
     this.referrerPolicy = creator.referrerPolicy || '';
     this.outside = service ? [] : this.policies;
+    this.prohibitsMixedContent = prohibitsMixedContent(frame, parent) || /^https:/i.test(url);
+    this.outsideUpgradeInsecure = !service && !this.page.bypassCSP && (!!creator.upgradeInsecureRequests || hasUpgradeInsecureRequests(this.outside));
+    this.upgradeInsecureRequests = !this.page.bypassCSP && (hasUpgradeInsecureRequests(this.policies) || ((isData || url.startsWith('blob:')) && !!creator.upgradeInsecureRequests));
     this.endpoints = endpoints;
     this.#load(text, module, credentials);
   }
@@ -110,7 +117,7 @@ export class Worker {
   async #load(text, module, credentials) {
     if (typeof text === 'string') this.#frame.page.network.tellLocal(this.#frame, { kind: 'worker', url: this.url }, { asker: this.#creatorOrigin }).catch(() => {});
     if (typeof text !== 'string') {
-      const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', dest: this.#shared ? 'sharedworker' : 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}) });
+      const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', dest: this.#shared ? 'sharedworker' : 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}), workerObj: this.#parent, upgradeInsecure: this.outsideUpgradeInsecure, prohibitsMixed: this.prohibitsMixedContent });
       if (this.#closed) return;
       this.#tell({ type: 'timed', url: this.url, timed: r.timed });
       if (r.error || r.status >= 400) {
@@ -121,11 +128,12 @@ export class Worker {
       if (r.url) this.url = r.url;
       const header = name => r.headers.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
       this.policies = [...header('content-security-policy').map(text => ({text, report:false})), ...header('content-security-policy-report-only').map(text => ({text, report:true}))];
+      this.upgradeInsecureRequests = !this.page.bypassCSP && hasUpgradeInsecureRequests(this.policies);
       this.endpoints = header('reporting-endpoints').join();
       this.referrerPolicy = referrerPolicyOf(header('referrer-policy').join());
       text = this.#frame.page.network.text(this.#frame, r, 'worker');
     }
-    this.#script = { text, module, credentials, url: this.url, ...(module && this.outside.length && !this.page.bypassCSP ? { outside: this.outside } : {}), ...(this.policies.length && !this.page.bypassCSP ? { csp: this.policies, endpoints: this.endpoints } : {}) };
+    this.#script = { text, module, credentials, url: this.url, ...(this.upgradeInsecureRequests ? { upgradeInsecure: true } : {}), ...(module && this.outsideUpgradeInsecure ? { outsideUpgradeInsecure: true } : {}), ...(module && this.outside.length && !this.page.bypassCSP ? { outside: this.outside } : {}), ...(this.policies.length && !this.page.bypassCSP ? { csp: this.policies, endpoints: this.endpoints } : {}) };
     this.#run();
   }
   #run() {
@@ -174,7 +182,7 @@ export class Worker {
     else if (m.post === 'fetch') this.#fetch(m.data);
     else if (m.post === 'ask') this.#ask(m.data);
     else if (m.post === 'localLoad') this.#frame.page.network.tellLocal(this.#frame, m.data, { worker: true, asker: this.#origin }).catch(() => {});
-    else if (/^socket/.test(m.post ?? '')) this.#sockets.post(this.#frame, m.post, m.data, (id, r) => { if (!this.#closed) this.#engine.fetched(id, r); });
+    else if (/^socket/.test(m.post ?? '')) this.#sockets.post(this.#frame, m.post, m.data, (id, r) => { if (!this.#closed) this.#engine.fetched(id, r); }, this);
     else if (m.post === 'cancel') this.#streams.get(m.data.id)?.control.abort();
     else if (m.post === 'worker') this.workers.set(m.data.id, new Worker(this.#frame, { ...workerWish(m.data), parent: this }));
     else if (m.post === 'workerMessage') this.workers.get(m.data.id)?.message(m.data);
@@ -216,7 +224,7 @@ export class Worker {
       return;
     }
     this.#refers(o);
-    const load = () => answer(this.#frame.page.network, this.#frame, o, undefined, this.#asker(o), true);
+    const load = () => answer(this.#frame.page.network, this.#frame, o, undefined, this.#asker(o), true, this);
     const r = this.#service && o.what === 'load' && o.kind === 'worker'
       ? await this.#service.importScript(o.url,load)
       : o.what === 'opfs' ? this.context.opfs.askFor(this.#engine, this.#origin, this.storageSite, o) : await load();
@@ -227,7 +235,7 @@ export class Worker {
     const r = data.what === 'cacheStorage' ? this.context.cacheStorage.ask(this.#engine, this.#origin, this.storageSite, data)
       : data.what === 'indexedDB' ? await this.context.indexedDB.ask(this.#engine, this.#origin, data)
       : this.#service && data.what === 'service' ? await this.#service.request(data)
-      : await answer(this.#frame.page.network, this.#frame, data, this.#engine, this.#asker(data), true);
+      : await answer(this.#frame.page.network, this.#frame, data, this.#engine, this.#asker(data), true, this);
     if (!this.#closed) sendAnswer(this.#engine, data.id, r);
   }
   // Whose request this is, where that isn't the frame's. What a module worker
@@ -238,7 +246,7 @@ export class Worker {
   async #fetch(data) {
     this.#refers(data);
     const tell = r => { if (!this.#closed) this.#engine.fetched(data.id, r); };
-    tell(await this.#frame.page.network.loadForPage(this.#frame, data, { allowCachedBody: true, sourceSite: this.url, asker: this.#asker(data), worker: true, follow: url => this.#hook('mayFollow', { id: data.id, url }), control: c => this.#streams.set(data.id, { control: c, keepalive: !!data.keepalive }), part: tell }));
+    tell(await this.#frame.page.network.loadForPage(this.#frame, data, { allowCachedBody: true, sourceSite: this.url, asker: this.#asker(data), worker: true, workerObj: this, follow: url => this.#hook('mayFollow', { id: data.id, url }), control: c => this.#streams.set(data.id, { control: c, keepalive: !!data.keepalive }), part: tell }));
     this.#streams.delete(data.id);
   }
   close() {
@@ -695,7 +703,7 @@ export class SharedWorkers {
       const sourceId = newId();
       const origin = isData ? 'null' : frame.origin;
       const originKey = isData ? 'opaque:' + sourceId : frame.originKey;
-      const source = {page,origin,creatorOrigin:frame.origin,originKey,storageSite,url,site:url,secure:frame.secure,id:sourceId,loaderId:newId(),charset:'UTF-8',
+      const source = {page,origin,creatorOrigin:frame.origin,originKey,storageSite,url,site:url,secure:frame.secure,prohibitsMixedContent:prohibitsMixedContent(frame),upgradeInsecureRequests:!!frame.upgradeInsecureRequests,id:sourceId,loaderId:newId(),charset:'UTF-8',
         controller:page.context.services?.controllerFor(url,storageSite),networkChanged() {},console:(...args)=>source.page.main.console(...args)};
       shared = {source,module:data.module,credentials:data.credentials,extended:data.extended,documents:new Map(),timer:undefined};
       this.#entries.set(key,shared);

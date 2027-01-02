@@ -1378,8 +1378,10 @@ K.workerMessage = (m, bytes) => {
   }
 };
 const listening = () => { const l = unheard; unheard = null; l.forEach(([m, bytes]) => setTimeout(() => K.workerMessage(m, bytes), 0)); };
-K.workerRun = async ({ text, module, credentials, url, csp, endpoints, outside }) => {
+K.workerRun = async ({ text, module, credentials, url, csp, endpoints, outside, upgradeInsecure, outsideUpgradeInsecure }) => {
   if (url && url !== K.url) { K.url = url; K.setWorkerLocation?.(url); }
+  K.inheritedUpgradeInsecure = !!upgradeInsecure;
+  K.outsideUpgradeInsecure = !!outsideUpgradeInsecure;
   if (csp?.length) K.setPolicies(csp, endpoints);
   let ran = false;
   try {
@@ -1388,7 +1390,7 @@ K.workerRun = async ({ text, module, credentials, url, csp, endpoints, outside }
       K.importsAhead = true;
       const m = inlineModule(text, undefined, { ...PLAIN, credentials: credentials ?? 'same-origin', parsed: false });
       if (K.inServiceWorker && m.async) throw new TypeError('Top-level await is not available in a service worker');
-      try { await loadGraph(m); } finally { K.outside(null); K.importsAhead = undefined; }
+      try { await loadGraph(m); } finally { K.outside(null); K.importsAhead = undefined; K.outsideUpgradeInsecure = false; }
       ran = true;
       await runModule(m);
     } else $.run(text, K.url, 1, rememberScript);

@@ -200,7 +200,7 @@ const publishResource = (name, initiatorType, startTime, t = OPAQUE) => {
   }
 };
 K.initiatorOf = (kind, o) => o?.initiator || initiators.get(kind);
-K.recordResource = (initiatorType, name, startTime, r) => { if (/^https?:/i.test(name)) publishResource(name, initiatorType, startTime, r?.timed); };
+K.recordResource = (initiatorType, name, startTime, r) => { if (/^https?:/i.test(name)) publishResource(r?.timed?.url || name, initiatorType, startTime, r?.timed); };
 // A request that a policy held back.
 K.resourceRefused = (kind, name, o) => { if ((o?.initiator || initiators.has(kind)) && /^https?:/i.test(name)) publishResource(name, o?.initiator || initiators.get(kind), K.now()); };
 K.timeResource = (kind, name, done, o) => {
@@ -208,7 +208,7 @@ K.timeResource = (kind, name, done, o) => {
   if (K.isJsShell || !initiatorType || o?.veiled || !/^https?:/i.test(name)) return done;
   const startTime = K.now();
   return r => {
-    if (r.more === undefined && !r.stopped) publishResource(name, initiatorType, startTime, r.timed);
+    if (r.more === undefined && !r.stopped) publishResource(r.timed?.url || name, initiatorType, startTime, r.timed);
     done(r);
   };
 };

@@ -1005,7 +1005,7 @@ const inflight = new Map();
 const ahead = new Map(); // what is asked for and how -> {id, result, then, told, link: how a link asked}
 const askedFor = new Set(); // by whatever is in the source, while it is parsed
 const AHEAD = new Set(['script', 'module', 'stylesheet', 'image', 'font', 'fetch', 'xhr']);
-const wayOf = o => [o.kind, o.url, o.mode === 'cors' ? 'cors ' + (o.credentials || 'same-origin') : '', o.policy || '', o.integrity || '', o.charset || '', o.referrer || '', o.dest || ''].join('\0');
+const wayOf = o => [o.kind, o.url, o.mode === 'cors' ? 'cors ' + (o.credentials || 'same-origin') : '', o.policy || '', o.integrity || '', o.charset || '', o.referrer || '', o.dest || '', o.imageset ? '1' : ''].join('\0');
 const askAhead = (o, sent = o, by = o.kind) => {
   const way = wayOf(o);
   let entry = ahead.get(way);
@@ -1028,7 +1028,7 @@ const linkFor = o => {
     const plain = p?.kind === 'fetch' && (o.kind === 'fetch' || o.kind === 'xhr') && o.method === 'GET' && !o.body && !o.headers?.length && !o.referrer &&
       (o.redirect ?? 'follow') === 'follow' && (o.cache ?? 'default') === 'default';
     const mode = o.mode === 'same-origin' ? 'no-cors' : o.mode || 'no-cors';
-    if (p && (p.kind === 'fetch' ? plain : p.kind === o.kind) && p.url === o.url && p.mode === mode && (p.mode !== 'cors' || p.credentials === (o.credentials || 'same-origin')) && (!o.integrity || o.integrity === p.integrity)) return way;
+    if (p && (p.kind === 'fetch' ? plain : p.kind === o.kind) && !!p.imageset === !!o.imageset && p.url === o.url && p.mode === mode && (p.mode !== 'cors' || p.credentials === (o.credentials || 'same-origin')) && (!o.integrity || o.integrity === p.integrity)) return way;
   }
   return null;
 };
@@ -1184,7 +1184,7 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
     const bodySourceNull = !!(r.body && r.body.stream && r.body.bytes === null);
     const start = body => {
       if (over) return;
-      const u = parseURL(r.url), same = originOf(u) === pageOrigin() || u.scheme === 'data' || u.scheme === 'blob';
+      const u = parseURL(K.upgradeInsecureURL(r.url)), same = originOf(u) === pageOrigin() || u.scheme === 'data' || u.scheme === 'blob';
       if (u.scheme !== 'http' && u.scheme !== 'https' && u.scheme !== 'data' && u.scheme !== 'blob') { queueTask(bad); return; }
       if (r.dangling || (r.mode === 'same-origin' && !same)) { queueTask(bad); return; }
       if (r.keepalive && body) {
@@ -1600,6 +1600,10 @@ class WebSocket extends EventTarget {
     if (u.protocol === 'http:') u.protocol = 'ws:'; else if (u.protocol === 'https:') u.protocol = 'wss:';
     if (u.protocol !== 'ws:' && u.protocol !== 'wss:') fail('SyntaxError', `${what}The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '${u.protocol.slice(0, -1)}' is not allowed.`);
     if (u.href.includes('#')) fail('SyntaxError', `${what}The URL contains a fragment identifier ('${u.hash.slice(1)}'). Fragment identifiers are not allowed in WebSocket URLs.`);
+    if (u.protocol === 'ws:' && K.upgradesInsecure()) {
+      u.protocol = 'wss:';
+      if (u.port === '80') u.port = '';
+    }
     list.forEach((p, i) => {
       if (!/^[!#$%&'*+\-.^\w`|~]+$/.test(p)) fail('SyntaxError', `${what}The subprotocol '${p}' is invalid.`);
       if (list.findIndex(x => lc(x) === lc(p)) < i) fail('SyntaxError', `${what}The subprotocol '${p}' is duplicated.`);

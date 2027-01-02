@@ -1694,7 +1694,7 @@ const preloadRequest = (attr, address) => {
   const as = lc(attr('as') || ''), set = as === 'image' && attr('imagesrcset');
   if (!PRELOAD_KIND[as] || !mediaFits(attr('media')) || !fitsType(as, lc(attr('type') || '').split(';')[0].trim())) return null;
   const url = address(set ? pickCandidate(parseSrcset(set), null, attr('imagesizes'), attr('href'))?.url : attr('href'));
-  return url ? linkRequest(PRELOAD_KIND[as], url, attr) : null;
+  return url ? { ...linkRequest(PRELOAD_KIND[as], url, attr), ...(set ? { imageset: true } : {}) } : null;
 };
 // Which module a modulepreload names: its type, or null if it is none.
 const NO_MODULE = new Set(['audio', 'document', 'embed', 'fetch', 'font', 'frame', 'iframe', 'image', 'manifest', 'object', 'report', 'track', 'video', 'webidentity', 'xslt']);
@@ -2050,7 +2050,7 @@ K.clearImageCache = disabled => {
 // Keep pending requests and completed images separate when their
 // credentials, referrer policy or integrity checks differ.
 const imageLoadKey = (url, opts) => opts
-  ? JSON.stringify([url, opts.mode, opts.credentials, opts.policy, opts.integrity, opts.referrer])
+  ? JSON.stringify([url, opts.mode, opts.credentials, opts.policy, opts.integrity, opts.referrer, opts.imageset])
   : 'no-cors\0' + url;
 const imageOptions = n => imageOptionsOf($.attr(n, 'crossorigin'), $.attr(n, 'referrerpolicy'));
 const imageOptionsOf = (co, policy) => {
@@ -2113,7 +2113,7 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
   if (l) { l.waiting.push(cb); return; }
   const load = { result: null, waiting: [cb] };
   imageLoads.set(key, load);
-  loadURL(by ? { ...imageRequest(url, options), by, rule: imageRule(by), checked: true, initiator } : { ...imageRequest(url, options), initiator, veiled: K.veiledSheets.has(options?.referrer) }, r => {
+  loadURL(by ? { ...imageRequest(url, options), by, rule: imageRule(by), ...(imageRule(by) === 'object' ? { dest: $.name(by) } : {}), checked: true, initiator } : { ...imageRequest(url, options), initiator, veiled: K.veiledSheets.has(options?.referrer) }, r => {
     const waiting = load.waiting;
     load.waiting = null;
     // Clearing the cache during a request must neither silence its
@@ -2124,7 +2124,7 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
     }
     else {
       const clean = u => u.startsWith('data:') || new URL(u).origin === K.originHere();
-      const opaque = options?.mode !== 'cors' && (r.crossed || !clean(url) || !clean(r.url || url));
+      const opaque = options?.mode !== 'cors' && (r.crossed || !clean(r.timed?.url || url) || !clean(r.url || url));
       const image = r.image || moves($.decodeImage(r.body || '', -1, false, opaque), r.body, false);
       r = load.result = { opaque, url: r.url, status: r.status, mime:r.mime || (!image && mimeOf({list:lowerHeaders(r.headers || [])})?.essence), width: r.width, height: r.height, image, body: image ? '' : r.body };
       // An <img> shows what comes with an error, too, but the next one asks again.
@@ -2415,11 +2415,12 @@ const imageHome = n => (K.docs || K.realms || K.hasFrames?.() ? homeOf(n) : K);
 const runImageUpdate = (n, force, refit = false) => {
   const isImg = $.name(n) === 'img' && $.ns(n) === 0;
   const { url: s, d: density } = imageSourceInfo(n);
-  const options = imageOptions(n);
+  let options = imageOptions(n);
   const prev = n[imageInfo];
   if (isImg) {
     const p = $.parent(n);
     if ($.attr(n, 'srcset') !== null || p && $.kind(p) === 1 && $.name(p) === 'picture') {
+      options = options ? { ...options, imageset: true } : { imageset: true };
       if (!fitting.length) fitFor = environment() + ' ' + mediaTurn;
       imageFits(n);
       if ($.connected(n) && autoSized(n)) imageSizeWatch(n);
@@ -3286,12 +3287,14 @@ const wantAhead = (text, state) => {
     const way = wayOf(o);
     if (askedFor.has(way) || !allowedAhead(kind, o.url, nonce, look.policies)) return;
     askedFor.add(way);
-    askAhead(o, look.referrer && !o.policy ? { ...o, policy: look.referrer } : o);
+    const up = look.policies.some(p => !p.report && p.said.has('upgrade-insecure-requests'));
+    askAhead(o, (look.referrer && !o.policy) || up ? { ...o, ...(look.referrer && !o.policy ? { policy: look.referrer } : {}), ...(up ? { upgradeInsecure: true } : {}) } : o);
   };
-  const image = (v, a, name = 'img') => {
+  const image = (v, a, name = 'img', imageset = false) => {
     const url = address(v);
     if (!url) return;
-    const options = imageOptionsOf(a.crossorigin ?? null, a.referrerpolicy ?? null);
+    let options = imageOptionsOf(a.crossorigin ?? null, a.referrerpolicy ?? null);
+    if (imageset) options = options ? { ...options, imageset: true } : { imageset: true };
     if (!imageLoadOf(imageLoadKey(url, options))) pictures.push([a.nonce, { ...imageRequest(url, options), initiator: name }]);
   };
   const candidate = (a, src) => {
@@ -3353,7 +3356,7 @@ const wantAhead = (text, state) => {
       case 'img':
       case 'image':
         if (svg) image(a.href ?? a['xlink:href'], a, 'image');
-        else if (lc(a.loading || '') !== 'lazy') image(look.picture?.url || candidate(a, a.src || null) || a.src, a);
+        else if (lc(a.loading || '') !== 'lazy') image(look.picture?.url || candidate(a, a.src || null) || a.src, a, 'img', !!(look.picture || a.srcset !== undefined));
         break;
       case 'input': if (lc(a.type || '') === 'image') image(a.src, a, 'input'); break;
       case 'video': image(a.poster, a, 'video'); break;
@@ -3623,6 +3626,7 @@ K.start = (url, html, o) => {
 
   K.serviceClient(o.service);
   K.statusCode = o.status ?? (/^https?:/.test(url) ? 200 : 0);
+  K.inheritedUpgradeInsecure = !!o.upgradeInsecure || !!(embedder && embedder.upgradesInsecure?.());
   K.setPolicies(o.csp ?? (embedder && /^about:/.test(url) ? embedder.policyList() : []), o.endpoints);
   if (o.links) headerLinks(o.links);
   K.times.domLoading = 0;

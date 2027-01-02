@@ -7,7 +7,7 @@ import { SharedMemory } from './shared-memory.mjs';
 import { Worker, SharedWorkers, workerWish } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
-import { ancestorsRefuse, frameOptionsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld, embedderPolicyOf } from './policy.mjs';
+import { ancestorsRefuse, frameOptionsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld, embedderPolicyOf, hasUpgradeInsecureRequests } from './policy.mjs';
 import { Sockets } from './socket.mjs';
 import { basename } from 'node:path';
 import { bytesOf, isBlank, newId, now, safeDecode, trustworthy } from './common.mjs';
@@ -125,6 +125,8 @@ export class Frame {
   plainSize = undefined;
   policies = undefined;
   required = undefined;
+  upgradeInsecureRequests = false;
+  upgradeNavigations = null;
   sight = undefined;
   sized = undefined;
   srcAttr = undefined;
@@ -684,7 +686,7 @@ export class Frame {
         break;
       case 'stop': if (!data.own || !this.#ignores(this.askedBy(data).initiator)) this.stop(data.loading, data.local); break;
       case 'navigate': this.#scripted(data.url, data); break;
-      case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
+      case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; this.#updateUpgradePolicy(this.policies); break;
       case 'watchSwap': this.watchSwap = true; break;
       case 'watchLeave': this.watchLeave = true; break;
       case 'watchStay': this.watchStay = true; break;
@@ -1460,7 +1462,7 @@ export class Frame {
       this.#pendingNavigation = {id:n, browserInitiated};
       const r = await page.network.load(this, { kind:'document', url, method, headers, body: body && bytesOf(body),
         navigation: history === null ? '' : history === this.at && !this.#restored ? 'reload' : 'history',
-        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, gpc, progress:object || framing || formed ? undefined : progress });
+        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, gpc, navInitiator:initiator, progress:object || framing || formed ? undefined : progress });
       const saved = !object && !r.error && !displayable(r); // a download isn't the frame's
       if (timed && !saved && n === this._navigation && !this._closed) this.parent?.engine?.fetched(-1, {frameTimed:[this.key, r.timed ?? null]});
       if (swapping) await swapping;
@@ -1586,6 +1588,19 @@ export class Frame {
     // It has been told, but may be told of another navigation yet.
     return engine === this.engine && text || null;
   }
+  // Upgrade Insecure Requests §3.2–3.3: inherit policy and navigation set from
+  // embedder, and add this document's own host when it enforces the directive.
+  #updateUpgradePolicy(csp) {
+    const own = !this.page.bypassCSP && hasUpgradeInsecureRequests(csp);
+    this.upgradeInsecureRequests = own || !!this.parent?.upgradeInsecureRequests;
+    let navs = this.parent?.upgradeNavigations ? new Set(this.parent.upgradeNavigations) : null;
+    if (own) {
+      let host = '';
+      try { const u = new URL(this.site); if (/^https?:$/.test(u.protocol)) host = u.hostname; } catch {}
+      if (host) { navs ??= new Set(); navs.add(host); }
+    }
+    this.upgradeNavigations = navs;
+  }
   // Replaces the document.
   commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], times, streaming = false, crossed = false, crossOriginIsolated = false, embedderPolicy = '', originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null, gpc = this.page.browser.gpc }) {
     this.#coming = 0;
@@ -1646,6 +1661,7 @@ export class Frame {
     this.charset = charset;
     this.loaderId = loaderId;
     this.referrerPolicy = policy;
+    this.#updateUpgradePolicy(csp);
     this.title = '';
     this.titleDirty = false;
     this.crossOriginIsolated = crossOriginIsolated;
@@ -1728,7 +1744,7 @@ export class Frame {
         hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, tellsLocal: page.network.detailed, crossOriginIsolated: !!this.crossOriginIsolated, secure: this.secure, fullscreenAllowed: !!this.fullscreenAllowed,
         type: mime, charset, originAgentCluster, mediaCluster: this.mediaCluster,
         blockHiddenPlayback: this.blockHiddenPlayback,
-        referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, emulated: page.emulation.for(this.origin), touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
+        referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, emulated: page.emulation.for(this.origin), touch: page.touch, csp, ...(this.upgradeInsecureRequests ? { upgradeInsecure: true } : {}), ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
         // The window of an initial empty document stays for the next one.
         ...(this.windowName !== undefined ? { windowName: this.windowName } : {}),
         initialWindow:!this.rewritten && (this.main ? wasInitial && this._doc === 2 : this._doc === 1) && !this.object && this.engine instanceof Seat &&
