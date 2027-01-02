@@ -58,7 +58,7 @@ adds.
 | reftest | 287 | 18 | 18 |
 | crashtest | 43 | 37 | 37 |
 
-The native host [verified the fixture certificate](wpt-shards.md#https-on-the-native-host)
+The native host [verified the fixture certificate](wpt-shards.md#names-on-the-native-host)
 for each connection. No result on either host reports a network error. Most failures are
 on both hosts and come from features neither has, such as CSS Layout and Paint
 worklets, WebNN and WebUSB. Six URLs pass only on native and 369 only on Node.
@@ -207,7 +207,7 @@ What fails stays as it is. 103 URLs fail on both hosts. The pinned Chromium ran 
 |---|---:|---:|---:|
 | No `WebSocketStream` or `WebSocketError` | 45 | 45 | 20 of 45 |
 | No preloads or timing from Early Hints | 27 | 26 | 24 of 27 |
-| Sockets that send more than the [HTTP/2 server takes](wpt-shards.md#https-on-the-native-host) | 6 | 6 | 4 of 6 |
+| Sockets that send more than the [HTTP/2 server takes](wpt-shards.md#names-on-the-native-host) | 6 | 6 | 4 of 6 |
 | Five other HTTP/2 files | 5 | 5 | 4 of 5 |
 | `/websockets/cookies/007.html?wss&wpt_flags=https` | 1 | 1 | 1 of 1 |
 | Tests in a service worker | 23 | 24 | 21 of 27 |
@@ -276,7 +276,7 @@ The other 132,793 URLs per host are unrun in this snapshot.
 [Build `e04949ce`](https://github.com/mewhhaha/goose-surf/commit/e04949ce75fb88551f6376ca7251bcaf56fab0b3)
 ran the eleven files of these issues on both hosts at WPT
 `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. [Plan version
-7](wpt-shards.md#tests-that-need-names) gives native the names that ten of them need. Node
+7](wpt-shards.md#prepare-the-pinned-suite) gave native the names that ten of them need. Node
 had them before. The [140 receipts](wpt-ledger-510.json) hold one first attempt per URL
 and host for 70 URLs, with a 31-second deadline and no retries.
 

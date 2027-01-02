@@ -130,7 +130,7 @@ class Shards(unittest.TestCase):
         self.inputs()
         self.cli()
         plan = json.loads((self.root / 'out/plan.json').read_bytes())
-        self.assertEqual(plan['version'], 7)
+        self.assertEqual(plan['version'], 8)
         row = next(c for c in plan['cases'] if c['url'] == self.urls[3])
         self.assertTrue(row['nested'])
         self.assertEqual(row['metadata'], [[[target, '==']], {'timeout': 'long'}])
@@ -191,67 +191,18 @@ class Shards(unittest.TestCase):
             self.assertEqual(entry['deferred'], dict.fromkeys(added[1:], 'subdomain or proxy setup unavailable'))
             self.assertFalse([s for s in entry['shards'] if 'subdomain' in s or 'pac' in s])
 
-    def test_only_subdomain_and_proxy_shards_run_with_their_settings(self):
+    def test_both_hosts_have_the_names_in_every_shard(self):
         _, _, plan = self.site_cases()
         mod = self.module()
         keys = ('KS_HOST', 'WPT_HOST', 'WPT_LOOPBACK_SITES', 'WPT_NATIVE_HTTPS', 'WPT_NATIVE_NAMES', 'WPT_PAC')
-        named = ('out/ks-serve', 'web-platform.test', '0', '0', '1')
+        setups = {'node': ('', 'web-platform.test', '0', '0', '0'), 'native': ('out/ks-serve', 'web-platform.test', '0', '0', '1')}
         for host, entry in plan['hosts'].items():
             for shard in entry['shards']:
-                with self.subTest(shard=shard), mock.patch.dict(os.environ, WPT_PAC='/inherited.pac', WPT_NATIVE_NAMES='1'), \
+                with self.subTest(shard=shard), mock.patch.dict(os.environ, WPT_PAC='/inherited.pac', WPT_LOOPBACK_SITES='1'), \
                         mock.patch.object(mod.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run:
                     mod.execute(self.root / 'out', self.root / Path(shard['tests']).stem, host, shard, plan['setup'])
                     env = run.call_args.kwargs['env']
-                    if host == 'node':
-                        expected = ('', 'web-platform.test', '0', '0', '0')
-                    elif shard.get('subdomain') or shard.get('pac'):
-                        expected = named
-                    else:
-                        expected = ('out/ks-serve', 'localhost', '1', '1', '0')
-                    self.assertEqual(tuple(env[k] for k in keys), (*expected, shard.get('pac', '')))
-
-    def test_listed_tests_have_names_without_moving_any_other(self):
-        rows = [f'/messages/{name}.html' for name in 'abcdefg'] + ['/messages/h.https.html']
-        self.cases = self.cases[:3] + [case(url) for url in rows]
-        self.urls = [row['url'] for row in self.cases]
-        self.inputs()
-        a, b, c, d, e, f, g, h = rows
-        # One of a batch, two whole batches, and one that this selection doesn't have.
-        sites = json.loads((self.root / 'test/wpt-sites.json').read_bytes())
-        plans, shards = [], []
-        for listed in ({}, dict.fromkeys(['/messages/elsewhere.html', b, e, f, h], 'another origin')):
-            (self.root / 'test/wpt-sites.json').write_text(json.dumps(dict(sites, tests=listed)))
-            shutil.rmtree(self.root / 'out', ignore_errors=True)
-            self.cli()
-            self.cli('verify')
-            plans.append(json.loads((self.root / 'out/plan.json').read_bytes()))
-            shards.append({s['tests']: (json.loads((self.root / 'out' / s['tests']).read_bytes()), s.get('names', False))
-                           for s in plans[-1]['hosts']['native']['shards']})
-        before, after = shards
-        self.assertEqual(plans[0]['hosts']['node'], plans[1]['hosts']['node'])
-        name = {urls[0]: number for number, (urls, _) in before.items()}
-        self.assertEqual([before[name[url]] for url in (a, c, e, g, h)],
-                         [([a, b], False), ([c, d], False), ([e, f], False), ([g], False), ([h], False)])
-        last = len(before)
-        kept = {number: shard for number, shard in before.items() if number not in (name[e], name[h])}
-        self.assertEqual(after, kept | {name[a]: ([a], False), f'native-{last:04}.json': ([b, e], True),
-                                        f'native-{last + 1:04}.json': ([f], True), f'native-{last + 2:04}.json': ([h], True)})
-        # Node had those names all along.
-        self.assertEqual({c['url'] for c in plans[1]['cases'] if c.get('names')}, {b, e, f, h})
-        mod = self.module()
-        for host, entry in plans[1]['hosts'].items():
-            for shard in entry['shards']:
-                named = host == 'node' or shard.get('names', False)
-                self.assertEqual(mod.shard_setup(host, shard)['origin'], 'web-platform.test' if named else 'localhost')
-                self.assertEqual(mod.native_origins(shard) == LISTED, shard.get('names', False))
-        self.replay(plans[1], 'native', f, dict(transport=seen()))
-        self.replay(plans[1], 'native', f, dict(transport=seen('http://localhost:8000')), 'wrong transport')
-        self.replay(plans[1], 'native', f, dict(transport=seen()), 'wrong native routing', fixtureOrigins=None)
-        self.replay(plans[1], 'native', f, dict(transport=seen()), 'wrong setup', wptHost='localhost')
-        # The frozen plans have no such list.
-        old, _ = mod.generate(self.root / 'inventory', self.root / 'selection', 2, defer_sites=True)
-        self.assertEqual(old['version'], 2)
-        self.assertFalse([row for row in old['cases'] + [s for entry in old['hosts'].values() for s in entry['shards']] if 'names' in row])
+                    self.assertEqual(tuple(env[k] for k in keys), (*setups[host], shard.get('pac', '')))
 
     def replay(self, plan, host, url, row, error=None, actual='PASS', stored=None, **changes):
         # Reports on a run of one page under WPT's own names.
@@ -328,9 +279,6 @@ class Shards(unittest.TestCase):
                     if url not in added:
                         continue
                     self.assertEqual((shard['protocol'], shard['global']), added[url])
-                    # HTTP/2 and service workers run under WPT's own names.
-                    named = host == 'node' or added[url][0] == 'h2' or added[url][1].startswith('serviceworker')
-                    self.assertEqual(mod.shard_setup(host, shard)['origin'], 'web-platform.test' if named else 'localhost', url)
         # The frozen plans read nothing but the name.
         old, _ = mod.generate(self.root / 'inventory', self.root / 'selection', 2, defer_protocols=True)
         self.assertEqual(old['version'], 2)
@@ -633,8 +581,7 @@ class Shards(unittest.TestCase):
         https_url = '/WebCryptoAPI/import_export/crashtests/importKey-unsettled-promise.https.any.html'
         self.assertIn(https_url, planned_by_host['node'])
         self.assertIn(https_url, planned_by_host['native'])
-        self.assertEqual(plan['setup']['hosts']['native']['WPT_NATIVE_HTTPS'], '1')
-        self.assertEqual(plan['setup']['hosts']['node']['WPT_NATIVE_HTTPS'], '0')
+        self.assertEqual({host: entry['WPT_NATIVE_NAMES'] for host, entry in plan['setup']['hosts'].items()}, {'node': '0', 'native': '1'})
         # A service worker needs HTTPS, which the manifest says and the name doesn't (#485).
         sw_url = '/IndexedDB/crashtests/create-index.any.serviceworker.html'
         for host in ('node', 'native'):
@@ -1066,9 +1013,9 @@ class ScheduledResumableShards(unittest.TestCase):
         }
 
     @staticmethod
-    def origin(host, url):
+    def origin(url):
         scheme, port = ('https', 8443) if '.https.' in url else ('http', 8000)
-        return f"{scheme}://{'localhost' if host == 'native' else 'web-platform.test'}:{port}"
+        return f'{scheme}://web-platform.test:{port}'
 
     def _write_raw_shard(self, batch_dir, shard_name, build, outcomes=None):
         host = shard_name.split('-')[0]
@@ -1119,26 +1066,20 @@ class ScheduledResumableShards(unittest.TestCase):
                 rows[url] = dict(theirs='UNLISTED', actual=actual, reason=reason, failed=failed)
                 rows[url]['pass'] = passed
         for raw_row in raw_results:
-            transport = seen(self.origin(host, raw_row['test']))
+            transport = seen(self.origin(raw_row['test']))
             raw_row['transport'] = rows[raw_row['test']]['transport'] = transport
             raw_row['manifestType'] = shard['type']
         summary = dict(
             testType=shard['type'], suite='wpt', manifest=dict(ok=True, issues=[]), once=True, retries=0,
             workers=5, timeoutMs=31000, freshContext=False,
-            wptHost='web-platform.test' if host == 'node' else 'localhost',
+            wptHost='web-platform.test',
             build=build,
             coverage=dict(ok=True, missing=[], duplicates=[], unexpected=[]),
             total=len(urls), actual=dict(actual_counts),
         )
         if host == 'native':
-            summary['alternateHost'] = '127.0.0.1'
             summary['nativeLimitations'] = dict(loadingPolicyPreserved=True, skippedHttpsCount=0)
-            if shard['protocol'] == 'https':
-                summary['fixtureOrigins'] = [
-                    'http://localhost:8000', 'http://localhost:8001', 'http://localhost:8002',
-                    'https://localhost:8443', 'https://localhost:8444', 'https://localhost:8445',
-                    'http://127.0.0.1:8000', 'http://127.0.0.1:8001', 'http://127.0.0.1:8002',
-                    'https://127.0.0.1:8443', 'https://127.0.0.1:8444', 'https://127.0.0.1:8445']
+            summary['fixtureOrigins'] = LISTED
         raw = dict(
             summary=dict(total=len(urls), byOutcome=dict(actual_counts),
                          expected=actual_counts['PASS'],
@@ -1436,7 +1377,7 @@ class ScheduledResumableShards(unittest.TestCase):
         self.cli('slice', extra=['--resume', 'batch'], error='exactly one batch or checkpoint')
         self.cli('slice', extra=['--resume', 'batch/../batch'], error='invalid evidence path')
 
-    def test_native_https_receipts_name_the_exact_fixture_origins(self):
+    def test_native_receipts_name_the_exact_fixture_origins(self):
         shards = self.plan['hosts']['native']['shards']
         secure = next(s['tests'] for s in shards if s['protocol'] == 'https')
         plain = next(s['tests'] for s in shards if s['protocol'] == 'http')
@@ -1446,7 +1387,7 @@ class ScheduledResumableShards(unittest.TestCase):
         origins = json.loads(path.read_bytes())['fixtureOrigins']
         for shard, value in ((secure, None), (secure, []), (secure, origins[:-1]),
                              (secure, origins + ['https://127.0.0.1:9443']),
-                             (secure, ['https://example.com:8443'] + origins[1:]), (plain, origins)):
+                             (secure, ['https://example.com:8443'] + origins[1:]), (plain, None), (plain, origins[:-1])):
             with self.subTest(shard=shard, value=value):
                 path = root / Path(shard).stem / 'summary.json'
                 original = path.read_bytes()
@@ -1753,7 +1694,7 @@ class ScheduledResumableShards(unittest.TestCase):
         # Verify pinned WPT commit, manifest digest, size-five plan digest, and Kitesurf pin.
         self.assertIn('ed5a113c628a2fe255aad1861b2b6e6c230b1817', text)
         self.assertIn('eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4', text)
-        self.assertIn('d54ed842b6502975e75572933a10c8f595996b8347effcaa92bae9c7e80f7dac', text)
+        self.assertIn('01314f194351aea94fe55c1081c295525b77de625392c83fe05f8764d798c4e4', text)
         self.assertIn('7c050cb21480ae52cc9a811806bcdf9bc76f69be', text)
 
         # Verify workflow wires tools/wpt-shards.py, wpt-ledger.py, wpt-conformance.py --current-tree --verify,

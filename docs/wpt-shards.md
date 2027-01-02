@@ -27,7 +27,7 @@ a reference, and the one reporting a cache hit varied by run.
 Both hosts returned `click` where navigation test `007.html` expected `href`.
 Native timed out on `004.html`. Its frame constructs a `www.` subdomain,
 outside native loopback routing, so this run left cross-origin behavior unverified.
-It [has that name](#tests-that-need-names) since version 7.
+It has that name since version 7.
 The Node HTTPS fixture never cleared `test-wait`. These timeouts record
 attempts without establishing a browser defect.
 
@@ -97,21 +97,26 @@ python3 tools/wpt-shards.py run out/MANIFEST.json all out/shards --size 5 --rece
 python3 tools/wpt-shards.py report out/MANIFEST.json all out/shards --size 5 --receipts out/results
 ```
 
-The current version-7 size-five plan has SHA-256
-`d54ed842b6502975e75572933a10c8f595996b8347effcaa92bae9c7e80f7dac`.
+The current version-8 size-five plan has SHA-256
+`01314f194351aea94fe55c1081c295525b77de625392c83fe05f8764d798c4e4`.
 The digest includes the runner, scorecard and [site list](../test/wpt-sites.json)
-hashes. Node has 15,350 shards and native 15,356. They cover the same 72,479
+hashes. Each host has 15,350 shards with the same numbers and tests. They cover 72,479
 candidates, with zero gaps and zero duplicate variants across the shards and deferrals
 of each host.
 
-Version 7 gives ten [listed tests](#tests-that-need-names) WPT's own names on native
-([#495](https://github.com/mewhhaha/goose-surf/issues/495),
+Version 8 gives WPT's own names to every native shard, as the Node host always had them.
+Before, most native shards loaded their tests from `localhost`, which has no subdomains and
+is a secure context even over HTTP. In the [full sweep](wpt-ledger.md#full-sweep-of-one-build)
+1,577 URLs failed on native only. With the names, 1,356 of them passed on the same build. Of
+29,471 that had passed from `localhost`, 25 fail with the names, as they do on Node, and one
+because the list has no IP address (`cookieStore_set_domain_parsing.tentative.sub.https.html`).
+
+Version 7 (`d54ed842…`) had given the names to ten tests that the issues
+[#495](https://github.com/mewhhaha/goose-surf/issues/495),
 [#510](https://github.com/mewhhaha/goose-surf/issues/510),
 [#511](https://github.com/mewhhaha/goose-surf/issues/511) and
-[#513](https://github.com/mewhhaha/goose-surf/issues/513)). They are in the shards
-`native-15350` to `native-15355`, marked `names`. Nine other native shards lost the
-tests that moved. Every other test kept its shard and number on both hosts, and
-the Node shards are those of version 6.
+[#513](https://github.com/mewhhaha/goose-surf/issues/513) cover, in six shards of their own
+(`native-15350` to `native-15355`). They are back in the shards that they had in version 6.
 
 Version 6 (`3bc22b2b…`) takes the protocol of a test from its [manifest flags](#protocols) and
 schedules 822 of the 823 URLs that version 5 had deferred as `other protocol or
@@ -160,11 +165,9 @@ The tool runs `node test/wpt-suite.mjs --list` with `WPT_TEST_TYPE` set to
 each shard's authoritative v9 manifest type alongside
 `ONCE=1 VERIFY_MANIFEST=1 SAMPLE=1 WORKERS=5 TIMEOUT=31000`. It keeps
 the runner's server lock, patches and [loading policy](loading-policy.md).
-The Node host uses `host/ks-serve.mjs` and `web-platform.test`. Native uses
-`KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1` with `localhost` and
-`127.0.0.1`. For HTTPS it adds `WPT_NATIVE_HTTPS=1`, described
-[below](#https-on-the-native-host). Shards with a subdomain, a proxy, HTTP/2, a
-service worker or a listed test have [their own settings](#subdomains-and-proxies). HTTP/3 remains
+The Node host uses `host/ks-serve.mjs` and native `KS_HOST=out/ks-serve
+WPT_NATIVE_NAMES=1`. Both load the tests from `web-platform.test`, and the native host gets
+[a list of origins and a certificate](#names-on-the-native-host) for that. HTTP/3 remains
 deferred, as do JS shell tests and `print-reftest` PDF
 comparisons (handled separately by `test/print-wpt.mjs`). Nested reference
 chains are traversed directly and rejected as `ERROR` when cyclic or
@@ -227,59 +230,47 @@ started a worker of that type with its wrapper's script.
 Native runs without a certificate, such as the curated selection, leave out HTTP/2
 and service worker files along with the other HTTPS ones.
 
-## HTTPS on the native host
+## Names on the native host
 
-The native host verifies certificates and has no bypass. With
-`WPT_NATIVE_HTTPS=1`, `test/wpt-suite.mjs` creates a certificate authority
-for the run, keeps its key in memory and gives the WPT server a certificate for
-`localhost` and `127.0.0.1`. It starts the native host for the `.https.` batch
-with that authority and this exact [origin list](loading-policy.md#https-fixtures).
+The native host verifies certificates, has no bypass and looks no name up. With
+`WPT_NATIVE_NAMES=1`, `test/wpt-suite.mjs` creates a certificate authority for the run, keeps
+its key in memory and gives the WPT server a certificate for exactly 12 names. They are
+`web-platform.test`, `not-web-platform.test` and the subdomains `www`, `www1`, `www2`,
+`天気の良い日` and `élève` of both. It starts the native host with that authority and this exact
+[origin list](loading-policy.md#names-and-proxies-for-fixtures).
 
-| Scheme | Ports on `localhost` and `127.0.0.1` |
+| Scheme | Ports on each name |
 | --- | --- |
 | HTTP | 8000, 8001 |
 | WS | 8002 |
 | HTTPS | 8443, 8444 |
 | WSS | 8445 |
 
-The summary records the list as `fixtureOrigins`, and `report` rejects a native
-HTTPS receipt whose list differs. Without the setting native runs omit `.https.`
-files as before, so the required checks and scorecards are unchanged. It needs
-`WPT_LOOPBACK_SITES=1` and its own WPT server. The run stops if that server
-does not present the new certificate.
+The summary records the list as `fixtureOrigins`, and `report` rejects a native receipt
+whose list differs. This is a setting for tests. A host without it loads what the
+[loading policy](loading-policy.md) says, as before.
 
 Some fixtures cannot get the environment they expect, and their first results
 stay as recorded.
 
-- Names such as `www1.localhost` are not listed, so requests to a subdomain
-  are refused. Many generated mixed content, CSP and upgrade
-  tests use one. Only the shards [below](#subdomains-and-proxies) list names.
-- `localhost` and `127.0.0.1` count as trustworthy over plain HTTP. A test that
-  expects `http:` content to be blocked as mixed content can see it load, and one
-  that expects a page without a secure context gets one.
+- WPT's names with two levels, such as `www1.www2`, are not listed.
 - HTTP/3 and WebTransport servers do not run.
 - The pin's HTTP/2 server never sends `WINDOW_UPDATE`, so it takes 65,535 bytes per
   connection. WebSocket tests that send more stall. Chromium passes some of them
   alone because it compresses what it sends, which neither host does.
 
-Node keeps using `web-platform.test` and its existing certificate settings.
+Two older settings load tests from loopback names, for manual runs and for the curated checks
+of pull requests. `WPT_LOOPBACK_SITES=1` takes `localhost` and `127.0.0.1` and leaves `.https.`
+files out. `WPT_NATIVE_HTTPS=1` adds a certificate for those two. There `localhost` counts as
+trustworthy over plain HTTP and has no subdomains, so some tests see other results. Each run
+stops if the server does not present the new certificate.
 
 ## Subdomains and proxies
 
 Three files have the `www` flag in their name, and wptrunner loads those from
 `www.web-platform.test`. Another 89 name a proxy script (PAC) in their `pac`
 metadata. [`test/wpt-sites.json`](../test/wpt-sites.json) has the names and
-proxies for both.
-
-For these shards, and those for HTTP/2, service workers and [listed tests](#tests-that-need-names), the native host runs with `WPT_NATIVE_NAMES=1` in place of
-`WPT_LOOPBACK_SITES` and `WPT_NATIVE_HTTPS`. It then loads tests from
-`web-platform.test`, as Node does. The runner lists the six ports of the [table
-above](#https-on-the-native-host) for each of 12 names and signs a
-certificate for exactly those. They are `web-platform.test`,
-`not-web-platform.test` and the subdomains `www`, `www1`, `www2`, `天気の良い日` and
-`élève` of both. WPT's names with two levels, such as `www1.www2`, are not listed.
-No name is looked up. The [loading policy](loading-policy.md#names-and-proxies-for-fixtures)
-describes what the host refuses.
+proxies for both. A proxy has shards of its own.
 
 No host runs a proxy script. All four in the pin were read and written down as rules
 together with their SHA-256. The runner stops if a script differs, and the
@@ -305,27 +296,6 @@ declare it. Each batch starts new hosts and stops them, so no proxy outlives it.
 The summary records the names as `fixtureOrigins` on native and the script, its
 hash and the rules as `proxy` on both hosts. `report` rejects a receipt where
 either differs from the plan.
-
-### Tests that need names
-
-Nothing in the name or metadata of these tests says that they need more than one
-origin or a page that is not a secure context. Their content does. `tests` in
-[`test/wpt-sites.json`](../test/wpt-sites.json) lists them with the reason, and native
-runs them under WPT's names.
-
-| Issue | Tests | What `localhost` and `127.0.0.1` lack |
-| --- | --- | --- |
-| #495 | `/dom/events/EventListener-incumbent-global-1.sub.html`, `broadcastchannel-current.sub.html` and `broadcastchannel-incumbent.sub.html` in `/webmessaging/multi-globals/` | Subdomains |
-| #510 | `/WebCryptoAPI/historical.any.worker.html` | A page that is not a secure context |
-| #511 | `Transferred_objects_unusable.sub.htm`, `event.ports.sub.htm` and `without-ports/020.html` in `/webmessaging/` | Subdomains |
-| #511 | `/webmessaging/postMessage_CryptoKey_insecure.sub.html` | A page that is not a secure context, and its secure popup |
-| #511 | `/webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm` | Three origins, as its test names have to differ |
-| #513 | `/html/browsers/browsing-the-web/navigating-across-documents/004.html` | A subdomain |
-
-Add a test here only after reading it, and for what it needs to run rather than for a
-better result. Three of the ten fail on both hosts [for another reason](wpt-495.md).
-The [required checks](../.github/workflows/browser-regressions.yml) don't use this list.
-They load from `127.0.0.1` and keep recording what these tests do there.
 
 ## Resumable bounded batches and scheduled CI
 

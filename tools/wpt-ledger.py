@@ -775,7 +775,8 @@ class Evidence:
                 # reference-specific passes have always required link evidence.
                 if ('reftest' in result or any(target in self.references for target, _ in links)
                         or any(key for key, _ in metadata.get('fuzzy', []))):
-                    origin = summary.get('wptHost', shards['HOSTS'][host]['origin'])
+                    # The first summaries did not say it.
+                    origin = summary.get('wptHost', 'localhost' if host == 'native' else 'web-platform.test')
                     shards['check_reftest'](url, result, self.references, origin)
             self.add(url, host, snapshot['runAttempt'], attempt, SURF[status])
         for url in missing:

@@ -40,8 +40,8 @@ No row replaces a first attempt with a later result, and the sweep does not chan
 - Every batch ran on GitHub's image `ubuntu24` 20261129.29.1 with Node 24 and the same fonts: DejaVu, Liberation, Noto with CJK
   and color emoji, and Ahem. Five pages ran at a time, with no retries.
 - The build has no [graphics module](native.md#software-webgl), so there is no WebGL 2.
-- The Node host gets WPT's names. The native host gets them only for the files in
-  [wpt-sites.json](../test/wpt-sites.json) and is `localhost` otherwise, as in the scheduled shards.
+- The Node host had WPT's names. Most shards of the native host ran from `localhost`, as the plan had it then.
+  [Plan version 8](wpt-shards.md#plan-and-reproduce-the-sample) gives the names to all of them.
 - [Chromium's setup](wpt-shards.md#chromium-in-the-sweep) is that of wptrunner without experimental features.
   [summary.json](wpt-sweep/summary.json) has every switch.
 - Chromium's results for 408 URLs with peer connections come from run [53211325517](https://github.com/mewhhaha/goose-surf/actions/runs/53211325517). A switch of the

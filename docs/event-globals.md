@@ -51,7 +51,7 @@ case passed on Node and Chromium. Native WPT skips HTTPS, so
   Goose keeps the different-origin documents separate. The Node host
   receives the ping and sees a null `contentDocument` before registration.
   Native loopback WPT also lacks the subdomain mapping. The [scheduled
-  shards](wpt-shards.md#tests-that-need-names) have it for the first file, which
+  shards](wpt-shards.md#names-on-the-native-host) have it for the first file, which
   [times out](wpt-495.md) at the same denied access as on Node. Keep both original
   timeouts visible. Chromium passed both. The same-origin probe uses `MessageEvent.source` to
   distinguish the sender even when both origins have identical strings.
