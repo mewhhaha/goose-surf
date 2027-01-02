@@ -1,6 +1,60 @@
 # Pinned WPT coverage and conformance
 
-[Issue #200](https://github.com/mewhhaha/goose-surf/issues/200) has an inventory of **133,634 exact URLs** across 169,235 source files. The published runs exercised **1,743 URLs on Node (1.3043%)** and **1,715 on native (1.2834%)**. These are historical coverage figures across multiple builds. Pass rates below belong to individual cohorts. None of these runs covered the full applicable suite.
+The pinned manifest has **133,634 exact URLs**. On 1 January 2027 a [full sweep](wpt-shards.md#full-sweep)
+ran 72,935 of the 73,016 URLs of the four primary types on one build of Surf, on both hosts, and the same URLs
+on Chromium 159.0.8154.6. Each has one first attempt with a deadline of 31 seconds.
+
+| Browser | URLs | Pass | Share | Fail | Timeout | Crash | Error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 159 | 72,935 | 61,060 | 83.72% | 10,391 | 728 | 2 | 754 |
+| Surf, native | 72,935 | 58,843 | 80.68% | 11,145 | 1,388 | 8 | 1,551 |
+| Surf on Node | 72,935 | 60,380 | 82.79% | 10,212 | 837 | 10 | 1,496 |
+
+Surf passes 58,803 URLs on both hosts. Of the others, Chromium passes 6,894.
+4,637 pass in Surf and not in Chromium. The [worklist](wpt-worklist.md) has the causes of what does not pass,
+the ones that hold back the most URLs first, and where each of the 133,634 URLs stands.
+
+| Suite | Surf | URLs | Node passes | Native passes |
+| --- | --- | ---: | ---: | ---: |
+| testharness, reftest, crashtest and print-reftest | `d8b2e61a` | 72,935 | 60,380 | 58,843 |
+| The same, for a JavaScript shell | `8024a44f` | 80 | 80 | 80 |
+| [Test262](wpt-test262.md) | `d8b2e61a` | 53,858 | 47,810 | 47,767 |
+| [WebDriver Classic](webdriver-classic.md#results) | `d7b76da2` | 254 | 231 | 231 |
+| [WebDriver BiDi](webdriver-bidi.md#results) | `c8828206` | 438 | 380 | 380 |
+| [Both in one session](webdriver-bidi.md#both-protocols-in-one-session) | `97aa6d6a` | 6 | 4 | 4 |
+| [Accessibility mappings, AT-SPI](wpt-accessibility-mappings.md#results) | `83b6eb50` | 301 | 295 | 295 |
+| [Manual and visual](manual-wpt.md) | | 5,761 | | |
+
+Surf is commit `d8b2e61a`, which has the browser of main at `6f411d0e` and adds only the sweep. The engine has the
+SHA-256 `1fe3b47c`, the Node host `d856882f` and the native host `dff575c8`. Test262 ran on the same binaries. Main has
+taken [#589](https://github.com/mewhhaha/goose-surf/pull/589) and [#590](https://github.com/mewhhaha/goose-surf/pull/590) since, which these numbers do not have.
+No row replaces a first attempt with a later result, and the sweep does not change what the
+[historical cohorts](#historical-coverage) below counted.
+
+## Setup of the sweep
+
+- The runs are [53177971685](https://github.com/mewhhaha/goose-surf/actions/runs/53177971685) for the first attempts,
+  NAMEDRUN for the native host with WPT's names, REPEATRUN for the
+  repeats and [53186016097](https://github.com/mewhhaha/goose-surf/actions/runs/53186016097) for Test262. The last job of the first one failed, because
+  it took a line separator in a message for the end of a row. Its batches are whole, and the repaired tool merged them.
+- Every batch ran on GitHub's image `ubuntu24` 20261129.29.1 with Node 24 and the same fonts: DejaVu, Liberation, Noto with CJK
+  and color emoji, and Ahem. Five pages ran at a time, with no retries.
+- The build has no [graphics module](native.md#software-webgl), so there is no WebGL 2.
+- The Node host gets WPT's names. The native host gets them only for the files in
+  [wpt-sites.json](../test/wpt-sites.json) and is `localhost` otherwise, as in the scheduled shards.
+- [Chromium's setup](wpt-shards.md#chromium-in-the-sweep) is that of wptrunner without experimental features.
+  [summary.json](wpt-sweep/summary.json) has every switch.
+- Chromium's results for 408 URLs with peer connections come from run [53211325517](https://github.com/mewhhaha/goose-surf/actions/runs/53211325517). A switch of the
+  first run kept them from connecting. 107 more pass without it.
+- The runner stopped on addresses such as `ws://a%20b/` in Chromium. After a fix, those three shards had their
+  first results on another Linux machine: 10 of 15 URLs pass.
+- The check of the receipts refused four shards of each browser, so their 19 URLs count as `unverified`. All of them pass
+  everywhere. Five have a space in their address, which the check did not expect and now does. Six are
+  `selection-range-painting-after-splitText.html`, which puts its query into the link to its reference itself.
+
+## Historical coverage
+
+[Issue #200](https://github.com/mewhhaha/goose-surf/issues/200) made the inventory of **133,634 exact URLs** across 169,235 source files. The runs that were published before the sweep exercised **1,743 URLs on Node (1.3043%)** and **1,715 on native (1.2834%)**. These are historical coverage figures across multiple builds. Pass rates below belong to individual cohorts. None of these runs covered the full applicable suite.
 
 [Machine-readable summary](wpt-conformance/summary.json) · [Offline audit](../tools/wpt-conformance.py) · [Accounting tests](../tools/test-wpt-conformance.py)
 

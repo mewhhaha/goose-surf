@@ -318,8 +318,8 @@
   {
    "id": "gap-decorations",
    "where": "browser",
-   "title": "Gap decorations differ",
-   "fix": "Draw rules in the gaps as css-gaps-1 says.",
+   "title": "Gap decorations differ, mostly in grid lanes",
+   "fix": "Draw rules in the gaps as css-gaps-1 says. Most of its tests use display: grid-lanes, where Chromium fails them too.",
    "url": "^/css/css-gaps/"
   },
   {
