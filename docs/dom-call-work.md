@@ -47,7 +47,7 @@ the loop, allocation, GC and any other length-dependent work. Look at
 `x = i` for common loop changes. An increase across all cases suggests
 looking beyond the DOM. Check real workloads before claiming a speedup.
 
-## Where to look next
+## Historical instruction counts
 
 [PR #591](https://github.com/mewhhaha/goose-surf/pull/591) reports the
 following instructions per call. These are historical observations at
@@ -64,15 +64,37 @@ following instructions per call. These are historical observations at
 | customElements | 271 | 7,399 | +7,128 |
 | focus() | 3,695 | 8,665 | +4,970 |
 
-- Measure the local receiver path first. Compare `x = location` with
-  `x = location.href` and `x = d.readyState` with other Document getters.
-  Try a direct local getter after the identity check, keeping the foreign
-  and inert document paths. Preserve the per-window customElements getter.
-- Repeated focus mostly hits the already-focused return. Compare bare
-  and explicit calls before specializing the zero-argument wrapper to
-  avoid rest arguments and apply. Check focus changes and reentrant blur
-  separately. A large delta alone says nothing about call frequency.
-- Compare input.checked against other form reads, and style against
-  classList. Profile receiver validation and shared JIT entry separately.
-  Retain brand checks, borrowed receivers, frame navigation and the tests
-  with replaced built-ins. These are proposed experiments.
+## Local receiver timings
+
+[PR #597](https://github.com/mewhhaha/goose-surf/pull/597) selects direct
+local getters and avoids packing arguments for focus. The [comparison
+script](https://github.com/mewhhaha/goose-surf/blob/57bf6a93757aff8e7a2c89c4c8ff66f5613c9109/.github/workflows/browser-regressions.yml#L3395-L3436)
+built both versions on one runner, alternated their order for seven pairs,
+and started a fresh engine for each sample. Each compiled loop warmed up
+with 30 runs of 30 before timing 30,000 calls using performance.now().
+The runner denied hardware counters.
+
+[Median elapsed time in milliseconds](https://github.com/mewhhaha/goose-surf/actions/runs/53275951697/job/164987517595)
+and median of the seven paired time ratios, with w and d bound before the loop.
+
+| Expression | 183c8dc1 | 57bf6a93 | New / old |
+| --- | ---: | ---: | ---: |
+| focus() | 17.5 | 4.6 | 0.263 |
+| w.focus() | 12.7 | 5.0 | 0.386 |
+| d.readyState | 27.3 | 18.1 | 0.659 |
+| location.href | 26.1 | 19.7 | 0.753 |
+| customElements | 13.0 | 10.2 | 0.785 |
+| d.hasFocus() | 23.0 | 23.0 | 1.000 |
+| d.createElement('p') | 6.3 | 6.3 | 1.016 |
+
+The longer document control ran 1,500,000 reads in 15.5 and 15.4 ms.
+The first, [shorter run](https://github.com/mewhhaha/goose-surf/actions/runs/53275578250/job/164986108959)
+took only four or five timer ticks for document. The two runs agreed
+on the direction of the getter and focus improvements. The getters
+still took about three steps for readyState and five for location.href.
+Repeated focus measures the already-focused case. These timings do not
+predict a whole-page speedup or the cost of dispatching focus events.
+
+For future profiling, compare input.checked against other form reads,
+and style against classList. Keep receiver validation and shared JIT
+entry costs separate.
