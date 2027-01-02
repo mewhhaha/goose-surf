@@ -2745,6 +2745,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-type-checks.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-type-checks.mjs
+      - &compiled_text_loops
+        name: Check loops over text in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/compiled-text-loops.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/compiled-text-loops.mjs
       - &compiled_small_arrays
         name: Check closures and small arrays in compiled code on both hosts
         env:
@@ -3638,6 +3645,7 @@ jobs:
       - *compiled_gaps
       - *compiled_callbacks
       - *compiled_type_checks
+      - *compiled_text_loops
       - *compiled_small_arrays
       - *compiled_elements
       - *compiled_dom_calls
