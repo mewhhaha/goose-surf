@@ -34,7 +34,8 @@ const LIMITS = {
   'x = d.activeElement': 5,
   'x = d.defaultView': 3,
   'x = d.hasFocus()': 3,
-  'focus()': 2,
+  'focus()': 0,
+  'w.focus()': 0,
   "x = d.getElementById('p')": 1,
   "x = d.createElement('p')": 1,
   "x = d.createTextNode('t')": 5,
@@ -78,7 +79,7 @@ try {
   let sawExits = false;
   const check = async (frame, call, limit) => {
     await frame.evaluate(call => {
-      const names = `const d = document, main = d.querySelector('main'), p = d.getElementById('p'), input = d.getElementById('i'); let x;`;
+      const names = `const d = document, w = window, main = d.querySelector('main'), p = d.getElementById('p'), input = d.getElementById('i'); let x;`;
       globalThis.run = new Function(`${names} return n => { for (let i = 0; i < n; i++) { ${call}; } };`)();
       for (let i = 0; i < 30; i++) run(30);
     }, call);

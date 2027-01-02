@@ -530,6 +530,8 @@ try {
     History.prototype.replaceState.call(iw.history, 77, '');
     check(descriptor(History.prototype, 'state').get.call(iw.history) === 77 && history.state === null, 'borrowed history receiver');
     Document.prototype.open.call(idoc);
+    check(readState(idoc, iw.location)[0] === 'loading' && document.readyState === 'complete', 'reopened frame state');
+    check(descriptor(Document.prototype, 'readyState').get.call(idoc) === 'loading', 'borrowed live frame state');
     Document.prototype.write.call(idoc, '<!doctype html><title>reopened</title><p>child</p>');
     Document.prototype.close.call(idoc);
     check(idoc === iw.document && idoc.title === 'reopened' && document.title === 'IDL Test', 'document.open receiver');
