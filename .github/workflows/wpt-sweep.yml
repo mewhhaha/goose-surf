@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       engines:
-        description: Comma-separated engines out of node, native and chromium, or named for a repeat
+        description: Comma-separated engines out of node, native and chromium
         type: string
         default: node,native,chromium
       jobs:

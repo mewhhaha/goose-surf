@@ -150,23 +150,6 @@ class Sweep(unittest.TestCase):
         chosen = self.again('--sample', 100)
         self.assertEqual(len(chosen), len(native + reference + lost) + 1)
         self.assertLessEqual({*native, *reference, *lost}, set(chosen))
-        self.assertEqual(self.again('--engines', 'named'), sorted(native))
-
-    def test_named_gives_every_native_shard_the_names_and_is_no_first_attempt(self):
-        names = self.sweep.units(self.plan, self.files, 'native')
-        self.batch(1)
-        self.batch(1, 'native', actual='FAIL')
-        self.batch(1, 'named', actual='PASS', names=names[:1])
-        _, engines = self.merge(1)
-        self.assertEqual((engines['native']['total'], engines['named']['total']),
-                         ({'FAIL': engines['native']['ran']}, {'PASS': engines['named']['ran']}))
-        seen = []
-        before = self.sweep.shards.named
-        self.addCleanup(setattr, self.sweep.shards, 'named', before)
-        self.run_batch(lambda directory, dest, host, shard, *_, **__: (
-            seen.append((host, self.sweep.shards.named(shard))),
-            self.write(dest, json.loads((directory / shard['tests']).read_bytes()))), 'named')
-        self.assertEqual(set(seen), {('native', True)})
 
     def run_batch(self, execute, engine='node', reconcile=None, prints=()):
         matrix, batches = self.deal('--engines', engine, '--jobs', 1)

@@ -9,8 +9,6 @@
 The shards, their setup and the checks of each receipt are those of tools/wpt-shards.py.
 Chromium takes the shards of the Node host, which have WPT's names and every protocol.
 The print tests, which no shard has, go through test/print-wpt.mjs as one more.
-The engine named is the native host with WPT's names for every shard, which the plan gives to
-some only. It tells what fails for want of them, and is no first attempt of anything.
 """
 
 import argparse
@@ -33,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('wpt_shards', ROOT / 'tools/wpt-shards.py')
 shards = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shards)
-ENGINES = {'node': 'node', 'native': 'native', 'chromium': 'node', 'named': 'native'}
+ENGINES = {'node': 'node', 'native': 'native', 'chromium': 'node'}
 SIZE = 5
 # Five pages at once take the deadline of one, and the runner waits for a stuck host by itself.
 LIMIT = 420
@@ -225,8 +223,6 @@ def run(args):
     for key in ('WPT_SRC', 'KITESURF_SRC'):
         dirty = subprocess.check_output(['git', 'status', '--porcelain'], cwd=os.environ[key])
         shards.check(not dirty, f'{key} needs a clean checkout')
-    if args.engine == 'named':
-        shards.named = lambda item: True
     commit, tree, builds = shards.current_builds({host})
     out = args.out / f'{args.engine}-{args.batch:03}'
     out.mkdir(parents=True)
@@ -359,8 +355,7 @@ def merge(args):
 
 def again(args):
     """What to repeat, apart from the first attempts: all that did not pass somewhere, to tell
-    what always fails, and a sample of what passed everywhere, to see how often that changes.
-    For named, what only the native host failed."""
+    what always fails, and a sample of what passed everywhere, to see how often that changes."""
     totals = json.loads((args.merged / 'totals.json').read_bytes())['engines']
     good, bad = {}, {}
     for engine, entry in totals.items():
@@ -368,11 +363,8 @@ def again(args):
         good[engine] = {url for url, actual in rows.items() if actual == 'PASS'}
         # A runner that died left no result.
         bad[engine] = rows.keys() - good[engine] | set(entry['noResult'])
-    if args.engines == 'named':
-        chosen = sorted(good['node'] & bad['native'])
-    else:
-        failed = set().union(*bad.values())
-        chosen = sorted(failed | {*sorted(set().union(*good.values()) - failed)[::args.sample]})
+    failed = set().union(*bad.values())
+    chosen = sorted(failed | {*sorted(set().union(*good.values()) - failed)[::args.sample]})
     args.out.write_text(json.dumps(chosen, indent=0) + '\n')
     print(len(chosen), 'URLs to repeat')
 
