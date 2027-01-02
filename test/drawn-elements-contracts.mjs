@@ -147,3 +147,23 @@ export const drawnElementInWorker = async ({ page }) => {
   });
   assert.deepEqual(got, ['0,128,0,255', '0,0,0,0']);
 };
+
+// An element can leave the canvas for the top layer after it was drawn. Its
+// place there has nothing to do with the one it had in the canvas.
+export const drawnElementToTopLayer = async ({ page }) => {
+  await page.setContent(`${HEAD}<canvas id=c width=200 height=100 content=drawable><div id=d drawable popover style="display: block; inset: auto; margin: 0; border: 0; padding: 0; left: 30px; top: 50px; background: rgb(0, 128, 0)"></div></canvas>${TOOLS}`);
+  const got = await page.evaluate(async () => {
+    const out = {}, place = () => { const r = d.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, document.elementFromPoint(35, 55)?.id].join(); };
+    const wait = painted(); c.requestPaint(); await wait;
+    x.drawElementImage(d, 0, 0);
+    out.drawn = at(5, 5);
+    d.showPopover(); await frames(3);
+    out.shown = place();
+    try { x.drawElementImage(d, 0, 0); out.error = null; } catch (e) { out.error = e.name; }
+    d.hidePopover(); await frames(3);
+    x.reset(); x.drawElementImage(d, 0, 0);
+    out.again = at(5, 5);
+    return out;
+  });
+  assert.deepEqual(got, { drawn: '0,128,0,255', shown: '30,50,60,40,d', error: 'InvalidStateError', again: '0,128,0,255' });
+};
