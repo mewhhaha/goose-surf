@@ -56,9 +56,14 @@ GROUPS = {
     "comp0": ["tests"] + PAGES,
 }
 TASKS = [task for group in GROUPS.values() for task in group]
+# The averages over more than one group. Only the first is the overall ratio. The
+# second is there because the captures are so far ahead that they hide the others.
+AVERAGES = {"all": TASKS, "rest": [task for task in TASKS if task not in CAPTURE]}
 # What `--group` calls them.
 SHORT = {"pages": "Pages and scripts", "capture": "Animation and capture", "startup": "Startup", "comp0": "comp0"}
 GOAL = 0.5
+# Five jobs of one build against itself can't show that a smaller difference means something.
+LEAST_NOISE = 2
 
 LABELS = {
     "script": "Build 500 rows in JavaScript, update, capture", "static": "Parse 500 HTML rows, update, capture",
@@ -354,7 +359,7 @@ def duration(job, task, kind):
 
 
 def ratios(data, over, under):
-    """For every task, group and "all": the ratio of two browsers in each job that has all of it."""
+    """For every task, group and average: the ratio of two browsers in each job that has all of it."""
     found = {}
     for job in data["jobs"]:
         own = {}
@@ -362,7 +367,7 @@ def ratios(data, over, under):
             a, b = duration(job, task, over), duration(job, task, under)
             if a and b:
                 own[task] = a / b
-        for name, tasks in [*GROUPS.items(), ("all", TASKS)]:
+        for name, tasks in [*GROUPS.items(), *AVERAGES.items()]:
             if all(task in own for task in tasks):
                 own[name] = geometric_mean(own[task] for task in tasks)
         for name, value in own.items():
@@ -371,7 +376,7 @@ def ratios(data, over, under):
 
 
 def noise_floor(data):
-    """How far the ratios of two copies of one build were from 1 in the worst job, in percent."""
+    """How far the ratios of two copies of one build were from 1 in the job where they were furthest, in percent."""
     builds = data["builds"]
     require("baseline" in builds and builds["goose"] == builds["baseline"], "The noise floor needs the same build twice.")
     return {name: (math.exp(max(abs(math.log(r)) for r in values)) - 1) * 100
@@ -381,7 +386,8 @@ def noise_floor(data):
 def noise_table(data):
     """The noise of every task and group, as Markdown."""
     floor = noise_floor(data)
-    cells = [f"{name} ({len(GROUPS[name])})" if name in GROUPS else "**Overall**" if name == "all" else f"`{name}`" for name in floor]
+    cells = [f"{name} ({len(GROUPS[name])})" if name in GROUPS else "**Overall**" if name == "all" else
+             "Without the captures" if name == "rest" else f"`{name}`" for name in floor]
     order = sorted(range(len(floor)), key=lambda i: cells[i].startswith("`"))
     values = list(floor.values())
     lines = ["| | Noise | | Noise | | Noise |", "| --- | ---: | --- | ---: | --- | ---: |"]
@@ -405,7 +411,7 @@ def change(values, floor):
     text = percent(middle) + "%" + (f" ({percent(min(values))} to {percent(max(values))})" if len(values) > 1 else "")
     if floor is None:
         return text
-    if (math.exp(abs(math.log(middle))) - 1) * 100 <= floor:
+    if (math.exp(abs(math.log(middle))) - 1) * 100 <= max(floor, LEAST_NOISE):
         return text + ", noise"
     return f"**{text}**, " + ("faster" if middle < 1 else "slower")
 
@@ -424,7 +430,9 @@ def summary(data, floors=None):
     lines = []
     if "all" in now:
         lines += [f"**Goose Surf `{surf}` takes {median(now['all']):.2f} times as long as Chromium {version} overall** "
-                  f"({min(now['all']):.2f}–{max(now['all']):.2f} in {len(now['all'])} jobs). The goal is {GOAL:.2f} or lower.", ""]
+                  f"({min(now['all']):.2f}–{max(now['all']):.2f} in {len(now['all'])} jobs). The goal is {GOAL:.2f} or lower.", "",
+                  f"That average hides a lot. The {len(CAPTURE)} capture tasks are at {median(now['Animation and capture']):.2f}, and the other "
+                  f"{len(TASKS) - len(CAPTURE)} on their own at {median(now['rest']):.2f}.", ""]
     lines += ["The jobs ran on hosted virtual machines "
               "with 4 CPUs. Chromium uses more threads than Goose Surf, so a desktop with more CPUs can give other ratios.", ""] * hosted(data)
     if same:
@@ -446,6 +454,7 @@ def summary(data, floors=None):
         lines += header("Group", *columns) + [row(f"{name} ({len(GROUPS[name])})", name) for name in groups]
         if "all" in now:
             lines.append(row(f"**Overall** ({len(TASKS)})", "all"))
+            lines.append(row(f"Without the captures ({len(AVERAGES['rest'])})", "rest"))
         lines.append("")
     for name, tasks in GROUPS.items():
         tasks = [task for task in tasks if task in now]
@@ -499,12 +508,15 @@ def machines(data):
     wanted = {task for job in jobs for task in job["times"]}
     missing = [f"{task} in job {job['job']}" for job in jobs for task in TASKS if task in wanted
                and any(not job["times"].get(task, {}).get(kind) for kind in kinds("baseline" in data["builds"]))]
-    lines += ["", f"{data['chromium']}" + (f", comp0 `{data['comp0']}`" if data["comp0"] else "") + f", {data['measured']}. "
+    when = f"[{data['measured']}]({data['url']})" if data.get("url") else data["measured"]
+    lines += ["", f"{data['chromium']}" + (f", comp0 `{data['comp0']}`" if data["comp0"] else "") + f", {when}. "
               "Ratios are medians over the jobs, with the lowest and the highest in brackets, and each comes from one machine. "
               f"A block of trials counts only if other programs used at most {data['limit']:g} CPUs"
               + (f" and the hypervisor kept at most {data['steal']:g}% of the CPU time." if data["steal"] < 100 else ".")]
     if missing:
         lines += ["", f"No block counted for {', '.join(missing)}. A job without all tasks of a group doesn’t count for that group."]
+    if data.get("note"):
+        lines += ["", data["note"]]
     if len(jobs) < 5:
         lines += ["", f"**This is a trial with {len(jobs)} job{'s' * (len(jobs) != 1)}. A result needs at least 5.**"]
     return lines
@@ -562,6 +574,7 @@ def main():
     keep = commands.add_parser("record")
     keep.add_argument("result")
     keep.add_argument("--as", dest="name", default="overall")
+    keep.add_argument("--note", help="what to say below the result")
     commands.add_parser("render")
     commands.add_parser("check")
     args = parser.parse_args()
@@ -573,7 +586,7 @@ def main():
         print(summary(read(args.result), floors()))
     else:
         if args.command == "record":
-            write_record(read(args.result), args.name)
+            write_record(read(args.result) | ({"note": args.note} if args.note else {}), args.name)
         text = render()
         if args.command == "check":
             require(text == DOC.read_text(), "docs/benchmarks.md is out of date. Run with render.")

@@ -59,7 +59,7 @@ class Results(unittest.TestCase):
     def test_ratio_of_every_job_and_their_median(self):
         data = self.collect(*(blocks(job, factor) for job, factor in enumerate((0.4, 0.9, 0.5))))
         found = bench.ratios(data, "goose", "chromium")
-        for name in [*bench.TASKS, *bench.GROUPS, "all"]:
+        for name in [*bench.TASKS, *bench.GROUPS, "all", "rest"]:
             self.assertEqual([round(x, 6) for x in found[name]], [0.4, 0.9, 0.5], name)
         text = bench.summary(data)
         self.assertIn("takes 0.50 times as long as Chromium 1.2.3.4 overall** (0.40–0.90 in 3 jobs)", text)
@@ -73,7 +73,9 @@ class Results(unittest.TestCase):
             if block["name"] == "dom":
                 for row in block["rows"]["goose"]["data"]:
                     row["total"] *= 2 ** 30
-        self.assertAlmostEqual(bench.ratios(self.collect(slow), "goose", "chromium")["all"][0], 2)
+        found = bench.ratios(self.collect(slow), "goose", "chromium")
+        self.assertAlmostEqual(found["all"][0], 2)
+        self.assertAlmostEqual(found["rest"][0], 2 ** (30 / 19))
 
     def test_a_noisy_block_leaves_its_job_out_of_the_groups_it_is_in(self):
         data = self.collect(blocks(0, 0.5), blocks(1, 0.25, noisy=("dom",)))
@@ -95,6 +97,8 @@ class Results(unittest.TestCase):
         self.assertIn("| `dom` | 5.3% |", bench.noise_table(noise))
         self.assertEqual({line.count("|") for line in bench.noise_table(noise).split("\n\n")[0].split("\n")}, {7})
         builds = {"goose": SAME, "baseline": OTHER}
+        # Nor is less than 2%, however alike the two copies were.
+        self.assertIn("| -1%, noise |", bench.summary(self.collect(blocks(0, 0.5, 1.01), builds=builds), dict.fromkeys(floors, 0)))
         small = bench.summary(self.collect(blocks(0, 0.5, 1.03), builds=builds), floors)
         self.assertIn("| -3%, noise |", small)
         self.assertNotIn("faster", small)

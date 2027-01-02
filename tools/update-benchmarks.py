@@ -308,11 +308,16 @@ def render(samples, sizes):
     paint, canvas = series("paint"), series("canvas")
     live_fps = series("stream", "deliveredFps")
     installed, linked, full = map(runtime, ("installedBytes", "withLinkedLibrariesBytes", "withAllLibrariesBytes"))
-    leads = sum(series(task)[0] < min(series(task)[1:]) for task in TASKS)
+    def fastest(task):
+        """The place of the fastest browser. Medians over several machines can't tell, the ratios from each can."""
+        times = series(task)
+        return int(ratios[task] >= 1) if speed else times.index(min(times))
+
+    leads = sum(fastest(task) == 0 for task in TASKS)
     low_ram = sum(series(task, "pss")[0] < min(series(task, "pss")[1:]) for task in TASKS)
     count = len(TASKS)
     ram_count = f"all {count}" if low_ram == count else f"{low_ram} of {count}"
-    verdict = (f"Goose Surf was {'faster than Chromium' if speed else 'fastest'} on **{leads} of {count} local tasks** "
+    verdict = (f"Goose Surf was {'faster than Chromium' if speed else 'fastest'} on **{leads} of {count} tasks** "
                f"and used the least\nmemory on **{ram_count}**.")
     # Distinguish the record filter from the separate row replacement test.
     # Only name outright winners, and keep the summary short.
@@ -330,11 +335,7 @@ def render(samples, sizes):
     }
     if 0 < count - leads <= 4:
         for i in (1, 2):
-            wins = []
-            for task in TASKS:
-                times = series(task)
-                if i < len(times) and times[i] == min(times) and times.count(times[i]) == 1:
-                    wins.append(names[task])
+            wins = [names[task] for task in TASKS if fastest(task) == i]
             if wins:
                 listing = " and ".join(wins) if len(wins) <= 2 else ", ".join(wins[:-1]) + ", and " + wins[-1]
                 verdict += f" {LABELS[i]} was fastest on {listing}."
@@ -453,7 +454,7 @@ were not valid, and they are gone.
             cells = [labels[0]]
             for i, ram in enumerate(series(task, "pss")):
                 value = times[i] if i < len(times) else None
-                elapsed = "—" if value is None else f"**{value:.2f}**" if value == min(times) else f"{value:.2f}"
+                elapsed = "—" if value is None else f"**{value:.2f}**" if i == fastest(task) else f"{value:.2f}"
                 cells.append(f"{elapsed} / {ram:.1f}")
             table.append("| " + " | ".join(cells) + " |")
         text = replace_block(text, section, "\n".join(table))

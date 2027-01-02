@@ -44,19 +44,131 @@ are in the artifacts.
 
 <!-- benchmarks:overall -->
 
-Not measured yet.
+**Goose Surf `b50cee72` takes 0.39 times as long as Chromium 159.0.8154.112 overall** (0.35–0.40 in 5 jobs). The goal is 0.50 or lower.
+
+That average hides a lot. The 11 capture tasks are at 0.11, and the other 19 on their own at 0.79.
+
+The jobs ran on hosted virtual machines with 4 CPUs. Chromium uses more threads than Goose Surf, so a desktop with more CPUs can give other ratios.
+
+| Group | `b50cee72` / Chromium | `540a503f` / Chromium | `b50cee72` / `540a503f` |
+| --- | ---: | ---: | ---: |
+| Pages and scripts (13) | 0.52 (0.49–0.52) | 0.62 (0.58–0.62) | **-15% (-16 to -15)**, faster |
+| Animation and capture (11) | 0.11 (0.10–0.12) | 0.11 (0.10–0.12) | -1% (-1 to +1), noise |
+| Startup (1) | 0.39 (0.38–0.42) | 0.44 (0.42–0.47) | **-11% (-12 to -9)**, faster |
+| comp0 (5) | 2.68 (2.41–3.08) | 2.76 (2.40–3.09) | +0% (-3 to +0), noise |
+| **Overall** (30) | 0.39 (0.35–0.40) | 0.42 (0.38–0.44) | **-8% (-8 to -7)**, faster |
+| Without the captures (19) | 0.79 (0.74–0.82) | 0.90 (0.83–0.93) | **-12% (-12 to -11)**, faster |
+
+| Pages and scripts | Goose Surf (ms) | Chromium (ms) | `b50cee72` / Chromium | `540a503f` / Chromium | `b50cee72` / `540a503f` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Build 500 rows in JavaScript, update, capture (`script`) | 19.12 | 57.79 | 0.32 (0.28–0.35) | 0.45 (0.39–0.49) | **-29% (-30 to -28)**, faster |
+| Parse 500 HTML rows, update, capture (`static`) | 19.19 | 65.12 | 0.30 (0.27–0.35) | 0.30 (0.27–0.35) | -1% (-6 to +0), noise |
+| Resize the list 20 times, including load and PNG (`resize`) | 19.51 | 82.76 | 0.23 (0.23–0.24) | 0.24 (0.23–0.25) | -3% (-4 to +1), noise |
+| Replace 500 DOM rows five times (`dom`) | 10.69 | 11.67 | 0.92 (0.91–0.95) | 3.96 (3.75–4.14) | **-76% (-78 to -76)**, faster |
+| Filter and sort records, update DOM rows (`app`) | 9.68 | 9.46 | 0.97 (0.91–1.08) | 1.56 (1.42–1.58) | **-35% (-38 to -32)**, faster |
+| Prime sieve and record scoring (`compute`) | 6.89 | 9.20 | 0.75 (0.71–0.78) | 0.77 (0.69–0.78) | -1% (-2 to +3), noise |
+| Sort 400 labels with German phonebook collation (`collation`) | 7.86 | 11.32 | 0.69 (0.64–0.74) | 0.68 (0.63–0.70) | +2% (-1 to +9), noise |
+| Write scattered indices in a ten-million-item array (`array`) | 4.68 | 21.21 | 0.21 (0.19–0.22) | 0.21 (0.19–0.22) | +0% (-2 to +1), noise |
+| Update and query keyed collections (`collections`) | 5.30 | 35.77 | 0.16 (0.15–0.17) | 0.16 (0.14–0.17) | +2% (-2 to +2), noise |
+| Map, filter and reduce 65,536 samples (`typedArrays`) | 4.06 | 6.99 | 0.58 (0.55–0.60) | 0.55 (0.54–0.59) | +1% (-2 to +8), noise |
+| Build five 16-bit views from a numeric array (`typedInputs`) | 4.73 | 6.25 | 0.72 (0.66–0.76) | 0.73 (0.68–0.78) | -3% (-6 to +3), noise |
+| Validate 96 inputs, compile and call (`wasmValidation`) | 7.73 | 5.83 | 1.23 (0.90–1.38) | 1.22 (0.89–1.35) | +1% (-1 to +2), noise |
+| Set up and decode 262,144 signed deltas (`wasmDecode`) | 5.95 | 6.16 | 0.93 (0.87–0.98) | 0.93 (0.85–0.96) | +1% (-2 to +2), noise |
+
+| Animation and capture | Goose Surf (ms) | Chromium (ms) | `b50cee72` / Chromium | `540a503f` / Chromium | `b50cee72` / `540a503f` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 48 animated boxes (`paint`) | 7.79 | 33.35 | 0.22 (0.21–0.24) | 0.23 (0.21–0.24) | +0% (-2 to +3), noise |
+| 48 animated boxes with different sizes and radii (`mixed`) | 8.48 | 33.34 | 0.24 (0.21–0.26) | 0.24 (0.21–0.26) | +0% (-1 to +1), noise |
+| Two moving cards with nested layers (`layers`) | 5.56 | 66.60 | 0.09 (0.08–0.10) | 0.09 (0.08–0.10) | -1% (-3 to +1), noise |
+| Blended cards, drop shadows and backdrop filters (`effects`) | 8.37 | 83.48 | 0.11 (0.10–0.11) | 0.11 (0.10–0.11) | -2% (-3 to +1), noise |
+| 48 moving cards with labels (`cards`) | 12.19 | 50.14 | 0.24 (0.20–0.25) | 0.24 (0.20–0.25) | +0% (-1 to +0), noise |
+| Two neighboring labeled cards (`sparse`) | 3.93 | 50.06 | 0.08 (0.06–0.08) | 0.08 (0.06–0.08) | -2% (-4 to +1), noise |
+| Two labeled cards in opposite corners (`separated`) | 4.10 | 50.03 | 0.08 (0.06–0.09) | 0.08 (0.06–0.09) | +0% (-4 to +2), noise |
+| Animated cards with masks (`masks`) | 5.68 | 66.63 | 0.09 (0.09–0.10) | 0.09 (0.08–0.10) | +0% (-3 to +4), noise |
+| Moving cards with changing children (`children`) | 5.65 | 66.69 | 0.08 (0.08–0.10) | 0.09 (0.08–0.10) | +0% (-4 to +1), noise |
+| Moving cards with a backdrop filter (`backdrop`) | 5.58 | 66.80 | 0.08 (0.08–0.09) | 0.08 (0.08–0.09) | -1% (-1 to +0), noise |
+| Move one bar on a canvas (`canvas`) | 2.16 | 33.31 | 0.06 (0.05–0.09) | 0.07 (0.05–0.09) | -3% (-4 to +11), noise |
+
+| Startup | Goose Surf (ms) | Chromium (ms) | `b50cee72` / Chromium | `540a503f` / Chromium | `b50cee72` / `540a503f` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Launch to first PNG (`startup`) | 67.36 | 170.0 | 0.39 (0.38–0.42) | 0.44 (0.42–0.47) | **-11% (-12 to -9)**, faster |
+
+| comp0 | Goose Surf (ms) | Chromium (ms) | `b50cee72` / Chromium | `540a503f` / Chromium | `b50cee72` / `540a503f` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| The browser test suite, start to end (`tests`) | 154,594 | 59,830 | 2.57 (2.21–2.83) | 2.59 (2.21–2.81) | +1% (-1 to +1), noise |
+| Load a docs page (`load`) | 542.5 | 156.7 | 3.13 (2.65–3.46) | 3.10 (2.83–3.45) | +0% (-6 to +1), noise |
+| Load a docs page until React has hydrated it (`hydrate`) | 753.6 | 358.1 | 1.93 (1.70–2.33) | 2.09 (1.69–2.33) | +0% (-8 to +1), noise |
+| Add axe-core and check an example (`axe`) | 1,626 | 274.8 | 5.82 (5.36–6.40) | 5.85 (5.36–6.37) | -1% (-1 to +0), noise |
+| Choose an option in a Select (`interact`) | 513.9 | 304.2 | 1.69 (1.28–2.22) | 1.69 (1.27–2.26) | +0% (-2 to +1), noise |
+
+| comp0’s browser tests | Passed | Failed |
+| --- | ---: | ---: |
+| Goose Surf `b50cee72` | 1,016, 1,016, 1,016, 1,016, 1,016 | 4, 4, 4, 4, 4 |
+| Chromium | 1,020, 1,020, 1,020, 1,020, 1,020 | 0, 0, 0, 0, 0 |
+| Goose Surf `540a503f` | 1,016, 1,016, 1,016, 1,016, 1,016 | 4, 4, 4, 4, 4 |
+
+4 failed in Goose Surf and never in Chromium, so the goal isn’t met whatever the times are:
+
+- `packages/react/src/date-picker/date-picker.wcag.browser.test.tsx > date picker WCAG submits nothing when a date is typed or picked` (5 of 5 jobs)
+- `packages/react/src/event-calendar/event-calendar.browser.test.tsx > event calendar drags an event to another day and time without clicking it` (5 of 5 jobs)
+- `packages/react/src/event-calendar/event-calendar.browser.test.tsx > event calendar moves with Alt and an arrow, keeps focus, and says where the event went` (5 of 5 jobs)
+- `packages/react/src/event-calendar/event-calendar.browser.test.tsx > event calendar names events with their time, and shows a long one as a single button` (5 of 5 jobs)
+
+| Job | Machine | Others (CPUs) | Stolen | Load before | Blocks | Discarded | Failed |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | Linux x86-64, AMD EPYC 9V45, 4 logical CPUs | 0.0 | 0.0% | 1.96 | 29 | 1 | 0 |
+| 1 | Linux x86-64, AMD EPYC 9V74, 4 logical CPUs | 0.0 | 0.0% | 1.47 | 29 | 0 | 0 |
+| 2 | Linux x86-64, Intel(R) Xeon(R) 6975P-C, 4 logical CPUs | 0.0 | 0.0% | 1.08 | 29 | 2 | 0 |
+| 3 | Linux x86-64, AMD EPYC 7763, 4 logical CPUs | 0.01 | 0.0% | 1.13 | 29 | 2 | 0 |
+| 4 | Linux x86-64, AMD EPYC 9V74, 4 logical CPUs | 0.0 | 0.0% | 1.41 | 29 | 1 | 0 |
+
+Google Chrome for Testing 159.0.8154.112, comp0 `bbc0d6c`, [2027-01-02](https://github.com/mewhhaha/goose-surf/actions/runs/53278057925). Ratios are medians over the jobs, with the lowest and the highest in brackets, and each comes from one machine. A block of trials counts only if other programs used at most 0.5 CPUs and the hypervisor kept at most 3% of the CPU time.
+
+`540a503f` is where this work started. `b50cee72` is the main branch after #595 and #591, which let the engine answer common DOM calls again. It doesn’t have #592 yet, which fixes three of the four tests that fail, or #597.
 
 <!-- /benchmarks:overall -->
+
+#### What these figures don’t say
+
+- The captures carry the average. Chromium shows a page at 60 Hz, and its times for most of these tasks are whole
+  multiples of 16.7 ms: 33, 50 and 67 ms. So they mostly say how many frames it waits for, which Goose Surf doesn’t do.
+  A script that takes many screenshots gains from that, but it isn’t work done faster. That is why the table also has
+  the average without them.
+- The comp0 tasks are the closest to real use here, and Goose Surf is the slower one in each of them.
+- Many of the script tasks are so short that the client, Playwright, takes a good part of the time in both browsers.
 
 ### How much of a difference is noise
 
 One build measured against itself shows how far two equal builds can seem apart. For each task the noise is the largest
-difference that any job found. The workflow calls a commit faster or slower than another only if the median difference
-is larger than that.
+difference that any job found, and at least 2%. The workflow calls a commit faster or slower than another only if the
+median difference is larger than that.
 
 <!-- benchmarks:noise -->
 
-Not measured yet.
+| | Noise | | Noise | | Noise |
+| --- | ---: | --- | ---: | --- | ---: |
+| Pages and scripts (13) | 1.9% | Animation and capture (11) | 1.3% | Startup (1) | 1.9% |
+| comp0 (5) | 1.1% | **Overall** | 1.1% | Without the captures | 1.4% |
+| `script` | 1.8% | `static` | 2.0% | `resize` | 5.1% |
+| `dom` | 2.3% | `app` | 3.0% | `compute` | 4.9% |
+| `collation` | 7.0% | `array` | 10.3% | `collections` | 1.9% |
+| `typedArrays` | 5.9% | `typedInputs` | 6.0% | `wasmValidation` | 2.2% |
+| `wasmDecode` | 5.5% | `paint` | 1.5% | `mixed` | 4.8% |
+| `layers` | 3.1% | `effects` | 2.1% | `cards` | 3.1% |
+| `sparse` | 2.4% | `separated` | 3.1% | `masks` | 3.4% |
+| `children` | 2.4% | `backdrop` | 5.2% | `canvas` | 5.4% |
+| `startup` | 1.9% | `tests` | 5.6% | `load` | 3.0% |
+| `hydrate` | 5.7% | `axe` | 0.3% | `interact` | 1.5% |
+
+| Job | Machine | Others (CPUs) | Stolen | Load before | Blocks | Discarded | Failed |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | Linux x86-64, AMD EPYC 9V74, 4 logical CPUs | 0.0 | 0.0% | 1.8 | 29 | 1 | 0 |
+| 1 | Linux x86-64, AMD EPYC 9V45, 4 logical CPUs | 0.0 | 0.0% | 1.04 | 29 | 1 | 0 |
+| 2 | Linux x86-64, AMD EPYC 9V74, 4 logical CPUs | 0.0 | 0.0% | 1.46 | 29 | 2 | 0 |
+| 3 | Linux x86-64, INTEL(R) XEON(R) PLATINUM 8573C, 4 logical CPUs | 0.02 | 0.0% | 1.55 | 29 | 1 | 0 |
+| 4 | Linux x86-64, INTEL(R) XEON(R) PLATINUM 8573C, 4 logical CPUs | 0.01 | 0.0% | 1.45 | 29 | 1 | 0 |
+
+Google Chrome for Testing 159.0.8154.112, comp0 `bbc0d6c`, [2027-01-02](https://github.com/mewhhaha/goose-surf/actions/runs/53278044635). Ratios are medians over the jobs, with the lowest and the highest in brackets, and each comes from one machine. A block of trials counts only if other programs used at most 0.5 CPUs and the hypervisor kept at most 3% of the CPU time.
 
 <!-- /benchmarks:noise -->
 
@@ -68,7 +180,30 @@ are not part of any figure above.
 
 <!-- benchmarks:desktop -->
 
-Not measured yet.
+| Pages and scripts | Goose Surf (ms) | Chromium (ms) | `540a503f` / Chromium |
+| --- | ---: | ---: | ---: |
+| Build 500 rows in JavaScript, update, capture (`script`) | 27.61 | 71.14 | 0.39 |
+| Replace 500 DOM rows five times (`dom`) | 51.90 | 11.64 | 4.46 |
+| Prime sieve and record scoring (`compute`) | 6.43 | 7.55 | 0.85 |
+| Write scattered indices in a ten-million-item array (`array`) | 3.85 | 12.56 | 0.31 |
+| Build five 16-bit views from a numeric array (`typedInputs`) | 3.71 | 5.64 | 0.66 |
+
+| Animation and capture | Goose Surf (ms) | Chromium (ms) | `540a503f` / Chromium |
+| --- | ---: | ---: | ---: |
+| 48 animated boxes with different sizes and radii (`mixed`) | 8.76 | 61.02 | 0.14 |
+| 48 moving cards with labels (`cards`) | 12.24 | 67.12 | 0.18 |
+| Two neighboring labeled cards (`sparse`) | 4.12 | 60.37 | 0.07 |
+| Two labeled cards in opposite corners (`separated`) | 4.16 | 63.90 | 0.07 |
+| Moving cards with changing children (`children`) | 6.31 | 79.27 | 0.08 |
+| Move one bar on a canvas (`canvas`) | 1.84 | 33.44 | 0.06 |
+
+| Job | Machine | Others (CPUs) | Stolen | Load before | Blocks | Discarded | Failed |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | Linux x86-64, AMD Ryzen 7 3800X, 16 logical CPUs | 1.35 | 0.0% | 1.79 | 11 | 0 | 0 |
+
+Google Chrome for Testing 159.0.8154.112, 2027-01-02. Ratios are medians over the jobs, with the lowest and the highest in brackets, and each comes from one machine. A block of trials counts only if other programs used at most 2.5 CPUs.
+
+**This is a trial with 1 job. A result needs at least 5.**
 
 <!-- /benchmarks:desktop -->
 
@@ -76,27 +211,26 @@ Not measured yet.
 
 <!-- benchmarks:summary -->
 
-Against saved Chromium and Kitesurf results, Goose Surf was fastest on **7 of 24 local tasks** and used the least
-memory on **all 24**.
+Goose Surf was faster than Chromium on **23 of 24 tasks** and used the least
+memory on **all 24**. Chromium was fastest on WebAssembly validation.
 The selection includes several related capture scenes,
 so the count depends on the mix of tests.
 
-Goose Surf `8c51057c` was measured on 2026-12-28.
-Chromium and Kitesurf use saved results from 2026-12-18 (`addcda0`). The reference machine differs from the current one.
-The median one-minute system load before each task was 43.8 for Goose Surf and 13.4 for the saved trials. Differences in load can affect timing.
+The times are from [hosted virtual machines with 4 CPUs](#overall-against-chromium), where Goose Surf `b50cee72`
+and Chromium 159 took turns on 2027-01-02. They are medians over 5 machines. Memory is that of Goose Surf `8c51057c` on 2026-12-28 and of Chromium 159 and Kitesurf on 2026-12-18.
 
-Goose Surf ran on Linux x86-64, AMD Ryzen 7 3800X, 16 logical CPUs. The references ran on Linux x86-64, AMD Ryzen 7 7800X3D, 16 logical CPUs.
-
-The one-minute system load average before each task ranged from 2.5 to 61.5 for Goose Surf and from 11.7 to 17.3 for the cached references. Different loads can affect elapsed time. Use `--bust-cache` to compare all three in one run.
+An earlier version of this page divided times of Goose Surf on an AMD Ryzen 7 3800X by saved times
+of the other browsers on a faster AMD Ryzen 7 7800X3D, and the two ran under different loads. Those ratios
+were not valid, and they are gone.
 
 <!-- /benchmarks:summary -->
 
-The [raw samples](local-workloads.json) include one-minute machine load
-before each workload, timing components and browser memory. The next two
-tables show **milliseconds / MiB of proportional set size (PSS)** across
-the browser’s processes. The fastest median time is bold. Each browser
-completed one warmup and 12 measured runs. Each run used a fresh page
-in an open browser.
+The next two tables show **milliseconds / MiB of proportional set size (PSS)**
+across the browser’s processes. The times are medians of the [hosted jobs](overall.json),
+each with one warmup and 6 measured runs. Bold marks the browser that was faster
+by the median of the ratios from each machine. Where two are close, the medians of their
+times can be the other way round, because they come from different machines. The memory is from
+[samples on a desktop](local-workloads.json), with 12 runs. Each run used a fresh page in an open browser.
 
 ### Page and script work
 
@@ -104,19 +238,19 @@ in an open browser.
 
 | Task | Goose Surf | Chromium 159 | Kitesurf |
 | --- | ---: | ---: | ---: |
-| Build 500 rows in JavaScript, update, capture (`script`) | 128.94 / 47.2 | **43.12** / 198.3 | 195.29 / 504.4 |
-| Parse 500 HTML rows, update, capture (`static`) | 101.86 / 51.0 | **58.58** / 196.1 | 170.26 / 503.3 |
-| Resize the list 20 times, including load and PNG (`resize`) | 153.79 / 49.1 | **79.89** / 225.6 | 213.81 / 503.3 |
-| Replace 500 DOM rows five times (`dom`) | 43.82 / 46.4 | **15.97** / 177.2 | 321.86 / 495.6 |
-| Filter and sort records, update DOM rows (`app`) | 63.61 / 44.9 | **8.55** / 174.4 | 208.58 / 482.5 |
-| Prime sieve and record scoring (`compute`) | 40.52 / 42.5 | **6.39** / 176.7 | 100.16 / 481.5 |
-| Sort 400 labels with German phonebook collation (`collation`) | 43.84 / 45.2 | **14.69** / 173.7 | 137.46 / 483.6 |
-| Write scattered indices in a ten-million-item array (`array`) | 26.48 / 41.9 | **10.27** / 206.0 | 120.97 / 521.8 |
-| Update and query keyed collections (`collections`) | 37.69 / 42.6 | **30.60** / 180.5 | 62.96 / 484.7 |
-| Map, filter and reduce 65,536 samples (`typedArrays`) | 28.58 / 44.1 | **7.71** / 180.1 | 129.25 / 483.8 |
-| Build five 16-bit views from a numeric array (`typedInputs`) | 31.40 / 42.9 | **6.67** / 174.9 | 117.01 / 483.9 |
-| Validate 96 inputs, compile and call (`wasmValidation`) | 16.26 / 46.9 | 7.17 / 186.1 | **4.91** / 485.2 |
-| Set up and decode 262,144 signed deltas (`wasmDecode`) | 51.74 / 46.3 | **6.99** / 174.6 | 165.99 / 485.7 |
+| Build 500 rows in JavaScript, update, capture (`script`) | **19.12** / 47.2 | 57.79 / 198.3 | — / 504.4 |
+| Parse 500 HTML rows, update, capture (`static`) | **19.19** / 51.0 | 65.12 / 196.1 | — / 503.3 |
+| Resize the list 20 times, including load and PNG (`resize`) | **19.51** / 49.1 | 82.76 / 225.6 | — / 503.3 |
+| Replace 500 DOM rows five times (`dom`) | **10.69** / 46.4 | 11.67 / 177.2 | — / 495.6 |
+| Filter and sort records, update DOM rows (`app`) | **9.68** / 44.9 | 9.46 / 174.4 | — / 482.5 |
+| Prime sieve and record scoring (`compute`) | **6.89** / 42.5 | 9.20 / 176.7 | — / 481.5 |
+| Sort 400 labels with German phonebook collation (`collation`) | **7.86** / 45.2 | 11.32 / 173.7 | — / 483.6 |
+| Write scattered indices in a ten-million-item array (`array`) | **4.68** / 41.9 | 21.21 / 206.0 | — / 521.8 |
+| Update and query keyed collections (`collections`) | **5.30** / 42.6 | 35.77 / 180.5 | — / 484.7 |
+| Map, filter and reduce 65,536 samples (`typedArrays`) | **4.06** / 44.1 | 6.99 / 180.1 | — / 483.8 |
+| Build five 16-bit views from a numeric array (`typedInputs`) | **4.73** / 42.9 | 6.25 / 174.9 | — / 483.9 |
+| Validate 96 inputs, compile and call (`wasmValidation`) | 7.73 / 46.9 | **5.83** / 186.1 | — / 485.2 |
+| Set up and decode 262,144 signed deltas (`wasmDecode`) | **5.95** / 46.3 | 6.16 / 174.6 | — / 485.7 |
 
 <!-- /benchmarks:pages -->
 
@@ -131,22 +265,22 @@ setup and execution. It verifies the output hash after the timer stops.
 
 | Task | Goose Surf | Chromium 159 | Kitesurf |
 | --- | ---: | ---: | ---: |
-| 48 animated boxes (`paint`) | 55.29 / 63.9 | 39.95 / 191.9 | **13.71** / 503.3 |
-| 48 animated boxes with different sizes and radii (`mixed`) | 60.85 / 65.1 | 51.68 / 193.5 | **16.65** / 507.8 |
-| Two moving cards with nested layers (`layers`) | 42.46 / 64.1 | 53.53 / 204.4 | **26.47** / 563.1 |
-| Blended cards, drop shadows and backdrop filters (`effects`) | **51.05** / 65.2 | 71.88 / 213.7 | 95.08 / 561.7 |
-| 48 moving cards with labels (`cards`) | 29.89 / 69.2 | 51.02 / 196.8 | **22.91** / 545.3 |
-| Two neighboring labeled cards (`sparse`) | **10.67** / 64.4 | 50.14 / 196.9 | 19.05 / 549.0 |
-| Two labeled cards in opposite corners (`separated`) | **10.03** / 64.5 | 51.14 / 198.7 | 20.58 / 550.8 |
-| Animated cards with masks (`masks`) | **12.54** / 66.0 | 66.57 / 206.7 | 34.67 / 602.2 |
-| Moving cards with changing children (`children`) | **12.82** / 66.1 | 58.23 / 207.9 | 27.16 / 593.8 |
-| Moving cards with a backdrop filter (`backdrop`) | **13.46** / 66.1 | 53.30 / 206.7 | 29.95 / 599.1 |
-| Move one bar on a canvas (`canvas`) | **3.52** / 57.0 | 32.62 / 195.4 | 9.77 / 798.6 |
+| 48 animated boxes (`paint`) | **7.79** / 63.9 | 33.35 / 191.9 | — / 503.3 |
+| 48 animated boxes with different sizes and radii (`mixed`) | **8.48** / 65.1 | 33.34 / 193.5 | — / 507.8 |
+| Two moving cards with nested layers (`layers`) | **5.56** / 64.1 | 66.60 / 204.4 | — / 563.1 |
+| Blended cards, drop shadows and backdrop filters (`effects`) | **8.37** / 65.2 | 83.48 / 213.7 | — / 561.7 |
+| 48 moving cards with labels (`cards`) | **12.19** / 69.2 | 50.14 / 196.8 | — / 545.3 |
+| Two neighboring labeled cards (`sparse`) | **3.93** / 64.4 | 50.06 / 196.9 | — / 549.0 |
+| Two labeled cards in opposite corners (`separated`) | **4.10** / 64.5 | 50.03 / 198.7 | — / 550.8 |
+| Animated cards with masks (`masks`) | **5.68** / 66.0 | 66.63 / 206.7 | — / 602.2 |
+| Moving cards with changing children (`children`) | **5.65** / 66.1 | 66.69 / 207.9 | — / 593.8 |
+| Moving cards with a backdrop filter (`backdrop`) | **5.58** / 66.1 | 66.80 / 206.7 | — / 599.1 |
+| Move one bar on a canvas (`canvas`) | **2.16** / 57.0 | 33.31 / 195.4 | — / 798.6 |
 
 <!-- /benchmarks:capture -->
 
-Each trial measures 12 PNGs after two warmup frames. The table uses the
-median of the 12 trial medians. Each frame includes the update or seek
+Each trial measures 12 PNGs after two warmup frames, and the table uses the
+median of the trials’ medians. Each frame includes the update or seek
 and screenshot transfer. [Live capture](#live-animation-capture) and
 [process startup](#starting-a-fresh-browser) have separate timings.
 
@@ -160,17 +294,12 @@ endpoint was already running, so it has no startup result.
 
 | Median | Goose Surf | Chromium 159 | Kitesurf |
 | --- | ---: | ---: | ---: |
-| Launch to first PNG (ms) | 466.15 | 189.05 | — |
-| Time between animation callbacks (ms) | 17.00 | 16.70 | 18.00 |
-| Distinct images per second | 38.06 | 60.04 | 62.57 |
-| 95th percentile gap between images (ms) | 53.34 | 19.56 | 18.66 |
+| Launch to first PNG (ms) | 67.36 | 169.96 | — |
 
 <!-- /benchmarks:extra -->
 
-Startup and callback intervals use 12 trials each. The callback test reads
-layout while 48 boxes animate. The [live test](#live-animation-capture) counts
-distinct images the client receives over 180 callbacks, with five trials
-per browser. A higher image rate and shorter gaps mean smoother delivery.
+There is no comparison of [live capture](#live-animation-capture) and animation callbacks here at the moment. The
+samples of the three browsers come from two machines under different loads.
 
 ## System load and timing
 
@@ -250,7 +379,16 @@ To measure Goose Surf and reuse the saved reference results, run
 python3 tools/update-benchmarks.py
 ```
 
-This builds and packs Goose Surf, runs the 24 tasks above plus startup,
+The times come from the [workflow](#overall-against-chromium). To publish those of another run, download its
+`speed-result` artifact and record it:
+
+```sh
+gh run download RUN_ID -n speed-result
+python3 tools/bench-overall.py record speed-result.json
+python3 tools/update-benchmarks.py --render
+```
+
+`update-benchmarks.py` on its own refreshes the memory figures. It builds and packs Goose Surf, runs the 24 tasks above plus startup,
 animation timing and live capture, then updates the README, SVGs, tables and
 raw data. It reuses the saved Chromium and Kitesurf trials, so the usual
 refresh needs neither reference browser. The report lists when each set of trials ran.
