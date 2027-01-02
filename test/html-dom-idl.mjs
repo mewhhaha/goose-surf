@@ -509,9 +509,29 @@ try {
     try { after = read(); } catch (e) { after = e.message; }
     methods.forEach(([o, k], i) => { o[k] = originals[i]; });
     check(after === before, 'members use what the page replaced: ' + after);
+    // Exercise the common receiver first, then change the state or receiver
+    // without replacing the compiled function.
+    const readState = (d, l) => [d.readyState, l.href];
+    for (let i = 0; i < 1000; i++) readState(document, location);
+    const inert = document.implementation.createHTMLDocument('');
+    const oldURL = location.href;
+    history.replaceState(null, '', '#live-href');
+    const [ready, href] = readState(document, location);
+    check(ready === 'complete' && href === oldURL.split('#')[0] + '#live-href', 'local getters read live state');
+    check(readState(inert, iw.location).join() === 'complete,' + iw.location.href, 'inert and frame receivers');
+    history.replaceState(null, '', oldURL);
+    const focusWindow = window.focus;
+    const extra = { toString() { throw new Error('focus coerced its argument'); } };
+    for (let i = 0; i < 1000; i++) focusWindow(extra);
+    check(focusWindow.call(iw, extra) === undefined && idoc.hasFocus(), 'focus borrowed by frame');
+    check(iw.focus.call(window) === undefined && !idoc.hasFocus(), 'focus borrowed by parent');
+    check(focusWindow.call(null) === undefined && focusWindow.call(undefined) === undefined, 'bare focus');
+    check(throwsType(() => focusWindow.call(document)) && throwsType(() => new focusWindow()), 'invalid focus receiver or constructor');
     History.prototype.replaceState.call(iw.history, 77, '');
     check(descriptor(History.prototype, 'state').get.call(iw.history) === 77 && history.state === null, 'borrowed history receiver');
     Document.prototype.open.call(idoc);
+    check(readState(idoc, iw.location)[0] === 'loading' && document.readyState === 'complete', 'reopened frame state');
+    check(descriptor(Document.prototype, 'readyState').get.call(idoc) === 'loading', 'borrowed live frame state');
     Document.prototype.write.call(idoc, '<!doctype html><title>reopened</title><p>child</p>');
     Document.prototype.close.call(idoc);
     check(idoc === iw.document && idoc.title === 'reopened' && document.title === 'IDL Test', 'document.open receiver');
