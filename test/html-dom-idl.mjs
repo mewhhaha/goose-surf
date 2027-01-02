@@ -563,6 +563,65 @@ try {
   });
   assert.deepEqual(workerAndFrame, [], 'Worker/iframe checks: ' + workerAndFrame.join('; '));
 
+  // The engine answers `document` and createElement itself in compiled code. A
+  // member of another window still has to run there, in frames of this window,
+  // in a window whose frame is gone, and not at all in one of another origin.
+  const borrowed = await page.evaluate(async other => {
+    const issues = [];
+    const check = (cond, msg) => { if (!cond) issues.push(msg); };
+    const get = (w, k) => Object.getOwnPropertyDescriptor(w, k).get;
+    const refused = f => { try { f(); } catch { return true; } return false; };
+    const hot = f => { let all = true; for (let i = 0; i < 3000; i++) all = f() && all; return all; };
+    const frame = async set => {
+      const f = document.createElement('iframe');
+      set(f);
+      await new Promise(resolve => { f.onload = resolve; document.body.append(f); });
+      return f;
+    };
+    const same = await frame(f => { f.src = '/inner'; }), w = same.contentWindow, d = w.document;
+    const mine = new Function('return document'), theirs = w.eval('(() => document)'), make = w.eval(`(() => document.createElement('p'))`);
+    const borrow = when => {
+      for (const [from, to] of [[window, w], [w, window]]) {
+        for (const key of ['window', 'document', 'navigator', 'history', 'location', 'customElements']) {
+          const g = get(from, key);
+          check(hot(() => g.call(to) === to[key]), `${when}: borrowed ${key}`);
+        }
+      }
+      check(hot(() => mine() === document && theirs() === d && mine() !== theirs()), `${when}: document of each window`);
+      check(hot(() => make().ownerDocument === d && make() instanceof w.HTMLElement), `${when}: element of the frame`);
+      const create = document.createElement;
+      check(hot(() => { const e = create.call(d, 'p'); return e.ownerDocument === d && e instanceof w.HTMLElement; }), `${when}: borrowed createElement`);
+      check(hot(() => create.call(document, 'p').ownerDocument === document), `${when}: own createElement`);
+    };
+    borrow('in a frame');
+    for (const key of ['window', 'document']) {
+      check(refused(() => Object.defineProperty(w, key, { get: () => 1 })) && !Reflect.deleteProperty(w, key) && !Reflect.set(w, key, 1) && w.document === d, 'replaced ' + key);
+    }
+    same.remove();
+    borrow('in a removed frame');
+
+    // A document that takes the place of the first one of a window.
+    const again = document.createElement('iframe');
+    again.src = "javascript:'<p>second</p>'";
+    const loaded = new Promise(resolve => { again.onload = resolve; });
+    document.body.append(again);
+    const old = again.contentDocument, kept = again.contentWindow, now = kept.eval('(() => document)');
+    check(hot(() => now() === old), 'first document of a window');
+    await loaded;
+    check(again.contentWindow === kept && again.contentDocument !== old, 'the window stays');
+    check(hot(() => now() === again.contentDocument && get(window, 'document').call(kept) === again.contentDocument), 'second document of a window');
+
+    for (const [name, set] of [['another origin', f => { f.src = other; }], ['a sandbox', f => { f.sandbox = 'allow-scripts'; f.srcdoc = '<p>a</p>'; }]]) {
+      const far = (await frame(set)).contentWindow;
+      for (const key of ['document', 'navigator', 'history', 'customElements']) {
+        check(refused(() => far[key]), `${key} of ${name}`);
+        check(hot(() => refused(() => get(window, key).call(far))), `borrowed ${key} of ${name}`);
+      }
+    }
+    return issues;
+  }, baseUrl.replace('127.0.0.1', 'localhost'));
+  assert.deepEqual(borrowed, [], 'Borrowed members: ' + borrowed.join('; '));
+
   for (const host of ['insecure.test', 'localhost.invalid', '127.example.test']) {
     const url = 'http://' + host + '/';
     await page.route(url, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><iframe></iframe>' }));
