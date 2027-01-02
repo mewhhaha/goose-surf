@@ -581,15 +581,15 @@ try {
     borrow('in a removed frame');
 
     // A document that takes the place of the first one of a window.
-    const first = await new Promise(resolve => {
-      const f = document.createElement('iframe');
-      document.body.append(f);
-      const now = f.contentWindow.eval('(() => document)'), old = f.contentDocument;
-      check(hot(() => now() === old), 'first document');
-      f.onload = () => resolve([f, now, old]);
-      f.src = "javascript:'<p>second</p>'";
-    });
-    check(first[0].contentDocument !== first[2] && hot(() => first[1]() === first[0].contentDocument), 'second document of a window');
+    const again = document.createElement('iframe');
+    again.src = "javascript:'<p>second</p>'";
+    const loaded = new Promise(resolve => { again.onload = resolve; });
+    document.body.append(again);
+    const old = again.contentDocument, kept = again.contentWindow, now = kept.eval('(() => document)');
+    check(hot(() => now() === old), 'first document of a window');
+    await loaded;
+    check(again.contentWindow === kept && again.contentDocument !== old, 'the window stays');
+    check(hot(() => now() === again.contentDocument && get(window, 'document').call(kept) === again.contentDocument), 'second document of a window');
 
     for (const [name, set] of [['another origin', f => { f.src = other; }], ['a sandbox', f => { f.sandbox = 'allow-scripts'; f.srcdoc = '<p>a</p>'; }]]) {
       const far = (await frame(set)).contentWindow;
