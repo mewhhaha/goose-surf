@@ -101,7 +101,7 @@ const placeCueAnywhere = (b, c, w, h, placed) => {
   if (best) Object.assign(b, best);
 };
 const cueBox = (parent, c, look, font) => {
-  const box = cuePart('cue', `${look};unicode-bidi:plaintext;writing-mode:${CUE_WAYS[c.vertical]};overflow-wrap:break-word;text-wrap:balance;` +
+  const box = cuePart('cue', `${look};unicode-bidi:plaintext;writing-mode:${CUE_WAYS[c.vertical]};overflow-wrap:break-word;` +
     `text-align:${c.align};font:${font}px sans-serif;color:white;white-space:pre-line;text-shadow:none;letter-spacing:normal;word-spacing:normal;text-indent:0;text-transform:none`, parent);
   const back = cuePart('cue-back', 'background:rgba(0,0,0,.8)', box);
   if (c.id) $.setAttr(box, 'id', c.id);
@@ -126,12 +126,13 @@ const buildCue = (show, c, { root, regions, before, font, w, h }) => {
       regions.set(r, box = cuePart('cue-region', `position:absolute;left:${left}px;top:${top}px;width:${r.width * w / 100}px;height:${high}px;` +
         `display:flex;flex-flow:column;justify-content:flex-end;overflow:hidden;font:${font}px sans-serif;color:white;text-align:center;writing-mode:horizontal-tb`, root));
     }
+    // It is as wide as the region, and only moves by how far its text is along that.
     const { size, at } = cuePosition(c, false);
-    show.cues.push(cueBox(box, c, `position:relative;flex:none;width:${size}%;left:${at}%`, font));
+    show.cues.push(cueBox(box, c, `position:relative;flex:none;width:auto;left:${size < 100 ? at : 0}%`, font));
     return;
   }
   const { size, at } = cuePosition(c, cueRtl(c.text)), long = c.vertical ? h : w;
-  const look = `position:absolute;${c.vertical ? `height:${size * h / 100}px;top:${at * h / 100}px` : `width:${size * w / 100}px;left:${at * w / 100}px`}`;
+  const look = `position:absolute;text-wrap-style:balance;${c.vertical ? `height:${size * h / 100}px;top:${at * h / 100}px` : `width:${size * w / 100}px;left:${at * w / 100}px`}`;
   const made = cueBox(root, c, look, font);
   show.cues.push(made);
   show.free.push({ c, before, root, box: made.box, back: made.back, along: at * long / 100, look: $.attr(made.box, 'ua') });

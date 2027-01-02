@@ -34,7 +34,7 @@ K.settled = () => {
   K.fixFocusSoon();
   if (K.syncGL) K.syncGL();
   if (!G.document) return nothingWaits() && 3;
-  if ((!K.lastMouse && !K.anchoring && !permissionControls.size && !sizeWatchers.size && !sightWatchers.size && !(K.hasSightFrames && K.hasSightFrames()) && !$.skips() && !$.partInfo() && !$.hasScrollSnap() && !K.watchingPaints && $.drawsContent() === false)) return calm() && 1;
+  if ((!K.lastMouse && !K.anchoring && !permissionControls.size && !sizeWatchers.size && !sightWatchers.size && !cueShows.size && !(K.hasSightFrames && K.hasSightFrames()) && !$.skips() && !$.partInfo() && !$.hasScrollSnap() && !K.watchingPaints && $.drawsContent() === false)) return calm() && 1;
   // Observations can cross frames, but parsing a detached tree cannot
   // change any target's geometry.
   const version = $.renderVersion(2), page = version - treeState.clockSteps;

@@ -9807,6 +9807,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
         while at >= 0 { css_tree_cand(es, n, pe, mask, node_root(es, at)); at = slot_of(es, at); }
         var outer = nd_host(es, root);
         while outer >= 0 { let above = node_root(es, outer); css_tree_cand(es, n, pe, mask, above); outer = nd_host(es, above); }
+        css_tree_cand(es, n, pe, mask, es.cue_tree);
         if es.rule_cand.len == 0 { return; }
     }
     let filtered = es.rule_cand.len > 1 && bl_ready(es, n);
