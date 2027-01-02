@@ -374,7 +374,7 @@ export const cuesOverVideo = async ({ page }) => {
   await page.setViewportSize({ width, height });
   await page.setContent(`<!doctype html><style>
     body { margin: 0 } video { display: block; width: 320px; height: 180px; padding: 10px; background: white }
-    ::cue { font: 20px/20px monospace; color: rgb(${green}); background: rgb(${green}); padding: 50px; border: 9px solid red }
+    ::cue { font: 16px/20px monospace; color: rgb(${green}); background: rgb(${green}); padding: 50px; border: 9px solid red }
     ::cue(b) { color: rgb(${blue}); background: rgb(${blue}) } ::cue(.other) { background: rgb(${red}) } div b { background: red }
   </style><video id=v muted></video>`);
   // Where a colour shows: its left, top, right and bottom, in the coordinates of the video's picture.
@@ -408,7 +408,7 @@ export const cuesOverVideo = async ({ page }) => {
   await show(['XXXXX', { line: 0, align: 'left' }], ['XX<b>XX</b>', { line: 0, align: 'left' }]);
   near(await seen(green), [0, 0, wide, 40], 'two from the top');
   near(await seen(blue), [wide * 2 / 5, 20, wide * 4 / 5, 40], 'the second has made room');
-  await show(['<c.other>X</c>', { snapToLines: false, line: 50, position: 100, positionAlign: 'line-right' }]);
+  await show(['<c.other>X</c>', { snapToLines: false, line: 50, position: 100, align: 'right' }]);
   near(await seen(red), [320 - wide / 5, 90, 320, 110], 'at its place in percent');
   await page.evaluate(() => { v.textTracks[0].cues[0].line = 0; });
   near(await seen(red), [320 - wide / 5, 0, 320, 20], 'moved by a script');

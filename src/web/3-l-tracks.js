@@ -287,7 +287,8 @@ const vttCueSettings = (cue, text, regions) => {
   });
   if (c.line !== 'auto' || c.size !== 100 || c.vertical) c.region = null;
 };
-// The cues of a file, or null if it isn't WebVTT.
+const VTT_STYLE = /^STYLE[\t\f ]*$/;
+// The cues of a file and its style sheet, or null if it isn't WebVTT.
 const parseWebVTT = text => {
   const lines = text.replace(/\0/g, '\uFFFD').replace(/\r\n?/g, '\n').split('\n');
   if (!/^WEBVTT(?:[ \t]|$)/.test(lines[0])) return null;
@@ -295,7 +296,7 @@ const parseWebVTT = text => {
   let i = 1;
   // A block ends at an empty line, or before the timings of a next one.
   const block = header => {
-    let count = 0, buffer = '', cue = null, arrow = false, region = false, style = false;
+    let count = 0, buffer = '', cue = null, arrow = false, region = false, style = false, note = false;
     for (; i < lines.length; i++) {
       const line = lines[i];
       count++;
@@ -312,9 +313,12 @@ const parseWebVTT = text => {
       } else if (line === '') break;
       else {
         if (!header && count === 2 && !cue) {
-          if (/^STYLE[\t\f ]*$/.test(buffer)) { style = true; buffer = ''; }
+          if (VTT_STYLE.test(buffer)) { style = true; buffer = ''; }
           else if (/^REGION[\t\f ]*$/.test(buffer)) { region = true; buffer = ''; }
         }
+        // As in Chromium, one can also begin within the header or a comment.
+        if (count === 1 && /^NOTE(?:[\t ]|$)/.test(line)) note = true;
+        if ((header || note) && !style && VTT_STYLE.test(line)) { style = true; buffer = ''; continue; }
         buffer += buffer === '' ? line : '\n' + line;
       }
     }

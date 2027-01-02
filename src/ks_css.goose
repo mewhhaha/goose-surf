@@ -11381,7 +11381,10 @@ fn style_apply(es: Es&, st: i64, inl: i64) {
         es.ikeys.clear();
         for i in es.mlist.len {
             let x = es.mkeys[i];
-            let key = (3 - x / 0x400000000000000) * 0x400000000000000 + (8191 - x % 0x400000000000000 / 0x200000000000) * 0x200000000000 + x % 0x200000000000;
+            // What a text track says of its cues counts for more than the page's layers either way.
+            let track = i < es.mroots.len && es.mroots[i] >= 0 && es.nodes[es.mroots[i]].ns == NS_CUE;
+            let layer = if track { 8191 } else { 8191 - x % 0x400000000000000 / 0x200000000000 };
+            let key = (3 - x / 0x400000000000000) * 0x400000000000000 + layer * 0x200000000000 + x % 0x200000000000;
             es.ilist.push(i);
             es.ikeys.push(key);
             var k = es.ikeys.len - 1;
