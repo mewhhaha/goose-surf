@@ -69,8 +69,12 @@ const gestureHas = n => K.touching?.scrolled.has(n) || wheeling?.scrolled.has(n)
 // One outstanding motion per scrolling box. The root element and window
 // share a viewport, including when a later scroll interrupts the first.
 const scrollMotions = new Map();
+// What has been scrolled, with the place where its page last knew it to be.
+// Scroll anchoring only follows the axis along which blocks are stacked.
+const scrolledAway = new Map();
 const applyScroll = (t,x,y,gesture,by) => {
   if (!$.scrollTo(t,x,y)) return false;
+  scrolledAway.set(t,null);
   if (by) $.scrolled(t);
   if (t === document) K.navigationScroll?.();
   if (gesture && !gesture.scrolled.has(t)) { gesture.scrolled.add(t); $.snapHold(t, true); }
@@ -180,6 +184,19 @@ const scrollNotice = ev => {
       fireSimple(to,'scrollend',isDoc);
     K.frame();
   },0);
+};
+// Less content can leave a box scrolled less far on either axis. Tells of that,
+// and whether anything is still away from where it starts.
+K.followScrolls = () => {
+  for (const [t, was] of scrolledAway) {
+    if (t !== document && (!$.connected(t) || docOf(t) !== document)) { scrolledAway.delete(t); continue; }
+    const m = t === document ? null : $.metrics(t);
+    if (t !== document && !m) continue;
+    const at = m ? [m[7],m[6]] : [G.scrollX,G.scrollY];
+    if (was && (was[0] !== at[0] || was[1] !== at[1])) scrollNotice(t);
+    if (at[0] || at[1]) scrolledAway.set(t,at); else scrolledAway.delete(t);
+  }
+  return scrolledAway.size > 0;
 };
 const alignTo = (mode, lo, hi, vlo, vhi) => {
   const size = hi - lo, view = vhi - vlo;

@@ -545,6 +545,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/timezone.mjs
           KS_HOST=out/ks-serve timeout 60s node test/timezone.mjs
+      - &date_ranges
+        name: Check the ranges of dates in every language on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/date-ranges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/date-ranges.mjs
       - &selection_depth
         name: Select text that can't be selected in deep trees on both hosts
         env:
@@ -1968,7 +1975,7 @@ jobs:
           lanes=(gridLaneReversal gridLaneOpenings gridLaneDistances)
           checks+=(variablePresentationStroke fractionalScrollExtents canvasTextDirection canvasMetrics variableRestyles numericStages cssomValues displayModes displayReferences)
           checks+=(touchScroll pinch smoothScrolling scrollSnap scrollEndInLocalFrame scrollEndWheelInExternalFrame)
-          checks+=(scrollResnap scrollDispatch scrollWheelRetarget scrollViewport scrollGestures scrollPinch iframeChildScrollAndGutter)
+          checks+=(scrollResnap scrollShrunk scrollDispatch scrollWheelRetarget scrollViewport scrollGestures scrollPinch iframeChildScrollAndGutter)
           checks+=(emphasisMarks)
           for host in node native chromium; do
             export KS_HOST=
@@ -3146,6 +3153,24 @@ jobs:
         run: |
           timeout 120s node test/raw-uploads.mjs
           KS_HOST=out/ks-serve timeout 120s node test/raw-uploads.mjs
+      - &date_ranges_reference
+        name: Check the ranges of dates against Chromium
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+        run: |
+          timeout 60s node test/date-ranges.mjs --chromium
+          timeout 60s node tools/gen-date-ranges.mjs --check
+      - &crashed_page
+        name: Check what a page that crashed tells its clients
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        env:
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+        run: |
+          timeout 120s node test/crashed-page.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/crashed-page.mjs
+          timeout 120s node test/crashed-page.mjs --chromium
       - &body_buffers
         name: Check that large bodies are the same bytes on both sides of a page
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -3633,6 +3658,8 @@ jobs:
       - *download_bytes
       - *raw_bodies
       - *raw_uploads
+      - *date_ranges_reference
+      - *crashed_page
       - *body_buffers
       - *host_survives
       - *webgl
@@ -3739,6 +3766,7 @@ jobs:
       - *permission_grants
       - *emulated_locale
       - *emulated_timezone
+      - *date_ranges
       - *selection_depth
       - *isolated_builtins
       - *hover_leaves
