@@ -27,7 +27,7 @@ the ones that hold back the most URLs first, and where each of the 133,634 URLs 
 
 Surf is commit `d8b2e61a`, which has the browser of main at `6f411d0e` and adds only the sweep. The engine has the
 SHA-256 `1fe3b47c`, the Node host `d856882f` and the native host `dff575c8`. Test262 ran on the same binaries. Main has
-taken [#589](https://github.com/mewhhaha/goose-surf/pull/589) and [#590](https://github.com/mewhhaha/goose-surf/pull/590) since, which these numbers do not have.
+taken [#589](https://github.com/mewhhaha/goose-surf/pull/589), [#590](https://github.com/mewhhaha/goose-surf/pull/590) and a newer compiler since, which these numbers do not have.
 No row replaces a first attempt with a later result, and the sweep does not change what the
 [historical cohorts](#historical-coverage) below counted.
 
