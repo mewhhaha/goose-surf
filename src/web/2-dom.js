@@ -56,8 +56,18 @@ const treeState = K.treeState = embedder?.treeState || {
 const applyMember = Reflect.apply;
 const weakGet = Function.prototype.call.bind(WeakMap.prototype.get);
 const weakSet = Function.prototype.call.bind(WeakMap.prototype.set);
+// A getter here that only has to give something checks nothing but its receiver.
+// What it gives is kept apart, for when the receiver is already known.
+const givenBy = new Map();
 const realmMembers = (proto, type, names = Object.getOwnPropertyNames(proto)) => {
-  const local = { type, ops: [] };
+  const local = { type, ops: [], own: null, bare: undefined };
+  const foreign = (slot, receiver, args) => {
+    const owner = weakGet(treeState.bindings, receiver);
+    if (owner && owner.type === type) return applyMember(owner.ops[slot], receiver, args);
+    // Inert documents and isolated globals use the normal receiver checks.
+    if (type === 'Document' || type === 'Window') return applyMember(local.ops[slot], receiver, args);
+    throw new TypeError('Illegal invocation');
+  };
   for (const name of names) {
     if (name === 'constructor') continue;
     const d = Object.getOwnPropertyDescriptor(proto, name);
@@ -65,20 +75,25 @@ const realmMembers = (proto, type, names = Object.getOwnPropertyNames(proto)) =>
       const op = d[key];
       if (typeof op !== 'function') continue;
       const slot = local.ops.push(op) - 1;
-      const fn = { [name](...args) {
-        const owner = weakGet(treeState.bindings, this);
-        if (owner && owner.type === type) return applyMember(owner.ops[slot], this, args);
-        // Inert documents and isolated globals use the normal receiver checks.
-        if (type === 'Document' || type === 'Window') return applyMember(op, this, args);
-        throw new TypeError('Illegal invocation');
-      } }[name];
+      const given = givenBy.get(op);
+      // Nearly every call is for the object of this window. It needs no list of
+      // arguments and nothing to be looked up.
+      const fn = (given ? { [name]() { return this === local.own ? given() : foreign(slot, this, []); } } :
+        key === 'get' ? { [name]() { return this === local.own ? op.call(this) : foreign(slot, this, []); } } :
+        key === 'set' ? { [name](v) { return this === local.own ? op.call(this, v) : foreign(slot, this, [v]); } } :
+        { [name](...args) { return (this ?? local.bare) === local.own ? op.apply(this, args) : foreign(slot, this, args); } })[name];
       _defProp(fn, 'name', { value: op.name, configurable: true });
       _defProp(fn, 'length', { value: op.length, configurable: true });
       d[key] = fn;
     }
     _defProp(proto, name, d);
   }
-  return instance => weakSet(treeState.bindings, instance, local);
+  return instance => {
+    local.own = instance;
+    // focus() and the like are called without a receiver.
+    if (type === 'Window') local.bare = instance;
+    weakSet(treeState.bindings, instance, local);
+  };
 };
 const PREFIX = $.symbol('prefix');
 
@@ -113,14 +128,14 @@ const quirky = n => {
   const i = d[DOC];
   return i ? !!i.quirks : $.quirks();
 };
-const isXML = d => (d[DOC] ? !!d[DOC].xml : d === G.document ? !!K.mainXML : /^(text\/xml|application\/xml|[^;]*\+xml)$/i.test(d.contentType || ''));
+const isXML = d => (d[DOC] ? !!d[DOC].xml : d === K.document ? !!K.mainXML : /^(text\/xml|application\/xml|[^;]*\+xml)$/i.test(d.contentType || ''));
 const XML_OWNER = 32768; // NS_XML_DOC, independent of :tool-form-active.
 const markXML = (n, d) => {
   const state = $.state(n), next = isXML(d) ? state | XML_OWNER : state & ~XML_OWNER;
   if (state !== next) $.setState(n,next);
 };
 const own2 = (n, d) => {
-  if (d !== G.document) hide(n, OWNER, d);
+  if (d !== K.document) hide(n, OWNER, d);
   if (K.xmlDocs && isXML(d)) $.setState(n, $.state(n) | XML_OWNER);
   return n;
 };
@@ -135,7 +150,7 @@ const newDocument = (proto, info) => {
 };
 // Does an element go by HTML's rules for names?
 const htmlNames = n => $.ns(n) === 0 && !(K.xmlDocs && isXML(docOf(n)));
-const textIn = (d, s) => { const t = $.create(3); if (s !== '') $.setData(t, s); return d === G.document ? t : own2(t, d); };
+const textIn = (d, s) => { const t = $.create(3); if (s !== '') $.setData(t, s); return d === K.document ? t : own2(t, d); };
 const fragmentIn = d => own2($.create(11), d);
 
 // ------------------------------------------------------------------ nodes

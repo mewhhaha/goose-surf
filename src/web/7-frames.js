@@ -1403,7 +1403,7 @@ K.workerRun = async ({ text, module, credentials, url, csp, endpoints, outside }
 };
 
 const bindWindow = realmMembers(G, 'Window', [
-  'window', 'document', 'location', 'top', 'customElements', 'originAgentCluster',
+  'window', 'location', 'top', 'customElements', 'originAgentCluster',
   'onmouseenter', 'onmouseleave', 'history', 'navigation', 'navigator', 'external', 'close', 'stop', 'focus', 'blur',
   'open', 'alert', 'confirm', 'prompt', 'print', 'postMessage', 'captureEvents', 'releaseEvents',
 ]);
