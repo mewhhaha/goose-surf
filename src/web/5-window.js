@@ -1060,8 +1060,8 @@ K.meta = (n, parsed) => {
   if ($.ns(n) !== 0 || $.root(n) !== document) return;
   if (K.inFrame) K.sizingMeta(n, parsed);
   if (lc($.attr(n, 'name') || '') === 'referrer') {
-    const policy = lc(($.attr(n,'content') || '').trim());
-    if (policy && REFERRER_POLICIES.includes(policy)) $.post('referrerPolicy', JSON.stringify({policy}));
+    const policy = metaReferrerPolicy($.attr(n, 'content'));
+    if (policy) $.post('referrerPolicy', JSON.stringify({policy}));
   }
   const pragma = lc($.attr(n, 'http-equiv') || '');
   // Its policy stays, also when the element goes.
@@ -1796,7 +1796,7 @@ K.link = (n, parsed) => {
     if (!h || n[PREFETCHED] === h) return;
     hide(n, PREFETCHED, h);
     const url = address(h), as = lc(attr('as') || '');
-    if (url) loadURL({ kind: 'prefetch', url, method: 'GET', headers: !as || as === 'document' || !PREFETCH_PLAIN.has(as) ? [['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8']] : [], body: null }, r => {
+    if (url) loadURL({ kind: 'prefetch', url, method: 'GET', headers: !as || as === 'document' || !PREFETCH_PLAIN.has(as) ? [['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8']] : [], body: null, policy: referrerPolicy(attr('referrerpolicy')) }, r => {
       if ($.connected(n) && n[PREFETCHED] === h) fireSimple(n, r.error ? 'error' : 'load');
     });
   }
@@ -2054,10 +2054,11 @@ const imageLoadKey = (url, opts) => opts
   : 'no-cors\0' + url;
 const imageOptions = n => imageOptionsOf($.attr(n, 'crossorigin'), $.attr(n, 'referrerpolicy'));
 const imageOptionsOf = (co, policy) => {
-  if (co === null && !policy) return;
+  const rp = referrerPolicy(policy);
+  if (co === null && !rp) return;
   return {mode: co === null ? 'no-cors' : 'cors',
     credentials: co === null || lc(co) === 'use-credentials' ? 'include' : 'same-origin',
-    policy: policy ? lc(policy) : undefined};
+    policy: rp};
 };
 // A picture of an element outlives its entry for as long as something shows it.
 // One that moves doesn't: setting it again starts it from the beginning.
@@ -3317,7 +3318,7 @@ const wantAhead = (text, state) => {
       case 'meta':
         if (shadow || !a.content) break;
         if (lc(a['http-equiv'] || '') === 'content-security-policy') { if (!K.bypassCSP) look.policies.push(...readPolicies(a.content, { meta: true })); }
-        else if (lc(a.name || '') === 'referrer') look.referrer = referrerPolicy(a.content.trim()) ?? look.referrer;
+        else if (lc(a.name || '') === 'referrer') look.referrer = metaReferrerPolicy(a.content) ?? look.referrer;
         break;
       case 'script': {
         const src = svg ? a.href ?? a['xlink:href'] : a.src, type = lc(a.type || '');

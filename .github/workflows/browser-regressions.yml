@@ -3113,7 +3113,7 @@ jobs:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
           WPT_SRC: ${{ github.workspace }}/.wpt-ci
         run: |
-          for check in cors-loopback request-destinations; do
+          for check in cors-loopback request-destinations referrer-rules; do
             KS_HOST= timeout 60s node "test/$check.mjs"
             KS_HOST=out/ks-serve timeout 60s node "test/$check.mjs"
           done

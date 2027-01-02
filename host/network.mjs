@@ -64,16 +64,21 @@ export const refererFor = (policy, from, target) => {
   let f;
   if (from === _lastRefFrom && _lastRefUrl) f = _lastRefUrl;
   else { f = new URL(from); _lastRefFrom = from; _lastRefUrl = f; }
-  const same = f.origin === target.origin, full = f.origin + f.pathname + (f.search || (/^[^#]*\?/.test(f.href) ? '?' : '')), down = f.protocol === 'https:' && target.protocol === 'http:';
+  if (f.protocol !== 'http:' && f.protocol !== 'https:') return null;
+  const same = f.origin === target.origin;
+  const originRef = f.origin + '/';
+  let full = f.origin + f.pathname + (f.search || (/^[^#]*\?/.test(f.href) ? '?' : ''));
+  if (full.length > 4096) full = originRef;
+  const down = target.protocol === 'http:' && (f.protocol === 'https:' || (isTrustworthy(f) && !isTrustworthy(target)));
   switch (policy) {
     case 'no-referrer': return null;
     case 'no-referrer-when-downgrade': return down ? null : full;
-    case 'origin': return f.origin + '/';
-    case 'origin-when-cross-origin': return same ? full : f.origin + '/';
+    case 'origin': return originRef;
+    case 'origin-when-cross-origin': return same ? full : originRef;
     case 'same-origin': return same ? full : null;
-    case 'strict-origin': return down ? null : f.origin + '/';
+    case 'strict-origin': return down ? null : originRef;
     case 'unsafe-url': return full;
-    default: return same ? full : down ? null : f.origin + '/';
+    default: return same ? full : down ? null : originRef;
   }
 };
 // Cross-origin scripts must ask first before sending anything a plain form could not.
@@ -119,9 +124,16 @@ const keptFrom = (policy, origin, url) => {
 // Header names as browsers write them.
 const CASES = new Map(['Accept', 'Accept-Encoding', 'Accept-Language', 'Authorization', 'Cache-Control', 'Content-Type', 'Cookie', 'Origin', 'Pragma', 'Referer', 'Sec-Fetch-Dest', 'Sec-Fetch-Mode', 'Sec-Fetch-Site', 'Sec-Fetch-User', 'Sec-GPC', 'User-Agent'].map(n => [n.toLowerCase(), n]));
 // The last policy a Referrer-Policy header names that is one.
-export const referrerPolicyOf = header => header.split(',').map(t => t.trim().toLowerCase()).findLast(t => VALID_RP.has(t)) ?? '';
+// https://w3c.github.io/webappsec-referrer-policy/#parse-referrer-policy-from-header
+const RP_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]*$/;
+export const referrerPolicyOf = header => {
+  if (!header) return '';
+  const parts = header.split(',').map(t => t.replace(/^[\t ]+|[\t ]+$/g, ''));
+  if (parts.some(t => !RP_TOKEN.test(t))) return '';
+  return parts.map(t => t.toLowerCase()).findLast(t => VALID_RP.has(t)) ?? '';
+};
 const VALID_RP = new Set(['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url']);
-const isTrustworthy = u => u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname.endsWith('.localhost') || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+const isTrustworthy = u => u.protocol === 'https:' || (typeof u.hostname === 'string' && (u.hostname === 'localhost' || u.hostname.endsWith('.localhost') || u.hostname === '127.0.0.1' || u.hostname === '[::1]'));
 const sameSiteOrigin = (fromOrigin, targetUrl) => {
   if (!fromOrigin || fromOrigin === 'null') return false;
   try {
@@ -652,11 +664,11 @@ const fastOriginInfo = origin => {
     }
   }
   if (portStr !== '' && BAD_PORTS.has(Number(portStr))) {
-    info = { ok: false, isHttps, trustworthy: false, isLoopbackHttp: false, authority: '' };
+    info = { ok: false, isHttps, trustworthy: false, isLoopbackHttp: false, authority: '', hostname: '' };
   } else {
     const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
     const trustworthy = isHttps || isLoopback || host.endsWith('.localhost');
-    info = { ok: true, isHttps, trustworthy, isLoopbackHttp: !isHttps && isLoopback, authority: hostPort };
+    info = { ok: true, isHttps, trustworthy, isLoopbackHttp: !isHttps && isLoopback, authority: hostPort, hostname: host };
   }
   if (_originInfoMap.size >= 64) _originInfoMap.clear();
   _originInfoMap.set(origin, info);
@@ -670,7 +682,7 @@ const fastSameOriginRef = (refArg, origin, rp, defaultRef) => {
   if (refArg.length <= origin.length || refArg.charCodeAt(origin.length) !== 47 || !refArg.startsWith(origin)) return undefined;
   if (refArg.indexOf('#') >= 0 || refArg.indexOf('/./') >= 0 || refArg.indexOf('/../') >= 0 || refArg.endsWith('/.') || refArg.endsWith('/..')) return undefined;
   if (rp === 'no-referrer') return null;
-  if (rp === 'origin' || rp === 'strict-origin') return origin + '/';
+  if (rp === 'origin' || rp === 'strict-origin' || refArg.length > 4096) return origin + '/';
   return refArg;
 };
 
@@ -694,7 +706,7 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
   if (!cache || frame._fastReqSite !== siteUrl || frame._fastReqRp !== rp || frame._fastReqUa !== ua || frame._fastReqLanguage !== language || frame._fastReqGpc !== gpc || frame._fastReqOrig !== origin) {
     let ref = null;
     if (siteUrl && (siteUrl.startsWith('http://') || siteUrl.startsWith('https://'))) {
-      ref = refererFor(rp, siteUrl, { origin, protocol: oInfo.isHttps ? 'https:' : 'http:' });
+      ref = refererFor(rp, siteUrl, { origin, protocol: oInfo.isHttps ? 'https:' : 'http:', hostname: oInfo.hostname });
     }
     cache = new Map();
     frame._fastReqCache = cache;
@@ -791,6 +803,7 @@ export const tryFastCacheFetch = (net, page, frame, data) => {
   if (net.offline || net.cacheDisabled || net.blocked.length !== 0 || net._extraKeys.length !== 0 || net._hasIntercepts) return null;
   const ctx = page.context;
   if (ctx.services || frame.serviceWorker || frame.opaque || page.browser.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return null;
+  if (frame.url.startsWith('about:blank')) return null;
   const httpCache = ctx.httpCache;
   if (!httpCache) return null;
   const origin = frame.origin;
@@ -1988,7 +2001,7 @@ export class PageNetwork {
           ?? extraKeys.find(x => x.toLowerCase() === low)
           ?? CASES.get(low) ?? k;
       };
-      let hop = url, redirected = null, redirectHasExtraInfo = false, crossed = false, droppedBody = false, prevInterceptionId = null;
+      let hop = url, redirected = null, redirectHasExtraInfo = false, crossed = false, droppedBody = false, prevInterceptionId = null, sentReferrer;
       const firstFrom = kind === 'document' ? frame.navigationSource : (sourceSite || frame.site);
       let fetchSite = kind === 'document' && (!firstFrom || !(firstFrom.startsWith('http:') || firstFrom.startsWith('https:'))) ? 'none' : 'same-origin';
       for (let n = 0; n <= MAX_REDIRECTS; n++) {
@@ -2025,12 +2038,14 @@ export class PageNetwork {
         if (given && own) given = own;
         const canFastHdrs = fastCase && kind !== 'document' && method === 'GET' && !tainted && isHttp &&
           cache === 'default' && !referer && !required && !given && !cookie && !policy &&
+          origin !== 'null' && !(!worker && frame.opaque) && !(!worker && !sourceSite && frame.url.startsWith('about:blank')) &&
           (!sourceSite || sourceSite === frame.site);
         let h = null, fastProf = null, fastReqJson = null, fastOutbound = null, fastRefStr = '', request;
         if (fastResumed) {
           fastProf = fastResumed.prep.fastProf;
           fastRefStr = fastResumed.prep.resolvedRef || '';
-          if (script) referrer = fastRefStr;
+          referrer = fastRefStr;
+          sentReferrer = fastRefStr;
           request = fastResumed.prep.request;
           fastReqJson = fastResumed.prep.fastReqJson || null;
           fastOutbound = fastResumed.prep.outbound;
@@ -2041,7 +2056,8 @@ export class PageNetwork {
           if (resolvedRef !== undefined) {
             fastProf = prof;
             fastRefStr = resolvedRef || '';
-            if (script) referrer = fastRefStr;
+            referrer = fastRefStr;
+            sentReferrer = fastRefStr;
             if (resolvedRef === frame._fastReqRef) {
               request = { url: hop, method, headers: prof.pairs.slice(), body };
               fastReqJson = prof.json;
@@ -2067,27 +2083,35 @@ export class PageNetwork {
           if (cache === 'default' && ['if-modified-since', 'if-none-match', 'if-unmodified-since', 'if-match', 'if-range'].some(k => h.has(k))) cache = 'no-store';
           if (cache === 'no-cache' && !h.has('cache-control')) h.set('cache-control', 'max-age=0');
           if (cache === 'no-store' || cache === 'reload') { if (!h.has('pragma')) h.set('pragma', 'no-cache'); if (!h.has('cache-control')) h.set('cache-control', 'no-cache'); }
-          if (from && (from.startsWith('http:') || from.startsWith('https:'))) {
-            // A navigation goes by the document that asked for it.
-            const rp = policy || (kind === 'document' ? '' : frame.referrerPolicy);
-            const r = referrer === '' ? null : refererFor(rp, referrer && referrer !== 'about:client' ? referrer : from, target);
+          // A navigation goes by the document that asked for it.
+          const rp = policy || (kind === 'document' ? '' : frame.referrerPolicy);
+          const opaqueClient = kind !== 'document' && (origin === 'null' || (!worker && frame.opaque));
+          const blankClient = kind !== 'document' && !worker && !sourceSite && /^about:blank(?:[?#]|$)/.test(frame.url);
+          const refFrom = referrer && referrer !== 'about:client' ? referrer : (opaqueClient || blankClient ? null : from);
+          if (refFrom && (refFrom.startsWith('http:') || refFrom.startsWith('https:'))) {
+            const r = referrer === '' ? null : refererFor(rp, refFrom, target);
             if (r && !extraKeys.some(k => k.toLowerCase() === 'referer')) h.set('referer', r);
-            if (script) referrer = r ?? '';
-            if (method !== 'GET' && method !== 'HEAD') {
-              let origVal = sent;
-              const nonCors = kind === 'document' || mode !== 'cors';
-              if (nonCors) {
-                const downgrade = from.startsWith('https:') && target.protocol !== 'https:';
-                if (rp === 'no-referrer' || (rp === 'same-origin' && target.origin !== reqOrigin) ||
-                    ((rp === 'no-referrer-when-downgrade' || rp === 'strict-origin' || rp === 'strict-origin-when-cross-origin') && downgrade)) {
-                  origVal = 'null';
-                }
+            referrer = r ?? '';
+            sentReferrer = r ?? '';
+          } else {
+            if (opaqueClient || blankClient) referrer = '';
+            sentReferrer = '';
+          }
+          if (from && (from.startsWith('http:') || from.startsWith('https:')) && method !== 'GET' && method !== 'HEAD') {
+            let origVal = sent;
+            const nonCors = kind === 'document' || mode !== 'cors';
+            if (nonCors) {
+              const effRp = rp || 'strict-origin-when-cross-origin';
+              const downgrade = from.startsWith('https:') && target.protocol !== 'https:';
+              if (effRp === 'no-referrer' || (effRp === 'same-origin' && target.origin !== reqOrigin) ||
+                  ((effRp === 'no-referrer-when-downgrade' || effRp === 'strict-origin' || effRp === 'strict-origin-when-cross-origin') && downgrade)) {
+                origVal = 'null';
               }
-              h.set('origin', origVal);
             }
+            h.set('origin', origVal);
           }
           if ((script || kind === 'font') && tainted && mode !== 'no-cors' && !h.has('origin')) h.set('origin', sent);
-          if (referer) h.set('referer', referer);
+          if (referer) { h.set('referer', referer); sentReferrer = referer; }
           if (isHttp && isTrustworthy(target)) {
             h.set('sec-fetch-dest', kind === 'document' ? (frame.main ? 'document' : 'iframe') : destinationOf(kind, dest) || 'empty');
             h.set('sec-fetch-mode', kind === 'document' ? 'navigate' : fetchModeOf(kind, dest, mode, script));
@@ -2226,6 +2250,7 @@ export class PageNetwork {
                   // A debugger-supplied URL survives a redirect unless an
                   // explicit policy restricts it. Never send it on downgrade.
                   referrer = supplied;
+                  sentReferrer = supplied;
                   referer = undefined;
                   policy ||= frame.referrerPolicy || 'no-referrer-when-downgrade';
                 }
@@ -2684,7 +2709,7 @@ export class PageNetwork {
         };
         let bytes = response.bytes;
         const cleanHeaders = response._entry ? response.headers : response.headers.filter(([k]) => !/^set-cookie/i.test(k));
-        const last = { status: response.status, statusText: response.statusText, headers: cleanHeaders, url: hop, bytes, type: meta ? meta.contentType : get('content-type'), mime, disposition: meta ? meta.disposition : get('content-disposition'), redirected: hop !== url, crossed, cors: script && tainted && mode !== 'no-cors', opaque: script && tainted && mode === 'no-cors', muted: kind === 'script' && tainted && mode === 'no-cors' };
+        const last = { status: response.status, statusText: response.statusText, headers: cleanHeaders, url: hop, bytes, type: meta ? meta.contentType : get('content-type'), mime, disposition: meta ? meta.disposition : get('content-disposition'), redirected: hop !== url, crossed, cors: script && tainted && mode !== 'no-cors', opaque: script && tainted && mode === 'no-cors', muted: kind === 'script' && tainted && mode === 'no-cors', ...(kind === 'document' && sentReferrer !== undefined ? { referrer: sentReferrer } : {}) };
         // A sandboxed frame cannot instantiate a PDF viewer. Check the
         // incoming frame flags even on its first load, before any download.
         if (kind === 'document' && frame.parent && frame.flags && mime === 'application/pdf' &&
@@ -2857,7 +2882,7 @@ export class PageNetwork {
     if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font' && kind !== 'image' && kind !== 'fetch' && kind !== 'xhr') return null;
     if (this._extraKeys.length !== 0 || this.cacheDisabled || this.offline || this.blocked.length !== 0 || this._hasIntercepts) return null;
     const ctx = page.context;
-    if (ctx.services || frame.serviceWorker || (frame.sandbox && frame.opaque) || page.browser.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return null;
+    if (ctx.services || frame.serviceWorker || (frame.sandbox && frame.opaque) || frame.url.startsWith('about:blank') || page.browser.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return null;
     const netSt0 = page._netState;
     if (netSt0 === null) return null;
     const origin = frame.origin;
@@ -3684,7 +3709,7 @@ export class PageNetwork {
     const page = this._page;
     const ctx = this._ctx;
     const br = this._browser;
-    if (ctx.services || (frame.sandbox && frame.opaque) || br.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return false;
+    if (ctx.services || (frame.sandbox && frame.opaque) || frame.url.startsWith('about:blank') || br.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return false;
     const netSt0 = page._netState;
     if (netSt0 === null) return false;
     const url = data.url;

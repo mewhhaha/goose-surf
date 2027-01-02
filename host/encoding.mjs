@@ -234,7 +234,7 @@ export const scriptHash = text => createHash('sha256').update(text).digest('hex'
 export const answer = async (network, frame, o, engine, asker, worker) => {
   switch (o.what) {
     case 'cachedFont': return network.loadForPage(frame, { ...o, freshFont:true }, { control() {} });
-    case 'load': return network.loadForPage(frame, o, { control() {}, asker, worker });
+    case 'load': return network.loadForPage(frame, o, { control() {}, asker, worker, sourceSite: o.sourceSite });
     case 'compress': return { bytes: pack(o.format, bytesOf(o.bytes)) };
     case 'decompress': return unpack(o.format, bytesOf(o.bytes), o.last);
     case 'cryptoCapabilities': return cryptoCapabilities(o.name, o.query);
