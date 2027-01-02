@@ -34,7 +34,7 @@ No row replaces a first attempt with a later result, and the sweep does not chan
 ## Setup of the sweep
 
 - The runs are [53177971685](https://github.com/mewhhaha/goose-surf/actions/runs/53177971685) for the first attempts,
-  NAMEDRUN for the native host with WPT's names, REPEATRUN for the
+  [53208467628](https://github.com/mewhhaha/goose-surf/actions/runs/53208467628) for the native host with WPT's names, [53208493538](https://github.com/mewhhaha/goose-surf/actions/runs/53208493538) for the
   repeats and [53186016097](https://github.com/mewhhaha/goose-surf/actions/runs/53186016097) for Test262. The last job of the first one failed, because
   it took a line separator in a message for the end of a row. Its batches are whole, and the repaired tool merged them.
 - Every batch ran on GitHub's image `ubuntu24` 20261129.29.1 with Node 24 and the same fonts: DejaVu, Liberation, Noto with CJK

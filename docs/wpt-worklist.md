@@ -57,8 +57,8 @@ A URL counts as passed when it passes on both hosts. Crashes and timeouts are in
 
 ## Worklist
 
-1,300 causes hold back 20,068 URLs. Crashes come first, and then the causes with the most URLs.
-These 100 hold back 14,142. Each URL has one cause, which is what to fix first. There may be
+1,299 causes hold back 20,068 URLs. Crashes come first, and then the causes with the most URLs.
+These 100 hold back 14,140. Each URL has one cause, which is what to fix first. There may be
 another one behind it, so a count is the most that a fix can unlock.
 
 The place of a cause is the browser, the shard `plan`, the test `runner`, the loading `policy`, or the `test`
@@ -73,7 +73,7 @@ URLs that only Node or only native fails. An entry with a dash did not run on Ch
 | 4 | A call takes a million arguments, which keeps the page busy for too long<br>`crash:argument-lists` | browser | 1 | 0 | 0 | 1 | – | Throw a RangeError beyond some length, as the stack of other engines makes them do, and copy long lists faster. |
 | 5 | An array of 2 GB ends the page<br>`crash:huge-array` | browser | 1 | 0 | 0 | 1 (1) | – | Throw a RangeError when the memory for a buffer is not there. |
 | 6 | Temporal has only the ISO and Gregorian calendars<br>`test262:calendars` | browser | 1,511 | – | – | 0 | 35 | Put the other calendars into the engine, with their eras and leap months. Native refuses them, and the Node host has what its version of Node has. |
-| 7 | Native shards run as localhost, without WPT's other names<br>`native-names` | plan | 1,356 | 992 | 33 | 331 (301) | 1,356 | Give every native shard WPT's names, as the plan does for the files in test/wpt-sites.json. |
+| 7 | Native shards run as localhost, without WPT's other names<br>`native-names` | plan | 1,354 | 990 | 33 | 331 (301) | 1,354 | Give every native shard WPT's names, as the plan does for the files in test/wpt-sites.json. |
 | 8 | No Web Neural Network API<br>`api:webnn` | browser | 608 | 539 | 63 | 6 (6) | – | Add `createContext`, `navigator.ml`, `MLGraphBuilder`, `dataType` |
 | 9 | A rest element may have an initializer or be followed by others<br>`test262:early-rest` | browser | 599 | – | – | 0 | – | Refuse both, and the comma after it, in patterns and parameters. |
 | 10 | No speculation rules: prefetch and prerender<br>`speculation-rules` | browser | 552 | 350 | 197 | 4 (1) | – | Take &lt;script type=speculationrules> and the Speculation-Rules header. |
@@ -82,7 +82,7 @@ URLs that only Node or only native fails. An entry with a dash did not run on Ch
 | 13 | No WebRTC: Real-Time Communication in Browsers<br>`api:webrtc` | browser | 334 | 209 | 123 | 2 (1) | – | Add `RTCPeerConnection`, `setRemoteDescription`, `setLocalDescription`, `addTransceiver` |
 | 14 | WebVTT cues are placed or styled otherwise<br>`webvtt` | browser | 242 | 121 | 120 | 1 (1) | – | Compare the layout of cues and ::cue with the standard. |
 | 15 | In a frame, methods of typed arrays throw the TypeError of the top page<br>`test262:frame-typedarray` | browser | 230 | – | – | 0 | – | Throw in the realm of the method: entries(), every(), find(), join() and 13 others. |
-| 16 | Gap decorations differ<br>`gap-decorations` | browser | 215 | 30 | 185 | 0 | – | Draw rules in the gaps as css-gaps-1 says. |
+| 16 | Gap decorations differ, mostly in grid lanes<br>`gap-decorations` | browser | 215 | 30 | 185 | 0 | – | Draw rules in the gaps as css-gaps-1 says. Most of its tests use display: grid-lanes, where Chromium fails them too. |
 | 17 | No canvas layers<br>`canvas-layers` | browser | 213 | 0 | 207 | 6 | – | Add beginLayer() and endLayer() with filters. |
 | 18 | Promise functions ignore the constructor that they are called on<br>`test262:promise-capability` | browser | 213 | – | – | 0 | – | Call its executor and its resolve() as NewPromiseCapability and GetPromiseResolve say. |
 | 19 | Wrong import() and import.meta syntax is accepted<br>`test262:early-import` | browser | 198 | – | – | 0 | – | Refuse new import(), spread and missing arguments, and assignment to import(). |
@@ -199,6 +199,17 @@ URLs that only Node or only native fails. An entry with a dash did not run on Ch
 | WPT's own runner tests, which fail on purpose | 43 |
 | The platform under test is not Linux | 1 |
 | The fixtures have no HTTP/3 | 1 |
+
+## How steady the results are
+
+A second run with the same binaries repeated what had failed on any of the three, and one of twenty of the
+others. It changes no first attempt. What failed once and then passed on each host has the cause `flaky`.
+
+| Browser | Passed first | Then not | Share | Failed first | Then passed | Share |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Surf on Node | 8,931 | 3 | 0.03% | 12,555 | 8 | 0.06% |
+| Surf, native | 7,394 | 3 | 0.04% | 14,092 | 5 | 0.04% |
+| Chromium | 9,367 | 15 | 0.16% | 11,694 | 24 | 0.21% |
 
 ## The files
 

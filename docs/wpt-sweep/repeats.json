@@ -1,1 +1,359 @@
-{}
+{
+"/IndexedDB/": {
+"interleaved-cursors-large.any.serviceworker.html": {
+"node": "TP"
+}
+},
+"/client-hints/critical-ch/": {
+"mis-matched-count.https.window.html": {
+"native": "PT"
+}
+},
+"/compression/": {
+"compression-stream.any.serviceworker.html": {
+"node": "TP"
+}
+},
+"/content-security-policy/report-hash/": {
+"reportonly-script-src.https.window.html": {
+"node": "FT"
+},
+"script-src-elem.https.window.html": {
+"node": "FT"
+},
+"script-src-sha512.https.window.html": {
+"node": "FT"
+},
+"script-src.https.window.html": {
+"node": "FT"
+}
+},
+"/cookiestore/": {
+"cookieStore_subscribe_arguments.https.any.html": {
+"chromium": "PE"
+}
+},
+"/css/css-animations/": {
+"inherited-animation-transform.html": {
+"native": "FP"
+}
+},
+"/css/css-pseudo/": {
+"text-selection.html": {
+"native": "FP"
+}
+},
+"/css/css-view-transitions/": {
+"window-resize-aborts-transition-before-ready.html": {
+"chromium": "TP"
+}
+},
+"/css/filter-effects/": {
+"filtered-block-is-container.html": {
+"chromium": "FP"
+}
+},
+"/css/mediaqueries/": {
+"media-query-matches-in-iframe.html": {
+"node": "PF"
+}
+},
+"/density-size-correction/": {
+"density-corrected-size-img-cross-origin.sub.html": {
+"chromium": "FP"
+},
+"density-corrected-size-img.html": {
+"chromium": "PF"
+}
+},
+"/encoding-detection/": {
+"he-windows-1255-late.tentative.html": {
+"chromium": "FP"
+}
+},
+"/event-timing/": {
+"keyup.html": {
+"chromium": "FP"
+}
+},
+"/fetch/api/basic/": {
+"response-null-body.any.worker.html": {
+"native": "PF"
+}
+},
+"/fetch/metadata/generated/": {
+"form-submission.https.sub.html": {
+"chromium": "PF"
+}
+},
+"/html/browsers/browsing-the-web/back-forward-cache/": {
+"pagehide-event-handler-microtasks.window.html": {
+"chromium": "TF"
+}
+},
+"/html/browsers/browsing-the-web/navigating-across-documents/": {
+"pending-navigation-pushState-replaceState.html": {
+"chromium": "FP"
+}
+},
+"/html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/": {
+"location-assign.html": {
+"chromium": "FP"
+},
+"location-setter-during-load.html": {
+"chromium": "FP"
+}
+},
+"/html/browsers/browsing-the-web/overlapping-navigations-and-traversals/": {
+"cross-document-traversal-cross-document-traversal.html": {
+"chromium": "TF"
+}
+},
+"/html/browsers/browsing-the-web/unloading-documents/": {
+"beforeunload-sticky-activation-popup.html": {
+"native": "PT"
+}
+},
+"/html/browsers/the-window-object/open-close/": {
+"open-features-tokenization-innerheight-innerwidth.html": {
+"chromium": "PF"
+}
+},
+"/html/canvas/element/manual/imagebitmap/": {
+"createImageBitmap-transfer.html": {
+"chromium": "FP"
+}
+},
+"/html/cross-origin-opener-policy/": {
+"javascript-url.https.html?13-14": {
+"native": "FT"
+},
+"javascript-url.https.html?15-16": {
+"native": "FT",
+"node": "TF"
+},
+"javascript-url.https.html?17-last": {
+"native": "TF"
+},
+"javascript-url.https.html?7-8": {
+"node": "TP"
+},
+"javascript-url.https.html?9-10": {
+"native": "TF"
+},
+"resource-popup.https.html": {
+"chromium": "PF"
+}
+},
+"/html/document-isolation-policy/": {
+"agent-cluster.tentative.https.html": {
+"native": "FT"
+}
+},
+"/html/editing/editing-0/contenteditable/": {
+"contenteditable-caret-stops-rendering-when-attribute-removed.html": {
+"node": "PF"
+}
+},
+"/html/interaction/focus/the-autofocus-attribute/": {
+"update-the-rendering.html": {
+"chromium": "FP"
+}
+},
+"/html/semantics/embedded-content/media-elements/loading-the-media-resource/": {
+"resource-selection-invoke-in-sync-event.html": {
+"chromium": "FP"
+}
+},
+"/html/semantics/embedded-content/the-canvas-element/": {
+"toBlob-cross-realm-callback-report-exception.html": {
+"chromium": "FP"
+}
+},
+"/html/semantics/embedded-content/the-iframe-element/": {
+"iframe_sandbox_allow_top_navigation_by_user_activation_with_user_gesture.html": {
+"node": "TP"
+},
+"srcdoc-lifecycle-crash-crbug-1472607.https.html": {
+"chromium": "FT"
+}
+},
+"/html/semantics/embedded-content/the-img-element/": {
+"srcset-natural-size-in-dynamic-iframe.html": {
+"chromium": "FP"
+}
+},
+"/html/semantics/links/links-created-by-a-and-area-elements/": {
+"target_blank_implicit_noopener.html": {
+"chromium": "TP"
+}
+},
+"/html/semantics/permission-element/geolocation-element/": {
+"parent-image-mask.tentative.html": {
+"chromium": "FP"
+}
+},
+"/html/user-activation/": {
+"activation-trigger-mouse-left.html": {
+"native": "FP"
+},
+"chained-setTimeout.html": {
+"chromium": "FP"
+},
+"consumption-crossorigin.sub.html": {
+"chromium": "FP"
+},
+"message-event-activation-api-iframe-cross-origin.sub.tentative.html": {
+"chromium": "PF"
+}
+},
+"/html/webappapis/animation-frames/": {
+"no-interference-timers.html": {
+"node": "TP"
+}
+},
+"/html/webappapis/system-state-and-capabilities/the-navigator-object/": {
+"protocol-handler-fragment-nosw.https.html": {
+"native": "ET"
+},
+"protocol-handler-query.https.html": {
+"node": "TE"
+}
+},
+"/intersection-observer/": {
+"transformed-iframe-003-cross-origin.html": {
+"chromium": "FP"
+},
+"transformed-iframe-004-cross-origin.html": {
+"chromium": "FP"
+}
+},
+"/loading/early-hints/": {
+"early-hints-response-time.h2.html": {
+"chromium": "FP"
+}
+},
+"/long-animation-frame/": {
+"loaf-first-ui-event.html": {
+"chromium": "PF"
+}
+},
+"/navigation-api/navigate-event/defer/tentative/": {
+"defer-restore-callback-abort.html": {
+"native": "TC"
+}
+},
+"/permissions-policy/experimental-features/": {
+"focus-without-user-activation-label-click.tentative.html": {
+"chromium": "FP"
+}
+},
+"/preload/": {
+"prefetch-cache.html": {
+"native": "FP"
+}
+},
+"/requestidlecallback/": {
+"callback-iframe-different-origin.html": {
+"chromium": "PT"
+}
+},
+"/scroll-to-text-fragment/": {
+"redirects.html": {
+"chromium": "PF"
+}
+},
+"/service-workers/service-worker/": {
+"fetch-request-xhr-sync-on-worker.https.html": {
+"chromium": "PT"
+},
+"unregister-immediately-during-extendable-events.https.html": {
+"chromium": "FT"
+}
+},
+"/speculation-rules/prerender/": {
+"csp-script-src-self.https.html?target_hint=_self": {
+"chromium": "FP"
+}
+},
+"/web-bundle/subresource-loading/": {
+"element-removal.https.tentative.html": {
+"chromium": "PT"
+}
+},
+"/web-locks/": {
+"query-ordering.https.html": {
+"chromium": "FP"
+}
+},
+"/webaudio/the-audio-api/the-pannernode-interface/": {
+"panner-hrtf-negative-elevation.html": {
+"chromium": "PT"
+}
+},
+"/webcodecs/": {
+"audioDecoder-codec-specific.https.any.html?adts_aac": {
+"node": "TE"
+},
+"audioDecoder-codec-specific.https.any.html?mp3": {
+"node": "TE"
+},
+"audioDecoder-codec-specific.https.any.html?mp4_aac": {
+"node": "ET"
+},
+"audioDecoder-reconfigure.https.any.html?flac": {
+"node": "TE"
+},
+"audioDecoder-reconfigure.https.any.html?mp4_aac": {
+"node": "ET"
+},
+"audioDecoder-reconfigure.https.any.html?vorbis": {
+"node": "TE"
+}
+},
+"/webmcp/declarative/": {
+"executeTool-invalid-input.https.html": {
+"node": "TF"
+}
+},
+"/webnn/conformance_tests/": {
+"subgraph.https.any.html?cpu": {
+"chromium": "PF"
+},
+"subgraph.https.any.html?gpu": {
+"chromium": "PF"
+},
+"subgraph.https.any.html?npu": {
+"chromium": "PF"
+}
+},
+"/websockets/": {
+"extended-payload-length.html?wpt_flags=h2": {
+"native": "FT"
+}
+},
+"/websockets/constructor/": {
+"third-param-ignored.any.html?wss": {
+"node": "FP"
+},
+"third-param-ignored.any.serviceworker.html?default": {
+"node": "FP"
+},
+"third-param-ignored.any.serviceworker.html?wss": {
+"node": "FP"
+},
+"third-param-ignored.any.worker.html?wss": {
+"node": "PF"
+}
+},
+"/websockets/interfaces/WebSocket/send/": {
+"011.html?default": {
+"native": "FP"
+}
+},
+"/workers/": {
+"abrupt-completion.html": {
+"chromium": "FP"
+}
+}
+}
