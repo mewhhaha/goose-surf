@@ -5720,6 +5720,8 @@ fn sheets_collect(es: Es&, recycle: bool) {
     css_collect(es, es.doc);
     // What a <use> shows of another file has the styles of that file.
     for root in es.use_roots { css_collect(es, root); }
+    // The STYLE blocks of a text track are for the tree of its cues.
+    for v in es.vts { if v.doc == es.doc && es.nodes[v.root].ns == NS_CUE { css_collect(es, v.root); } }
     if es.adopted >= 0 { let sh = css_sheet(es, es.adopted, es.doc); css_activate(es, sh, 1, es.doc); }
     if recycle {
         // Leave headroom for large documents with many live sheets.
@@ -9436,12 +9438,14 @@ fn css_match_rules(es: Es&, n: i64, pe: i64) {
         if pe >= 0 { es.mroots.clear(); return; }
         var video = n;
         var region = false;
-        while video >= 0 && es.nodes[video].ns == NS_CUE { if str_eq_ascii(es, es.nodes[video].name, "cue-region") { region = true; } video = es.nodes[video].parent; }
+        es.cue_tree = n;
+        while video >= 0 && es.nodes[video].ns == NS_CUE { if str_eq_ascii(es, es.nodes[video].name, "cue-region") { region = true; } es.cue_tree = video; video = es.nodes[video].parent; }
         if video >= 0 {
             es.vt_now = if cue_part(es, n) == CUE_BACK { es.nodes[n].parent as i64 } else { n };
             css_match_collect(es, video, atom(es, if region && str_eq_ascii(es, es.nodes[n].name, "cue-region") { "cue-region" } else { "cue" }));
             es.vt_now = -1;
         }
+        es.cue_tree = -1;
         css_match_finish(es);
         return;
     }
@@ -9871,7 +9875,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
                 seen_as = at;
                 es.slotted_root = ar.root;
             }
-            else if ar.root != root && ar.root != host { continue; }
+            else if ar.root != root && ar.root != host && ar.root != es.cue_tree { continue; }
         }
         if r.pe != pe { continue; }
         var as_host = false;
@@ -9908,6 +9912,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
                 // the further out the tree of the rule, the more it counts
                 if ar.root != root && nd_host(es, root) >= 0 && node_root(es, nd_host(es, root)) != ar.root { layer += 4096; }
             }
+            else if ar.root >= 0 && ar.root == es.cue_tree { layer += 4096; }
             else if ar.root >= 0 && ar.root != root {
                 origin -= 1;
                 // and what that of the slot does comes before it
@@ -10313,7 +10318,8 @@ fn cue_property(p: i64, part: i64) -> bool {
 // The same for a declaration that is kept as text.
 fn cue_keeps(es: const Es&, name: i64) -> bool {
     return str_starts_ascii(es, name, "font-") || str_starts_ascii(es, name, "text-decoration") || str_starts_ascii(es, name, "animation") ||
-        str_starts_ascii(es, name, "transition") || str_eq_ascii(es, name, "text-combine-upright") || str_eq_ascii(es, name, "ruby-position");
+        str_starts_ascii(es, name, "transition") || str_eq_ascii(es, name, "text-combine-upright") || str_eq_ascii(es, name, "ruby-position") ||
+        str_eq_ascii(es, name, "white-space") || str_eq_ascii(es, name, "white-space-collapse") || str_eq_ascii(es, name, "text-wrap-mode");
 }
 fn highlight_base(es: Es&, n: i64, base: i64, h: HighlightStyle) -> i64 {
     let ps = style_new(es, n, base);

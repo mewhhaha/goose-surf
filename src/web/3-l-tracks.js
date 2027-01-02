@@ -108,7 +108,7 @@ const readCue = (text, root, make) => {
   const decoded = t => t.includes('&') ? fragmentFrom(null, t.replace(/</g, '&lt;'), true).textContent : t;
   const add = node => { if (node) rawInsert(open[open.length - 1][0], node, null); };
   const say = t => { if (t) add(make.text(decoded(t))); };
-  const close = () => make.over?.(open.pop()[0]);
+  const close = () => { const [node] = open.pop(); make.over?.(node); };
   let i = 0;
   while (i < text.length) {
     const at = text.indexOf('<', i);
@@ -291,11 +291,11 @@ const vttCueSettings = (cue, text, regions) => {
 const parseWebVTT = text => {
   const lines = text.replace(/\0/g, '\uFFFD').replace(/\r\n?/g, '\n').split('\n');
   if (!/^WEBVTT(?:[ \t]|$)/.test(lines[0])) return null;
-  const cues = [], regions = [];
+  const cues = [], regions = [], styles = [];
   let i = 1;
   // A block ends at an empty line, or before the timings of a next one.
   const block = header => {
-    let count = 0, buffer = '', cue = null, arrow = false, region = false;
+    let count = 0, buffer = '', cue = null, arrow = false, region = false, style = false;
     for (; i < lines.length; i++) {
       const line = lines[i];
       count++;
@@ -312,7 +312,7 @@ const parseWebVTT = text => {
       } else if (line === '') break;
       else {
         if (!header && count === 2 && !cue) {
-          if (/^STYLE[\t\f ]*$/.test(buffer)) buffer = '';
+          if (/^STYLE[\t\f ]*$/.test(buffer)) { style = true; buffer = ''; }
           else if (/^REGION[\t\f ]*$/.test(buffer)) { region = true; buffer = ''; }
         }
         buffer += buffer === '' ? line : '\n' + line;
@@ -320,10 +320,11 @@ const parseWebVTT = text => {
     }
     if (cue) { cue[TRACK].text = buffer; cues.push(cue); }
     else if (region) regions.push(vttRegion(buffer));
+    else if (style && !cues.length) styles.push(buffer);
   };
   if (i < lines.length && lines[i] !== '') block(true);
   while (i < lines.length) if (lines[i] === '') i++; else block(false);
-  return cues;
+  return { cues, styles: styles.join('\n') };
 };
 // Reads a track once it is wanted: it is in an audio or video element, and its
 // mode isn't disabled.
@@ -364,10 +365,11 @@ const loadTrackElement = (el, again = false) => {
     fetchAs('track', url, { mode: cross === null ? 'same-origin' : 'cors', credentials: cross !== null && lc(cross) === 'use-credentials' ? 'include' : 'same-origin', signal: request.signal })
       .then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status))).then(text => {
         if (st.run !== run) return;
-        const cues = parseWebVTT(text);
-        if (!cues) { over(3, 'error'); return; }
+        const read = parseWebVTT(text);
+        if (!read) { over(3, 'error'); return; }
         const all = el.track[TRACK].all;
-        for (const cue of cues) { cue[TRACK].track = el.track; all.push(cue); }
+        el.track[TRACK].styles = read.styles;
+        for (const cue of read.cues) { cue[TRACK].track = el.track; all.push(cue); }
         cuesSorted(el.track);
         over(2, 'load');
       }).catch(() => over(3, 'error'));

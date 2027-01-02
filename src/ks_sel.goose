@@ -2136,7 +2136,7 @@ fn sel_validity(es: Es&, n: i64) -> i64 {
 fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
     let nm = es.nodes[n].name;
     match id {
-        PS_ROOT => { let p = es.nodes[n].parent; return p >= 0 && es.nodes[p].kind == NK_DOCUMENT; },
+        PS_ROOT => { let p = es.nodes[n].parent; return if p < 0 { es.nodes[n].ns == NS_CUE } else { es.nodes[p].kind == NK_DOCUMENT }; },
         PS_EMPTY => {
             var c = es.nodes[n].first;
             while c >= 0 {
@@ -2565,7 +2565,8 @@ recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
             for k in cn { if es.cls_pool[c0 + k] == a { return true; } }
             return false;
         },
-        SK_NS => { return es.nodes[n].ns == a; },
+        // The nodes of a cue have no namespace, which is number 3.
+        SK_NS => { return es.nodes[n].ns == a || a == 3 && es.nodes[n].ns == NS_CUE; },
         SK_LANG => { return sel_lang(es, n, a); },
         SK_DIR => { if es.sh_track_impure { es.sh_impure_hit = true; } let rtl = node_rtl(es, n); if rtl { return str_eq_ascii(es, a, "rtl"); } return str_eq_ascii(es, a, "ltr"); },
         SK_ATTR => { return sel_attr(es, n, a, es.sel[at + 2], es.sel[at + 3], es.sel[at + 4]); },

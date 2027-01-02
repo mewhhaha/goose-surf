@@ -2469,7 +2469,7 @@ fn gc_dom(es: Es&) {
         }
         if es.forced_pseudo.count > 0 { es.forced_pseudo.remove(i); }
         if es.use_base.count > 0 { es.use_base.remove(i); }
-        if d.kind == NK_FRAGMENT { es.shadow_sheets.remove(i); roots = true; }
+        if d.kind == NK_FRAGMENT || d.ns == NS_CUE { es.shadow_sheets.remove(i); roots = true; }
         // The nodes that were given to a slot by hand know its number.
         for k in nd_slot_len(es, i) {
             let c = es.slot_pool[nd_slot_start(es, i) + k];

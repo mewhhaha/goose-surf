@@ -1,10 +1,10 @@
 // What the cues of a video look like (https://w3c.github.io/webvtt/#rendering). They
-// are trees of nodes over it that only the engine and ::cue see:
+// are trees of nodes over it, one for each text track, that only the engine and ::cue see:
 //   track > cue > cue-back > what the text stands for, or
 //   track > cue-region > cue > ...
 // ::cue styles both the cue and the box behind its text. The engine gives each what it is for.
 const CUE_NS = -15;
-const cueShows = new Map(); // video -> its tree, the cues in it and where they are
+const cueShows = new Map(); // video -> the trees of its tracks, the cues in them and where they are
 const CUE_LOOK = { b: 'font-weight:bold', i: 'font-style:italic', u: 'text-decoration:underline', ruby: 'display:ruby', rt: 'display:ruby-text;font-size:50%' };
 const CUE_WAYS = { '': 'horizontal-tb', rl: 'vertical-rl', lr: 'vertical-lr' };
 const cuePart = (name, look, parent) => {
@@ -108,38 +108,50 @@ const cueBox = (parent, c, look, font) => {
   return { box, back, ...cueParts(c.text, back) };
 };
 const buildCues = (n, show, w, h) => {
-  const { root } = show, font = Math.min(w, h) * 0.05, regions = new Map(), all = [], placed = [];
-  for (let c; (c = $.kids(root, false)[0]);) $.remove(c);
+  const font = Math.min(w, h) * 0.05;
   show.cues = [];
-  const tracks = cueTracks(n);
-  for (const [before, track] of tracks.entries()) for (const cue of track[TRACK].active[TRACK]) {
-    const c = cue[TRACK];
-    if (c.region) {
-      const r = c.region[REGION], line = font * 1.2, high = r.lines * line;
-      let box = regions.get(r);
-      if (!box) {
-        const left = (r.viewportAnchorX * w - r.regionAnchorX * r.width / 100 * w) / 100, top = (r.viewportAnchorY * h - r.regionAnchorY * high) / 100;
-        regions.set(r, box = cuePart('cue-region', `position:absolute;left:${left}px;top:${top}px;width:${r.width * w / 100}px;height:${high}px;` +
-          `display:flex;flex-flow:column;justify-content:flex-end;overflow:hidden;font:${font}px sans-serif;color:white;text-align:center;writing-mode:horizontal-tb`, root));
-      }
-      const { size, at } = cuePosition(c, false);
-      show.cues.push(cueBox(box, c, `position:relative;flex:none;width:${size}%;left:${at}%`, font));
-      continue;
-    }
-    const { size, at } = cuePosition(c, cueRtl(c.text)), long = c.vertical ? h : w;
-    const look = `position:absolute;${c.vertical ? `height:${size * h / 100}px;top:${at * h / 100}px` : `width:${size * w / 100}px;left:${at * w / 100}px`}`;
-    const made = cueBox(root, c, look, font);
-    show.cues.push(made);
-    all.push({ c, before, made, along: at * long / 100 });
+  show.free = [];
+  for (const [before, track] of cueTracks(n).entries()) {
+    const root = show.trees.get(track), regions = new Map();
+    for (let c; (c = $.kids(root, false)[0]);) $.remove(c);
+    for (const cue of track[TRACK].active[TRACK]) buildCue(show, cue[TRACK], { root, regions, before, font, w, h });
   }
-  // All have their sizes at once. Where they are changes none of them.
-  for (const { c, before, made, along } of all) {
-    const [bw, bh] = $.vtBox(made.box, root) || [0, 0], lines = new Set($.rects(made.back).map(r => Math.round(r[c.vertical ? 0 : 1])));
-    const b = { x: c.vertical ? 0 : along, y: c.vertical ? along : 0, w: bw, h: bh, step: (c.vertical ? bw : bh) / Math.max(1, lines.size) };
-    if (c.snapToLines) { if (!placeCueLines(b, c, before, w, h, placed)) { $.remove(made.box); continue; } }
-    else placeCueAnywhere(b, c, w, h, placed);
-    placed.push(b);
-    $.setAttr(made.box, 'ua', `${$.attr(made.box, 'ua')};${c.vertical ? `left:${b.x}px` : `top:${b.y}px`}`);
+};
+const buildCue = (show, c, { root, regions, before, font, w, h }) => {
+  if (c.region) {
+    const r = c.region[REGION], line = font * 1.2, high = r.lines * line;
+    let box = regions.get(r);
+    if (!box) {
+      const left = (r.viewportAnchorX * w - r.regionAnchorX * r.width / 100 * w) / 100, top = (r.viewportAnchorY * h - r.regionAnchorY * high) / 100;
+      regions.set(r, box = cuePart('cue-region', `position:absolute;left:${left}px;top:${top}px;width:${r.width * w / 100}px;height:${high}px;` +
+        `display:flex;flex-flow:column;justify-content:flex-end;overflow:hidden;font:${font}px sans-serif;color:white;text-align:center;writing-mode:horizontal-tb`, root));
+    }
+    const { size, at } = cuePosition(c, false);
+    show.cues.push(cueBox(box, c, `position:relative;flex:none;width:${size}%;left:${at}%`, font));
+    return;
+  }
+  const { size, at } = cuePosition(c, cueRtl(c.text)), long = c.vertical ? h : w;
+  const look = `position:absolute;${c.vertical ? `height:${size * h / 100}px;top:${at * h / 100}px` : `width:${size * w / 100}px;left:${at * w / 100}px`}`;
+  const made = cueBox(root, c, look, font);
+  show.cues.push(made);
+  show.free.push({ c, before, root, box: made.box, back: made.back, along: at * long / 100, look: $.attr(made.box, 'ua') });
+};
+// Finds places for the cues without a region. Their sizes come from the page's rules and its
+// fonts, which can arrive later. The places change nothing about the sizes.
+const placeCues = (show, w, h) => {
+  const placed = [], sizes = show.free.map(({ c, root, box, back }) => {
+    const [bw, bh] = $.vtBox(box, root) || [0, 0];
+    return [bw, bh, new Set($.rects(back).map(r => Math.round(r[c.vertical ? 0 : 1]))).size];
+  });
+  const found = JSON.stringify(sizes);
+  if (found === show.sizes) return;
+  show.sizes = found;
+  for (const [i, { c, before, box, along, look }] of show.free.entries()) {
+    const [bw, bh, lines] = sizes[i];
+    const b = { x: c.vertical ? 0 : along, y: c.vertical ? along : 0, w: bw, h: bh, step: (c.vertical ? bw : bh) / Math.max(1, lines) };
+    const fits = c.snapToLines ? placeCueLines(b, c, before, w, h, placed) : (placeCueAnywhere(b, c, w, h, placed), true);
+    if (fits) placed.push(b);
+    $.setAttr(box, 'ua', `${look};${c.vertical ? `left:${b.x}px` : `top:${b.y}px`}${fits ? '' : ';visibility:hidden'}`);
   }
 };
 // Something about the cues of a video has changed.
@@ -147,7 +159,7 @@ const cuesTurned = n => {
   if (!n || $.name(n) !== 'video' || $.ns(n) !== 0) return;
   if (!cueShows.has(n)) {
     if (!cueTracks(n).some(t => t[TRACK].active[TRACK].length)) return;
-    cueShows.set(n, { root: null, cues: [], says: '' });
+    cueShows.set(n, { trees: new Map(), cues: [], free: [], says: '', sizes: '' });
   }
   scheduleFrame();
 };
@@ -160,20 +172,21 @@ const nextCueStamp = (n, time) => {
 };
 K.showCues = () => {
   for (const [n, show] of cueShows) {
-    const live = $.connected(n) && cueTracks(n).some(t => t[TRACK].active[TRACK].length);
-    if (!live) {
-      if (show.root) $.vtTree(show.root, null);
-      cueShows.delete(n);
-      continue;
-    }
-    if (!show.root) {
+    const tracks = $.connected(n) ? cueTracks(n) : [], live = tracks.some(t => t[TRACK].active[TRACK].length);
+    for (const [track, root] of show.trees) if (!live || !tracks.includes(track)) { $.vtTree(root, null); show.trees.delete(track); }
+    if (!live) { cueShows.delete(n); continue; }
+    for (const track of tracks) {
+      if (show.trees.has(track)) continue;
       const inset = ['top', 'right', 'bottom', 'left'].map(side => $.style(n, `padding-${side}`) || '0').join(' ');
-      show.root = cuePart('track', `position:absolute;inset:${inset};overflow:hidden;pointer-events:none`);
-      $.vtTree(show.root, n);
+      const root = cuePart('track', `position:absolute;inset:${inset};overflow:hidden;pointer-events:none`);
+      $.vtTree(root, n);
+      if (track[TRACK].styles) $.adopted(track[TRACK].styles, root);
+      show.trees.set(track, root);
     }
-    const box = $.vtBox(show.root, show.root), w = box?.[0] || 0, h = box?.[1] || 0;
-    const says = JSON.stringify([w, h, cueTracks(n).map(t => t[TRACK].active[TRACK].map(cueSays))]);
-    if (says !== show.says) { show.says = says; buildCues(n, show, w, h); }
+    const root = show.trees.get(tracks[0]), box = $.vtBox(root, root), w = box?.[0] || 0, h = box?.[1] || 0;
+    const says = JSON.stringify([w, h, tracks.map(t => t[TRACK].active[TRACK].map(cueSays))]);
+    if (says !== show.says) { show.says = says; show.sizes = ''; buildCues(n, show, w, h); }
+    placeCues(show, w, h);
     tellCueTime(show, mediaTime(n[MOVIE]));
   }
 };
