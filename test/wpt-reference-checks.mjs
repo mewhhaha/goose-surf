@@ -240,6 +240,18 @@ export async function checkReferences(dir, upstream) {
     assert.equal(result.reftest.comparisons.length, compared, name);
   }
 
+  // Eight pages that all differ from each other have 28 pairs, and any number of ways around.
+  for (const [name, last, actual] of [['all', 7, 'PASS'], ['not-all', 3, 'FAIL']]) {
+    const pages = [...'abcdefgh'].map(n => `http://localhost/${name}-differ/${n}.html`);
+    const docs = Object.fromEntries(pages.map((page, i) => [page, {
+      png: makePng([[(i === 7 ? last : i) * 30, 0, 0], [0, 0, 0]]),
+      links: pages.filter(p => p !== page).map(href => ({ rel: 'mismatch', href })),
+    }]));
+    const { result } = await runFixture(docs, pages[0]);
+    assert.equal(result.actual, actual, name);
+    if (actual === 'PASS') assert.equal(result.reftest.comparisons.length, 28);
+  }
+
   // Missing HTTP 404 target on a mismatch link must ERROR (never falsely pass).
   {
     const base = 'http://localhost/missing-404/';

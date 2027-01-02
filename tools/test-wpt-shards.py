@@ -381,18 +381,20 @@ class Shards(unittest.TestCase):
 
         links = [link('/root', '/bad', 1, 255), link('/root', '/left', 1),
                  link('/left', '/shared', 2, 255, 'mismatch'), link('/shared', '/leaf', 3),
-                 link('/root', '/right', 1, 255, 'mismatch'), link('/right', '/shared', 2),
-                 link('/shared', '/leaf', 3)]
+                 link('/root', '/right', 1, 255, 'mismatch'), link('/right', '/shared', 2)]
 
         def replay(records):
             row = dict(actual='PASS', reftest=dict(nested=True, comparisons=records))
             planner.check_reftest('/root', row, refs, 'localhost')
 
         replay(links)
-        # One depth-3 branch cannot cover a missing mandatory sibling or its child.
-        for n in (4, 5, 6):
+        # One depth-3 branch cannot cover a missing mandatory sibling or its child. What it compared
+        # is not compared again.
+        for n in (4, 5):
             with self.assertRaisesRegex(ValueError, 'missing reftest link'):
                 replay(links[:n])
+        with self.assertRaisesRegex(ValueError, 'unexpected reftest link'):
+            replay(links + [link('/shared', '/leaf', 3)])
         # The browser escapes the spaces of its page, and the manifest has them.
         spaced = dict(actual='PASS', reftest=dict(nested=False, comparisons=[link('/a?b%20c', '/leaf', 1)]))
         planner.check_reftest('/a?b c', spaced, {'/a?b c': [[['/leaf', '==']], {}]}, 'localhost')

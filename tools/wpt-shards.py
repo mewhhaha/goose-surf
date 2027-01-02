@@ -548,35 +548,38 @@ def check_reftest(url, result, refs, host):
           f'{url}: incomplete or cyclic link')
     check(all(c['depth'] <= 32 for c in links), f'{url}: reference depth overflow')
     origin = page_origin(url, protocol_of(url), host)
-    remaining = iter(links)
+    remaining, pairs = iter(links), {}
 
-    def visit(source, path):
+    def visit(source, depth):
         if source not in refs:
             return True
         edges, metadata = refs[source]
 
         def compare(edge):
             target, relation = edge
+            # What came of a pair holds for each other link between the two.
             pair = (relation, frozenset((source, target)))
-            if pair in path:
-                # A loop has led back to what was compared already.
-                return True
+            if pair in pairs:
+                return pairs[pair]
             link = next(remaining, None)
             check(link is not None, f'{url}: missing reftest link evidence at {source}')
             # The manifest has the spaces that the page's own address has escaped.
-            check(link['depth'] == len(path) + 1 and link['from'].replace('%20', ' ') == origin + source
+            check(link['depth'] == depth and link['from'].replace('%20', ' ') == origin + source
                   and link['to'] == urljoin(origin + source, target)
                   and link['rel'] == {'==': 'match', '!=': 'mismatch'}[relation],
                   f'{url}: wrong reference link at {source}')
             check_pixels(url, link, metadata, target, relation)
-            return link['match'] and visit(target, path + (pair,))
+            # A loop can lead back here before all that is behind the target is looked at.
+            pairs[pair] = link['match']
+            pairs[pair] = link['match'] and visit(target, depth + 1)
+            return pairs[pair]
 
         positives = [edge for edge in edges if edge[1] == '==']
         if positives and not any(map(compare, positives)):
             return False
         return all(compare(edge) for edge in edges if edge[1] == '!=')
 
-    passed = visit(url, ())
+    passed = visit(url, 1)
     check(next(remaining, None) is None and evidence.get('nested') is any(c['depth'] > 1 for c in links),
           f'{url}: unexpected reftest link evidence')
     check(passed == (actual == 'PASS'), f'{url}: conflicting reftest verdict')
