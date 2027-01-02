@@ -4047,6 +4047,56 @@ fn jit_get_prop_fast(
     return jit_get_prop_poly(objs, props, strs, ics, ou, ic_idx, gc_gen, lver_iso, cur_str_proto);
 }
 
+// Compact array element lookup & in-place override update (when el_len > el_cap).
+// Keeps the same hash-table layout and load-factor (<= 50%) invariant as el_get/el_patch.
+fn jit_compact_el_get(els: const u64[:], start: i64, el_cap: i64, idx: i64) -> u64 {
+    if el_cap > 1 {
+        let mask = ((el_cap - 2) >> 1) - 1;
+        let tag = (idx + 1) as! i32;
+        var slot = el_hash(idx, mask);
+        loop {
+            let at = start + 2 + (slot << 1);
+            let k = pv_r(els[at]);
+            if k == 0 { return els[start]; }
+            if k == tag { return els[at + 1]; }
+            slot = (slot + 1) & mask;
+        }
+    }
+    return els[start];
+}
+fn jit_compact_el_set(objs: const Obj[:], els: u64[:], o: i64, idx: i64, vu: u64, plain_a: i32, plain_b: i32) -> bool {
+    let start: i64 = objs[o].el_start;
+    let buckets = ((objs[o].el_cap as i64) - 2) >> 1;
+    let mask = buckets - 1;
+    let tag = (idx + 1) as! i32;
+    let fill = els[start];
+    var slot = el_hash(idx, mask);
+    loop {
+        let at = start + 2 + (slot << 1);
+        let k = pv_r(els[at]);
+        if k == tag {
+            if els[at + 1] == PV_HOLE {
+                if !objs[o].extensible || !jit_elem_plain(objs, o, plain_a, plain_b) { return false; }
+            }
+            els[at + 1] = vu;
+            return true;
+        }
+        if k == 0 {
+            if fill == PV_HOLE {
+                if !objs[o].extensible || !jit_elem_plain(objs, o, plain_a, plain_b) { return false; }
+            } else if vu == fill {
+                return true;
+            }
+            let count: i64 = pv_r(els[start + 1]);
+            if (count + 1) * 2 > buckets { return false; }
+            els[at] = pv_tag(VK_UNDEF, tag);
+            els[at + 1] = vu;
+            els[start + 1] = pv_tag(VK_UNDEF, (count + 1) as i32);
+            return true;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
 // The rest of reading and writing elements where there is none: in a hole or
 // behind the end. Without properties of its own, the array then depends on its
 // prototype alone, which must be the ordinary one of a realm where no
@@ -4058,12 +4108,16 @@ fn jit_elem_none(objs: const Obj[:], els: const u64[:], o: i64, ku: u64, plain_a
     if ku >= PV_TAG || objs[o].cls != OC_ARRAY || objs[o].seed_idx >= 0 || !jit_elem_plain(objs, o, plain_a, plain_b) { return false; }
     let idx = f64_to_index(binary::f64_of_bits(ku));
     if idx < 0 || idx >= (objs[o].el_len as i64) { return idx >= 0; }
-    return objs[o].el_len <= objs[o].el_cap && els[(objs[o].el_start as i64) + idx] == PV_HOLE;
+    if objs[o].el_len <= objs[o].el_cap { return els[(objs[o].el_start as i64) + idx] == PV_HOLE; }
+    return objs[o].el_cap >= 1 && jit_compact_el_get(els, objs[o].el_start as i64, objs[o].el_cap as i64, idx) == PV_HOLE;
 }
 // For arrays that are not frozen. Only where there is room already.
 fn jit_set_elem_new(objs: Obj[:], els: u64[:], o: i64, idx: i64, vu: u64, plain_a: i32, plain_b: i32) -> bool {
     let len: i64 = objs[o].el_len;
     let cap: i64 = objs[o].el_cap;
+    if idx < len && len > cap {
+        return cap > 1 && jit_compact_el_set(objs, els, o, idx, vu, plain_a, plain_b);
+    }
     if idx > len || len > cap || !objs[o].extensible || !jit_elem_plain(objs, o, plain_a, plain_b) { return false; }
     if idx == len {
         // A length that can't change is noted in the value.
@@ -4730,8 +4784,11 @@ fn jit_run_mem(
                         let idx = fn_idx as! i64;
                         if idx >= 0 && (idx as f64) == fn_idx {
                             let el_len: i64 = objs[o].el_len;
-                            if idx < el_len && el_len <= (objs[o].el_cap as i64) {
-                                let eu = els[(objs[o].el_start as i64) + idx];
+                            let el_cap: i64 = objs[o].el_cap;
+                            if idx < el_len {
+                                let eu = if el_len <= el_cap { els[(objs[o].el_start as i64) + idx] }
+                                         else if el_cap >= 1 { jit_compact_el_get(els, objs[o].el_start as i64, el_cap, idx) }
+                                         else { PV_HOLE };
                                 if eu != PV_HOLE { regs[a] = eu; jpc += 1; continue; }
                             }
                         }
@@ -4758,8 +4815,11 @@ fn jit_run_mem(
                         let idx = fn_idx as! i64;
                         if idx >= 0 && (idx as f64) == fn_idx {
                             let el_len: i64 = objs[o].el_len;
-                            if idx < el_len && el_len <= (objs[o].el_cap as i64) {
-                                let eu = els[(objs[o].el_start as i64) + idx];
+                            let el_cap: i64 = objs[o].el_cap;
+                            if idx < el_len {
+                                let eu = if el_len <= el_cap { els[(objs[o].el_start as i64) + idx] }
+                                         else if el_cap >= 1 { jit_compact_el_get(els, objs[o].el_start as i64, el_cap, idx) }
+                                         else { PV_HOLE };
                                 if eu != PV_HOLE {
                                     let tr = jit_truthy_fast(strs, eu);
                                     if tr >= 0 { jpc = if tr != 0 { jpc + 1 } else { aux }; continue; }
@@ -12334,14 +12394,39 @@ fn jit_serve_op(es: Es&, ctx: JCallCtx&, w: u64) -> bool {
         }
         return true;
     }
-    if op == 65 { // a symbol of a node
+    if op == 65 { // a symbol of a node, or an element of a compact array
         let ku = es.jit_regs[ctx.rbase + c];
-        if world_off(ctx.world) != 0 || ub < PV_TAG || ((ub >> 32) & 0xFFFF) != VK_OBJ || ku < PV_TAG || ((ku >> 32) & 0xFFFF) != VK_SYM { return false; }
+        if ub < PV_TAG || ((ub >> 32) & 0xFFFF) != VK_OBJ { return false; }
         let o: i64 = pv_r(ub);
-        if es.objs[o].cls != OC_NODE || !jit_note_node_symbol(es, o, ku, is_pre) { return false; }
-        let v, hit = jit_get_node_symbol(es.objs[..], es.props[..], es.jit_ic[..], o, ku, jit_lver(es, is_pre));
-        if !hit { return false; }
-        es.jit_regs[ra] = v;
+        if ku < PV_TAG {
+            if es.objs[o].cls != OC_ARRAY || (es.kept_any && is_pre && es.objs[o].seed_idx == (SEED_KEPT as i32)) { return false; }
+            let idx = f64_to_index(binary::f64_of_bits(ku));
+            let el_len: i64 = es.objs[o].el_len;
+            let el_cap: i64 = es.objs[o].el_cap;
+            if idx < 0 || idx >= el_len || el_len <= el_cap || el_cap < 1 { return false; }
+            let eu = jit_compact_el_get(es.els[..], es.objs[o].el_start as i64, el_cap, idx);
+            if eu == PV_HOLE { return false; }
+            es.jit_regs[ra] = eu;
+        } else {
+            if world_off(ctx.world) != 0 || ((ku >> 32) & 0xFFFF) != VK_SYM { return false; }
+            if es.objs[o].cls != OC_NODE || !jit_note_node_symbol(es, o, ku, is_pre) { return false; }
+            let v, hit = jit_get_node_symbol(es.objs[..], es.props[..], es.jit_ic[..], o, ku, jit_lver(es, is_pre));
+            if !hit { return false; }
+            es.jit_regs[ra] = v;
+        }
+    } else if op == 66 { // truthy test on an element of a compact array
+        let ou = es.jit_regs[ra];
+        if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ || ub >= PV_TAG { return false; }
+        let o: i64 = pv_r(ou);
+        if es.objs[o].cls != OC_ARRAY || (es.kept_any && is_pre && es.objs[o].seed_idx == (SEED_KEPT as i32)) { return false; }
+        let idx = f64_to_index(binary::f64_of_bits(ub));
+        let el_len: i64 = es.objs[o].el_len;
+        let el_cap: i64 = es.objs[o].el_cap;
+        if idx < 0 || idx >= el_len || el_len <= el_cap || el_cap < 1 { return false; }
+        let eu = jit_compact_el_get(es.els[..], es.objs[o].el_start as i64, el_cap, idx);
+        if eu == PV_HOLE { return false; }
+        ctx.jpc = if leaf_truthy_u(es, eu) { ctx.jpc + 1 } else { aux };
+        return true;
     } else if op == 62 || op == 67 { // a new property of an object that isn't a node
         let ou = es.jit_regs[ra];
         if ou < PV_TAG || ((ou >> 32) & 0xFFFF) != VK_OBJ { return false; }
