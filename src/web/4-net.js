@@ -841,8 +841,17 @@ const bodied = C => {
 };
 const oneOf = (v, list, what) => { v = usvOrThrow(v); if (!list.includes(v)) throw new TypeError(`The provided value '${v}' is not a valid enum value of type ${what}.`); return v; };
 const REFERRER_POLICIES = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
+const META_REFERRER_LEGACY = { __proto__: null, never: 'no-referrer', default: 'strict-origin-when-cross-origin', always: 'unsafe-url', 'origin-when-crossorigin': 'origin-when-cross-origin' };
 // A policy as an attribute or a header names it, if there is one like that.
 const referrerPolicy = v => v && REFERRER_POLICIES.includes(lc(v)) ? lc(v) : undefined;
+// https://html.spec.whatwg.org/multipage/semantics.html#meta-referrer
+const metaReferrerPolicy = v => {
+  if (v === null || v === undefined) return undefined;
+  const t = lc(v.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ''));
+  if (!t) return undefined;
+  const mapped = META_REFERRER_LEGACY[t] || t;
+  return REFERRER_POLICIES.includes(mapped) ? mapped : undefined;
+};
 const fetchMethod = m => { m = byteString(m); if (!TOKEN.test(m)) throw new TypeError(`'${m}' is not a valid HTTP method.`); if (/^(connect|trace|track)$/i.test(m)) throw new TypeError(`'${m}' HTTP method is unsupported.`); return /^(delete|get|head|options|post|put)$/i.test(m) ? m.toUpperCase() : m; };
 const pageOrigin = () => (G.location ? K.originHere() : 'null');
 // Is this address likely to have swallowed markup after an unclosed quote?

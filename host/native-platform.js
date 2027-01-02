@@ -92,11 +92,11 @@ const intlRequest = json => {
   return res;
 };
 const fontCache = new Map();
-function answer(network, frame, o, client = frame.engine) {
+function answer(network, frame, o, client = frame.engine, asker, worker) {
   switch (o.what) {
     case 'editing': return {text: bridge(10)};
     case 'cachedFont': return network.loadForPage(frame, { ...o, freshFont:true }, { control() {} });
-    case 'load': return network.loadForPage(frame, o, {control() {}});
+    case 'load': return network.loadForPage(frame, o, {control() {}, asker, worker, sourceSite: o.sourceSite});
     case 'domain': return nativeDomain(o.text);
     case 'font': {
       const fk = o.cp * 8 + (o.bold ? 1 : 0) + (o.emoji ? 2 : 0) + (o.mono ? 4 : 0);

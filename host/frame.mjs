@@ -965,7 +965,7 @@ export class Frame {
   askedBy({ from, policy }) {
     const other = from && from !== this.id ? this.page.browser.frame(from) : null;
     const frame = other && !other.closed && (other.engine?.owner ?? other.engine) === (this.engine?.owner ?? this.engine) ? other : this;
-    return { source: frame.site, policy: policy || frame.referrerPolicy, initiator: frame };
+    return { source: frame.opaque ? null : frame.site, policy: policy || frame.referrerPolicy, initiator: frame };
   }
   #toWindow({ to, type, ...data }) {
     const other = this.#windowAt(to);
@@ -1253,7 +1253,7 @@ export class Frame {
       else { this._stopped(); if (this.parent) this.parent.engine?.fetched(-1, { frameLoaded: this.key }); }
       return { loaderId, errorText };
     };
-    let crossed = false, imageResponse, html = '', status = 200, endpoints = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, embedderPolicy = '', originAgentCluster;
+    let crossed = false, imageResponse, html = '', status = 200, endpoints = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, embedderPolicy = '', originAgentCluster, docReferrer;
     const u = new URL(url);
     if (this.repeatsAncestor(u.href)) return this.#skipEmbedding(loaderId);
     let toldLeave = false; // once for this navigation
@@ -1284,7 +1284,7 @@ export class Frame {
       const ready = performance.now();
       this.#pendingNavigation = null;
       committed(loaderId);
-      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, times:times && {...times, begun:start}, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, embedderPolicy, originAgentCluster, gesture, status, endpoints, required, gpc });
+      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, times:times && {...times, begun:start}, referrer: docReferrer !== undefined ? (docReferrer || null) : referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, embedderPolicy, originAgentCluster, gesture, status, endpoints, required, gpc });
       this._navigationStart = start;
       this.navigationPhases = {responseMs:ready - start, commitMs:performance.now() - ready};
     };
@@ -1350,6 +1350,7 @@ export class Frame {
         }
         links = header('link').join();
         policy = referrerPolicyOf(header('referrer-policy').join());
+        docReferrer = r.referrer;
         refresh = header('refresh')[0];
         lastModified = header('last-modified')[0];
         lang = header('content-language')[0] || '';

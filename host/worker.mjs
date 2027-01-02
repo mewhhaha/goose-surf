@@ -50,8 +50,9 @@ export class Worker {
   #asyncDepth = 0;
   #debugMask;
   #creatorOrigin;
+  #creatorFrame = null;
 
-  constructor(frame, { id, url, text, name, module, credentials = 'same-origin', service, shared, parent = null, csp, endpoints = '' }) {
+  constructor(frame, { id, url, text, name, module, credentials = 'same-origin', service, shared, parent = null, creator: creatorFrame = null, csp, endpoints = '' }) {
     // Clients get both, and may end over anything else.
     if (typeof url !== 'string' || typeof (name ?? '') !== 'string') throw new TypeError('Not text');
     const by = parent || frame;
@@ -59,6 +60,7 @@ export class Worker {
     this.#shared = shared;
     this.#service = service;
     this.#parent = parent;
+    this.#creatorFrame = creatorFrame;
     Object.assign(this, { url, name, context: frame.page.context });
     this.#frame = frame;
     const isData = typeof url === 'string' && url.startsWith('data:');
@@ -110,7 +112,12 @@ export class Worker {
   async #load(text, module, credentials) {
     if (typeof text === 'string') this.#frame.page.network.tellLocal(this.#frame, { kind: 'worker', url: this.url }, { asker: this.#creatorOrigin }).catch(() => {});
     if (typeof text !== 'string') {
-      const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', dest: this.#shared ? 'sharedworker' : 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}) });
+      const loadOpts = this.#parent
+        ? { sourceSite: this.#parent.url, policy: this.#parent.referrerPolicy || 'strict-origin-when-cross-origin', asker: this.#parent.origin, worker: true }
+        : this.#creatorFrame
+        ? { sourceSite: this.#creatorFrame.site, policy: this.#creatorFrame.referrerPolicy || 'strict-origin-when-cross-origin', ...(this.#creatorFrame.opaque || /^about:blank(?:[?#]|$)/.test(this.#creatorFrame.url) ? { referrer: '' } : {}) }
+        : {};
+      const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', dest: this.#shared ? 'sharedworker' : 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}), ...loadOpts });
       if (this.#closed) return;
       this.#tell({ type: 'timed', url: this.url, timed: r.timed });
       if (r.error || r.status >= 400) {
@@ -216,6 +223,7 @@ export class Worker {
       return;
     }
     this.#refers(o);
+    if (o.what === 'load' && !o.sourceSite) o.sourceSite = this.url;
     const load = () => answer(this.#frame.page.network, this.#frame, o, undefined, this.#asker(o), true);
     const r = this.#service && o.what === 'load' && o.kind === 'worker'
       ? await this.#service.importScript(o.url,load)
@@ -224,6 +232,7 @@ export class Worker {
   }
   async #ask(data) {
     this.#refers(data);
+    if (data.what === 'load' && !data.sourceSite) data.sourceSite = this.url;
     const r = data.what === 'cacheStorage' ? this.context.cacheStorage.ask(this.#engine, this.#origin, this.storageSite, data)
       : data.what === 'indexedDB' ? await this.context.indexedDB.ask(this.#engine, this.#origin, data)
       : this.#service && data.what === 'service' ? await this.#service.request(data)
@@ -695,7 +704,7 @@ export class SharedWorkers {
       const sourceId = newId();
       const origin = isData ? 'null' : frame.origin;
       const originKey = isData ? 'opaque:' + sourceId : frame.originKey;
-      const source = {page,origin,creatorOrigin:frame.origin,originKey,storageSite,url,site:url,secure:frame.secure,id:sourceId,loaderId:newId(),charset:'UTF-8',
+      const source = {page,origin,creatorOrigin:frame.origin,originKey,storageSite,url,site:url,secure:frame.secure,referrerPolicy:frame.referrerPolicy || '',id:sourceId,loaderId:newId(),charset:'UTF-8',
         controller:page.context.services?.controllerFor(url,storageSite),networkChanged() {},console:(...args)=>source.page.main.console(...args)};
       shared = {source,module:data.module,credentials:data.credentials,extended:data.extended,documents:new Map(),timer:undefined};
       this.#entries.set(key,shared);
@@ -708,7 +717,7 @@ export class SharedWorkers {
         for (const [f,ids] of shared.documents) for (const i of ids) notify(f,i,event);
         if (event.plain) shared.worker.close();
       };
-      shared.worker = new Worker(source,{...workerWish(data),shared:{closed,tell}});
+      shared.worker = new Worker(source,{...workerWish(data),shared:{closed,tell},creator:frame});
     }
     clearTimeout(shared.timer);
     if (!shared.documents.size) shared.source.page = frame.page;

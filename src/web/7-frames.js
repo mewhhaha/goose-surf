@@ -709,7 +709,7 @@ K.frameNamed = (name, url, o, source = null, user = false, entries = null) => {
     const inner = frameOf(n)?.[INNER];
     if (url.startsWith('javascript:')) runJSFrame(n,url,false);
     else if (inner && !inner.initialBlank && !inner.left) inner.navigateTarget(url,o,source,user,entries);
-    else loadFrame(n,url,null,o);
+    else loadFrame(n,url,null,source ? {...o, policy:linkPolicy(source) || '', ...sentBy(docOf(source)[KEEPER])} : o);
   }
   return n || null;
 };

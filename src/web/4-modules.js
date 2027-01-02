@@ -213,25 +213,28 @@ const mimeEssence = headers => {
   }
   return essenceOfCT(ct);
 };
+const RP_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]*$/;
+const parseReferrerPolicyHeader = raw => {
+  if (!raw) return undefined;
+  const parts = raw.split(',').map(p => p.replace(/^[\t ]+|[\t ]+$/g, ''));
+  if (parts.some(p => !RP_TOKEN.test(p))) return undefined;
+  let policy;
+  for (const p of parts) { const m = referrerPolicy(p); if (m) policy = m; }
+  return policy;
+};
 const readModuleHeaders = headers => {
-  let ct = null, policy;
+  let ct = null, rpRaw = null;
   if (headers) {
     for (let i = 0; i < headers.length; i++) {
       const pair = headers[i], k = pair[0], kl = k.length;
       if (kl === 12 && (k === 'content-type' || lc(k) === 'content-type')) {
         ct = ct === null ? pair[1] : ct + ', ' + pair[1];
       } else if (kl === 15 && (k === 'referrer-policy' || lc(k) === 'referrer-policy')) {
-        const v = pair[1];
-        if (v.indexOf(',') < 0) {
-          const t = v.trim();
-          if (referrerPolicy(t)) policy = lc(t);
-        } else {
-          for (const p of v.split(',')) { const t = p.trim(); if (referrerPolicy(t)) policy = lc(t); }
-        }
+        rpRaw = rpRaw === null ? pair[1] : rpRaw + ',' + pair[1];
       }
     }
   }
-  return [essenceOfCT(ct), policy];
+  return [essenceOfCT(ct), parseReferrerPolicyHeader(rpRaw)];
 };
 const moduleMimeOk = (e, type) => {
   if (type === 'text') return true;
@@ -350,9 +353,9 @@ const MODULE_ACCEPT = { json: 'application/json,*/*;q=0.5', css: 'text/css,*/*;q
 const MODULE_DEST = { json: 'json', css: 'style', text: 'text' };
 // The last policy a response names that there is.
 const policyOf = headers => {
-  let policy;
-  for (const [k, v] of headers || []) if (lc(k) === 'referrer-policy') for (const p of v.split(',')) if (referrerPolicy(p.trim())) policy = lc(p.trim());
-  return policy;
+  let raw = null;
+  for (const [k, v] of headers || []) if (lc(k) === 'referrer-policy') raw = raw === null ? v : raw + ',' + v;
+  return parseReferrerPolicyHeader(raw);
 };
 const moduleRequest = (url, type, by, integrity) => ({ kind: 'module', url, method: 'GET', headers: MODULE_ACCEPT[type] ? [['accept', MODULE_ACCEPT[type]]] : [], body: null, mode: 'cors', credentials: by.credentials, policy: by.policy, referrer: by.url && /^https?:/.test(by.url) ? by.url : undefined, integrity: integrity || '', dest: MODULE_DEST[type] || 'script' });
 // `by` is the module or script that asks for it, or for one that a script
