@@ -127,4 +127,92 @@ with Page() as page:
           try { %s; return 'ok'; } catch (e) { return e.name; } })()""" % op) == 'RangeError', op
     assert page.run("(() => { let p = {x: 7}; for (let i = 0; i < 200; i++) p = new Proxy(p, {}); return p.x; })()") == 7
     assert page.run("(() => new Proxy({}, {get() { return 42; }}).foo)()") == 42
+with Page() as page:
+    # Fast byte-slice comparison, validation prefix reuse, duplicate bodies,
+    # active data init, memory.init, and customSections copy boundaries.
+    assert page.run("""(() => {
+      const leb = v => { const o = []; while (v >= 128) { o.push(128 | (v & 127)); v >>>= 7; } return [...o, v]; };
+      const sec = (k, d) => [k, ...leb(d.length), ...d];
+      const hdr = [0, 97, 115, 109, 1, 0, 0, 0];
+      // Single-byte flips at every offset across sizes 0..160 must never falsely hit the validation cache.
+      for (const pad of [0, 1, 2, 7, 8, 9, 15, 16, 17, 23, 24, 31, 32, 63, 64, 65, 79, 80, 127, 128, 129, 145]) {
+        const body = [0, 0x41, 1];
+        for (let k = 0; k < pad; k++) body.push(0x01); // nop
+        body.push(0x0b);
+        const mod = new Uint8Array([
+          ...hdr, ...sec(1, [1, 0x60, 0, 1, 0x7f]), ...sec(3, [1, 0]),
+          ...sec(10, [1, ...leb(body.length), ...body]),
+          ...sec(0, [1, 120, 42]),
+        ]);
+        if (!WebAssembly.validate(mod)) return 'base-invalid-' + pad;
+        if (!WebAssembly.validate(mod)) return 'base-repeat-' + pad;
+        // Corrupt header, section id, body op (0x01->0xfe), or trailing custom section length.
+        for (const pos of [0, 7, 8, mod.length - 5, mod.length - 4]) {
+          const bad = new Uint8Array(mod);
+          bad[pos] = pos === mod.length - 4 ? 9 : 0xfe;
+          if (WebAssembly.validate(bad)) return 'false-pos-' + pad + '-' + pos;
+          if (WebAssembly.validate(bad)) return 'false-pos-rep-' + pad + '-' + pos;
+        }
+        // Corrupt a single nop in the middle of the code section (must NOT reuse prefix!).
+        if (pad > 0) {
+          for (const mid of [0, pad >> 1, pad - 1]) {
+            const bad = new Uint8Array(mod);
+            const at = mod.length - 5 - 1 - pad + mid;
+            bad[at] = 0xfe; // invalid opcode
+            if (WebAssembly.validate(bad)) return 'mid-reuse-' + pad + '-' + mid;
+          }
+        }
+        // Restore valid module with different trailing custom section (reuses code section prefix).
+        const ok2 = new Uint8Array(mod);
+        ok2[ok2.length - 1] = 99;
+        if (!WebAssembly.validate(ok2)) return 'suffix-valid-' + pad;
+        const m = new WebAssembly.Module(ok2);
+        const cs = WebAssembly.Module.customSections(m, 'x');
+        if (cs.length !== 1 || new Uint8Array(cs[0])[0] !== 99) return 'custom-' + pad;
+      }
+      // Adjacent functions differing by 1 byte at every offset must not be merged by duplicate-body dedup.
+      const baseBody = [0, 0x20, 0];
+      for (let i = 0; i < 40; i++) baseBody.push(0x41, 1, 0x6a);
+      baseBody.push(0x0b);
+      const diffBody = baseBody.slice();
+      diffBody[3 + 20 * 3 + 1] = 2; // +41 instead of +40
+      const modDup = new Uint8Array([
+        ...hdr, ...sec(1, [1, 0x60, 1, 0x7f, 1, 0x7f]), ...sec(3, [3, 0, 0, 0]),
+        ...sec(7, [3, 1, 97, 0, 0, 1, 98, 0, 1, 1, 99, 0, 2]),
+        ...sec(10, [3,
+          ...leb(baseBody.length), ...baseBody,
+          ...leb(baseBody.length), ...baseBody,
+          ...leb(diffBody.length), ...diffBody]),
+      ]);
+      const eDup = new WebAssembly.Instance(new WebAssembly.Module(modDup)).exports;
+      if (eDup.a(10) !== 50 || eDup.b(10) !== 50 || eDup.c(10) !== 51) return 'dup-mismatch';
+      // Active data init, passive memory.init (0/1/non-zero lengths + OOB trap), and customSections.
+      const payload = Array.from({length: 73}, (_, i) => (i * 7 + 3) & 255);
+      const modBulk = new Uint8Array([
+        ...hdr,
+        ...sec(1, [1, 0x60, 3, 0x7f, 0x7f, 0x7f, 0]),
+        ...sec(3, [1, 0]),
+        ...sec(5, [1, 0, 1]),
+        ...sec(7, [2, 1, 109, 2, 0, 1, 105, 0, 0]),
+        ...sec(12, [2]),
+        ...sec(10, [1, 12, 0, 0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 8, 1, 0, 0x0b]),
+        ...sec(11, [2,
+          0, 0x41, 16, 0x0b, ...leb(payload.length), ...payload,
+          1, ...leb(payload.length), ...payload]),
+        ...sec(0, [1, 99, ...payload]),
+      ]);
+      const mBulk = new WebAssembly.Module(modBulk);
+      const csBulk = new Uint8Array(WebAssembly.Module.customSections(mBulk, 'c')[0]);
+      if (csBulk.length !== payload.length || csBulk.some((v, i) => v !== payload[i])) return 'custom-bulk';
+      const {m: mem, i: init} = new WebAssembly.Instance(mBulk).exports;
+      const u8 = new Uint8Array(mem.buffer);
+      for (let i = 0; i < payload.length; i++) if (u8[16 + i] !== payload[i]) return 'active-' + i;
+      init(200, 0, 0); // zero-length copy must succeed
+      init(200, 5, 68);
+      for (let i = 0; i < 68; i++) if (u8[200 + i] !== payload[5 + i]) return 'passive-' + i;
+      let trapped = false;
+      try { init(65530, 0, 10); } catch (e) { trapped = e instanceof WebAssembly.RuntimeError; }
+      if (!trapped) return 'no-trap';
+      return 'ok';
+    })()""") == 'ok'
 print('Wasm results, suspended calls, nested generators, views and proxy depth passed')
