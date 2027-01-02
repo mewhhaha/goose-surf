@@ -24,6 +24,18 @@ The [checked-in receipts](wpt-ledger-50996058917.json) reproduce a historical sa
 
 These are URL outcomes. The aggregate included the core 824 Node and 800 native cases plus overlapping selections. From 1,326 Node and 1,299 native raw rows, deduplication left 1,245 and 1,219 distinct receipts. Seven URLs per host had no exact manifest entry. They remain in `summary.json` under `unmatched` and receive zero coverage credit. There were no retries, conflicts or incomplete rows in this sample.
 
+## Full sweep of one build
+
+The [full sweep](wpt-shards.md#full-sweep) has its own files, because three browsers and
+72,935 URLs each would make a receipt of some 60 MB. [outcomes.json](wpt-sweep/outcomes.json) has the
+first attempt of every URL on Node, native and Chromium, [repeats.json](wpt-sweep/repeats.json)
+what a second run changed, and the [worklist](wpt-worklist.md) what they amount to. The
+sections below are first attempts at earlier builds, and stay as they were.
+
+```sh
+python3 tools/wpt-worklist.py outcomes out/MANIFEST.json /css/css-grid/
+```
+
 ## Issue #480 · Native HTTPS first attempts
 
 [Build `b0945386`](https://github.com/mewhhaha/goose-surf/commit/b094538618e1c1ac26943cf6c447d4c08c6ac5d2)

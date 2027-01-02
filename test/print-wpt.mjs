@@ -16,7 +16,8 @@ const ledger = ['-B', 'tools/print-ledger.py', process.env.WPT_MANIFEST || resol
 const {rows, pin, version, manifestSha256, paper, dpi} = JSON.parse(
   execFileSync('python3', [...ledger, '--inventory']));
 assert.equal(gitRev(repo), pin, 'Use the pinned WPT checkout');
-const requested = process.argv.slice(2);
+const reference = process.argv.includes('--chromium');
+const requested = process.argv.slice(2).filter(arg => arg !== '--chromium');
 let selected = rows;
 if (requested.length !== 1 || requested[0] !== '--all') {
   selected = rows.filter(r => requested.includes(r.url));
@@ -24,13 +25,18 @@ if (requested.length !== 1 || requested[0] !== '--all') {
 }
 const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples') + '/')('playwright-core');
 if (process.env.KS_HOST) assert.equal(resolve(process.env.KS_HOST), resolve('out/ks-serve'));
-const build = buildIds({hostPath:process.env.KS_HOST || null});
+// --chromium prints with the browser that CHROMIUM names, for comparison. It proves nothing of Surf.
+if (reference) assert(process.env.CHROMIUM && !process.env.KS_HOST, 'Set CHROMIUM, without KS_HOST');
+const identify = () => reference
+  ? {gitCommit:gitRev('.'), hostMode:'chromium', chromium:execFileSync(process.env.CHROMIUM, ['--version'], {encoding:'utf8'}).trim()}
+  : buildIds({hostPath:process.env.KS_HOST || null});
+const build = identify();
 const git = (...args) => execFileSync('git', args, {encoding:'utf8'}).trim();
 const tree = git('rev-parse', 'HEAD^{tree}');
 function checkSource() {
   assert.equal(gitRev('.'), build.gitCommit);
   assert.equal(git('status', '--porcelain', '--untracked-files=normal'), '', 'Commit changes before recording');
-  assert.deepEqual(buildIds({hostPath:process.env.KS_HOST || null}), build);
+  assert.deepEqual(identify(), build);
 }
 checkSource();
 const directory = mkdtempSync('out/print-wpt-' + build.hostMode + '-');
@@ -179,14 +185,18 @@ const errors = {};
 let host, browser;
 try {
   await new Promise((ok, fail) => server.once('error', fail).listen(0, '127.0.0.1', ok));
-  let command = [process.execPath, 'host/ks-serve.mjs'];
-  if (process.env.KS_HOST) command = [process.env.KS_HOST];
-  host = spawn(command[0], [...command.slice(1), '--port', '0'], {stdio:['ignore', 'pipe', 'inherit']});
-  const lines = createInterface({input:host.stdout});
-  const first = await lines[Symbol.asyncIterator]().next();
-  const endpoint = first.value?.match(/ws:\/\/\S+/)?.[0];
-  assert(endpoint, 'No CDP endpoint from Surf');
-  browser = await chromium.connectOverCDP(endpoint);
+  if (reference) {
+    browser = await chromium.launch({executablePath:process.env.CHROMIUM});
+  } else {
+    let command = [process.execPath, 'host/ks-serve.mjs'];
+    if (process.env.KS_HOST) command = [process.env.KS_HOST];
+    host = spawn(command[0], [...command.slice(1), '--port', '0'], {stdio:['ignore', 'pipe', 'inherit']});
+    const lines = createInterface({input:host.stdout});
+    const first = await lines[Symbol.asyncIterator]().next();
+    const endpoint = first.value?.match(/ws:\/\/\S+/)?.[0];
+    assert(endpoint, 'No CDP endpoint from Surf');
+    browser = await chromium.connectOverCDP(endpoint);
+  }
   for (const [i, row] of selected.entries()) {
     if (row.support !== 'supported') continue;
     console.log('Printing', i + 1, row.url);

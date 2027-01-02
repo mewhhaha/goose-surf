@@ -1,6 +1,6 @@
 // Runs the web-platform-tests upstream Kitesurf curates, with upstream's own
 // runner, and compares the result with what upstream records for itself.
-//   node test/wpt-suite.mjs [--list] [--passing] [--groups] [--chromium | --chromium-experimental] [--fresh-context] [path prefix or substring...]
+//   node test/wpt-suite.mjs [--list] [--passing] [--groups] [--chromium | --chromium-experimental] [--wpt-fixtures] [--fresh-context] [path prefix or substring...]
 // WPT_SRC is a web-platform-tests checkout at upstream's revision, KITESURF_SRC
 // an upstream Kitesurf checkout that can import puppeteer-core and pngjs.
 import { execFileSync, spawn } from 'node:child_process';
@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixtureAuthority } from './fixture-ca.mjs';
 import { HOST, NAMES, protocolOf, proxyRules, subdomainOf } from './wpt-sites.mjs';
+import { SPACES, chromiumArgs } from './wpt-chromium.mjs';
 import { buildIds, detectCoverage, verifySuiteManifest, writeTsv } from './manifest.mjs';
 
 const wpt = process.env.WPT_SRC ?? join(homedir(), '.cache/kitesurf-wpt/src');
@@ -54,7 +55,12 @@ const flag = name => process.argv.includes(name);
 const experimental = flag('--chromium-experimental');
 if (experimental && flag('--chromium')) throw new Error('Choose a single Chromium configuration');
 const reference = experimental || flag('--chromium');
-if (reference && proxy) throw new Error('Chromium runs do not take WPT_PAC');
+// The comparison in the required checks keeps the setup it was recorded with. This gives
+// Chromium what wptrunner does: all names, the certificate in every protocol, proxies and ports.
+const fixtures = flag('--wpt-fixtures');
+if (fixtures && !reference) throw new Error('--wpt-fixtures is for Chromium runs');
+if (reference && proxy && !fixtures) throw new Error('Chromium runs take WPT_PAC only with --wpt-fixtures');
+const switches = fixtures ? chromiumArgs(wpt, { pac: proxy?.pac, experimental }) : null;
 if (reference && (nativeHost || !process.env.CHROMIUM || !process.env.RESULTS))
   throw new Error('For Chromium runs set CHROMIUM and a separate RESULTS file and unset KS_HOST');
 const sample = +(process.env.SAMPLE ?? 1), lanes = +(process.env.WORKERS ?? 10);
@@ -279,7 +285,7 @@ async function batch(protocol, base, list, concurrency) {
     for (let i = 0; i < Math.min(concurrency, list.length); i++) {
       if (reference) {
         const puppeteer = createRequire(runner)('puppeteer-core');
-        const browser = await puppeteer.launch({
+        const browser = await puppeteer.launch(fixtures ? { executablePath: process.env.CHROMIUM, ignoreDefaultArgs: true, args: switches } : {
           executablePath: process.env.CHROMIUM, headless: 'shell',
           acceptInsecureCerts: protocol !== 'http',
           args: [...(experimental ? ['--enable-experimental-web-platform-features'] : []),
@@ -358,7 +364,7 @@ try {
   if (running && (loopbackSites || nativeNames)) throw new Error('This run needs its own WPT server on port 8000');
   if (!running) {
     const sites = loopbackSites ? { browser_host: wptHost, alternate_hosts: { alt: '127.0.0.1' } } : {};
-    writeFileSync(join(out, 'config.json'), JSON.stringify({ ...sites, ...(certified ? certify() : {}), check_subdomains: false, server_host: '127.0.0.1', bind_address: true, ports }));
+    writeFileSync(join(out, 'config.json'), JSON.stringify({ ...sites, ...(certified ? certify() : {}), check_subdomains: false, server_host: '127.0.0.1', bind_address: true, ports: { ...ports, ...(fixtures ? SPACES : {}) } }));
     server = spawn('python3', ['wpt', 'serve', '--config', join(out, 'config.json'), ...(http2 ? [] : ['--no-h2'])], { cwd: wpt, stdio: 'ignore', detached: true });
     for (let i = 0; i < 300 && !(await up()); i++) await delay(200);
     if (certified) {
@@ -434,6 +440,7 @@ if (process.env.SUMMARY) {
     manifest: manifestCheck,
     workers: lanes,
     ...(flag('--serial-workers') && { serialWorkers: true }),
+    ...(fixtures ? { chromiumArgs: switches } : {}),
     timeoutMs: Number(process.env.TIMEOUT ?? 12000),
     once: Boolean(process.env.ONCE),
     freshContext: flag('--fresh-context'),
