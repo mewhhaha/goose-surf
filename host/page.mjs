@@ -459,6 +459,7 @@ export class Page {
     if (!frame.main || this.#closed) return;
     this.#stopCast();
     this.#scenes?.stop();
+    frame.crashed();
     this.emit('', 'Inspector.targetCrashed', {});
     this.browser.emit('Target.targetCrashed', { targetId: this.id, status: 'crashed', errorCode: 1 });
   }

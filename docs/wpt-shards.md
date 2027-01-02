@@ -107,7 +107,9 @@ of each host.
 Version 8 gives WPT's own names to every native shard, as the Node host always had them.
 Before, most native shards loaded their tests from `localhost`, which has no subdomains and
 is a secure context even over HTTP. In the [full sweep](wpt-ledger.md#full-sweep-of-one-build)
-1,577 URLs failed on native only. With the names, 1,356 of them passed on the same build.
+1,577 URLs failed on native only. With the names, 1,356 of them passed on the same build. Of
+29,471 that had passed from `localhost`, 25 fail with the names, as they do on Node, and one
+because the list has no IP address (`cookieStore_set_domain_parsing.tentative.sub.https.html`).
 
 Version 7 (`d54ed842…`) had given the names to ten tests that the issues
 [#495](https://github.com/mewhhaha/goose-surf/issues/495),
