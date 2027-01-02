@@ -383,13 +383,14 @@ def number(value):
 
 
 def spread(values):
-    return f"{median(values):.2f} ({min(values):.2f}–{max(values):.2f})"
+    return f"{median(values):.2f}" + (f" ({min(values):.2f}–{max(values):.2f})" if len(values) > 1 else "")
 
 
 def change(values, floor):
     """What a second build did to a time, with a word only if it is more than noise."""
     middle = median(values)
-    text = f"{(middle - 1) * 100:+.0f}% ({(min(values) - 1) * 100:+.0f} to {(max(values) - 1) * 100:+.0f})"
+    percent = lambda ratio: f"{round((ratio - 1) * 100) or 0:+d}"
+    text = percent(middle) + "%" + (f" ({percent(min(values))} to {percent(max(values))})" if len(values) > 1 else "")
     if floor is None:
         return text
     if (math.exp(abs(math.log(middle))) - 1) * 100 <= floor:
@@ -412,6 +413,8 @@ def summary(data, floors=None):
     if "all" in now:
         lines += [f"**Goose Surf `{surf}` takes {median(now['all']):.2f} times as long as Chromium {version} overall** "
                   f"({min(now['all']):.2f}–{max(now['all']):.2f} in {len(now['all'])} jobs). The goal is {GOAL:.2f} or lower.", ""]
+    lines += ["The jobs ran on hosted virtual machines "
+              "with 4 CPUs. Chromium uses more threads than Goose Surf, so a desktop with more CPUs can give other ratios.", ""] * hosted(data)
     if same:
         lines += ["Both builds are the same here, so the last column is the noise.", ""]
     columns = [f"`{surf}` / Chromium"] + ([f"`{base}` / Chromium", f"`{surf}` / `{base}`"] if paired else [])
@@ -444,6 +447,10 @@ def summary(data, floors=None):
         lines.append("")
     lines += test_counts(data) + machines(data)
     return "\n".join(lines).rstrip()
+
+
+def hosted(data):
+    return any(job["system"].endswith(", 4 logical CPUs") for job in data["jobs"])
 
 
 def test_counts(data):

@@ -91,13 +91,14 @@ class Results(unittest.TestCase):
         floors = bench.noise_floor(noise)
         self.assertAlmostEqual(floors["dom"], 100 / 0.95 - 100)
         self.assertIn("the last column is the noise", bench.summary(noise))
+        self.assertIn("| +0% (-2 to +5) |", bench.summary(noise))
         builds = {"goose": SAME, "baseline": OTHER}
         small = bench.summary(self.collect(blocks(0, 0.5, 1.03), builds=builds), floors)
-        self.assertIn("-3% (-3 to -3), noise", small)
+        self.assertIn("| -3%, noise |", small)
         self.assertNotIn("faster", small)
         large = bench.summary(self.collect(blocks(0, 0.5, 2), builds=builds), floors)
-        self.assertIn("**-50% (-50 to -50)**, faster", large)
-        self.assertIn("**+100% (+100 to +100)**, slower", bench.summary(self.collect(blocks(0, 0.5, 0.5), builds=builds), floors))
+        self.assertIn("| **-50%**, faster |", large)
+        self.assertIn("| **+100%**, slower |", bench.summary(self.collect(blocks(0, 0.5, 0.5), builds=builds), floors))
         with self.assertRaises(SystemExit):
             bench.noise_floor(self.collect(blocks(0, 0.5, 2), builds=builds))
 
