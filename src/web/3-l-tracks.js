@@ -324,7 +324,7 @@ const parseWebVTT = text => {
   };
   if (i < lines.length && lines[i] !== '') block(true);
   while (i < lines.length) if (lines[i] === '') i++; else block(false);
-  return { cues, styles: styles.join('\n') };
+  return { cues, styles: cueSheet(styles) };
 };
 // Reads a track once it is wanted: it is in an audio or video element, and its
 // mode isn't disabled.

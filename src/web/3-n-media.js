@@ -240,6 +240,7 @@ const seekMedia = (n, time) => {
   }
   freezeMedia(s);
   s.time = Math.max(0, Math.min(time, s.movie.duration));
+  cuesAnew(n);
   const token = s.seeking = (s.seekId = (s.seekId || 0) + 1), waits = s.stream && s.ready > 2 && !s.paused;
   if (s.stream) s.ready = 1;
   markMedia(n, s);

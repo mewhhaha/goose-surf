@@ -13,6 +13,15 @@ const cuePart = (name, look, parent) => {
   if (parent) $.insert(parent, n, null);
   return n;
 };
+// The rules of the STYLE blocks of a file as one sheet. Each is a sheet of its own, which ends what
+// it leaves open and can import nothing. Only data: URLs are loaded for them.
+const cueSheet = blocks => blocks.map(text => {
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(text);
+    return [...sheet.cssRules].map(rule => rule.cssText).join('\n');
+  } catch { return ''; }
+}).join('\n').replace(/url\((?:"(?!data:)[^"]*"|'(?!data:)[^']*'|(?!["']|data:)[^)]*)\)/gi, 'none');
 // The text of a cue in nodes of its own, each with where it begins and ends among them.
 const cueParts = (text, back) => {
   const nodes = [], stamps = [];
@@ -165,6 +174,8 @@ const cuesTurned = n => {
   scheduleFrame();
 };
 const cueTurned = cue => cuesTurned(cue[TRACK].track?.[TRACK].media);
+// After a jump to another time the cues are shown anew, and nothing moves from how they looked.
+const cuesAnew = n => { const show = cueShows.get(n); if (show) { show.says = ''; scheduleFrame(); } };
 // The times within its cues at which a video looks different.
 const nextCueStamp = (n, time) => {
   let next = Infinity;
@@ -187,7 +198,7 @@ K.showCues = () => {
     const root = show.trees.get(tracks[0]), box = $.vtBox(root, root), w = box?.[0] || 0, h = box?.[1] || 0;
     const says = JSON.stringify([w, h, tracks.map(t => t[TRACK].active[TRACK].map(cueSays))]);
     if (says !== show.says) { show.says = says; show.sizes = ''; buildCues(n, show, w, h); }
-    placeCues(show, w, h);
     tellCueTime(show, mediaTime(n[MOVIE]));
+    placeCues(show, w, h);
   }
 };

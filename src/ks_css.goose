@@ -10306,7 +10306,7 @@ fn cue_property(p: i64, part: i64) -> bool {
         p == X_BACKGROUND_REPEAT || p == X_BACKGROUND_ORIGIN || p == X_BACKGROUND_CLIP || p == X_BACKGROUND_ATTACHMENT;
     if part == CUE_BACK { return back; }
     if back { return part != CUE_BOX; }
-    return p == X_COLOR || p == X_OPACITY || p == X_VISIBILITY || p == X_WHITE_SPACE || p == X_TEXT_SHADOW ||
+    return p == X_COLOR || p == X_OPACITY || p == X_VISIBILITY || p == X_WHITE_SPACE || p == X_WRAP || p == X_COLLAPSE || p == X_TEXT_SHADOW ||
         p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE ||
         p == X_TEXT_DECORATION_THICKNESS || p == X_TEXT_UNDERLINE_OFFSET ||
         p == X_OUTLINE_COLOR || p == X_OUTLINE_STYLE || p == X_OUTLINE_WIDTH || p == X_OUTLINE_OFFSET ||
@@ -10319,8 +10319,7 @@ fn cue_property(p: i64, part: i64) -> bool {
 // The same for a declaration that is kept as text.
 fn cue_keeps(es: const Es&, name: i64) -> bool {
     return str_starts_ascii(es, name, "font-") || str_starts_ascii(es, name, "text-decoration") || str_starts_ascii(es, name, "animation") ||
-        str_starts_ascii(es, name, "transition") || str_eq_ascii(es, name, "text-combine-upright") || str_eq_ascii(es, name, "ruby-position") ||
-        str_eq_ascii(es, name, "white-space") || str_eq_ascii(es, name, "white-space-collapse") || str_eq_ascii(es, name, "text-wrap-mode");
+        str_starts_ascii(es, name, "transition") || str_eq_ascii(es, name, "text-combine-upright") || str_eq_ascii(es, name, "ruby-position");
 }
 fn highlight_base(es: Es&, n: i64, base: i64, h: HighlightStyle) -> i64 {
     let ps = style_new(es, n, base);
