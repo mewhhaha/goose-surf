@@ -512,6 +512,19 @@ export class Frame {
     child.close(reason);
     if (told) this.page.dropContexts(child);
   }
+  // The page crashed, and the documents in it are gone with it. As in Chromium
+  // clients hear of the frames that had a process of their own, then of the
+  // crash, and nothing more: they drop the other frames by themselves.
+  crashed() {
+    const tell = frame => {
+      for (const c of frame.children.values()) {
+        if (c.engine && !(c.engine instanceof Seat)) this.page.emit('Page', 'Page.frameDetached', { frameId: c.id, reason: 'remove' });
+        else tell(c);
+      }
+    };
+    tell(this);
+    for (const c of [...this.children.values()]) this.#remove(c, 'page closed');
+  }
 
   // ------------------------------------------------------------ events
   _event(m) {
@@ -599,10 +612,11 @@ export class Frame {
     if (this._closed || this._detached || this.opening) return;
     for (const name of this._lifecycle) this.page.browser.send({ method: 'Page.lifecycleEvent', params: { frameId: this.id, loaderId: this.loaderId, name, timestamp: now() }, sessionId });
   }
-  // networkIdle follows half a second without requests after load.
+  // networkIdle follows half a second without requests after load, unless the
+  // page crashed by then.
   networkChanged() {
     if (!this._loaded || this._networkIdle) return;
-    if (this._closed || this._detached || this.opening || this.page.network.busy(this)) {
+    if (this._closed || this._detached || !this.engine || this.opening || this.page.network.busy(this)) {
       this._idleDue = 0;
       return;
     }
@@ -614,7 +628,7 @@ export class Frame {
     if (cb === null) {
       cb = this._idleCb = () => {
         this._idleTimer = null;
-        if (this._closed || this._detached || this.opening || this._idleDue === 0 || this.page.network.busy(this)) return;
+        if (this._closed || this._detached || !this.engine || this.opening || this._idleDue === 0 || this.page.network.busy(this)) return;
         const rem = this._idleDue - Date.now();
         if (rem > 0) { this._armIdleTimer(rem); return; }
         this._mark('networkAlmostIdle');

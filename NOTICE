@@ -199,9 +199,11 @@ Editing commands
     with its first and last lines changed. 3-Clause BSD License, see
     src/editing/LICENSE.md
 
-Unicode case mappings, emoji sequences and simple case folds
+Unicode case mappings, emoji sequences, simple case folds and CLDR patterns
   - src/es_unicode_case.goose and src/es_unicode_regexp.goose contain
     generated Unicode 17.0 data from Node and ICU.
+  - src/ks_intl_ranges.goose contains generated CLDR patterns for ranges of
+    dates and times, read from Chromium.
 
 UNICODE LICENSE V3
 
