@@ -275,6 +275,15 @@ struct Target {
     scope: i64 = -1,  // the scope it was pushed in
     left: bool = false, again: bool = false, // coverage: code that can run breaks and continues
 }
+// Static-semantics context bits stored in upper bits of FnCtx.flags.
+const CTX_SUPER_PROP: i64 = 1 << 20;
+const CTX_SUPER_CALL: i64 = 1 << 21;
+const CTX_NEW_TARGET: i64 = 1 << 22;
+const CTX_NO_ARGS: i64 = 1 << 23;
+const CTX_NO_RETURN: i64 = 1 << 24;
+const CTX_EVAL_MARKER: i64 = 1 << 25;
+const CTX_MASK: i64 = CTX_SUPER_PROP | CTX_SUPER_CALL | CTX_NEW_TARGET | CTX_NO_ARGS | CTX_NO_RETURN;
+
 struct FnCtx {
     cov: i64 = -1, // in Es.cov_fns
     fi: i64,
@@ -835,7 +844,7 @@ fn bind_map_note(c: Cs&, s: i64, name: i64, id: i64) {
 fn declare(c: Cs&, s: i64, name: i64, kind: i64) -> i64 {
     let ex = scope_find(c, s, name);
     if ex >= 0 {
-        if c.binds[ex].resource { cs_error(c, "Identifier has already been declared"); }
+        if c.binds[ex].resource || c.binds[ex].kind == BK_IMPORT { cs_error(c, "Identifier has already been declared"); }
         if c.binds[ex].soft == BS_SELF && kind != BK_PSEUDO {
             // The program's own binding hides it.
             let host = if c.scopes[s].slot_host >= 0 { c.scopes[s].slot_host } else { s };
@@ -894,6 +903,10 @@ fn declare_lexical(c: Cs&, es: const Es&, s: i64, name: i64, kind: i64) {
 fn declare_function(c: Cs&, es: const Es&, s: i64, name: i64, flags: i64) {
     let ex = scope_find(c, s, name);
     if ex >= 0 {
+        if c.fctx.len > 0 && (c.fctx[c.fctx.len - 1].flags & FN_MODULE) != 0 && s == c.fctx[c.fctx.len - 1].scope {
+            already(c, es, name);
+            return;
+        }
         let k = c.binds[ex].kind;
         if k == BK_LET || k == BK_CONST || k == BK_CLASS || k == BK_IMPORT { already(c, es, name); return; }
         if !c.scopes[s].is_fn && c.binds[ex].soft != BS_ANNEX {
@@ -1531,12 +1544,23 @@ var A_META_PSEUDO: i64 = -1;
 var A_IMPORT_PSEUDO: i64 = -1;
 var A_IMPORT_SRC_PSEUDO: i64 = -1;
 var A_PROTO_LIT: i64 = -1;
+var A_EVAL_CTX_PSEUDO: i64 = -1;
 
 fn init_checks(c: Cs&, es: Es&) {
     c.trusted = es.loading_prelude || es.gc_floor == 0;
     if A_LET_ATOM < 0 { A_LET_ATOM = atom(es, "let"); }
     if A_PROTO_LIT < 0 { A_PROTO_LIT = atom(es, "__proto__"); }
+    if A_META_PSEUDO < 0 {
+        A_META_PSEUDO = atom(es, "%meta");
+        A_IMPORT_PSEUDO = atom(es, "%import");
+        A_IMPORT_SRC_PSEUDO = atom(es, "%import_source");
+    }
+    if A_EVAL_CTX_PSEUDO < 0 { A_EVAL_CTX_PSEUDO = atom(es, "%eval_ctx"); }
     c.let_atom = A_LET_ATOM;
+}
+inline fn cur_ctx(c: const Cs&) -> i64 {
+    if c.fctx.len == 0 { return 0; }
+    return c.fctx[c.fctx.len - 1].flags;
 }
 fn init_compiler_atoms(es: Es&) {
     if A_THIS_PSEUDO >= 0 { return; }
@@ -1661,6 +1685,7 @@ recursive fn compile_callee(c: Cs&, p: const Ps&, es: Es&, callee: i64) {
     let n = p.nodes[x];
     if n.k == N_DOT {
         if p.nodes[n.a].k == N_SUPER {
+            if (cur_ctx(c) & CTX_SUPER_PROP) == 0 { cs_error(c, "'super' property unexpected here"); }
             emit_load_name(c, es, A_HOME_PSEUDO);
             emit_this(c, es);
             emit1(c, OP_STR, n.b);
@@ -1704,6 +1729,7 @@ recursive fn compile_callee(c: Cs&, p: const Ps&, es: Es&, callee: i64) {
     }
     if n.k == N_INDEX {
         if p.nodes[n.a].k == N_SUPER {
+            if (cur_ctx(c) & CTX_SUPER_PROP) == 0 { cs_error(c, "'super' property unexpected here"); }
             emit_load_name(c, es, A_HOME_PSEUDO);
             emit_this(c, es);
             compile_expr(c, p, es, n.b);
@@ -2007,7 +2033,8 @@ fn record_chain(c: Cs&, at: i64) {
 recursive fn compile_call(c: Cs&, p: const Ps&, es: Es&, id: i64) {
     let n = p.nodes[id];
     let callee = unparen(p, n.a);
-    if p.nodes[callee].k == N_SUPER {
+    if p.nodes[n.a].k == N_SUPER {
+        if (cur_ctx(c) & CTX_SUPER_CALL) == 0 { cs_error(c, "'super' call unexpected here"); }
         // super(...args)
         emit_load_name(c, es, A_FN_PSEUDO);
         emit_load_name(c, es, A_NEWTARGET_PSEUDO);
@@ -2072,6 +2099,11 @@ fn record_eval_site(c: Cs&, es: Es&, strict: bool) -> i64 {
         }
         s = c.scopes[s].parent;
     }
+    es.eval_binds.push(EvalBind {
+        name: A_EVAL_CTX_PSEUDO as i32, hops: -1, slot: ((cur_ctx(c) & CTX_MASK) | CTX_EVAL_MARKER) as i32,
+        kind: BK_PSEUDO as i32, imported: -1, tdz: false,
+        arg: -1, arg_slot: -1, arg_load: false, never: false,
+    });
     let id = es.eval_sites.len;
     es.eval_sites.push(EvalSite { start: start as i32, count: (es.eval_binds.len - start) as i32, max_hops: max_hops as i32, strict: strict });
     return id;
@@ -2081,6 +2113,11 @@ recursive fn compile_template(c: Cs&, p: const Ps&, es: Es&, id: i64) {
     let n = p.nodes[id];
     // quasis a..a+b, exprs c..c+d
     let q0 = p.lists[n.a];
+    if p.nodes[q0].f != 0 {
+        cs_error(c, "Invalid escape sequence in template literal");
+        emit(c, OP_UNDEF);
+        return;
+    }
     if n.d == 0 {
         emit1(c, OP_STR, p.nodes[q0].a);
         return;
@@ -2095,6 +2132,10 @@ recursive fn compile_template(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         emit(c, OP_TO_STRING);
         parts += 1;
         let q = p.lists[n.a + i + 1];
+        if p.nodes[q].f != 0 {
+            cs_error(c, "Invalid escape sequence in template literal");
+            return;
+        }
         if es.strs[p.nodes[q].a].len > 0 {
             emit1(c, OP_STR, p.nodes[q].a);
             parts += 1;
@@ -2149,7 +2190,11 @@ recursive fn compile_expr(c: Cs&, p: const Ps&, es: Es&, id: i64) {
             else { emit_load_name(c, es, n.a); }
         },
         N_THIS => { emit_this(c, es); },
-        N_NEW_TARGET => { emit_load_name(c, es, A_NEWTARGET_PSEUDO); },
+        N_NEW_TARGET => {
+            if (cur_ctx(c) & CTX_NEW_TARGET) == 0 { cs_error(c, "'new.target' expression is not allowed here"); }
+            emit_load_name(c, es, A_NEWTARGET_PSEUDO);
+        },
+        N_IMPORT_META => { emit_load_name(c, es, A_META_PSEUDO); },
         N_SUPER => { cs_error(c, "'super' keyword unexpected here"); emit(c, OP_UNDEF); },
         N_ARRAY => {
             emit(c, OP_NEW_ARRAY);
@@ -2222,6 +2267,7 @@ recursive fn compile_expr(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         },
         N_DOT => {
             if p.nodes[n.a].k == N_SUPER {
+                if (cur_ctx(c) & CTX_SUPER_PROP) == 0 { cs_error(c, "'super' property unexpected here"); }
                 emit_load_name(c, es, A_HOME_PSEUDO);
                 emit_this(c, es);
                 emit1(c, OP_STR, n.b);
@@ -2263,6 +2309,7 @@ recursive fn compile_expr(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         },
         N_INDEX => {
             if p.nodes[n.a].k == N_SUPER {
+                if (cur_ctx(c) & CTX_SUPER_PROP) == 0 { cs_error(c, "'super' property unexpected here"); }
                 emit_load_name(c, es, A_HOME_PSEUDO);
                 emit_this(c, es);
                 compile_expr(c, p, es, n.b);
@@ -2352,17 +2399,22 @@ recursive fn compile_yield_star(c: Cs&, p: const Ps&, es: Es&, x: i64) {
 recursive fn compile_object(c: Cs&, p: const Ps&, es: Es&, id: i64) {
     let n = p.nodes[id];
     emit(c, OP_NEW_OBJECT);
+    var has_proto = false;
     for i in n.b {
         let pr = p.lists[n.a + i];
         let pn = p.nodes[pr];
-        if pn.c == PK_SPREAD {
-            compile_expr(c, p, es, pn.b);
-            emit(c, OP_SPREAD_OBJ);
-            continue;
-        }
         let computed = (pn.f & PF_COMPUTED) != 0;
         let key = pn.a;
-        if pn.c == PK_GET || pn.c == PK_SET {
+        if pn.c != PK_INIT {
+            if pn.c == PK_SPREAD {
+                compile_expr(c, p, es, pn.b);
+                emit(c, OP_SPREAD_OBJ);
+                continue;
+            }
+            if pn.c == PK_SHORTHAND_INIT {
+                cs_error(c, "Invalid shorthand property initializer");
+                continue;
+            }
             compile_key(c, p, es, key, computed);
             let t = compile_function(c, p, es, p.nodes[pn.b].a);
             emit1(c, OP_CLOSURE, t);
@@ -2373,6 +2425,8 @@ recursive fn compile_object(c: Cs&, p: const Ps&, es: Es&, id: i64) {
             continue;
         }
         if !computed && p.nodes[key].k == N_STR && p.nodes[key].a == A_PROTO_LIT && pn.d != 1 && (pn.f & PF_SHORTHAND) == 0 {
+            if has_proto { cs_error(c, "Duplicate __proto__ fields are not allowed in object literals"); }
+            has_proto = true;
             compile_expr(c, p, es, pn.b);
             emit(c, OP_SET_PROTO_LIT);
             continue;
@@ -2494,6 +2548,7 @@ recursive fn compile_ref_prepare(c: Cs&, p: const Ps&, es: Es&, target: i64) -> 
     if n.k == N_IDENT { return 0; }
     if n.k == N_DOT {
         if p.nodes[n.a].k == N_SUPER {
+            if (cur_ctx(c) & CTX_SUPER_PROP) == 0 { cs_error(c, "'super' property unexpected here"); }
             emit_load_name(c, es, A_HOME_PSEUDO);
             emit_this(c, es);
             emit1(c, OP_STR, n.b);
@@ -2504,6 +2559,7 @@ recursive fn compile_ref_prepare(c: Cs&, p: const Ps&, es: Es&, target: i64) -> 
     }
     if n.k == N_INDEX {
         if p.nodes[n.a].k == N_SUPER {
+            if (cur_ctx(c) & CTX_SUPER_PROP) == 0 { cs_error(c, "'super' property unexpected here"); }
             emit_load_name(c, es, A_HOME_PSEUDO);
             emit_this(c, es);
             compile_expr(c, p, es, n.b);
@@ -3160,6 +3216,7 @@ recursive fn compile_plain_stmt(c: Cs&, p: const Ps&, es: Es&, id: i64) {
         },
         N_RETURN => {
             let fl = c.fctx[c.fctx.len - 1].flags;
+            if (fl & CTX_NO_RETURN) != 0 { cs_error(c, "Illegal return statement"); }
             if n.a >= 0 { compile_expr(c, p, es, n.a); } else { emit(c, OP_UNDEF); }
             if (fl & FN_ASYNC) != 0 && (fl & FN_GEN) != 0 && n.a >= 0 { emit(c, OP_AWAIT); }
             if needs_unwind(c) {
@@ -4172,7 +4229,7 @@ recursive fn uses_name(p: const Ps&, es: const Es&, id: i64, name: i64) -> bool 
     }
     // generic traversal over child fields by kind
     match n.k {
-        N_NUM, N_STR, N_REGEX, N_THIS, N_SUPER, N_NEW_TARGET, N_NULL, N_TRUE, N_FALSE, N_UNDEF_LIT, N_EMPTY, N_DEBUGGER, N_BREAK, N_CONTINUE => { return false; },
+        N_NUM, N_STR, N_REGEX, N_THIS, N_SUPER, N_NEW_TARGET, N_NULL, N_TRUE, N_FALSE, N_UNDEF_LIT, N_IMPORT_META, N_EMPTY, N_DEBUGGER, N_BREAK, N_CONTINUE => { return false; },
         N_TEMPLATE => {
             for i in n.d { if uses_name(p, es, p.lists[n.c + i], name) { return true; } }
             return false;
@@ -4578,7 +4635,16 @@ recursive fn compile_function(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
     let mark = c.code.len;
     let marks = c.mark_pc.len;
     c.nfns += 1;
-    c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: fr.flags, inner: c.nfns });
+    var fctx_bits: i64 = CTX_NEW_TARGET;
+    if (fr.flags & (FN_ARROW | FN_METHOD | FN_FIELD_INIT | FN_STATIC_BLOCK | FN_MODULE_BODY)) != 0 {
+        let pctx = cur_ctx(c) & CTX_MASK;
+        if (fr.flags & FN_MODULE_BODY) != 0 { fctx_bits = pctx; }
+        else if (fr.flags & FN_ARROW) != 0 { fctx_bits = pctx & (CTX_SUPER_PROP | CTX_SUPER_CALL | CTX_NEW_TARGET | CTX_NO_ARGS); }
+        else if (fr.flags & (FN_STATIC_BLOCK | FN_FIELD_INIT)) != 0 { fctx_bits = CTX_SUPER_PROP | CTX_NEW_TARGET | CTX_NO_ARGS | CTX_NO_RETURN; }
+        else if (fr.flags & FN_DERIVED) != 0 { fctx_bits = CTX_SUPER_PROP | CTX_SUPER_CALL | CTX_NEW_TARGET; }
+        else { fctx_bits = CTX_SUPER_PROP | CTX_NEW_TARGET; }
+    }
+    c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: fr.flags | fctx_bits, inner: c.nfns });
     es.tmpls[t].flags = tf as u16;
     if c.cov { cov_open(c, es, t, fi, fr.src_start, fr.src_end); }
     let arrow = (fr.flags & FN_ARROW) != 0;
@@ -4933,7 +4999,7 @@ fn compile_script(c: Cs&, p: const Ps&, es: Es&, fi: i64, eval_mode: bool) -> i6
     es.tmpls[t].flags = tf as u16;
     let mark = c.code.len;
     let marks = c.mark_pc.len;
-    c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: fr.flags });
+    c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: fr.flags | CTX_NO_RETURN });
     // script scope: names resolve globally
     if covering(es) { cov_begin(c); cov_open(c, es, t, fi, fr.src_start, fr.src_end); }
     let s = push_scope(c, true, false);
@@ -5022,13 +5088,102 @@ fn compile_script(c: Cs&, p: const Ps&, es: Es&, fi: i64, eval_mode: bool) -> i6
     return t;
 }
 
+// Check ContainsArguments for direct eval inside a class field initializer or static block.
+recursive fn node_has_arguments(p: const Ps&, id: i64) -> bool {
+    if id < 0 { return false; }
+    let n = p.nodes[id];
+    match n.k {
+        N_IDENT => { return (n.f & IDENT_PRIVATE) == 0 && n.a == A_ARGUMENTS; },
+        N_FUNC, N_FUNC_DECL => {
+            let fr = p.funcs[n.a];
+            if (fr.flags & FN_ARROW) == 0 { return false; }
+            for i in fr.nparams { if node_has_arguments(p, p.lists[fr.params + i]) { return true; } }
+            if fr.expr >= 0 { return node_has_arguments(p, fr.expr); }
+            for i in fr.nbody { if node_has_arguments(p, p.lists[fr.body + i]) { return true; } }
+            return false;
+        },
+        N_CLASS => {
+            if node_has_arguments(p, n.b) { return true; }
+            for i in n.d {
+                let m = p.nodes[p.lists[n.c + i]];
+                if (m.f & 2) != 0 && node_has_arguments(p, m.a) { return true; }
+            }
+            return false;
+        },
+        N_CLASS_DECL => { return node_has_arguments(p, n.a); },
+        N_PROP => {
+            if (n.f & PF_COMPUTED) != 0 && node_has_arguments(p, n.a) { return true; }
+            if node_has_arguments(p, n.b) { return true; }
+            return n.c == PK_SHORTHAND_INIT && node_has_arguments(p, n.d);
+        },
+        N_TEMPLATE => {
+            for i in n.d { if node_has_arguments(p, p.lists[n.c + i]) { return true; } }
+            return false;
+        },
+        N_TAGGED, N_WHILE, N_DO, N_INDEX, N_ASSIGN_PAT, N_DECL => {
+            return node_has_arguments(p, n.a) || node_has_arguments(p, n.b);
+        },
+        N_ARRAY, N_ARRAY_PAT, N_SEQ, N_OBJECT, N_OBJ_PAT, N_BLOCK => {
+            for i in n.b { if node_has_arguments(p, p.lists[n.a + i]) { return true; } }
+            return false;
+        },
+        N_CALL, N_NEW => {
+            if node_has_arguments(p, n.a) { return true; }
+            for i in n.c { if node_has_arguments(p, p.lists[n.b + i]) { return true; } }
+            return false;
+        },
+        N_VAR => {
+            for i in n.c { if node_has_arguments(p, p.lists[n.b + i]) { return true; } }
+            return false;
+        },
+        N_SWITCH, N_CASE => {
+            if node_has_arguments(p, n.a) { return true; }
+            for i in n.c { if node_has_arguments(p, p.lists[n.b + i]) { return true; } }
+            return false;
+        },
+        N_UNARY, N_UPDATE, N_LABELED => { return node_has_arguments(p, n.b); },
+        N_BINARY, N_LOGICAL, N_ASSIGN => { return node_has_arguments(p, n.b) || node_has_arguments(p, n.c); },
+        N_DOT, N_CHAIN, N_PAREN, N_SPREAD, N_REST, N_RETURN, N_THROW, N_EXPR, N_AWAIT, N_YIELD => {
+            return node_has_arguments(p, n.a);
+        },
+        N_IF, N_COND, N_FOR_IN, N_FOR_OF => {
+            return node_has_arguments(p, n.a) || node_has_arguments(p, n.b) || node_has_arguments(p, n.c);
+        },
+        N_FOR, N_TRY => {
+            return node_has_arguments(p, n.a) || node_has_arguments(p, n.b) || node_has_arguments(p, n.c) || node_has_arguments(p, n.d);
+        },
+        N_WITH => { return node_has_arguments(p, n.a) || node_has_arguments(p, n.b); },
+        _ => { return false; },
+    }
+}
+
 // Compile direct eval() source with synthetic scopes matching the caller's live Env chain.
 fn compile_eval_script(c: Cs&, p: const Ps&, es: Es&, fi: i64, site_id: i64) -> i64 {
     c.base = p.base;
     init_compiler_atoms(es);
     init_checks(c, es);
     let site = if site_id < 0 { EvalSite { start: 0, count: 0, max_hops: -1, strict: false } } else { es.eval_sites[site_id] };
+    var eval_ctx: i64 = CTX_NO_RETURN;
+    if site_id >= 0 {
+        var has_marker = false;
+        for k in site.start..(site.start + site.count) {
+            let eb = es.eval_binds[k];
+            if eb.hops == -1 && eb.name == A_EVAL_CTX_PSEUDO {
+                eval_ctx = ((eb.slot as i64) & ~CTX_EVAL_MARKER) | CTX_NO_RETURN;
+                has_marker = true;
+            }
+        }
+        if !has_marker { eval_ctx = CTX_SUPER_PROP | CTX_SUPER_CALL | CTX_NEW_TARGET | CTX_NO_RETURN; }
+    }
     let fr = p.funcs[fi];
+    if (eval_ctx & CTX_NO_ARGS) != 0 {
+        for i in fr.nbody {
+            if node_has_arguments(p, p.lists[fr.body + i]) {
+                cs_error(c, "Unexpected arguments in class initializer");
+                break;
+            }
+        }
+    }
     let strict = site.strict || (fr.flags & FN_STRICT) != 0;
     let t = es.tmpls.len;
     es.tmpls.push(Tmpl { world: es.compile_world as i32 });
@@ -5038,7 +5193,7 @@ fn compile_eval_script(c: Cs&, p: const Ps&, es: Es&, fi: i64, site_id: i64) -> 
     es.tmpls[t].flags = tf as u16;
     let mark = c.code.len;
     let marks = c.mark_pc.len;
-    c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: fr.flags | (if strict { FN_STRICT } else { 0 }) });
+    c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: fr.flags | (if strict { FN_STRICT } else { 0 }) | eval_ctx });
     if covering(es) { cov_begin(c); cov_open(c, es, t, fi, fr.src_start, fr.src_end); }
     let ss = push_scope(c, true, false);
     c.scopes[ss].script = true;
@@ -5048,6 +5203,7 @@ fn compile_eval_script(c: Cs&, p: const Ps&, es: Es&, fi: i64, site_id: i64) -> 
         for _h in nhops { let _ = push_scope(c, false, true); }
         for k in site.start..(site.start + site.count) {
             let eb = es.eval_binds[k];
+            if eb.hops < 0 { continue; }
             let target_s = base_s + (site.max_hops - eb.hops);
             let bid = add_bind(c, target_s, Binding { name: eb.name, slot: eb.slot, kind: eb.kind, scope: target_s, imported: eb.imported, tdz: if eb.tdz { TDZ_MAYBE } else { TDZ_DONE } });
             if eb.tdz { c.scopes[target_s].tdz_at = 0; }
@@ -5192,7 +5348,7 @@ fn compile_module(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
     es.tmpls[t].flags = TF_STRICT as u16;
     let mark = c.code.len;
     let marks = c.mark_pc.len;
-    c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: FN_STRICT });
+    c.fctx.push(FnCtx { fi: fi, code_mark: mark, scope: -1, targets_mark: c.targets.len, tmpl: t, flags: FN_STRICT | FN_MODULE | CTX_NO_RETURN });
     if covering(es) { cov_begin(c); }
     let s = push_scope(c, true, true);
     c.fctx[c.fctx.len - 1].scope = s;
@@ -5204,11 +5360,6 @@ fn compile_module(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
     es.tmpls[t].home_slot = c.binds[b_home].slot as i16;
     let b_fn = declare(c, s, A_FN_PSEUDO, BK_PSEUDO);
     es.tmpls[t].func_slot = c.binds[b_fn].slot as i16;
-    if A_META_PSEUDO < 0 {
-        A_META_PSEUDO = atom(es, "%meta");
-        A_IMPORT_PSEUDO = atom(es, "%import");
-        A_IMPORT_SRC_PSEUDO = atom(es, "%import_source");
-    }
     let b_meta = declare(c, s, A_META_PSEUDO, BK_CONST);
     let b_import = declare(c, s, A_IMPORT_PSEUDO, BK_CONST);
     let b_import_source = declare(c, s, A_IMPORT_SRC_PSEUDO, BK_CONST);
@@ -5220,6 +5371,7 @@ fn compile_module(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
     c.scopes[s].nslots += ndeps;
     for i in ndeps { module_arg(c, 3 + i, first + i); }
     for m in p.imps {
+        if scope_find(c, s, m.local) >= 0 { already(c, es, m.local); }
         let id = add_bind(c, s, Binding { name: m.local, slot: first + m.dep, kind: BK_IMPORT, scope: s, imported: m.name });
         bind_map_note(c, s, m.local, id);
     }
@@ -5227,6 +5379,17 @@ fn compile_module(c: Cs&, p: const Ps&, es: Es&, fi: i64) -> i64 {
         for i in fr.nbody { collect_vars(c, p, es, p.lists[fr.body + i], s); }
     }
     collect_lexical(c, p, es, fr.body, fr.nbody, s, true);
+    var seen_exp = dictionary<i64, bool> {};
+    for x in p.exps {
+        if x.name >= 0 {
+            if seen_exp.contains(x.name) { cs_error(c, "Duplicate export"); }
+            else { seen_exp.insert(x.name, true); }
+        }
+        if x.get >= 0 {
+            let local_name = p.nodes[p.funcs[x.get].expr].a;
+            if scope_find(c, s, local_name) < 0 { cs_error(c, "Export is not defined"); }
+        }
+    }
     if c.has_resources { init_resources(c, es, s); }
     tdz_begin(c, es, s);
     if (fr.scan & 4) != 0 { hoist_functions(c, p, es, fr.body, fr.nbody); }

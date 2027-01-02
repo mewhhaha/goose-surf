@@ -292,6 +292,11 @@ struct ImportRec { dep: i64, name: i64, local: i64 }
 // `export *`.
 struct ExportRec { name: i64, get: i64 = -1, dep: i64 = -1, imported: i64 = -1 }
 
+// Statement context flags on Ps.stmt_flags.
+const SF_USING: u8 = 1;
+const SF_TOP: u8 = 2;
+const SF_LABEL_FN: u8 = 4;
+
 root struct Ps {
     collect_literals: bool = false,
     module: bool = false,
@@ -321,8 +326,9 @@ root struct Ps {
     num_buf: u8[>..] = [],
     tdepths: i64[>..] = [],
     no_in: bool = false,
-    allow_using: bool = false,
+    stmt_flags: u8 = 0,
     has_using: bool = false,
+    bad_lit_pos: i32 = -1,
 }
 
 struct PidSlot { w0: u64 = 0, w1: u64 = 0, w2: u64 = 0, atom: i32 = -1, gen: u32 = 0, len: u8 = 0, kw: u8 = 0 }
@@ -336,6 +342,7 @@ var p_atom_import: i64 = -1;
 var p_atom_import_src: i64 = -1;
 var p_atom_ctor: i64 = -1;
 var p_atom_priv_ctor: i64 = -1;
+var p_atom_prototype: i64 = -1;
 
 var shared_ps = Ps {};
 
@@ -368,8 +375,9 @@ fn ps_reset_common(p: Ps&, collect_literals: bool, base: i64, src_len: i64) {
     p.num_buf.clear();
     p.tdepths.clear();
     p.no_in = false;
-    p.allow_using = false;
+    p.stmt_flags = 0;
     p.has_using = false;
+    p.bad_lit_pos = -1;
 }
 fn ps_reset(p: Ps&, collect_literals: bool, base: i64) {
     ps_reset_common(p, collect_literals, base, -1);
@@ -548,8 +556,8 @@ fn lex_skip_slow(p: Ps&, src: const u8[:], nl_in: bool, first: bool) -> bool {
                     if ends_line(src, pos) { nl = true; }
                     pos += 1;
                 }
+                if pos + 1 >= slen { p.pos = slen; ps_error(p, "Unterminated comment"); return nl; }
                 pos += 2;
-                if pos > slen { pos = slen; }
                 continue;
             }
         }
@@ -587,6 +595,7 @@ fn lex_escape(p: Ps&, src: const u8[:], out: u16[>..]&, template: bool) -> bool 
     if c == '0' && !(p.pos < slen && src[p.pos] >= '0' && src[p.pos] <= '9') { out.push(0); return true; }
     if c >= '0' && c <= '7' {
         if template { return false; }
+        p.bad_lit_pos = p.tok.start;
         var v: i64 = c - '0';
         var n = 1;
         while n < 3 && p.pos < slen && src[p.pos] >= '0' && src[p.pos] <= '7' && v * 8 + (src[p.pos] - '0') < 256 {
@@ -595,7 +604,7 @@ fn lex_escape(p: Ps&, src: const u8[:], out: u16[>..]&, template: bool) -> bool 
         out.push(v as u16);
         return true;
     }
-    if c == '8' || c == '9' { if template { return false; } out.push(c as u16); return true; }
+    if c == '8' || c == '9' { if template { return false; } p.bad_lit_pos = p.tok.start; out.push(c as u16); return true; }
     if c == 'x' {
         if p.pos + 1 < slen {
             let a = hexv(src[p.pos]);
@@ -860,6 +869,28 @@ inline fn pack_u64_8(src: const u8[:], start: i64, n: i64) -> u64 {
     for k in n { w = w | ((src[start + k] as u64) << (k * 8)); }
     return w;
 }
+fn decode_utf8_cp(src: const u8[:], pos: i64) -> i64, i64 {
+    let c0 = src[pos] as i64;
+    if c0 < 0x80 { return c0, 1; }
+    if c0 >= 0xC2 && c0 <= 0xDF && pos + 1 < src.len {
+        let c1 = src[pos + 1] as i64;
+        if (c1 & 0xC0) == 0x80 { return ((c0 & 0x1F) << 6) | (c1 & 0x3F), 2; }
+    } else if c0 >= 0xE0 && c0 <= 0xEF && pos + 2 < src.len {
+        let c1 = src[pos + 1] as i64;
+        let c2 = src[pos + 2] as i64;
+        if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 {
+            return ((c0 & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F), 3;
+        }
+    } else if c0 >= 0xF0 && c0 <= 0xF4 && pos + 3 < src.len {
+        let c1 = src[pos + 1] as i64;
+        let c2 = src[pos + 2] as i64;
+        let c3 = src[pos + 3] as i64;
+        if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80 {
+            return ((c0 & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F), 4;
+        }
+    }
+    return -1, 1;
+}
 // Use the same Unicode tables as regular expression group names.
 var identifier_starts: i64[>..] = [];
 var identifier_parts: i64[>..] = [];
@@ -996,16 +1027,13 @@ fn lex_ident_at(p: Ps&, es: Es&, start: i64, q_in: i64) {
                 break;
             }
             if c >= 0x80 {
-                // U+200C and U+200D can continue an identifier.
-                if c == 0xE2 && p.pos + 2 < slen && src[p.pos + 1] == 0x80 && (src[p.pos + 2] == 0x8C || src[p.pos + 2] == 0x8D) {
-                    if p.ub.len == 0 { ps_error(p, "Invalid identifier start"); return; }
-                    lex_utf8_char(p, src, p.ub);
-                    continue;
+                let cp, n = decode_utf8_cp(src, p.pos);
+                if cp < 0 || !escaped_identifier_char(cp, p.ub.len == 0) {
+                    if p.ub.len == 0 { ps_error(p, "Invalid or unexpected token"); return; }
+                    break;
                 }
-                // Accept non-ASCII letters; stop at known whitespace/line separators.
-                if odd_space(src, p.pos) > 0 { break; }
-                if c == 0xE2 && p.pos + 2 < slen && src[p.pos + 1] == 0x80 && src[p.pos + 2] <= 0xAF { break; }
-                lex_utf8_char(p, src, p.ub);
+                push_cp(p.ub, cp);
+                p.pos += n;
                 continue;
             }
             if !id_part(c) { break; }
@@ -1071,25 +1099,48 @@ fn lex_number(p: Ps&, es: Es&) {
             if radix > 0 {
                 var sum = DigitSum {};
                 p.pos += 2;
+                if p.pos < slen && src[p.pos] == '_' { ps_error(p, "Numeric separator cannot appear after prefix"); return; }
+                var digits = 0;
+                var prev_sep = false;
                 while p.pos < slen {
                     let ch = src[p.pos];
-                    if ch == '_' { p.pos += 1; continue; }
+                    if ch == '_' {
+                        if prev_sep { ps_error(p, "Only one underscore is allowed as numeric separator"); return; }
+                        prev_sep = true;
+                        p.pos += 1;
+                        continue;
+                    }
                     let h = digit_val(ch);
                     if h < 0 || h >= radix { break; }
+                    prev_sep = false;
+                    digits += 1;
                     sum_digit(sum, radix, h);
                     p.pos += 1;
                 }
+                if digits == 0 || prev_sep { ps_error(p, "Invalid or unexpected token"); return; }
                 if p.pos < slen && src[p.pos] == 'n' { lex_big(p, es, start); p.pos += 1; }
+                if p.pos < slen && id_part(src[p.pos]) && odd_space(src, p.pos) == 0 { ps_error(p, "Invalid or unexpected token"); return; }
                 p.tok.t = T_NUM as! u8;
                 p.tok.n = sum_value(sum);
                 return;
             }
-            // legacy octal 0777
+            if src[p.pos + 1] == '_' {
+                ps_error(p, "Numeric separator cannot follow leading zero");
+                return;
+            }
+            // legacy octal (0777) or non-octal decimal (08, 09)
             if src[p.pos + 1] >= '0' && src[p.pos + 1] <= '9' {
                 var octal = true;
                 var q = p.pos + 1;
                 while q < slen && src[q] >= '0' && src[q] <= '9' { if src[q] >= '8' { octal = false; } q += 1; }
+                if q < slen && (src[q] == '_' || src[q] == 'n') {
+                    ps_error(p, "Invalid or unexpected token");
+                    return;
+                }
+                p.bad_lit_pos = p.tok.start;
+                if p.strict { ps_error(p, "Octal literals are not allowed in strict mode"); return; }
                 if octal {
+                    if q < slen && id_start(src[q]) && odd_space(src, q) == 0 { ps_error(p, "Invalid or unexpected token"); return; }
                     var sum = DigitSum {};
                     q = p.pos + 1;
                     while q < slen && src[q] >= '0' && src[q] <= '7' { sum_digit(sum, 8, (src[q] - '0') as i64); q += 1; }
@@ -1098,16 +1149,34 @@ fn lex_number(p: Ps&, es: Es&) {
                     p.tok.n = sum_value(sum);
                     return;
                 }
+                // NonOctalDecimalIntegerLiteral (sloppy mode only): copy digits, then allow . or e.
+                p.num_buf.clear();
+                for k in start..q { p.num_buf.push(src[k]); }
+                p.pos = q;
+            } else {
+                p.num_buf.clear();
+                p.num_buf.push('0');
+                p.pos += 1;
             }
+        } else {
+            p.num_buf.clear();
+            var prev_sep = false;
+            while p.pos < slen && ((src[p.pos] >= '0' && src[p.pos] <= '9') || src[p.pos] == '_') {
+                if src[p.pos] == '_' {
+                    if prev_sep { ps_error(p, "Only one underscore is allowed as numeric separator"); return; }
+                    prev_sep = true;
+                } else {
+                    prev_sep = false;
+                    p.num_buf.push(src[p.pos]);
+                }
+                p.pos += 1;
+            }
+            if prev_sep { ps_error(p, "Numeric separators are not allowed at the end of numeric literals"); return; }
         }
-        p.num_buf.clear();
-        while p.pos < slen && ((src[p.pos] >= '0' && src[p.pos] <= '9') || src[p.pos] == '_') {
-            if src[p.pos] != '_' { p.num_buf.push(src[p.pos]); }
-            p.pos += 1;
-        }
-        if p.pos < slen && src[p.pos] == 'n' {
+        if p.bad_lit_pos != p.tok.start && p.pos < slen && src[p.pos] == 'n' && p.pos > start {
             lex_big(p, es, start);
             p.pos += 1;
+            if p.pos < slen && id_part(src[p.pos]) && odd_space(src, p.pos) == 0 { ps_error(p, "Invalid or unexpected token"); return; }
             p.tok.t = T_NUM as! u8;
             p.tok.n = parse_decimal(p.num_buf[..], false);
             return;
@@ -1115,10 +1184,19 @@ fn lex_number(p: Ps&, es: Es&) {
         if p.pos < slen && src[p.pos] == '.' {
             p.num_buf.push('.');
             p.pos += 1;
+            if p.pos < slen && src[p.pos] == '_' { ps_error(p, "Numeric separator cannot follow decimal point"); return; }
+            var prev_sep = false;
             while p.pos < slen && ((src[p.pos] >= '0' && src[p.pos] <= '9') || src[p.pos] == '_') {
-                if src[p.pos] != '_' { p.num_buf.push(src[p.pos]); }
+                if src[p.pos] == '_' {
+                    if prev_sep { ps_error(p, "Only one underscore is allowed as numeric separator"); return; }
+                    prev_sep = true;
+                } else {
+                    prev_sep = false;
+                    p.num_buf.push(src[p.pos]);
+                }
                 p.pos += 1;
             }
+            if prev_sep { ps_error(p, "Numeric separators are not allowed at the end of numeric literals"); return; }
         }
         if p.pos < slen && (src[p.pos] == 'e' || src[p.pos] == 'E') {
             var q = p.pos + 1;
@@ -1127,10 +1205,21 @@ fn lex_number(p: Ps&, es: Es&) {
                 p.num_buf.push('e');
                 if src[p.pos + 1] == '-' { p.num_buf.push('-'); }
                 p.pos = q;
+                var prev_sep = false;
                 while p.pos < slen && ((src[p.pos] >= '0' && src[p.pos] <= '9') || src[p.pos] == '_') {
-                    if src[p.pos] != '_' { p.num_buf.push(src[p.pos]); }
+                    if src[p.pos] == '_' {
+                        if prev_sep { ps_error(p, "Only one underscore is allowed as numeric separator"); return; }
+                        prev_sep = true;
+                    } else {
+                        prev_sep = false;
+                        p.num_buf.push(src[p.pos]);
+                    }
                     p.pos += 1;
                 }
+                if prev_sep { ps_error(p, "Numeric separators are not allowed at the end of numeric literals"); return; }
+            } else {
+                ps_error(p, "Invalid or unexpected token");
+                return;
             }
         }
         if p.pos < slen && id_start(src[p.pos]) && odd_space(src, p.pos) == 0 { ps_error(p, "Invalid or unexpected token"); return; }
@@ -1235,6 +1324,7 @@ fn lex_string(p: Ps&, es: Es&, q: u8) {
             p.pos += 1;
         }
     }
+    if p.bad_lit_pos == p.tok.start && p.strict { ps_error(p, "Octal escape sequences are not allowed in strict mode"); return; }
     p.tok.t = T_STR as! u8;
     if p.collect_literals { p.tok.sv = script_atom(es, p.ub[..]) as! i32; }
     else { p.tok.sv = atom_units(es, p.ub[..]) as! i32; }
@@ -1538,8 +1628,8 @@ recursive fn next(p: Ps&, es: Es&) {
                             if ends_line(src, pos) { nl = true; }
                             pos += 1;
                         }
+                        if pos + 1 >= slen { p.pos = slen; p.tok.start = pos as! i32; ps_error(p, "Unterminated comment"); return; }
                         pos += 2;
-                        if pos > slen { pos = slen; }
                         continue;
                     }
                 }
@@ -1684,19 +1774,28 @@ inline fn ident_code(es: const Es&, tok: const Tok&) -> u8 {
     if tok.escaped { return atom_keyword(es, tok.sv); }
     return tok.kw;
 }
-fn check_ident(p: Ps&, kw: u8, gen: bool) {
-    if is_res_kw(kw) || (gen && kw == KW_YIELD) {
+inline fn no_await_ident(p: const Ps&) -> bool {
+    return p.module || (p.in_func_flags & (FN_ASYNC | FN_STATIC_BLOCK)) != 0;
+}
+inline fn check_ident_ex(p: Ps&, kw: u8, gen: bool, aw: bool) {
+    if is_res_kw(kw) || (gen && kw == KW_YIELD) || (aw && kw == KW_AWAIT) {
         ps_error(p, "Unexpected reserved word");
     } else if p.strict && kw >= KW_STRICT_MIN {
         ps_error(p, "Unexpected strict mode reserved word");
     }
 }
+inline fn check_ident(p: Ps&, kw: u8, gen: bool) {
+    check_ident_ex(p, kw, gen, no_await_ident(p));
+}
 inline fn check_strict_name(p: Ps&, a: i64) {
     if a == A_EVAL || a == A_ARGUMENTS { ps_error(p, "Unexpected eval or arguments in strict mode"); }
 }
-fn check_binding(p: Ps&, es: const Es&, gen: bool) {
-    check_ident(p, ident_code(es, p.tok), gen);
+fn check_binding_ex(p: Ps&, es: const Es&, gen: bool, aw: bool) {
+    check_ident_ex(p, ident_code(es, p.tok), gen, aw);
     if p.strict { check_strict_name(p, p.tok.sv); }
+}
+fn check_binding(p: Ps&, es: const Es&, gen: bool) {
+    check_binding_ex(p, es, gen, no_await_ident(p));
 }
 fn is_kw(p: const Ps&, es: const Es&, w: const u8[:]) -> bool {
     return p.tok.t == T_IDENT && !p.tok.escaped && p.tok.kw != 0 && str_eq_ascii(es, p.tok.sv, w);
@@ -1950,7 +2049,7 @@ recursive fn parse_assign(p: Ps&, es: Es&) -> i64 {
             p.fn_scan = p.fn_scan | 1;
             next(p, es);
             let id = node(p, N_YIELD, pos);
-            if eat(p, es, P_STAR) {
+            if !p.tok.nl && eat(p, es, P_STAR) {
                 p.nodes[id].f = 1;
                 let tmp_1 = parse_assign(p, es);
                 p.nodes[id].a = tmp_1 as i32;
@@ -2044,12 +2143,18 @@ recursive fn to_pattern(p: Ps&, id: i64, binding: bool) -> i64 {
         p.nodes[id].k = N_ARRAY_PAT as i32;
         let s = p.nodes[id].a;
         let n = p.nodes[id].b;
+        let trailing = (p.nodes[id].f & 1) != 0;
         for i in n {
             let e = p.lists[s + i];
             if e < 0 { continue; }
             if p.nodes[e].k == N_SPREAD {
+                if i != n - 1 || trailing { ps_error(p, "Rest element must be last element"); }
+                let inner = p.nodes[e].a;
+                if inner >= 0 && (p.nodes[inner].k == N_ASSIGN || p.nodes[inner].k == N_ASSIGN_PAT) {
+                    ps_error(p, "Rest element may not have a default initializer");
+                }
                 p.nodes[e].k = N_REST as i32;
-                let tmp_3 = to_pattern(p, p.nodes[e].a, binding);
+                let tmp_3 = to_pattern(p, inner, binding);
                 p.nodes[e].a = tmp_3 as i32;
             } else {
                 let tmp_4 = to_pattern(p, e, binding);
@@ -2062,13 +2167,27 @@ recursive fn to_pattern(p: Ps&, id: i64, binding: bool) -> i64 {
         p.nodes[id].k = N_OBJ_PAT as i32;
         let s = p.nodes[id].a;
         let n = p.nodes[id].b;
+        let trailing = (p.nodes[id].f & 1) != 0;
         for i in n {
             let pr = p.lists[s + i];
             let kind = p.nodes[pr].c;
             if kind == PK_SPREAD {
+                if i != n - 1 || trailing { ps_error(p, "Rest element must be last element"); }
+                let inner = p.nodes[pr].b;
+                if binding {
+                    if inner < 0 || p.nodes[inner].k != N_IDENT { ps_error(p, "Rest element must be an identifier"); }
+                    else { check_write(p, inner); }
+                } else {
+                    var x = inner;
+                    while x >= 0 && p.nodes[x].k == N_PAREN { x = p.nodes[x].a; }
+                    if x < 0 || (p.nodes[x].k != N_IDENT && p.nodes[x].k != N_DOT && p.nodes[x].k != N_INDEX) {
+                        ps_error(p, "Invalid destructuring assignment target");
+                    } else if p.nodes[x].k == N_IDENT {
+                        check_write(p, x);
+                    }
+                    p.nodes[pr].b = x as i32;
+                }
                 p.nodes[pr].c = PK_SPREAD as i32;
-                let tmp_5 = to_pattern(p, p.nodes[pr].b, binding);
-                p.nodes[pr].b = tmp_5 as i32;
             } else if kind == PK_SHORTHAND_INIT {
                 // value b is ident target, d is default
                 let t = p.nodes[pr].b;
@@ -2095,7 +2214,13 @@ recursive fn to_pattern(p: Ps&, id: i64, binding: bool) -> i64 {
         return id;
     }
     if k == N_PAREN {
-        return to_pattern(p, p.nodes[id].a, binding);
+        if binding { ps_error(p, "Invalid destructuring target"); return id; }
+        var x = p.nodes[id].a;
+        while x >= 0 && p.nodes[x].k == N_PAREN { x = p.nodes[x].a; }
+        if x >= 0 && p.nodes[x].k == N_IDENT { check_write(p, x); return x; }
+        if x >= 0 && (p.nodes[x].k == N_DOT || p.nodes[x].k == N_INDEX) { return x; }
+        ps_error(p, "Invalid left-hand side in assignment");
+        return id;
     }
     if k == N_IDENT { check_write(p, id); return id; }
     if k == N_ASSIGN_PAT || k == N_ARRAY_PAT || k == N_OBJ_PAT { return id; }
@@ -2111,9 +2236,9 @@ recursive fn parse_arrow(p: Ps&, es: Es&, pos: i64, flags: i64) -> i64 {
     let saved = p.in_func_flags;
     let saved_scan = p.fn_scan;
     p.fn_scan = 0;
-    // Arrow parameters inherit Yield. The body starts a new yield context.
+    // Arrow parameters inherit Yield and Await. The body starts a new context.
     let arrow_flags = flags | (saved & FN_FIELD_INIT);
-    p.in_func_flags = arrow_flags | (saved & FN_GEN);
+    p.in_func_flags = arrow_flags | (saved & (FN_GEN | FN_ASYNC | FN_STATIC_BLOCK));
     let mark = p.stk.len;
     if p.tok.t == T_IDENT {
         p.stk.push(binding_ident(p, es));
@@ -2166,6 +2291,7 @@ recursive fn parse_params_until(p: Ps&, es: Es&, close: i64) {
         if eat(p, es, P_ELLIPSIS) {
             let t = parse_binding_target(p, es);
             p.stk.push(node2(p, N_REST, pos, t, -1));
+            break;
         } else {
             let t = parse_binding_target(p, es);
             if eat(p, es, P_ASSIGN) {
@@ -2233,7 +2359,15 @@ recursive fn parse_binary(p: Ps&, es: Es&, min_prec: i64) -> i64 {
         if prec == 0 || prec <= min_prec { break; }
         let op: i64 = if p.tok.t == T_PUNCT { p.tok.p as i64 } else if p.tok.kw == KW_INSTANCEOF { BOP_INSTANCEOF } else { BOP_IN };
         next(p, es);
-        let right = if op == P_STARSTAR { parse_binary(p, es, prec - 1) } else { parse_binary(p, es, prec) };
+        var right: i64 = -1;
+        if op == P_STARSTAR {
+            if p.nodes[left].k == N_UNARY || p.nodes[left].k == N_AWAIT {
+                ps_error(p, "Unary operator used immediately before exponentiation expression");
+            }
+            right = parse_binary(p, es, prec - 1);
+        } else {
+            right = parse_binary(p, es, prec);
+        }
         if op == P_OROR || op == P_ANDAND || op == P_QQ {
             // Parentheses produce N_PAREN, so only adjacent logical nodes
             // can mix coalescing with && or || without grouping.
@@ -2278,6 +2412,9 @@ recursive fn parse_unary(p: Ps&, es: Es&) -> i64 {
                 }
             }
             if op == 203 {
+                if (p.in_func_flags & FN_PARAMS) != 0 {
+                    ps_error(p, "Await expression not allowed in formal parameter");
+                }
                 if (p.in_func_flags & FN_MODULE) != 0 { p.tla = true; }
                 p.fn_scan = p.fn_scan | 1;
                 return node2(p, N_AWAIT, pos, x, -1);
@@ -2299,7 +2436,12 @@ recursive fn parse_unary(p: Ps&, es: Es&) -> i64 {
         next(p, es);
         e = node(p, N_STR, pos);
         p.nodes[e].a = a;
+        if p.bad_lit_pos == pos {
+            if p.strict { ps_error(p, "Octal escape sequences are not allowed in strict mode"); }
+            p.nodes[e].f = 1;
+        }
     } else if tt == T_NUM && !p.tok.big {
+        if p.bad_lit_pos == pos && p.strict { ps_error(p, "Octal literals are not allowed in strict mode"); }
         let nv = p.tok.n;
         next(p, es);
         e = node(p, N_NUM, pos);
@@ -2427,13 +2569,42 @@ recursive fn parse_lhs(p: Ps&, es: Es&) -> i64 {
     return e;
 }
 
+recursive fn parse_import_call(p: Ps&, es: Es&, pos: i64, is_source: bool) -> i64 {
+    expect(p, es, P_LPAREN);
+    let mark = p.stk.len;
+    let no_in = p.no_in;
+    p.no_in = false;
+    if is_p(p, P_RPAREN) || is_p(p, P_ELLIPSIS) {
+        ps_error(p, "Unexpected token");
+    } else {
+        p.stk.push(parse_assign(p, es));
+        if !is_source && eat(p, es, P_COMMA) {
+            if !is_p(p, P_RPAREN) {
+                if is_p(p, P_ELLIPSIS) { ps_error(p, "Unexpected token"); }
+                else {
+                    p.stk.push(parse_assign(p, es));
+                    eat(p, es, P_COMMA);
+                }
+            }
+        }
+    }
+    p.no_in = no_in;
+    expect(p, es, P_RPAREN);
+    let s, n = take_list(p, mark);
+    let callee = node(p, N_IDENT, pos);
+    p.nodes[callee].a = (if is_source { p_atom_import_src } else { p_atom_import }) as i32;
+    return node3(p, N_CALL, pos, callee, s, n);
+}
+
 recursive fn parse_new_callee(p: Ps&, es: Es&) -> i64 {
     let pos = p.tok.start;
     var e: i64 = -1;
     if is_kw_code(p, KW_NEW) {
         next(p, es);
         if is_p(p, P_DOT) {
-            next(p, es); next(p, es);
+            next(p, es);
+            if !is_kw_code(p, KW_TARGET) { ps_error(p, "Unexpected token"); }
+            next(p, es);
             e = node(p, N_NEW_TARGET, pos);
         } else {
             let callee = parse_new_callee(p, es);
@@ -2444,6 +2615,16 @@ recursive fn parse_new_callee(p: Ps&, es: Es&) -> i64 {
                 as_ = s; an = n;
             }
             e = node3(p, N_NEW, pos, callee, as_, an);
+        }
+    } else if is_kw_code(p, KW_IMPORT) {
+        next(p, es);
+        if eat(p, es, P_DOT) && is_kw_code(p, KW_META) {
+            if !p.module { ps_error(p, "Cannot use 'import.meta' outside a module"); }
+            next(p, es);
+            e = node(p, N_IMPORT_META, pos);
+        } else {
+            ps_error(p, "Cannot use new with import()");
+            e = node(p, N_UNDEF_LIT, pos);
         }
     } else {
         e = parse_primary(p, es);
@@ -2516,6 +2697,7 @@ recursive fn parse_call_tail(p: Ps&, es: Es&, start: i64, pos: i64, no_call: boo
                     e = node2(p, N_INDEX, pos, e, x);
                 },
                 P_QDOT => {
+                    if p.nodes[e].k == N_SUPER { ps_error(p, "Invalid optional chain from super property"); }
                     next(p, es);
                     chain = true;
                     if eat(p, es, P_LPAREN) {
@@ -2537,6 +2719,7 @@ recursive fn parse_call_tail(p: Ps&, es: Es&, start: i64, pos: i64, no_call: boo
                 _ => { break; },
             }
         } else if p.tok.t == T_TEMPLATE {
+            if chain { ps_error(p, "Invalid tagged template on optional chain"); }
             let t = parse_template(p, es, p.tok.start);
             e = node2(p, N_TAGGED, pos, e, t);
         } else {
@@ -2556,6 +2739,7 @@ recursive fn parse_property_name(p: Ps&, es: Es&) -> i64, bool {
         return e, true;
     }
     if p.tok.t == T_IDENT || p.tok.t == T_STR || p.tok.t == T_PRIVATE {
+        if p.bad_lit_pos == pos && p.strict && p.tok.t == T_STR { ps_error(p, "Octal escape sequences are not allowed in strict mode"); }
         let a = p.tok.sv;
         next(p, es);
         let id = node(p, N_STR, pos);
@@ -2563,6 +2747,7 @@ recursive fn parse_property_name(p: Ps&, es: Es&) -> i64, bool {
         return id, false;
     }
     if p.tok.t == T_NUM {
+        if p.bad_lit_pos == pos && p.strict { ps_error(p, "Octal literals are not allowed in strict mode"); }
         let n = p.tok.n;
         var big: i64 = -1;
         if p.tok.big { big = p.tok.sv; }
@@ -2589,7 +2774,23 @@ recursive fn parse_method(p: Ps&, es: Es&, pos: i64, flags: i64, name: i64) -> i
     p.in_func_flags = flags;
     expect(p, es, P_LPAREN);
     let mark = p.stk.len;
-    parse_params_until(p, es, P_RPAREN);
+    if (flags & FN_GETTER) != 0 {
+        expect(p, es, P_RPAREN);
+    } else if (flags & FN_SETTER) != 0 {
+        p.in_func_flags = p.in_func_flags | FN_PARAMS;
+        let ppos = p.tok.start;
+        let t = parse_binding_target(p, es);
+        if eat(p, es, P_ASSIGN) {
+            let d = parse_assign(p, es);
+            p.stk.push(node2(p, N_ASSIGN_PAT, ppos, t, d));
+        } else {
+            p.stk.push(t);
+        }
+        expect(p, es, P_RPAREN);
+        p.in_func_flags = p.in_func_flags & ~FN_PARAMS;
+    } else {
+        parse_params_until(p, es, P_RPAREN);
+    }
     let ps, pn = take_list(p, mark);
     p.funcs[fi].params = ps;
     p.funcs[fi].nparams = pn;
@@ -2617,6 +2818,7 @@ recursive fn parse_object(p: Ps&, es: Es&) -> i64 {
     let mark = p.stk.len;
     let no_in = p.no_in;
     p.no_in = false;
+    var spread_comma = false;
     while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
         let ppos = p.tok.start;
         let pr = node(p, N_PROP, ppos);
@@ -2627,6 +2829,7 @@ recursive fn parse_object(p: Ps&, es: Es&) -> i64 {
             p.nodes[pr].b = tmp_10 as i32;
             p.stk.push(pr);
             if !eat(p, es, P_COMMA) { break; }
+            spread_comma = true;
             continue;
         }
         var flags: i64 = 0;
@@ -2697,7 +2900,9 @@ recursive fn parse_object(p: Ps&, es: Es&) -> i64 {
     p.no_in = no_in;
     expect(p, es, P_RBRACE);
     let s, n = take_list(p, mark);
-    return node2(p, N_OBJECT, pos, s, n);
+    let obj = node2(p, N_OBJECT, pos, s, n);
+    if spread_comma { p.nodes[obj].f = 1; }
+    return obj;
 }
 
 recursive fn parse_function_expr(p: Ps&, es: Es&, pos: i64, flags: i64, decl: bool) -> i64 {
@@ -2708,8 +2913,9 @@ recursive fn parse_function_expr(p: Ps&, es: Es&, pos: i64, flags: i64, decl: bo
     if p.tok.t == T_IDENT {
         // Declarations bind outside the function, named expressions inside it.
         var gen = (fl & FN_GEN) != 0;
-        if decl { gen = in_gen(p); }
-        check_binding(p, es, gen);
+        var aw = p.module || (fl & FN_ASYNC) != 0;
+        if decl { gen = in_gen(p); aw = no_await_ident(p); }
+        check_binding_ex(p, es, gen, aw);
         name = p.tok.sv;
         next(p, es);
     }
@@ -2746,12 +2952,19 @@ recursive fn parse_function_expr(p: Ps&, es: Es&, pos: i64, flags: i64, decl: bo
 
 // Only a bare string expression continues the directive prologue. Compare
 // source text so an escape that cooks to "use strict" is not a directive.
-fn record_directive(p: Ps&, es: const Es&, fi: i64, stmt: i64) -> bool {
+fn record_directive(p: Ps&, es: const Es&, fi: i64, stmt: i64, mark: i64) -> bool {
     if p.err || p.nodes[stmt].k != N_EXPR { return false; }
     let expr = p.nodes[p.nodes[stmt].a];
     if expr.k != N_STR { return false; }
     let sl = es.src[p.base + expr.pos..p.base + expr.end];
     if sl == "\"use strict\"" || sl == "'use strict'" {
+        for k in mark..p.stk.len {
+            let prev = p.stk[k];
+            if p.nodes[prev].k == N_EXPR && p.nodes[p.nodes[prev].a].k == N_STR && p.nodes[p.nodes[prev].a].f != 0 {
+                ps_error(p, "Octal escape sequences are not allowed in strict mode");
+                return false;
+            }
+        }
         p.strict = true;
         if (p.funcs[fi].flags & FN_SCRIPT) == 0 { check_strict_fn_header(p, es, fi); }
         p.funcs[fi].flags = p.funcs[fi].flags | FN_STRICT;
@@ -2785,15 +2998,19 @@ recursive fn parse_function_body(p: Ps&, es: Es&, fi: i64) {
     p.no_in = false;
     var directive = true;
     let prev_strict = p.strict;
-    let prev_using = p.allow_using;
+    let prev_sf = p.stmt_flags;
+    var body_sf: u8 = SF_USING | (if !p.strict { SF_LABEL_FN } else { 0 });
     while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
-        p.allow_using = true;
+        p.stmt_flags = body_sf;
         let stmt = parse_statement(p, es);
-        if directive { directive = record_directive(p, es, fi, stmt); }
+        if directive {
+            directive = record_directive(p, es, fi, stmt, mark);
+            if p.strict { body_sf = SF_USING; }
+        }
         p.stk.push(stmt);
     }
     p.strict = prev_strict;
-    p.allow_using = prev_using;
+    p.stmt_flags = prev_sf;
     p.no_in = no_in;
     expect(p, es, P_RBRACE);
     let s, n = take_list(p, mark);
@@ -2819,6 +3036,7 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
     expect(p, es, P_LBRACE);
     let mark = p.stk.len;
     let saved = p.in_func_flags;
+    var has_ctor = false;
     while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
         if eat(p, es, P_SEMI) { continue; }
         let mpos = p.tok.start;
@@ -2833,7 +3051,7 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
             else if is_p(p, P_LBRACE) {
                 // static block
                 let fi = p.funcs.len;
-                p.funcs.push(FnRec { flags: FN_METHOD | FN_STRICT, src_start: mpos + p.base });
+                p.funcs.push(FnRec { flags: FN_METHOD | FN_STRICT | FN_STATIC_BLOCK | FN_FIELD_INIT, src_start: mpos + p.base });
                 let saved_scan = p.fn_scan;
                 p.fn_scan = 0;
                 p.in_func_flags = FN_METHOD | FN_STATIC_BLOCK | FN_FIELD_INIT;
@@ -2879,11 +3097,19 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
         p.nodes[m].f = mf as i32;
         let kname = key_name_atom(p, key, computed);
         if is_p(p, P_LPAREN) {
+            if is_static && !computed && kname == p_atom_prototype {
+                ps_error(p, "Classes may not have a static property named 'prototype'");
+            }
             var fl = flags;
             if kind == CM_GET { fl = fl | FN_GETTER; }
             if kind == CM_SET { fl = fl | FN_SETTER; }
-            let is_ctor = !is_static && !computed && kind == CM_METHOD && kname == p_atom_ctor;
+            if !is_static && !computed && kname == p_atom_ctor && (kind != CM_METHOD || (flags & (FN_GEN | FN_ASYNC)) != 0) {
+                ps_error(p, "Class constructor may not be an accessor, generator, or async method");
+            }
+            let is_ctor = !is_static && !computed && kind == CM_METHOD && (flags & (FN_GEN | FN_ASYNC)) == 0 && kname == p_atom_ctor;
             if is_ctor {
+                if has_ctor { ps_error(p, "A class may only have one constructor"); }
+                has_ctor = true;
                 fl = fl | FN_CTOR;
                 if sup >= 0 { fl = fl | FN_DERIVED; }
             }
@@ -2893,6 +3119,9 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
             if is_ctor { p.nodes[m].d = 1; }
         } else {
             // field
+            if kind != CM_METHOD || flags != 0 { ps_error(p, "Unexpected token"); }
+            if !computed && kname == p_atom_ctor { ps_error(p, "Classes may not have a field named 'constructor'"); }
+            if is_static && !computed && kname == p_atom_prototype { ps_error(p, "Classes may not have a static property named 'prototype'"); }
             p.nodes[m].c = CM_FIELD as i32;
             if eat(p, es, P_ASSIGN) {
                 let fi = p.funcs.len;
@@ -2965,22 +3194,20 @@ recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
                 },
                 KW_IMPORT => {
                     next(p, es);
-                    var h = p_atom_import;
                     if eat(p, es, P_DOT) {
                         if is_kw_code(p, KW_SOURCE) {
                             next(p, es);
-                            if !is_p(p, P_LPAREN) { ps_error(p, "Unexpected token"); }
-                            h = p_atom_import_src;
-                        } else {
-                            if !p.module { ps_error(p, "Cannot use 'import.meta' outside a module"); }
-                            if !is_kw_code(p, KW_META) { ps_error(p, "Unexpected token"); }
-                            next(p, es);
-                            h = p_atom_meta;
+                            if !is_p(p, P_LPAREN) { ps_error(p, "Unexpected token"); return node(p, N_UNDEF_LIT, pos); }
+                            return parse_import_call(p, es, pos, true);
                         }
-                    } else if !is_p(p, P_LPAREN) { ps_error(p, "Unexpected token"); }
-                    let id = node(p, N_IDENT, pos);
-                    p.nodes[id].a = h as i32;
-                    return id;
+                        if !p.module { ps_error(p, "Cannot use 'import.meta' outside a module"); }
+                        if !is_kw_code(p, KW_META) { ps_error(p, "Unexpected token"); }
+                        next(p, es);
+                        return node(p, N_IMPORT_META, pos);
+                    }
+                    if is_p(p, P_LPAREN) { return parse_import_call(p, es, pos, false); }
+                    ps_error(p, "Unexpected token");
+                    return node(p, N_UNDEF_LIT, pos);
                 },
                 _ => { check_ident(p, kw, in_gen(p)); },
             }
@@ -3010,21 +3237,25 @@ recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
             let mark = p.stk.len;
             let no_in = p.no_in;
             p.no_in = false;
+            var spread_comma = false;
             while !is_p(p, P_RBRACK) && p.tok.t != T_EOF {
                 if is_p(p, P_COMMA) { next(p, es); p.stk.push(-1); continue; }
                 let epos = p.tok.start;
                 if eat(p, es, P_ELLIPSIS) {
                     let x = parse_assign(p, es);
                     p.stk.push(node2(p, N_SPREAD, epos, x, -1));
+                    if !is_p(p, P_RBRACK) { expect(p, es, P_COMMA); spread_comma = true; }
                 } else {
                     p.stk.push(parse_assign(p, es));
+                    if !is_p(p, P_RBRACK) { expect(p, es, P_COMMA); }
                 }
-                if !is_p(p, P_RBRACK) { expect(p, es, P_COMMA); }
             }
             p.no_in = no_in;
             expect(p, es, P_RBRACK);
             let s, n = take_list(p, mark);
-            return node2(p, N_ARRAY, pos, s, n);
+            let arr = node2(p, N_ARRAY, pos, s, n);
+            if spread_comma { p.nodes[arr].f = 1; }
+            return arr;
         }
         if c == P_SLASH || c == P_SLASH_ASSIGN {
             lex_regex(p, es);
@@ -3039,13 +3270,17 @@ recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
         return node(p, N_UNDEF_LIT, pos);
     }
     if t == T_STR {
+        let bad = p.bad_lit_pos == pos;
+        if bad && p.strict { ps_error(p, "Octal escape sequences are not allowed in strict mode"); }
         let id = node(p, N_STR, pos);
         p.nodes[id].a = p.tok.sv;
+        if bad { p.nodes[id].f = 1; }
         next(p, es);
         finish(p, id);
         return id;
     }
     if t == T_NUM {
+        if p.bad_lit_pos == pos && p.strict { ps_error(p, "Octal literals are not allowed in strict mode"); }
         let id = node(p, N_NUM, pos);
         p.nodes[id].b = p.numbers.len as i32;
         p.numbers.push(p.tok.n);
@@ -3138,12 +3373,13 @@ fn await_using_starts_decl(p: Ps&, es: Es&, in_for: bool) -> bool {
 recursive fn parse_block_body(p: Ps&, es: Es&) -> i64, i64 {
     expect(p, es, P_LBRACE);
     let mark = p.stk.len;
-    let prev_using = p.allow_using;
+    let prev_sf = p.stmt_flags;
+    let body_sf: u8 = SF_USING | (if !p.strict { SF_LABEL_FN } else { 0 });
     while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
-        p.allow_using = true;
+        p.stmt_flags = body_sf;
         p.stk.push(parse_statement(p, es));
     }
-    p.allow_using = prev_using;
+    p.stmt_flags = prev_sf;
     expect(p, es, P_RBRACE);
     return take_list(p, mark);
 }
@@ -3166,6 +3402,11 @@ recursive fn parse_substatement(p: Ps&, es: Es&, function: bool) -> i64 {
         }
         if kw == KW_CONST || kw == KW_CLASS || kw == KW_LET && let_starts_decl(p, es) || (kw == KW_FUNCTION && !function) {
             ps_error(p, "Lexical declaration cannot appear in a single-statement context");
+        } else if kw == KW_FUNCTION && function {
+            let st = save(p);
+            next(p, es);
+            if is_p(p, P_STAR) { ps_error(p, "Generators can only be declared at the top level or inside a block"); }
+            restore(p, st);
         } else if kw == KW_ASYNC {
             let st = save(p);
             next(p, es);
@@ -3182,8 +3423,8 @@ recursive fn parse_substatement(p: Ps&, es: Es&, function: bool) -> i64 {
     return node2(p, N_BLOCK, pos, list, n);
 }
 recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
-    let allow_using = p.allow_using;
-    p.allow_using = false;
+    let sf = p.stmt_flags;
+    p.stmt_flags = 0;
     let pos = p.tok.start;
     if p.tok.t == T_PUNCT {
         if p.tok.p == P_LBRACE {
@@ -3289,21 +3530,27 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
                     expect(p, es, P_RPAREN);
                     expect(p, es, P_LBRACE);
                     let mark = p.stk.len;
+                    var has_default = false;
                     while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
                         let cpos = p.tok.start;
                         var test: i64 = -1;
                         if is_kw_code(p, KW_CASE) { next(p, es); test = parse_expression(p, es); }
-                        else { expect_kw_code(p, es, KW_DEFAULT); }
+                        else {
+                            expect_kw_code(p, es, KW_DEFAULT);
+                            if has_default { ps_error(p, "More than one default clause in switch statement"); }
+                            has_default = true;
+                        }
                         expect(p, es, P_COLON);
                         let smark = p.stk.len;
-                        let prev_using = p.allow_using;
+                        let prev_sf = p.stmt_flags;
+                        let case_sf: u8 = if !p.strict { SF_LABEL_FN } else { 0 };
                         while !is_p(p, P_RBRACE) && !is_kw_code(p, KW_CASE) && !is_kw_code(p, KW_DEFAULT) && p.tok.t != T_EOF {
                             // A case clause cannot own a resource. A nested
                             // block has its own statement list and disposal scope.
-                            p.allow_using = false;
+                            p.stmt_flags = case_sf;
                             p.stk.push(parse_statement(p, es));
                         }
-                        p.allow_using = prev_using;
+                        p.stmt_flags = prev_sf;
                         let ss, sn = take_list(p, smark);
                         p.stk.push(node3(p, N_CASE, cpos, test, ss, sn));
                     }
@@ -3314,10 +3561,14 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
                 KW_IMPORT, KW_EXPORT => {
                     let st = save(p);
                     next(p, es);
-                    if !(is_p(p, P_LPAREN) || is_p(p, P_DOT)) {
+                    if !(kw == KW_IMPORT && (is_p(p, P_LPAREN) || is_p(p, P_DOT))) {
                         if !p.module {
                             if kw == KW_IMPORT { ps_error(p, "Cannot use import statement outside a module"); }
                             else { ps_error(p, "Unexpected token 'export'"); }
+                            return node(p, N_EMPTY, pos);
+                        }
+                        if (sf & SF_TOP) == 0 {
+                            ps_error(p, "'import' and 'export' may only appear at the top level");
                             return node(p, N_EMPTY, pos);
                         }
                         if kw == KW_IMPORT { parse_import(p, es); return node(p, N_EMPTY, pos); }
@@ -3351,12 +3602,12 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
                     return node2(p, N_DO, pos, body, test);
                 },
                 KW_USING => {
-                    if allow_using && using_starts_decl(p, es, false) {
+                    if (sf & SF_USING) != 0 && using_starts_decl(p, es, false) {
                         next(p, es); let v = parse_var_ex(p, es, 3, pos, false); semicolon(p, es); finish(p, v); return v;
                     }
                 },
                 KW_AWAIT => {
-                    if allow_using && (p.in_func_flags & (FN_ASYNC | FN_MODULE)) != 0 && await_using_starts_decl(p, es, false) {
+                    if (sf & SF_USING) != 0 && (p.in_func_flags & (FN_ASYNC | FN_MODULE)) != 0 && await_using_starts_decl(p, es, false) {
                         if (p.in_func_flags & FN_MODULE) != 0 { p.tla = true; }
                         next(p, es); next(p, es); let v = parse_var_ex(p, es, 4, pos, false); semicolon(p, es); finish(p, v); return v;
                     }
@@ -3387,10 +3638,15 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
                 if is_p(p, P_COLON) {
                     check_ident(p, ident_code(es, st.tok), in_gen(p));
                     next(p, es);
-                    if is_kw_code(p, KW_FUNCTION) && !p.strict {
+                    if (sf & SF_LABEL_FN) != 0 && is_kw_code(p, KW_FUNCTION) {
+                        let st2 = save(p);
+                        next(p, es);
+                        if is_p(p, P_STAR) { ps_error(p, "Generators can only be declared at the top level or inside a block"); }
+                        restore(p, st2);
                         let f = parse_statement(p, es);
                         return node2(p, N_LABELED, pos, a, f);
                     }
+                    p.stmt_flags = sf & SF_LABEL_FN;
                     let body = parse_substatement(p, es, false);
                     return node2(p, N_LABELED, pos, a, body);
                 }
@@ -3407,9 +3663,15 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
 recursive fn parse_for(p: Ps&, es: Es&, pos: i64) -> i64 {
     next(p, es); // for
     var is_await = false;
-    if is_kw_code(p, KW_AWAIT) { next(p, es); is_await = true; if (p.in_func_flags & FN_MODULE) != 0 { p.tla = true; } }
+    if is_kw_code(p, KW_AWAIT) {
+        if (p.in_func_flags & (FN_ASYNC | FN_MODULE)) == 0 {
+            ps_error(p, "for-await-of is only valid in async functions and the top level of modules");
+        }
+        next(p, es); is_await = true; if (p.in_func_flags & FN_MODULE) != 0 { p.tla = true; }
+    }
     expect(p, es, P_LPAREN);
     var init: i64 = -1;
+    var init_bare_async = false;
     let ipos = p.tok.start;
     p.no_in = true;
     if is_p(p, P_SEMI) {
@@ -3425,12 +3687,14 @@ recursive fn parse_for(p: Ps&, es: Es&, pos: i64) -> i64 {
         if (p.in_func_flags & FN_MODULE) != 0 { p.tla = true; }
         next(p, es); next(p, es); init = parse_var_ex(p, es, 4, ipos, true);
     } else {
+        init_bare_async = is_kw_code(p, KW_ASYNC);
         init = parse_expression(p, es);
     }
     p.no_in = false;
     let init_is_using = init >= 0 && p.nodes[init].k == N_VAR && (p.nodes[init].a == 3 || p.nodes[init].a == 4);
     if is_kw_code(p, KW_OF) || is_kw_code(p, KW_IN) {
         let is_of = is_kw_code(p, KW_OF);
+        if is_await && !is_of { ps_error(p, "Unexpected token"); }
         if init_is_using {
             if !is_of { ps_error(p, "Invalid 'using' in for-in loop"); }
             else if p.nodes[init].c != 1 { ps_error(p, "Invalid left-hand side in for-of loop: Must have a single binding."); }
@@ -3444,7 +3708,14 @@ recursive fn parse_for(p: Ps&, es: Es&, pos: i64) -> i64 {
         }
         next(p, es);
         var left = init;
-        if p.nodes[init].k != N_VAR { left = to_pattern(p, init, false); }
+        if init < 0 { ps_error(p, "Invalid left-hand side in for-loop"); }
+        else if p.nodes[init].k != N_VAR {
+            if p.nodes[init].k == N_ASSIGN { ps_error(p, "Invalid left-hand side in for-loop"); }
+            if is_of && !is_await && init_bare_async && p.nodes[init].k == N_IDENT && p.nodes[init].a == es.kw_atom[KW_ASYNC as i64] {
+                ps_error(p, "The left-hand side of a for-of loop may not be 'async'");
+            }
+            left = to_pattern(p, init, false);
+        }
         var right: i64 = -1;
         if is_of { right = parse_assign(p, es); } else { right = parse_expression(p, es); }
         expect(p, es, P_RPAREN);
@@ -3514,9 +3785,29 @@ fn module_request_ex(p: Ps&, es: Es&, source_phase: bool) -> i64 {
 }
 fn module_request(p: Ps&, es: Es&) -> i64 { return module_request_ex(p, es, false); }
 // An identifier or string naming an export.
+fn is_well_formed_utf16(u: const u16[:]) -> bool {
+    var i: i64 = 0;
+    while i < u.len {
+        let c = u[i] as i64;
+        if c >= 0xD800 && c <= 0xDBFF {
+            if i + 1 >= u.len { return false; }
+            let lo = u[i + 1] as i64;
+            if lo < 0xDC00 || lo > 0xDFFF { return false; }
+            i += 2;
+            continue;
+        }
+        if c >= 0xDC00 && c <= 0xDFFF { return false; }
+        i += 1;
+    }
+    return true;
+}
 fn module_export_name(p: Ps&, es: Es&) -> i64 {
     if p.tok.t != T_IDENT && p.tok.t != T_STR { ps_error(p, "Unexpected token"); }
+    let is_str = p.tok.t == T_STR;
     let a = p.tok.sv;
+    if is_str && a >= 0 && !is_well_formed_utf16(str_units(es, a)) {
+        ps_error(p, "Module export name contains lone surrogate");
+    }
     next(p, es);
     return intern(es, a);
 }
@@ -3713,6 +4004,7 @@ fn parse_script(p: Ps&, es: Es&, flags: i64) -> i64 {
         p_atom_import_src = atom(es, "%import_source");
         p_atom_ctor = atom(es, "constructor");
         p_atom_priv_ctor = atom(es, "#constructor");
+        p_atom_prototype = atom(es, "prototype");
     }
     if es.parse_id_gen >= 0x7FFFFFFF {
         for i in 1024 { es.parse_id_g[i] = 0; }
@@ -3729,10 +4021,14 @@ fn parse_script(p: Ps&, es: Es&, flags: i64) -> i64 {
     next(p, es);
     let mark = p.stk.len;
     var directive = true;
+    var top_sf: u8 = if p.module { SF_USING | SF_TOP } else if !p.strict { SF_LABEL_FN } else { 0 };
     while p.tok.t != T_EOF {
-        p.allow_using = p.module;
+        p.stmt_flags = top_sf;
         let stmt = parse_statement(p, es);
-        if directive { directive = record_directive(p, es, fi, stmt); }
+        if directive {
+            directive = record_directive(p, es, fi, stmt, mark);
+            if p.strict { top_sf = top_sf & ~SF_LABEL_FN; }
+        }
         p.stk.push(stmt);
     }
     let s, n = take_list(p, mark);
