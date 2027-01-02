@@ -495,6 +495,20 @@ try {
         handler.set.call(target, null);
       }
     }
+    for (const wrong of [1, {}, document, Object.create(window), new Proxy(window, {})]) {
+      check(throwsType(() => descriptor(window, 'document').get.call(wrong)), 'wrong receiver of window.document');
+    }
+    check(descriptor(window, 'document').get.call(undefined) === document, 'window.document without a receiver');
+
+    // What a page does to the methods these members are built with doesn't reach them.
+    const read = () => [window.document === document, document.readyState, document.hasFocus(), location.href, history.length, customElements === window.customElements, document.createElement('p').localName].join();
+    const before = read(), methods = [[Function.prototype, 'call'], [Function.prototype, 'apply'], [Reflect, 'apply'], [WeakMap.prototype, 'get'], [Map.prototype, 'get']];
+    const originals = methods.map(([o, k]) => o[k]);
+    let after;
+    for (const [o, k] of methods) o[k] = () => { throw new Error('replaced ' + k); };
+    try { after = read(); } catch (e) { after = e.message; }
+    methods.forEach(([o, k], i) => { o[k] = originals[i]; });
+    check(after === before, 'members use what the page replaced: ' + after);
     History.prototype.replaceState.call(iw.history, 77, '');
     check(descriptor(History.prototype, 'state').get.call(iw.history) === 77 && history.state === null, 'borrowed history receiver');
     Document.prototype.open.call(idoc);
