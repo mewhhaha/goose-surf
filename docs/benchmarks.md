@@ -372,13 +372,6 @@ three browsers together with `--bust-cache`.
 
 ## Refresh the README charts
 
-Start in the repository root after the [source build](../README.md#build-from-source).
-To measure Goose Surf and reuse the saved reference results, run
-
-```sh
-python3 tools/update-benchmarks.py
-```
-
 The times come from the [workflow](#overall-against-chromium). To publish those of another run, download its
 `speed-result` artifact and record it:
 
@@ -388,7 +381,14 @@ python3 tools/bench-overall.py record speed-result.json
 python3 tools/update-benchmarks.py --render
 ```
 
-`update-benchmarks.py` on its own refreshes the memory figures. It builds and packs Goose Surf, runs the 24 tasks above plus startup,
+To refresh the memory figures, start in the repository root after the
+[source build](../README.md#build-from-source) and run
+
+```sh
+python3 tools/update-benchmarks.py
+```
+
+This builds and packs Goose Surf, runs the 24 tasks above plus startup,
 animation timing and live capture, then updates the README, SVGs, tables and
 raw data. It reuses the saved Chromium and Kitesurf trials, so the usual
 refresh needs neither reference browser. The report lists when each set of trials ran.
