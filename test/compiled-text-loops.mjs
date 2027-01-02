@@ -119,8 +119,44 @@ changed('from Object', () => { delete P.charAt; Object.prototype.charAt = () => 
 return lines.join('\n');
 })()`;
 
-const wanted = runInNewContext(results).split('\n');
-assert.ok(!wanted.some(line => / compiled /.test(line)), 'the reference agrees with itself');
+// Random functions of the same kind: conditions with && and || over what comparisons meet, and the jumps around them.
+const random = seed => {
+  const below = n => { seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x6d2b79f5 | 0; return ((seed ^ seed >>> 13) >>> 0) % n; };
+  const one = (...all) => all[below(all.length)];
+  const atom = () => {
+    const x = one('a', 'b', 'i', 'c');
+    if (below(4) === 0) return one(`${x} >= 48 && ${x} <= 57`, `${x} >= 1 && ${x} <= 3`, x, `!${x}`, `${x} == null`, `${x} === 'x'`);
+    const y = one('0', '1', '2', '3', '48', '57', '-1', '2.5', '97', 'NaN', 'a', 'b', 'i', 'c'), op = one('<', '<=', '>', '>=', '==', '!=', '===', '!==');
+    return below(6) ? `${x} ${op} ${y}` : `${y} ${op} ${x}`;
+  };
+  const condition = depth => {
+    if (!depth || below(3) === 0) return atom();
+    const both = `(${condition(depth - 1)}) ${one('&&', '||')} (${condition(depth - 1)})`;
+    return one(both, both, both.replace(/^\(([^()]*)\)/, '$1'), `!(${both})`);
+  };
+  const statement = depth => {
+    const test = condition(below(4)), kind = depth ? below(10) : 0;
+    if (kind < 3) return one(`if (${test}) r += 2; else r -= 1;`, `r += (${test}) ? 3 : 5;`, 't += s.charAt(i);', `r += s.charCodeAt(i + ${one('0', '1', '-1', '0.5', '-0.5')}) | 0;`, `if (${test}) continue;`,
+      `x = ${test};`, `t += ${one('i', 'c', 'a', 's[i]', 't.length')};`, `if (${test}) t += 'y';`, '++c;', 'c--;', 'r += c++;', 'r += ++c;');
+    if (kind < 5) return `if (${test}) { ${statement(depth - 1)} ${statement(depth - 1)} } else { ${statement(depth - 1)} }`;
+    return one(`{ let k = 0; do k++; while (k < 3 && (${test})); r += k; }`, `{ let k = 0; while (${test} || k < 2) { if (++k > 4) break; r += k; } }`, `for (let j = 0; j < 3 && (${test}); j++) r += j;`, `if (${test}) break;`);
+  };
+  return `(a, b, s) => { let r = 0, t = '', x = 0, c = 0; for (let i = 0; i < 7; i++) { c = s.charCodeAt(i); ${Array.from({length: 1 + below(4)}, () => statement(2)).join(' ')} } return [r, t, x, c].map(String).join(); }`;
+};
+const functions = Array.from({length: 600}, (_, i) => random(i * 7919 + 1));
+const randomResults = `(() => {
+const values = [0, 1, 2, 48, 57, 97.5, NaN, '1', 'x', '', null, undefined, true, -0, 1e9], texts = ['abc', '0123456789', '', 'x\\u00e9\\ud83d\\ude00z'];
+return [${functions.join(',\n')}].map(f => {
+  const go = () => Array.from({length: 10}, (_, k) => { try { return f(values[(k * 7 + 3) % 15], values[(k * 4 + 1) % 15], texts[k % 4]); } catch (e) { return e.name; } }).join('|');
+  const before = go();
+  for (let k = 0; k < 7; k++) go();
+  const after = go();
+  return JSON.stringify(before === after ? before : before + ' compiled ' + after);
+}).join('\\n');
+})()`;
+
+const wanted = new Map([results, randomResults].map(source => [source, runInNewContext(source).split('\n')]));
+assert.ok(![...wanted.values()].flat().some(line => / compiled /.test(line)), 'the reference agrees with itself');
 try {
   const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String((await once(host.stdout, 'data'))[0]))[0]);
   const page = await browser.newPage();
@@ -129,12 +165,14 @@ try {
   const {frameTree} = await cdp.send('Page.getFrameTree');
   const {executionContextId} = await cdp.send('Page.createIsolatedWorld', {frameId: frameTree.frame.id, worldName: 'loops'});
   for (const [world, contextId] of [['page', undefined], ['isolated', executionContextId]]) {
-    const {result, exceptionDetails} = await cdp.send('Runtime.evaluate', {expression: results, contextId, returnByValue: true});
-    assert.ok(!exceptionDetails, `${world}: ${exceptionDetails?.exception?.description}`);
-    const got = result.value.split('\n'), at = got.findIndex((line, i) => line !== wanted[i]);
-    assert.ok(at < 0 && got.length === wanted.length, `${world}, line ${at}:\n  Surf ${got[at]}\n  Node ${wanted[at]}`);
+    for (const [expression, lines] of wanted) {
+      const {result, exceptionDetails} = await cdp.send('Runtime.evaluate', {expression, contextId, returnByValue: true});
+      assert.ok(!exceptionDetails, `${world}: ${exceptionDetails?.exception?.description}`);
+      const got = result.value.split('\n'), at = got.findIndex((line, i) => line !== lines[i]);
+      assert.ok(at < 0 && got.length === lines.length, `${world}, line ${at}:\n  Surf ${got[at]}\n  Node ${lines[at]}\n  ${expression === results ? '' : functions[at]}`);
+    }
   }
-  console.log(`Loops over text: ok, ${wanted.length} results (${native ? 'native' : 'node'})`);
+  console.log(`Loops over text: ok, ${[...wanted.values()].flat().length} results (${native ? 'native' : 'node'})`);
   await browser.close();
 } finally {
   host.kill();
