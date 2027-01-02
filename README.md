@@ -11,12 +11,6 @@ Independent review for public browsing is still pending.
 
 ## Benchmark highlights
 
-[System load](docs/benchmarks.md#system-load-and-timing) can change the
-rankings. In [two fresh comparisons](docs/issue-review.md#row-filtering-and-replacement)
-at `4b60983`, Goose Surf filtered records 0.12–0.62 ms faster than
-Chromium. Chromium replaced DOM rows 0.63–0.79 ms faster. We rotated
-which browser ran first.
-
 <!-- benchmarks:highlights -->
 
 Against saved Chromium and Kitesurf results, Goose Surf was fastest on **7 of 24 local tasks** and used the least

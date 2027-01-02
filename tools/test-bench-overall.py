@@ -92,6 +92,8 @@ class Results(unittest.TestCase):
         self.assertAlmostEqual(floors["dom"], 100 / 0.95 - 100)
         self.assertIn("the last column is the noise", bench.summary(noise))
         self.assertIn("| +0% (-2 to +5) |", bench.summary(noise))
+        self.assertIn("| `dom` | 5.3% |", bench.noise_table(noise))
+        self.assertEqual({line.count("|") for line in bench.noise_table(noise).split("\n\n")[0].split("\n")}, {7})
         builds = {"goose": SAME, "baseline": OTHER}
         small = bench.summary(self.collect(blocks(0, 0.5, 1.03), builds=builds), floors)
         self.assertIn("| -3%, noise |", small)

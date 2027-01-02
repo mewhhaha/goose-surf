@@ -378,6 +378,18 @@ def noise_floor(data):
             for name, values in ratios(data, "goose", "baseline").items()}
 
 
+def noise_table(data):
+    """The noise of every task and group, as Markdown."""
+    floor = noise_floor(data)
+    cells = [f"{name} ({len(GROUPS[name])})" if name in GROUPS else "**Overall**" if name == "all" else f"`{name}`" for name in floor]
+    order = sorted(range(len(floor)), key=lambda i: cells[i].startswith("`"))
+    values = list(floor.values())
+    lines = ["| | Noise | | Noise | | Noise |", "| --- | ---: | --- | ---: | --- | ---: |"]
+    rows = [f"{cells[i]} | {values[i]:.1f}%" for i in order]
+    lines += ["| " + " | ".join(rows[i:i + 3] + [" | "] * (3 - len(rows[i:i + 3]))) + " |" for i in range(0, len(rows), 3)]
+    return "\n".join(lines + [""] + machines(data))
+
+
 def number(value):
     return f"{value:,.0f}" if value >= 1000 else f"{value:.1f}" if value >= 100 else f"{value:.2f}"
 
@@ -489,8 +501,8 @@ def machines(data):
                and any(not job["times"].get(task, {}).get(kind) for kind in kinds("baseline" in data["builds"]))]
     lines += ["", f"{data['chromium']}" + (f", comp0 `{data['comp0']}`" if data["comp0"] else "") + f", {data['measured']}. "
               "Ratios are medians over the jobs, with the lowest and the highest in brackets, and each comes from one machine. "
-              f"A block of trials counts only if other programs used at most {data['limit']:g} CPUs and the hypervisor kept "
-              f"at most {data['steal']:g}% of the CPU time."]
+              f"A block of trials counts only if other programs used at most {data['limit']:g} CPUs"
+              + (f" and the hypervisor kept at most {data['steal']:g}% of the CPU time." if data["steal"] < 100 else ".")]
     if missing:
         lines += ["", f"No block counted for {', '.join(missing)}. A job without all tasks of a group doesn’t count for that group."]
     if len(jobs) < 5:
@@ -524,7 +536,8 @@ def render():
         start, end = f"<!-- benchmarks:{name} -->", f"<!-- /benchmarks:{name} -->"
         require(text.count(start) == text.count(end) == 1, f"Missing or duplicated markers for {name}")
         before, tail = text.split(start)
-        text = before + start + "\n\n" + summary(data, floors()) + "\n\n" + end + tail.split(end)[1]
+        body = noise_table(data) if name == "noise" else summary(data, floors())
+        text = before + start + "\n\n" + body + "\n\n" + end + tail.split(end)[1]
     return text
 
 

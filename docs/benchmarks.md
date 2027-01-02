@@ -22,16 +22,55 @@ and `interact` uses the Select page. Every visit has a new context, so nothing c
 A failing test can end early, so the goal is only met if no test passes in Chromium and fails in Goose Surf.
 This definition was written down before the first measurement. It doesn’t change to suit a result.
 
-[`tools/bench-overall.py`](../tools/bench-overall.py) runs both browsers in one session on one machine. Every block of
-trials starts both browsers, throws away a warmup and alternates which goes first. The order of the tasks differs
-between sessions. A block counts only if other programs kept few CPUs busy while it ran, and is repeated if not,
-whatever its result was. [The raw trials](overall.json) say how busy the machine was.
+The [Speed comparison workflow](../.github/workflows/speed-comparison.yml) measures it on GitHub’s hosted runners. It is
+started by hand, with the commit to measure, a second one to compare it with, the group of tasks and the number of jobs:
+
+```sh
+gh workflow run speed-comparison.yml -f ref=my-branch -f against=main -f group=all -f repeats=5
+```
+
+- Every job measures all browsers on one machine. Each block of trials starts them all, throws away a warmup and
+  rotates which goes first. Every job has the tasks in another order.
+- Times are only divided within a job. The result is the median of the jobs’ ratios, with the lowest and the highest.
+  It takes at least 5 jobs.
+- A block counts only if other programs used at most 0.5 CPUs while it ran, at most 1 in any second, and the hypervisor
+  kept at most 3% of the CPU time. This rule was set before the first run. A block that doesn’t count is repeated up
+  to twice, whatever its result was, and the summary says how many there were.
+- The runners are virtual machines with 4 CPUs. That may favor either browser compared with a desktop that has 16
+  threads. Chromium spreads its work over more threads, so it has more to gain from more CPUs.
+
+A full run with two commits takes about 21 minutes per job. The summary is on the page of the run, and its raw trials
+are in the artifacts.
 
 <!-- benchmarks:overall -->
 
 Not measured yet.
 
 <!-- /benchmarks:overall -->
+
+### How much of a difference is noise
+
+One build measured against itself shows how far two equal builds can seem apart. For each task the noise is the largest
+difference that any job found. The workflow calls a commit faster or slower than another only if the median difference
+is larger than that.
+
+<!-- benchmarks:noise -->
+
+Not measured yet.
+
+<!-- /benchmarks:noise -->
+
+### On a desktop
+
+[`tools/bench-overall.py`](../tools/bench-overall.py) also runs on a desktop, and repeats blocks until the machine was
+quiet enough. This one never was for long: 11 blocks of a single job counted. They are here as a cross-check only and
+are not part of any figure above.
+
+<!-- benchmarks:desktop -->
+
+Not measured yet.
+
+<!-- /benchmarks:desktop -->
 
 ## Chart data
 
