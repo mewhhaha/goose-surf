@@ -1,0 +1,59 @@
+name: WPT lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sweep:
+    uses: ./.github/workflows/wpt-sweep.yml
+    with:
+      engines: node,native,chromium
+      jobs: '1'
+      max_parallel: '3'
+      only: lab/urls.json
+  debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1 python3-venv poppler-utils qpdf fonts-liberation fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+          npm ci --prefix examples
+          bash build.sh --browser
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - run: |
+          install -D -m 0644 .wpt-ci/fonts/Ahem.ttf ~/.local/share/fonts/Ahem.ttf
+          fc-cache -f
+          cd .kitesurf-wpt-ci
+          CI=1 npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts --prod=false
+      - name: Run
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: mkdir -p out/lab; bash lab/refs.sh 2>&1 | tee out/lab/log.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: lab
+          path: out/lab
