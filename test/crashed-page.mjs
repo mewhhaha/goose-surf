@@ -1,5 +1,5 @@
-// A page whose process ends tells its clients that its frames are gone, and
-// then once of the crash. Playwright ends with "Frame has been detached" when
+// A page whose process ends tells its clients which frames of other processes
+// went with it, and then once of the crash. Playwright ends with "Frame has been detached" when
 // it hears about one of them after that.
 // KS_HOST names a native host; without it the Node host runs. With --chromium
 // CHROMIUM has to do the same.
@@ -104,12 +104,13 @@ try {
     const sent = new Set(events.slice(0, crash).filter(e => e.method === 'Network.requestWillBeSent').map(e => e.params.requestId));
     const after = events.slice(crash + 1).filter(e => !(e.method.startsWith('Network.') && e.method !== 'Network.requestWillBeSent' && sent.has(e.params.requestId)));
     const attached = events.filter(e => e.method === 'Page.frameAttached').map(e => e.params);
-    const detached = events.slice(0, crash).filter(e => e.method === 'Page.frameDetached').map(e => e.params);
-    // The frame in another one goes with that, and isn't told of.
-    const outer = attached.filter(f => !attached.some(x => x.frameId === f.parentFrameId));
-    assert.deepEqual([attached.length, outer.length], [3, 2], `round ${round}, the page's frames`);
+    // Chromium also says 'swap' as a frame gets a process of its own.
+    const detached = events.slice(0, crash).filter(e => e.method === 'Page.frameDetached' && e.params.reason === 'remove').map(e => e.params.frameId);
+    const near = frameTree.childFrames.find(f => f.frame.url.endsWith('/near')).frame.id;
+    const far = attached.filter(f => f.frameId !== near && f.parentFrameId !== near).map(f => f.frameId);
+    assert.deepEqual([attached.length, far.length], [3, 1], `round ${round}, the page's frames`);
     assert.deepEqual(after, [], `round ${round}, after the crash`);
-    assert.deepEqual(detached.map(f => [f.frameId, f.reason]).sort(), outer.map(f => [f.frameId, 'remove']).sort(), `round ${round}, the frames that are gone`);
+    assert.deepEqual(detached, far, `round ${round}, the frame with a process of its own`);
     assert.deepEqual(crashes.toSorted(), ['Inspector.targetCrashed', 'Target.targetCrashed'], `round ${round}, each once`);
     if (!reference) await until('end of the other process', () => family().length <= idle);
   }
