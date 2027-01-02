@@ -19,7 +19,7 @@
       "patches": {
         "test/wpt-exec.patch": "36a5fc7033c832dda1e8510b69ec848fc19ce4865c1b39ba793724fb57c3a87d",
         "test/wpt-fresh-context.patch": "47868a546c9c9fdf16cfa7fe2c034d0cff008736a26a6df4ab78f899dda503de",
-        "test/wpt-testdriver.patch": "111e349e50cb340ef2b6f7644ef09eedbcdeec221a9d27441a437bbf813614b3",
+        "test/wpt-testdriver.patch": "5413080a2788b71b24adbdf723f1140f88849c9572a735034c9a45fc8bd0d71d",
         "test/wpt-hosts.mjs": "60ebdc3ef9e3172242c6bb3d15f34939157c29c0d4050db009d5e9aa2c3b4fc1",
         "test/wpt-transport.mjs": "3cfe928c9d1f57e6f08195a2296977885573f2bf14421fb6730623fb7083e04b"
       },

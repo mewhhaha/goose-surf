@@ -227,7 +227,7 @@
  export function createTestdriverBridge({ page, session }) {
    const state = {
      x: 0,
-@@ -382,16 +527,55 @@ export function createTestdriverBridge({ page, session }) {
+@@ -382,16 +527,80 @@ export function createTestdriverBridge({ page, session }) {
      lastClickX: 0,
      lastClickY: 0,
    };
@@ -238,21 +238,42 @@
 +  let io = session;
 +  let left = 0, top = 0;
 +  const popups = new Map(); // page -> its session
++  const contexts = new Map(); // frame ID -> the execution context of its page's own scripts
 +  let permitted = false;
 +
-+  // A frame without a document of its own could keep the runner waiting.
-+  const soon = (promise) => Promise.race([
-+    promise,
-+    new Promise((_, fail) => setTimeout(fail, 1000, new Error("no answer from the frame"))),
-+  ]);
++  const watchContexts = (from) => from.on("Runtime.executionContextCreated", ({ context }) => {
++    if (context.auxData?.isDefault) contexts.set(context.auxData.frameId, context.id);
++  });
++  watchContexts(session);
 +  const places = () => [page, ...popups.keys()].flatMap((tab) =>
 +    tab.isClosed?.() ? [] : (tab.frames?.() ?? [tab]).map((frame) => ({ tab, frame })));
++  const isOwn = ({ tab, frame }) => tab === page && !frame.parentFrame?.();
++
++  // What puppeteer evaluates counts as a gesture of the user, and so would give each frame that
++  // the runner looks into the activation that a test says it must not have.
++  async function evaluateIn(place, expression) {
++    if (isOwn(place)) return place.frame.evaluate(expression);
++    const { tab, frame } = place, main = tab.mainFrame().client;
++    const params = { expression, returnByValue: true };
++    let client = frame.client;
++    if (client === main) {
++      // A frame in a process of its own has a session with nothing else in it. Others share one.
++      client = tab === page ? session : await popups.get(tab);
++      params.contextId = contexts.get(frame._id);
++      if (!params.contextId) throw new Error("the frame has no document yet");
++    }
++    const { result } = await Promise.race([
++      client.send("Runtime.evaluate", params),
++      new Promise((_, fail) => setTimeout(fail, 1000, new Error("no answer from the frame"))),
++    ]);
++    return result.value;
++  }
 +
 +  async function locate(window, place) {
 +    if (!window) return place;
 +    for (const other of places()) {
 +      try {
-+        if (await soon(other.frame.evaluate((id) => globalThis.__ks_td_window === id, window))) return other;
++        if (await evaluateIn(other, `globalThis.__ks_td_window === ${JSON.stringify(window)}`)) return other;
 +      } catch { /* It may be on its way to another document. */ }
 +    }
 +    throw new Error("the window of the command is gone");
@@ -262,14 +283,18 @@
 +    io = tab === page ? session : await popups.get(tab);
 +    left = top = 0;
 +    for (; frame.parentFrame?.(); frame = frame.parentFrame()) {
-+      const element = await frame.frameElement();
-+      const [x, y] = await element.evaluate((e) => {
-+        const { x, y } = e.getBoundingClientRect(), style = getComputedStyle(e);
-+        return [x + e.clientLeft + parseFloat(style.paddingLeft), y + e.clientTop + parseFloat(style.paddingTop)];
++      const { client } = frame.parentFrame();
++      const { backendNodeId } = await client.send("DOM.getFrameOwner", { frameId: frame._id });
++      const { object: { objectId } } = await client.send("DOM.resolveNode", { backendNodeId });
++      const { result } = await client.send("Runtime.callFunctionOn", {
++        objectId, returnByValue: true, functionDeclaration: `function () {
++          const { x, y } = this.getBoundingClientRect(), style = getComputedStyle(this);
++          return [x + this.clientLeft + parseFloat(style.paddingLeft), y + this.clientTop + parseFloat(style.paddingTop)];
++        }`,
 +      });
-+      await element.dispose();
-+      left += x;
-+      top += y;
++      await client.send("Runtime.releaseObject", { objectId });
++      left += result.value[0];
++      top += result.value[1];
 +    }
 +  }
 
@@ -285,7 +310,7 @@
        ...extra,
      });
    }
-@@ -442,13 +626,17 @@ export function createTestdriverBridge({ page, session }) {
+@@ -442,13 +651,17 @@ export function createTestdriverBridge({ page, session }) {
    }
 
    async function keyDown(value) {
@@ -305,7 +330,7 @@
        type: "keyDown",
        key: k.key,
        code: k.code,
-@@ -460,7 +648,7 @@ export function createTestdriverBridge({ page, session }) {
+@@ -460,7 +673,7 @@ export function createTestdriverBridge({ page, session }) {
      });
      const suppressed = (mods & (MOD_CTRL | MOD_META)) !== 0;
      if (k.text && !suppressed) {
@@ -314,7 +339,7 @@
          type: "char",
          key: k.key,
          code: k.code,
-@@ -473,7 +661,8 @@ export function createTestdriverBridge({ page, session }) {
+@@ -473,7 +686,8 @@ export function createTestdriverBridge({ page, session }) {
    }
 
    async function keyUp(value) {
@@ -324,7 +349,7 @@
      const bit = MODIFIER_BIT[k.key];
      state.heldKeys.delete(value);
      if (bit) {
-@@ -486,7 +675,7 @@ export function createTestdriverBridge({ page, session }) {
+@@ -486,7 +700,7 @@ export function createTestdriverBridge({ page, session }) {
        }
        if (!stillHeld) state.modifiers &= ~bit;
      }
@@ -333,7 +358,7 @@
        type: "keyUp",
        key: k.key,
        code: k.code,
-@@ -526,14 +715,42 @@ export function createTestdriverBridge({ page, session }) {
+@@ -526,14 +740,42 @@ export function createTestdriverBridge({ page, session }) {
      await pointerUp(0);
    }
 
@@ -376,7 +401,7 @@
      }
    }
 
-@@ -547,8 +764,8 @@ export function createTestdriverBridge({ page, session }) {
+@@ -547,8 +789,8 @@ export function createTestdriverBridge({ page, session }) {
          return pointerUp(action.button ?? 0);
        case "pointerMove": {
          const origin = action.origin ?? "viewport";
@@ -387,7 +412,7 @@
          return pointerMove(x, y, action.duration ?? 0);
        }
        case "keyDown":
-@@ -556,21 +773,80 @@ export function createTestdriverBridge({ page, session }) {
+@@ -556,21 +798,80 @@ export function createTestdriverBridge({ page, session }) {
        case "keyUp":
          return keyUp(action.value);
        case "scroll":
@@ -437,7 +462,7 @@
 +      case "label":
 +      case "role": {
 +        if (!Number.isSafeInteger(item.id)) throw new Error("invalid request id");
-+        if (place.frame.parentFrame?.() || place.tab !== page) throw new Error("only for elements of the test's own window");
++        if (!isOwn(place)) throw new Error("only for elements of the test's own window");
 +        const { result } = await session.send("Runtime.evaluate", {
 +          expression: `globalThis.__ks_td.pending[${item.id}].element`,
 +        });
@@ -471,7 +496,7 @@
        default:
          throw new Error(`unknown testdriver action: ${item.action}`);
      }
-@@ -582,8 +858,8 @@ export function createTestdriverBridge({ page, session }) {
+@@ -582,8 +883,8 @@ export function createTestdriverBridge({ page, session }) {
      return JSON.stringify(t.queue.splice(0));
    })()`;
 
@@ -482,7 +507,7 @@
      return `(() => {
        const t = globalThis.__ks_td;
        const p = t && t.pending[${id}];
-@@ -597,54 +873,71 @@ export function createTestdriverBridge({ page, session }) {
+@@ -597,54 +898,75 @@ export function createTestdriverBridge({ page, session }) {
        pendingWake = true;
        return;
      }
@@ -508,7 +533,6 @@
 -        for (const item of items) {
 -          let error = null;
 +        for (const place of places()) {
-+          const inner = place.tab !== page || place.frame.parentFrame?.();
 +          let items;
            try {
 -            await perform(item);
@@ -517,8 +541,9 @@
 -              0,
 -              200,
 -            )}`;
-+            if (inner && !(await soon(place.frame.evaluate("!!globalThis.__ks_td?.queue.length")))) continue;
-+            items = JSON.parse(await place.frame.evaluate(TAKE_QUEUE));
++            // What a slow frame is asked to hand over must not get lost with its answer.
++            if (!isOwn(place) && !(await evaluateIn(place, "!!globalThis.__ks_td?.queue.length"))) continue;
++            items = JSON.parse(await evaluateIn(place, TAKE_QUEUE));
 +          } catch {
 +            continue;
 +          }
@@ -533,7 +558,7 @@
 +              )}`;
 +            }
 +            try {
-+              await place.frame.evaluate(settleSource(item.id, error, result));
++              await evaluateIn(place, settleSource(item.id, error, result));
 +            } catch {}
            }
 -          try {
@@ -572,7 +597,11 @@
 -  return { drain, reset };
 +  // A window that the test has opened can send commands, too, and be sent some.
 +  function adopt(popup) {
-+    popups.set(popup, popup.createCDPSession());
++    popups.set(popup, popup.createCDPSession().then(async (own) => {
++      watchContexts(own);
++      await own.send("Runtime.enable");
++      return own;
++    }));
 +    popups.get(popup).catch(() => popups.delete(popup));
 +    // Only some browsers give a popup the scripts of the page that opened it.
 +    popup.evaluateOnNewDocument(TESTDRIVER_HOOK_SOURCE).catch(() => {});

@@ -63,42 +63,60 @@ export async function checkNavigation({createTestdriverBridge, attachTestdriverB
 
 // Commands from a frame and for a popup go to the page and the place that has the window.
 export async function checkWindows({createTestdriverBridge}) {
-  const sent = [], answers = [];
-  const sessionOf = name => Object.assign(new EventEmitter(), {send: async (method, data) => {
+  const sent = [], answers = [], frames = new Map();
+  // Chromium has a process, and so a client, for some frames. All others share that of their page.
+  const clientOf = name => Object.assign(new EventEmitter(), {send: async (method, data) => {
+    if (method === 'Runtime.evaluate') {
+      assert(!('userGesture' in data), 'looking into a frame must not activate it');
+      const frame = [...frames.values()].find(f => data.contextId ? f.context === data.contextId : f.client.name === name);
+      return {result:{value:frame.answer(data.expression)}};
+    }
+    if (method === 'DOM.getFrameOwner') return {backendNodeId:data.frameId};
+    if (method === 'DOM.resolveNode') return {object:{objectId:data.backendNodeId}};
+    if (method === 'Runtime.callFunctionOn') return {result:{value:frames.get(data.objectId).at}};
+    if (method === 'Runtime.releaseObject' || method === 'Runtime.enable') return {};
     sent.push([name, method, data]);
     if (method === 'Network.getCookies') return {cookies:[{name:'a', value:'1', domain:'own.test', path:'/', expires:-1, sameSite:'Lax'}]};
     if (method === 'WebAuthn.enable') throw new Error("'WebAuthn.enable' wasn't found");
-  }});
-  const frameOf = (url, mark, queue, parent, at) => ({
-    url: () => url, parentFrame: () => parent,
-    frameElement: async () => ({evaluate: async () => at, dispose: async () => {}}),
-    async evaluate(source, id) {
-      if (typeof source === 'function') return mark === id;
-      if (source.startsWith('!!')) return queue.length > 0;
-      if (source.includes('queue.splice')) return queue.length ? JSON.stringify(queue.splice(0)) : null;
-      answers.push([url, /p\.(resolve|reject)\((.*)\);/.exec(source).slice(1, 3).join(' ')]);
-    },
-  });
-  const pageOf = (...frames) => ({frames: () => frames, url: () => frames[0].url(), isClosed: () => false,
-    evaluateOnNewDocument: async () => {}, createCDPSession: async () => sessionOf('popup')});
+  }, name});
+  const frameOf = (url, mark, queue, client, context, parent, at) => {
+    const frame = {url:() => url, parentFrame:() => parent, _id:url, client, context, at,
+      answer(source) {
+        if (source.includes('__ks_td_window ===')) return source.endsWith(JSON.stringify(mark));
+        if (source.startsWith('!!')) return queue.length > 0;
+        if (source.includes('queue.splice')) return queue.length ? JSON.stringify(queue.splice(0)) : null;
+        answers.push([url, /p\.(resolve|reject)\((.*)\);/.exec(source).slice(1, 3).join(' ')]);
+      },
+      evaluate: async source => frame.answer(source)};
+    frames.set(url, frame);
+    return frame;
+  };
+  const tell = (session, ...list) => list.forEach(({_id, context}) =>
+    session.emit('Runtime.executionContextCreated', {context:{id:context, auxData:{frameId:_id, isDefault:true}}}));
+  const pageOf = (session, ...list) => ({frames:() => list, mainFrame:() => list[0], url:() => list[0].url(), isClosed:() => false,
+    evaluateOnNewDocument: async () => {}, createCDPSession: async () => session});
   const command = (id, name, ...values) => ({id, action:'command', args:{name, values}, window:null});
+  const session = clientOf('page'), own = clientOf('puppeteer'), apart = clientOf('apart');
   const main = frameOf('https://own.test/', null, [
     {...command(1, 'get_named_cookie', 'a'), window:'there'}, command(2, 'get_named_cookie', 'b'), command(3, 'add_virtual_authenticator', {}),
-    {id:4, action:'click', args:{x:1, y:2}, window:'nowhere'}]);
+    {id:4, action:'click', args:{x:1, y:2}, window:'nowhere'}], own, 1);
   const child = frameOf('https://other.test/in', 'in', [
-    command(1, 'set_permission', {descriptor:{name:'midi'}, state:'granted'}), {id:2, action:'click', args:{x:5, y:6}, window:null}], main, [30, 40]);
-  const inner = frameOf('https://other.test/inner', 'inner', [
-    {id:1, action:'actions', args:{sources:[{type:'wheel', actions:[{type:'scroll', x:1, y:1, deltaX:0, deltaY:9}]}]}, window:null}], child, [100, 200]);
-  const popup = pageOf(frameOf('https://own.test/popup', 'there', []));
-  const bridge = createTestdriverBridge({page: pageOf(main, child, inner), session: sessionOf('page')});
-  bridge.adopt(popup);
+    command(1, 'set_permission', {descriptor:{name:'midi'}, state:'granted'}), {id:2, action:'click', args:{x:5, y:6}, window:null}], own, 2, main, [30, 40]);
+  const inner = frameOf('https://far.test/inner', 'inner', [
+    {id:1, action:'actions', args:{sources:[{type:'wheel', actions:[{type:'scroll', x:1, y:1, deltaX:0, deltaY:9}]}]}, window:null}], apart, 3, child, [100, 200]);
+  const other = clientOf('popup'), there = frameOf('https://own.test/popup', 'there', [], clientOf('puppeteer popup'), 4);
+  const bridge = createTestdriverBridge({page:pageOf(null, main, child, inner), session});
+  tell(session, main, child);
+  bridge.adopt(pageOf(other, there));
+  await setImmediate();
+  tell(other, there);
   await bridge.drain();
   assert.deepEqual(answers, [
     ['https://own.test/', 'resolve {"name":"a","value":"1","path":"/","domain":"own.test","sameSite":"Lax"}'],
     ['https://own.test/', 'reject new Error("testdriver get_named_cookie failed: no such cookie: b")'],
     ['https://own.test/', `reject new Error("testdriver add_virtual_authenticator failed: 'WebAuthn.enable' wasn't found")`],
     ['https://own.test/', 'reject new Error("testdriver click failed: the window of the command is gone")'],
-    ['https://other.test/in', 'resolve null'], ['https://other.test/in', 'resolve undefined'], ['https://other.test/inner', 'resolve undefined'],
+    ['https://other.test/in', 'resolve null'], ['https://other.test/in', 'resolve undefined'], ['https://far.test/inner', 'resolve undefined'],
   ]);
   const input = sent.filter(([, method]) => method === 'Input.dispatchMouseEvent').map(([name, , {type, x, y}]) => [name, type, x, y]);
   assert.deepEqual(input, [['page', 'mouseMoved', 35, 46], ['page', 'mousePressed', 35, 46], ['page', 'mouseReleased', 35, 46], ['page', 'mouseWheel', 131, 241]]);
