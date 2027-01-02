@@ -495,9 +495,43 @@ try {
         handler.set.call(target, null);
       }
     }
+    for (const wrong of [1, {}, document, Object.create(window), new Proxy(window, {})]) {
+      check(throwsType(() => descriptor(window, 'document').get.call(wrong)), 'wrong receiver of window.document');
+    }
+    check(descriptor(window, 'document').get.call(undefined) === document, 'window.document without a receiver');
+
+    // What a page does to the methods these members are built with doesn't reach them.
+    const read = () => [window.document === document, document.readyState, document.hasFocus(), location.href, history.length, customElements === window.customElements, document.createElement('p').localName].join();
+    const before = read(), methods = [[Function.prototype, 'call'], [Function.prototype, 'apply'], [Reflect, 'apply'], [WeakMap.prototype, 'get'], [Map.prototype, 'get']];
+    const originals = methods.map(([o, k]) => o[k]);
+    let after;
+    for (const [o, k] of methods) o[k] = () => { throw new Error('replaced ' + k); };
+    try { after = read(); } catch (e) { after = e.message; }
+    methods.forEach(([o, k], i) => { o[k] = originals[i]; });
+    check(after === before, 'members use what the page replaced: ' + after);
+    // Exercise the common receiver first, then change the state or receiver
+    // without replacing the compiled function.
+    const readState = (d, l) => [d.readyState, l.href];
+    for (let i = 0; i < 1000; i++) readState(document, location);
+    const inert = document.implementation.createHTMLDocument('');
+    const oldURL = location.href;
+    history.replaceState(null, '', '#live-href');
+    const [ready, href] = readState(document, location);
+    check(ready === 'complete' && href === oldURL.split('#')[0] + '#live-href', 'local getters read live state');
+    check(readState(inert, iw.location).join() === 'complete,' + iw.location.href, 'inert and frame receivers');
+    history.replaceState(null, '', oldURL);
+    const focusWindow = window.focus;
+    const extra = { toString() { throw new Error('focus coerced its argument'); } };
+    for (let i = 0; i < 1000; i++) focusWindow(extra);
+    check(focusWindow.call(iw, extra) === undefined && idoc.hasFocus(), 'focus borrowed by frame');
+    check(iw.focus.call(window) === undefined && !idoc.hasFocus(), 'focus borrowed by parent');
+    check(focusWindow.call(null) === undefined && focusWindow.call(undefined) === undefined, 'bare focus');
+    check(throwsType(() => focusWindow.call(document)) && throwsType(() => new focusWindow()), 'invalid focus receiver or constructor');
     History.prototype.replaceState.call(iw.history, 77, '');
     check(descriptor(History.prototype, 'state').get.call(iw.history) === 77 && history.state === null, 'borrowed history receiver');
     Document.prototype.open.call(idoc);
+    check(readState(idoc, iw.location)[0] === 'loading' && document.readyState === 'complete', 'reopened frame state');
+    check(descriptor(Document.prototype, 'readyState').get.call(idoc) === 'loading', 'borrowed live frame state');
     Document.prototype.write.call(idoc, '<!doctype html><title>reopened</title><p>child</p>');
     Document.prototype.close.call(idoc);
     check(idoc === iw.document && idoc.title === 'reopened' && document.title === 'IDL Test', 'document.open receiver');
@@ -528,6 +562,65 @@ try {
     return issues;
   });
   assert.deepEqual(workerAndFrame, [], 'Worker/iframe checks: ' + workerAndFrame.join('; '));
+
+  // The engine answers `document` and createElement itself in compiled code. A
+  // member of another window still has to run there, in frames of this window,
+  // in a window whose frame is gone, and not at all in one of another origin.
+  const borrowed = await page.evaluate(async other => {
+    const issues = [];
+    const check = (cond, msg) => { if (!cond) issues.push(msg); };
+    const get = (w, k) => Object.getOwnPropertyDescriptor(w, k).get;
+    const refused = f => { try { f(); } catch { return true; } return false; };
+    const hot = f => { let all = true; for (let i = 0; i < 3000; i++) all = f() && all; return all; };
+    const frame = async set => {
+      const f = document.createElement('iframe');
+      set(f);
+      await new Promise(resolve => { f.onload = resolve; document.body.append(f); });
+      return f;
+    };
+    const same = await frame(f => { f.src = '/inner'; }), w = same.contentWindow, d = w.document;
+    const mine = new Function('return document'), theirs = w.eval('(() => document)'), make = w.eval(`(() => document.createElement('p'))`);
+    const borrow = when => {
+      for (const [from, to] of [[window, w], [w, window]]) {
+        for (const key of ['window', 'document', 'navigator', 'history', 'location', 'customElements']) {
+          const g = get(from, key);
+          check(hot(() => g.call(to) === to[key]), `${when}: borrowed ${key}`);
+        }
+      }
+      check(hot(() => mine() === document && theirs() === d && mine() !== theirs()), `${when}: document of each window`);
+      check(hot(() => make().ownerDocument === d && make() instanceof w.HTMLElement), `${when}: element of the frame`);
+      const create = document.createElement;
+      check(hot(() => { const e = create.call(d, 'p'); return e.ownerDocument === d && e instanceof w.HTMLElement; }), `${when}: borrowed createElement`);
+      check(hot(() => create.call(document, 'p').ownerDocument === document), `${when}: own createElement`);
+    };
+    borrow('in a frame');
+    for (const key of ['window', 'document']) {
+      check(refused(() => Object.defineProperty(w, key, { get: () => 1 })) && !Reflect.deleteProperty(w, key) && !Reflect.set(w, key, 1) && w.document === d, 'replaced ' + key);
+    }
+    same.remove();
+    borrow('in a removed frame');
+
+    // A document that takes the place of the first one of a window.
+    const again = document.createElement('iframe');
+    again.src = "javascript:'<p>second</p>'";
+    const loaded = new Promise(resolve => { again.onload = resolve; });
+    document.body.append(again);
+    const old = again.contentDocument, kept = again.contentWindow, now = kept.eval('(() => document)');
+    check(hot(() => now() === old), 'first document of a window');
+    await loaded;
+    check(again.contentWindow === kept && again.contentDocument !== old, 'the window stays');
+    check(hot(() => now() === again.contentDocument && get(window, 'document').call(kept) === again.contentDocument), 'second document of a window');
+
+    for (const [name, set] of [['another origin', f => { f.src = other; }], ['a sandbox', f => { f.sandbox = 'allow-scripts'; f.srcdoc = '<p>a</p>'; }]]) {
+      const far = (await frame(set)).contentWindow;
+      for (const key of ['document', 'navigator', 'history', 'customElements']) {
+        check(refused(() => far[key]), `${key} of ${name}`);
+        check(hot(() => refused(() => get(window, key).call(far))), `borrowed ${key} of ${name}`);
+      }
+    }
+    return issues;
+  }, baseUrl.replace('127.0.0.1', 'localhost'));
+  assert.deepEqual(borrowed, [], 'Borrowed members: ' + borrowed.join('; '));
 
   for (const host of ['insecure.test', 'localhost.invalid', '127.example.test']) {
     const url = 'http://' + host + '/';

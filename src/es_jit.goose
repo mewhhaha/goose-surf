@@ -12497,6 +12497,7 @@ recursive fn jit_run_served(es: Es&, ctx: JCallCtx&, limit: i64&, before: HeapMa
         es.gc_free = ctx.free;
         if ctx.els_end > 0 { jit_els_at = ctx.els_at; }
         if done_ok { return cfp, peak_top, ret_u, JIT_SERVED_DONE; }
+        es.jit_steps += 1;
         if !calm || ctx.turns <= 0 || limbs_due(es) { return cfp, peak_top, ret_u, JIT_SERVED_LEFT; }
         let w = es.jit_ops[ctx.jpc];
         let op = w & 255;
@@ -12838,6 +12839,7 @@ recursive fn jit_exec(
     }
 
     loop {
+        es.jit_steps += 1;
         if fn_id != cached_fn_id || cur_world != cached_world {
             cached_fn_id = fn_id;
             cached_world = cur_world;
