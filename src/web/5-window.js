@@ -46,13 +46,15 @@ watches.doms.add(domWatch);
 let document = $.document();
 K.document = document;
 const roGetter = (n, get) => {
-  const fn = function () { checkGlobal(this); return get(this); };
+  const fn = function () { checkGlobal(this); return get(); };
   _defProp(fn, 'name', { value: 'get ' + n, configurable: true });
+  givenBy.set(fn, get);
   return _defProp(G, n, { get: fn, configurable: true, enumerable: true });
 };
 const getter = (n, get, set) => {
   const gfn = function () { checkGlobal(this); return get(this); };
   _defProp(gfn, 'name', { value: 'get ' + n, configurable: true });
+  if (!get.length) givenBy.set(gfn, get);
   const sfn = set ? function (v) { checkGlobal(this); set(v, this); } : function (v) { checkGlobal(this); _defProp(this == null ? G : this, n, { value: v, writable: true, enumerable: true, configurable: true }); };
   _defProp(sfn, 'name', { value: 'set ' + n, configurable: true });
   return _defProp(G, n, { get: gfn, set: sfn, configurable: true, enumerable: true });
@@ -62,7 +64,16 @@ const selfOf = () => G;
 let topOf = selfOf;
 K.setTopGetter = fn => { topOf = fn; };
 roGetter('window', selfOf);
-roGetter('document', () => document);
+// Pages read this one all the time. The engine knows it by its code, and then
+// answers `document` and a plain createElement itself (Es.dom_doc_getter). So it
+// has code of its own, and neither roGetter nor realmMembers makes it.
+_defProp(G, 'document', { get: Object.getOwnPropertyDescriptor({ get document() {
+  if (this === G || this === undefined || this === null) return document;
+  // A window of the same tree, whose own getter says which one is there.
+  if (weakGet(treeState.bindings, this)?.type === 'Window') return this.document;
+  checkGlobal(this);
+  return document;
+} }, 'document').get, configurable: true, enumerable: true });
 roGetter('top', () => topOf());
 for (const n of ['self', 'frames', 'parent']) getter(n, selfOf);
 // Elements are reachable from the global scope by id (and some by name).
@@ -1490,6 +1501,7 @@ const locState = () => {
   const defLoc = (p, get, ro = false) => {
     const g = function () { return get(); };
     _defProp(g, 'name', { value: 'get ' + p, configurable: true });
+    givenBy.set(g, get);
     let s;
     if (!ro) {
       s = function (v) { const u = new URL(K.url); const was = u.hash; u[p] = v; if (p !== 'hash') goTo(u.href); else if (u.hash !== was) { checkLocationNavigation(); hashTo(u.href); } };
