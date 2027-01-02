@@ -3164,9 +3164,12 @@ jobs:
       - &crashed_page
         name: Check what a page that crashed tells its clients
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        env:
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           timeout 120s node test/crashed-page.mjs
           KS_HOST=out/ks-serve timeout 120s node test/crashed-page.mjs
+          timeout 120s node test/crashed-page.mjs --chromium
       - &body_buffers
         name: Check that large bodies are the same bytes on both sides of a page
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
