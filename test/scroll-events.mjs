@@ -52,7 +52,7 @@ export async function scrollResnap({page}) {
 // Content that goes for a while takes the scroll position with it, on both axes
 // and in both writing directions, also when nothing asks for a frame.
 export async function scrollShrunk({page}) {
-  const all = [[146, 0], [0, 200], [146, 200]], both = all.slice(2);
+  const all = [[146, 0], [0, 200], [146, 200]], both = all.slice(2), wrong = [];
   // Content that goes on to the left or upwards has positions below zero.
   for (const [mode, dir, places] of [['horizontal-tb', 'ltr', all], ['vertical-lr', 'ltr', all], ['horizontal-tb', 'rtl', both], ['vertical-rl', 'ltr', both], ['vertical-rl', 'rtl', both]])
     for (const [right, down] of places) for (const whole of [true, false]) for (const name of ['page', 'box']) {
@@ -81,9 +81,10 @@ export async function scrollShrunk({page}) {
       const nearer = (at, most) => Math.sign(at) * Math.min(Math.abs(at), most) || 0;
       const left = whole ? [0, 0] : [nearer(x, side - told.view[0]), nearer(y, side - told.view[1])];
       const what = `${mode} ${dir} ${name} at ${x},${y} ${whole ? 'without' : 'with less'} content`;
-      assert.deepEqual(told.at, left, what);
-      assert.deepEqual(told.trace, left[0] === x && left[1] === y ? [] : [['scroll', ...left], ['scrollend', ...left]], what);
+      const want = left[0] === x && left[1] === y ? [] : [['scroll', ...left], ['scrollend', ...left]];
+      if (JSON.stringify([told.at, told.trace]) !== JSON.stringify([left, want])) wrong.push(`${what}: ${JSON.stringify([told.at, told.trace])}, not ${JSON.stringify([left, want])}`);
     }
+  assert.deepEqual(wrong, []);
 }
 
 export async function scrollDispatch({page, context}) {
