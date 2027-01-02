@@ -1766,6 +1766,34 @@ const learn = (written, name) => {
   if (!simpleInit) initSimple();
   if (SIMPLE_NATIVE.has(name) || name === 'display' || name === 'cursor' || name === 'content') direct.set(written, name);
 };
+// Most elements have the initial value of most properties. Where that is a word
+// that says all, `direct` has the word and what has to hold for it:
+//   [word, name, ...others]   layout says just that word of the property `name`
+//                             (2 stands for all of mask-*, null for none), and
+//                             the element declares none of the others
+//   [null, a, b]              the value is what layout says of both a and b
+const shared = new Map();
+const sharedBy = written => {
+  const p = CSSP.resolveName(written);
+  if (p === 'overflow') return [null, 'overflow-x', 'overflow-y'];
+  if (p === 'mask') return ['none', 2, ...MASK_BORDER_WANTED.split(' ')];
+  if (p === 'mask-border') return ['none', null, ...MASK_BORDER_WANTED.split(' ')];
+  if (!PROPS.has(p) || SHORTS.has(p) || LOGICAL_MAP.has(p) || SPECIAL_NATIVE.has(p) || CLAMPED_NATIVE.has(p) || p in WHOLE ||
+      p === 'overlay' || p.endsWith('color') || p.startsWith('contain-intrinsic-')) return null;
+  const d = PROPS.get(p), word = d.initial;
+  if (!/^[a-z-]+$/.test(word)) return null;
+  if (native(p)) return TEXTUAL.has(p) ? [word, p] : null;
+  return d.inherited || LOGICAL_BACK.has(p) ? null : [word, null, ...wantedFor(p).split(' ').slice(0, 16)];
+};
+const learnShared = (written, el, value) => {
+  let by = shared.get(written);
+  if (by === undefined) shared.set(written, by = sharedBy(written));
+  if (!by || by[0] !== null && by[0] !== value) return;
+  // One element that has it this way shows that it is what scripts are told.
+  if (typeof by[1] === 'string' && by[0] !== null && $.style(el, by[1], '') !== value) return;
+  if (typeof by[1] !== 'string' && $.cascaded(el, by.slice(2).join(' '), false, '')) return;
+  direct.set(written, by);
+};
 const computedDataProto = {
   name(k) {
     const name = DECLS.propName(k);
@@ -1783,7 +1811,7 @@ const computedDataProto = {
   },
   get(p) {
     const el = this.el, pe = this.pe;
-    learn(p, p);
+    if (!direct.has(p)) learn(p, CSSP.resolveName(p));
     if (pe !== '') {
       K.motionCheck(el);
       if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
@@ -1806,8 +1834,13 @@ const computedDataProto = {
         if (had !== undefined) return had;
       }
     }
-    if (!CSSP.isProperty(p) && !p.startsWith('--')) return '';
+    if (!CSSP.isProperty(p) && !p.startsWith('--')) {
+      // No element has it.
+      if (direct.size < 2000) direct.set(p, ['', null]);
+      return '';
+    }
     const val = get(el, p, '');
+    if (!direct.has(p) && !p.startsWith('--')) learnShared(p, el, val);
     const rv2 = $.renderVersion(2), dv2 = $.version();
     if (rv2 !== csRv || dv2 !== csDv) {
       csCache.clear();

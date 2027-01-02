@@ -2392,6 +2392,32 @@ fn mentions_display(es: Es&, text: i64) -> bool {
     }
     return false;
 }
+// A value that many elements have, and what has to hold for it (see learnShared
+// in web/2-c-css-style.js). False if that isn't so for this element.
+recursive fn shared_value(es: Es&, element: Val, n: i64, list: i64) -> Val, bool {
+    let no = v_undef();
+    if es.objs[list].cls != OC_ARRAY || es.objs[list].el_len < 2 { return no, false; }
+    let word = el_get(es, list, 0);
+    let of = el_get(es, list, 1);
+    if word.k != VK_STR {
+        let a, _ = native_layout(es, 1452, element, of, no);
+        let b, _ = native_layout(es, 1452, element, el_get(es, list, 2), no);
+        return a, str_eq(es, a.r, b.r);
+    }
+    let said, _ = native_layout(es, 1452, element, if of.k == VK_NULL { v_str(es.css_names[X_DISPLAY]) } else { of }, no);
+    if of.k == VK_NUM { if !truthy(es, said) { return no, false; } }
+    else if es.strs[said.r].len == 0 { return said, true; }
+    else if of.k == VK_STR && !str_eq(es, said.r, word.r) { return no, false; }
+    let count = es.objs[list].el_len - 2;
+    if count > 0 {
+        var names: i64[16] = [0; 16];
+        if count > names.len { return no, false; }
+        for i in count { names[i] = intern(es, el_get(es, list, i + 2).r); }
+        let hit, _ = style_kept(es, es.cvars[..], es.styles[..], es.nodes[n].style, names[0..count], false, false);
+        if hit >= 0 { return no, false; }
+    }
+    return word, true;
+}
 // The value of a property of a computed style, by its name in CSS or, unless
 // `css`, in script. False leaves it to the JavaScript. The prelude lists in
 // domWatch which names it answers with what layout says, see `direct` there.
@@ -2403,7 +2429,8 @@ recursive fn computed_of(es: Es&, w: i64, r: i64, p: i64, name: Val, css: bool) 
     let e = map_find(es, es.objs[names.r].a, name);
     if e < 0 { return no, false; }
     let prop = val_unpack(es.mapents[e].v);
-    if css && !str_eq(es, prop.r, name.r) { return no, false; }
+    // Some names are as scripts write them, like backgroundColor.
+    if css { for c in str_units(es, name.r) { if c >= 'A' as u16 && c <= 'Z' as u16 { return no, false; } } }
     let target: i64 = es.objs[p].a;
     let of = own_prop(es, target, -(val_unpack(es.els[w + WATCH_STYLE_OF]).r as i64) - 1);
     if of < 0 { return no, false; }
@@ -2429,7 +2456,7 @@ recursive fn computed_of(es: Es&, w: i64, r: i64, p: i64, name: Val, css: bool) 
     let cur_ver = max(es.render_all, es.render_tree);
     if seen.k != VK_NUM || seen.n != cur_ver { return no, false; }
     if !connected { return v_str(A_EMPTY), true; }
-    let id = dict_or(es.css_ids, intern(es, prop.r), -1);
+    let id = if prop.k == VK_STR { dict_or(es.css_ids, intern(es, prop.r), -1) } else { -1 };
     let part = own_prop(es, target, -(val_unpack(es.els[w + WATCH_STYLE_PART]).r as i64) - 1);
     if part >= 0 {
         // Few elements have the pseudo-element that a script asks about.
@@ -2437,6 +2464,7 @@ recursive fn computed_of(es: Es&, w: i64, r: i64, p: i64, name: Val, css: bool) 
         let said, _ = native_layout(es, 1452, element, asked, val_unpack(es.props[part].v));
         return said, es.strs[said.r].len == 0 || said.r as i64 == W_NONE && id == X_CONTENT;
     }
+    if prop.k == VK_OBJ { return shared_value(es, element, n, prop.r); }
     let value, _ = native_layout(es, 1452, element, prop, no);
     let text: i64 = value.r;
     if es.strs[text].len == 0 { return value, true; }
