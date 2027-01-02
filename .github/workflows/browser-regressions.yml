@@ -3152,6 +3152,15 @@ jobs:
         run: |
           timeout 120s node test/raw-uploads.mjs
           KS_HOST=out/ks-serve timeout 120s node test/raw-uploads.mjs
+      - &date_ranges_reference
+        name: Check the ranges of dates against Chromium
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+        run: |
+          timeout 60s node test/date-ranges.mjs --chromium
+          timeout 60s node tools/gen-date-ranges.mjs --check
       - &crashed_page
         name: Check what a page that crashed tells its clients
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -3642,6 +3651,7 @@ jobs:
       - *download_bytes
       - *raw_bodies
       - *raw_uploads
+      - *date_ranges_reference
       - *crashed_page
       - *body_buffers
       - *host_survives

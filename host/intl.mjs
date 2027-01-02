@@ -18,7 +18,8 @@ let service;
 const CLASSES = new Set(['NumberFormat', 'DateTimeFormat', 'PluralRules', 'RelativeTimeFormat', 'ListFormat', 'Collator', 'DisplayNames', 'Segmenter', 'DurationFormat'].filter(c => Intl[c]));
 const METHODS = new Set(['format', 'formatToParts', 'formatRange', 'formatRangeToParts', 'select', 'selectRange', 'compare', 'of', 'resolvedOptions']);
 // Chromium's data for ranges of dates has ordinary spaces where Node's has thin ones.
-const plainSpaces = (method, result) => !method.startsWith('formatRange') ? result :
+// Ranges of numbers keep theirs: those can be within a number, as in French.
+const plainSpaces = (cls, method, result) => cls !== 'DateTimeFormat' || !method.startsWith('formatRange') ? result :
   typeof result === 'string' ? result.replace(/[\u2009\u202f]/g, ' ') : result.map(p => ({...p, value:p.value.replace(/[\u2009\u202f]/g, ' ')}));
 const DATES = new Set(['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']);
 const MOST = 400;
@@ -205,7 +206,7 @@ const run = ({ cls, method, locales, options, args }) => {
     // project proleptic Gregorian/ISO extreme dates modulo 400 years (exact weekday/leap congruence) and patch the year.
     const clipped = args.some(a => typeof a === 'number' && Math.abs(a) > 8.64e15 - 86400000);
     if (!clipped) {
-      return plainSpaces(method, f[method](...args.map(toNodeTemporal)));
+      return plainSpaces(cls, method, f[method](...args.map(toNodeTemporal)));
     }
     const formatExtreme = ms => {
       const ro = f.resolvedOptions();
@@ -293,7 +294,7 @@ const run = ({ cls, method, locales, options, args }) => {
       if (patched) return method === 'formatToParts' ? pts : pts.map(p => p.value).join('');
     }
   }
-  return plainSpaces(method, f[method](...args));
+  return plainSpaces(cls, method, f[method](...args));
 };
 
 export const intl = o => {

@@ -52,6 +52,9 @@ const PARTS = {
   calendar:'2024-01-03 – 2024-01-15',
 };
 
+// Ranges of numbers keep the narrow spaces within a number.
+const NUMBERS = ['12\u202f345–67\u202f890', '1integer:12 1group:\u202f 1integer:345 0literal:– 2integer:67 2group:\u202f 2integer:890'];
+
 // Runs in a page, so it uses nothing from here.
 const write = locales => {
   const at = (...a) => Date.UTC(...a), from = at(2024, 0, 3, 9, 5, 7);
@@ -78,6 +81,10 @@ try {
   browser = reference ? await chromium.launch({ executablePath:process.env.CHROMIUM }) : await chromium.connectOverCDP(/ws:\S+/.exec(String((await once(host.stdout, 'data'))[0]))[0]);
   const page = await (browser.contexts()[0] ?? await browser.newContext()).newPage();
   const seen = await page.evaluate(write, Object.keys(RANGES));
+  assert.deepEqual(await page.evaluate(() => {
+    const f = new Intl.NumberFormat('fr');
+    return [f.formatRange(12345, 67890), f.formatRangeToParts(12345, 67890).map(p => ({ shared:0, startRange:1, endRange:2 })[p.source] + p.type + ':' + p.value).join(' ')];
+  }), NUMBERS, 'ranges of numbers');
   const plain = value => JSON.parse(JSON.stringify(value).replace(/[\u2009\u202f]/g, ' '));
   assert.deepEqual(seen, native || reference ? { ranges:RANGES, parts:PARTS } : plain(write(Object.keys(RANGES))));
   console.log(`Ranges of dates and times are as they are in ${Object.keys(RANGES).length} languages`);
