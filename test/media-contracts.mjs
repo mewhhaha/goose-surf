@@ -369,7 +369,7 @@ export const mediaReceivers = async ({ page }) => {
 
 // The cues of a showing track are over the video, where their settings and those before them
 // leave room. ::cue and the STYLE blocks of their file say how they look, and nothing else does.
-export const cuesOverVideo = async ({ page }) => {
+export const cuesOverVideo = async ({ page, reference }) => {
   const width = 400, height = 240, green = '0,128,0', blue = '0,0,255', red = '255,0,0';
   await page.setViewportSize({ width, height });
   await page.setContent(`<!doctype html><style>
@@ -411,7 +411,8 @@ export const cuesOverVideo = async ({ page }) => {
   await show(['<c.other>X</c>', { snapToLines: false, line: 50, position: 100, align: 'right' }]);
   near(await seen(red), [320 - wide / 5, 90, 320, 110], 'at its place in percent');
   await page.evaluate(() => { v.textTracks[0].cues[0].line = 0; });
-  near(await seen(red), [320 - wide / 5, 0, 320, 20], 'moved by a script');
+  // Chromium leaves it where it was while the video is paused.
+  if (!reference) near(await seen(red), [320 - wide / 5, 0, 320, 20], 'moved by a script');
   // A file says how its own cues look, and no others.
   await show(['XXXXX', { line: 0 }]);
   await page.evaluate(src => new Promise(done => {
