@@ -3250,6 +3250,8 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/page-limits.mjs
           KS_HOST=out/ks-serve timeout 120s node test/page-limits.mjs
+          KS_HOST= timeout 60s node test/playwright-features.mjs drawnElementEvents drawnElementToTopLayer
+          KS_HOST=out/ks-serve timeout 60s node test/playwright-features.mjs drawnElementEvents drawnElementToTopLayer
       - &hostile_files
         name: Open damaged and oversized files on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

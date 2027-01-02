@@ -284,6 +284,13 @@ sum still exceeds the shared limit, it stops the largest children until
 the sample fits. Shared pages count once per process, so the sum can be
 higher than physical memory use. A stopped page reports a crash.
 
+Scripts get an error before that. An `ArrayBuffer` or a WebAssembly memory
+that does not fit in the page's limit throws a `RangeError`, and so does a
+call with a list of more than 1,048,576 arguments. Web storage takes five
+million characters per origin and area and then throws a
+`QuotaExceededError`. A popup that other popups opened one after another
+without the user can open no more popups once there are 20 of them.
+
 For the native Linux host, set `KS_BROWSER_RSS_MIB` to a positive integer
 to include the host and factory in the sampled RSS budget. This setting
 is optional and off by default. It reduces the memory available to page
