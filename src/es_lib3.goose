@@ -599,6 +599,7 @@ fn init_promise(es: Es&) {
     def_fn(es, c, "race", 908, 1);
     def_fn(es, c, "any", 909, 1);
     def_fn(es, c, "withResolvers", 910, 0);
+    def_fn(es, c, "try", 911, 1);
     let sg = make_native(es, 870, "get [Symbol.species]", 0);
     put_accessor(es, c, key_sym(SYM_SPECIES), sg, -1, PF_CONF);
 }
@@ -610,48 +611,201 @@ fn promise_made_by(es: Es&, p: i64, maker: Val) {
     let r = callable_realm(es, maker);
     if r >= 0 && !es.realms[r].gone { es.promises[es.objs[p].a].realm = r as! i32; }
 }
-// Create a promise whose prototype follows newTarget / this constructor.
-recursive fn promise_for_ctor(es: Es&, cv: Val) -> i64, bool {
-    let p = promise_new(es);
-    promise_made_by(es, p, cv);
-    if cv.k == VK_OBJ && cv.r != js_intrinsic(es, C_PROMISE) {
-        let pv, ok = get(es, cv, A_PROTOTYPE);
-        if !ok { return -1, false; }
-        if pv.k == VK_OBJ { es.objs[p].proto = pv.r; }
-    }
-    return p, true;
+
+fn make_promise_fn(es: Es&, id: i64, length: i64) -> i64 {
+    let o = make_native_anon(es, id, length);
+    if es.realms.len >= 2 { es.objs[o].pv = pv_tag(1, world_make(builtin_world(es), 0) as i32); }
+    return o;
 }
 
-recursive fn promise_resolve_static(es: Es&, cv: Val, v: Val) -> i64, bool {
+recursive fn promise_resolving_functions(es: Es&, p: i64) -> i64, i64 {
+    let res, rej = resolving_functions(es, p);
+    if es.realms.len >= 2 {
+        let w = pv_tag(1, world_make(builtin_world(es), 0) as i32);
+        es.objs[res].pv = w;
+        es.objs[rej].pv = w;
+    }
+    return res, rej;
+}
+
+// Fast cached check that Promise.prototype.{constructor,then} and Promise.{[Symbol.species],resolve}
+// are pristine in the active builtin realm. Any mutation to either object bumps es.proto_ver.
+fn promise_stock(es: Es&) -> bool {
+    let r = builtin_world(es);
+    if !es.kept_any && r < es.realms.len && es.realms[r].promise_stock_ver == es.proto_ver { return true; }
+    let p_prom = intrinsic_in(es, r, P_PROMISE);
+    let c_prom = intrinsic_in(es, r, C_PROMISE);
+    let cp = own_prop(es, p_prom, A_CONSTRUCTOR);
+    if cp < 0 || (es.props[cp].flags & PF_ACCESSOR) != 0 || es.props[cp].v != val_pack(v_obj(c_prom)) { return false; }
+    let tp = own_prop(es, p_prom, A_THEN);
+    if tp < 0 || (es.props[tp].flags & PF_ACCESSOR) != 0 || pv_k(es.props[tp].v) != VK_OBJ { return false; }
+    let tfn = pv_r(es.props[tp].v);
+    if es.objs[tfn].cls != OC_NATIVE || es.objs[tfn].a != 901 { return false; }
+    let sp = own_prop(es, c_prom, key_sym(SYM_SPECIES));
+    if sp < 0 || (es.props[sp].flags & PF_ACCESSOR) == 0 { return false; }
+    let sg = es.accessors[prop_access(es.props[sp])].getter;
+    if sg < 0 || es.objs[sg].cls != OC_NATIVE || es.objs[sg].a != 870 { return false; }
+    let rp = own_prop(es, c_prom, A_RESOLVE_KEY);
+    if rp < 0 || (es.props[rp].flags & PF_ACCESSOR) != 0 || pv_k(es.props[rp].v) != VK_OBJ { return false; }
+    let rfn = pv_r(es.props[rp].v);
+    if es.objs[rfn].cls != OC_NATIVE || es.objs[rfn].a != 904 { return false; }
+    if !es.kept_any && r < es.realms.len {
+        mark_proto(es, p_prom);
+        mark_proto(es, c_prom);
+        es.realms[r].promise_stock_ver = es.proto_ver;
+    }
+    return true;
+}
+
+// Fast check whether a Promise instance's SpeciesConstructor is the stock %Promise%.
+fn intrinsic_promise_species(es: Es&, obj: i64) -> bool {
+    if es.objs[obj].count != 0 || es.objs[obj].seed_idx >= 0 { return false; }
+    let p_prom = js_intrinsic(es, P_PROMISE);
+    if es.objs[obj].proto != p_prom { return false; }
+    return promise_stock(es);
+}
+
+// SpeciesConstructor(O, %Promise%)
+recursive fn promise_species_ctor(es: Es&, obj: i64) -> Val, bool {
+    if es.objs[obj].cls == OC_PROMISE && intrinsic_promise_species(es, obj) {
+        return v_obj(js_intrinsic(es, C_PROMISE)), true;
+    }
+    let c, ok = get(es, v_obj(obj), A_CONSTRUCTOR);
+    if !ok { return v_undef(), false; }
+    if c.k == VK_UNDEF { return v_obj(js_intrinsic(es, C_PROMISE)), true; }
+    if c.k != VK_OBJ { return v_undef(), throw_type(es, "Promise constructor property is not an object"); }
+    let s, ok2 = get(es, c, key_sym(SYM_SPECIES));
+    if !ok2 { return v_undef(), false; }
+    if s.k == VK_UNDEF || s.k == VK_NULL { return v_obj(js_intrinsic(es, C_PROMISE)), true; }
+    if is_ctor(es, s) { return s, true; }
+    return v_undef(), throw_type(es, "Promise species is not a constructor");
+}
+
+// NewPromiseCapability(C). Returns (promise, resolve, reject, fast_native_p_or_-1, ok).
+recursive fn new_promise_capability(es: Es&, cv: Val) -> Val, Val, Val, i64, bool {
+    if cv.k == VK_OBJ && cv.r == js_intrinsic(es, C_PROMISE) {
+        let p = promise_new(es);
+        promise_made_by(es, p, cv);
+        let res, rej = promise_resolving_functions(es, p);
+        return v_obj(p), v_obj(res), v_obj(rej), p, true;
+    }
+    if !is_ctor(es, cv) {
+        return v_undef(), v_undef(), v_undef(), -1, throw_type(es, "Promise constructor is not a constructor");
+    }
+    let cap = obj_new(es, -1, OC_ARRAY);
+    el_push(es, cap, v_undef());
+    el_push(es, cap, v_undef());
+    el_push(es, cap, v_undef());
+    let exec = make_promise_fn(es, 923, 2);
+    es.objs[exec].d = 4;
+    el_push(es, exec, v_obj(cap));
+    let base = es.sp;
+    push(es, cv);
+    push(es, v_undef());
+    push(es, v_obj(exec));
+    let pv, ok = construct_at(es, base + 2, 1, cv);
+    if !ok { return v_undef(), v_undef(), v_undef(), -1, false; }
+    let res = el_get(es, cap, 1);
+    let rej = el_get(es, cap, 2);
+    if !is_callable(es, res) || !is_callable(es, rej) {
+        return v_undef(), v_undef(), v_undef(), -1, throw_type(es, "Promise resolve or reject function is not callable");
+    }
+    return pv, res, rej, -1, true;
+}
+
+// PromiseResolve(C, x). Caller must verify C is an Object.
+recursive fn promise_resolve_spec(es: Es&, cv: Val, v: Val) -> Val, bool {
+    let c_prom = js_intrinsic(es, C_PROMISE);
+    let is_stock_c = cv.k == VK_OBJ && cv.r == c_prom;
     if v.k == VK_OBJ && es.objs[v.r].cls == OC_PROMISE {
+        if is_stock_c && es.objs[v.r].count == 0 && es.objs[v.r].seed_idx < 0 &&
+           es.objs[v.r].proto == js_intrinsic(es, P_PROMISE) && promise_stock(es) {
+            return v, true;
+        }
         let ctor, ok = get(es, v, A_CONSTRUCTOR);
-        if !ok { return -1, false; }
-        if ctor.k == cv.k && ctor.r == cv.r { return v.r, true; }
+        if !ok { return v_undef(), false; }
+        if same_value(es, ctor, cv) { return v, true; }
     }
-    let p, ok2 = promise_for_ctor(es, cv);
-    if !ok2 { return -1, false; }
-    promise_resolve_val(es, p, v);
-    return p, true;
+    if is_stock_c {
+        let p = promise_new(es);
+        promise_made_by(es, p, cv);
+        promise_resolve_val(es, p, v);
+        return v_obj(p), true;
+    }
+    let pv, res, _, _, ok2 = new_promise_capability(es, cv);
+    if !ok2 { return v_undef(), false; }
+    let _, ok3 = call1(es, res, v_undef(), v);
+    if !ok3 { return v_undef(), false; }
+    return pv, true;
 }
 
-// then() on any thenable promise-ish value: returns derived promise.
+// GetPromiseResolve(promiseConstructor)
+recursive fn get_promise_resolve(es: Es&, cv: Val) -> Val, bool {
+    let pr, ok = get(es, cv, A_RESOLVE_KEY);
+    if !ok { return v_undef(), false; }
+    if !is_callable(es, pr) { return v_undef(), throw_type(es, "Promise resolve is not a function"); }
+    return pr, true;
+}
+
+// IfAbruptRejectPromise(value, capability)
+recursive fn promise_abrupt_reject(es: Es&, pv: Val, rej: Val, fast_p: i64) -> Val, bool {
+    let e = es.exc;
+    if fast_p >= 0 {
+        promise_reject(es, fast_p, e);
+        return pv, true;
+    }
+    let _, ok = call1(es, rej, v_undef(), e);
+    if !ok { return v_undef(), false; }
+    return pv, true;
+}
+
+// IteratorClose for abrupt completion inside Promise combinators: preserves original es.exc.
+recursive fn promise_iter_close_abrupt(es: Es&, it: Val) {
+    let saved = es.exc;
+    if it.k == VK_OBJ && !iter_no_return(es, it.r) {
+        let m, ok = get(es, it, A_RETURN);
+        if ok && m.k != VK_UNDEF && m.k != VK_NULL && is_callable(es, m) {
+            call0(es, m, it);
+        }
+    }
+    es.exc = saved;
+}
+
+// then() on any thenable promise-ish value.
 recursive fn invoke_then(es: Es&, p: Val, onf: Val, onr: Val) -> bool {
     if p.k == VK_OBJ && es.objs[p.r].cls == OC_PROMISE {
-        let t, ok = get(es, p, A_THEN);
-        if !ok { return false; }
-        if t.k == VK_OBJ && es.objs[t.r].cls == OC_NATIVE && es.objs[t.r].a == 901 {
+        if es.objs[p.r].count == 0 && es.objs[p.r].seed_idx < 0 &&
+           es.objs[p.r].proto == js_intrinsic(es, P_PROMISE) && promise_stock(es) {
             let d = promise_new(es);
             es.promises[es.objs[d].a].handled = true;
             promise_then(es, p.r, onf, onr, d);
             return true;
         }
-        let r, ok2 = call2(es, t, p, onf, onr);
+        let t, ok = get(es, p, A_THEN);
+        if !ok { return false; }
+        if t.k == VK_OBJ && es.objs[t.r].cls == OC_NATIVE && es.objs[t.r].a == 901 &&
+           intrinsic_promise_species(es, p.r) {
+            let d = promise_new(es);
+            es.promises[es.objs[d].a].handled = true;
+            promise_then(es, p.r, onf, onr, d);
+            return true;
+        }
+        let _, ok2 = call2(es, t, p, onf, onr);
         return ok2;
     }
     let t, ok = get(es, p, A_THEN);
     if !ok { return false; }
-    let r, ok2 = call2(es, t, p, onf, onr);
+    let _, ok2 = call2(es, t, p, onf, onr);
     return ok2;
+}
+
+fn make_aggregate_all_rejected(es: Es&, realm: i64, values: i64) -> Val {
+    let err = make_realm_error(es, realm, P_AGGREGATE_ERROR, "All promises were rejected");
+    let arr = array_new(es);
+    let n = es.objs[values].el_len as i64;
+    for i in n { el_push(es, arr, el_get(es, values, i)); }
+    put_prop(es, err.r, A_ERRORS, v_obj(arr), PF_HIDDEN);
+    return err;
 }
 
 recursive fn native_promise(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
@@ -668,7 +822,7 @@ recursive fn native_promise(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: 
                 if !ok { return v_undef(), false; }
                 es.objs[p].proto = proto as i32;
             }
-            let res, rej = resolving_functions(es, p);
+            let res, rej = promise_resolving_functions(es, p);
             var ok = false;
             if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_FUNC &&
                (es.tmpls[es.objs[a0.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0 {
@@ -692,44 +846,70 @@ recursive fn native_promise(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: 
             return v_obj(p), true;
         },
         901, 902 => {
-            if this.k != VK_OBJ || es.objs[this.r].cls != OC_PROMISE {
-                if id == 902 && this.k == VK_OBJ {
-                    let t, ok = get(es, this, A_THEN);
-                    if !ok { return v_undef(), false; }
-                    return call2(es, t, this, v_undef(), a0);
-                }
-                throw_type(es, "Method Promise.prototype.then called on incompatible receiver");
-                return v_undef(), false;
-            }
             var onf = a0;
             var onr = a1;
             if id == 902 {
-                onf = v_undef();
-                onr = a0;
-                let t, ok = get(es, this, A_THEN);
-                if !ok { return v_undef(), false; }
-                if !(t.k == VK_OBJ && es.objs[t.r].cls == OC_NATIVE && es.objs[t.r].a == 901) {
+                if this.k == VK_OBJ && es.objs[this.r].cls == OC_PROMISE {
+                    let t, ok = get(es, this, A_THEN);
+                    if !ok { return v_undef(), false; }
+                    if !(t.k == VK_OBJ && es.objs[t.r].cls == OC_NATIVE && es.objs[t.r].a == 901) {
+                        return call2(es, t, this, v_undef(), a0);
+                    }
+                    onf = v_undef();
+                    onr = a0;
+                } else {
+                    let obj, ok = to_object(es, this);
+                    if !ok { return v_undef(), false; }
+                    let t, ok2 = get_from(es, obj, A_THEN, this);
+                    if !ok2 { return v_undef(), false; }
                     return call2(es, t, this, v_undef(), a0);
                 }
+            } else if this.k != VK_OBJ || es.objs[this.r].cls != OC_PROMISE {
+                throw_type(es, "Method Promise.prototype.then called on incompatible receiver");
+                return v_undef(), false;
             }
-            if !is_callable(es, onf) { onf = v_undef(); }
-            if !is_callable(es, onr) { onr = v_undef(); }
-            var d = promise_new(es);
-            if es.objs[this.r].proto != js_intrinsic(es, P_PROMISE) { es.objs[d].proto = es.objs[this.r].proto; }
-            promise_then(es, this.r, onf, onr, d);
-            return v_obj(d), true;
+            let cv, okc = promise_species_ctor(es, this.r);
+            if !okc { return v_undef(), false; }
+            if cv.k == VK_OBJ && cv.r == js_intrinsic(es, C_PROMISE) {
+                if !is_callable(es, onf) { onf = v_undef(); }
+                if !is_callable(es, onr) { onr = v_undef(); }
+                let d = promise_new(es);
+                promise_then(es, this.r, onf, onr, d);
+                return v_obj(d), true;
+            }
+            let pv, res, rej, _, okcap = new_promise_capability(es, cv);
+            if !okcap { return v_undef(), false; }
+            let cap = obj_new(es, -1, OC_PLAIN);
+            add_prop(es, cap, A_RESOLVE_KEY, res, PF_DEFAULT);
+            add_prop(es, cap, A_REJECT_KEY, rej, PF_DEFAULT);
+            if !is_callable(es, onf) {
+                let idf = make_promise_fn(es, 923, 1);
+                es.objs[idf].d = 2;
+                onf = v_obj(idf);
+            }
+            if !is_callable(es, onr) {
+                let thf = make_promise_fn(es, 923, 1);
+                es.objs[thf].d = 3;
+                onr = v_obj(thf);
+            }
+            promise_then(es, this.r, onf, onr, cap);
+            return pv, true;
         },
         903 => {
             if this.k != VK_OBJ { throw_type(es, "Promise.prototype.finally called on non-object"); return v_undef(), false; }
+            let cv, okc = promise_species_ctor(es, this.r);
+            if !okc { return v_undef(), false; }
             if !is_callable(es, a0) {
                 let t, ok = get(es, this, A_THEN);
                 if !ok { return v_undef(), false; }
                 return call2(es, t, this, a0, a0);
             }
-            let tf = make_native_anon(es, 922, 1);
+            let tf = make_promise_fn(es, 922, 1);
             es.objs[tf].b = a0.r;
-            let cf = make_native_anon(es, 924, 1);
+            el_push(es, tf, cv);
+            let cf = make_promise_fn(es, 924, 1);
             es.objs[cf].b = a0.r;
+            el_push(es, cf, cv);
             let t, ok = get(es, this, A_THEN);
             if !ok { return v_undef(), false; }
             return call2(es, t, this, v_obj(tf), v_obj(cf));
@@ -737,102 +917,171 @@ recursive fn native_promise(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: 
         922, 924 => {
             // thenFinally / catchFinally
             let onf = v_obj(es.objs[f].b);
+            let cv = el_get(es, f, 0);
             let r, ok = call0(es, onf, v_undef());
             if !ok { return v_undef(), false; }
-            let p, ok2 = promise_resolve_static(es, v_obj(js_intrinsic(es, C_PROMISE)), r);
+            let p, ok2 = promise_resolve_spec(es, cv, r);
             if !ok2 { return v_undef(), false; }
-            let thunk = make_native_anon(es, 923, 0);
+            let thunk = make_promise_fn(es, 923, 0);
             es.objs[thunk].pv = val_pack(a0);
-            es.objs[thunk].d = 0;
-            if id == 924 { es.objs[thunk].d = 1; }
-            let d = promise_new(es);
-            promise_then(es, p, v_obj(thunk), v_undef(), d);
-            return v_obj(d), true;
+            es.objs[thunk].d = if id == 924 { 1 } else { 0 };
+            let t, ok3 = get(es, p, A_THEN);
+            if !ok3 { return v_undef(), false; }
+            return call1(es, t, p, v_obj(thunk));
         },
         923 => {
-            // value thunk / thrower: pv holds value; d=1 rethrow
-            if es.objs[f].d == 1 { es.exc = val_unpack(es.objs[f].pv); return v_undef(), false; }
-            return val_unpack(es.objs[f].pv), true;
+            let mode = es.objs[f].d;
+            if mode == 0 { return val_unpack(es.objs[f].pv), true; }
+            if mode == 1 { es.exc = val_unpack(es.objs[f].pv); return v_undef(), false; }
+            if mode == 2 { return a0, true; }
+            if mode == 3 { es.exc = a0; return v_undef(), false; }
+            // mode == 4: GetCapabilitiesExecutor
+            let cap = el_get(es, f, 0).r;
+            if el_get(es, cap, 1).k != VK_UNDEF || el_get(es, cap, 2).k != VK_UNDEF {
+                return v_undef(), throw_type(es, "Promise executor already called");
+            }
+            el_set(es, cap, 1, a0);
+            el_set(es, cap, 2, a1);
+            return v_undef(), true;
         },
         904 => {
-            var cv = this;
-            if cv.k != VK_OBJ { cv = v_obj(js_intrinsic(es, C_PROMISE)); }
-            let p, ok = promise_resolve_static(es, cv, a0);
-            return v_obj(p), ok;
+            if this.k != VK_OBJ { return v_undef(), throw_type(es, "Promise.resolve called on non-object"); }
+            return promise_resolve_spec(es, this, a0);
         },
         905 => {
-            let p, ok = promise_for_ctor(es, this);
+            if this.k == VK_OBJ && this.r == js_intrinsic(es, C_PROMISE) {
+                let p = promise_new(es);
+                promise_made_by(es, p, this);
+                promise_reject(es, p, a0);
+                debug_pause_rejection(es, p, a0);
+                return v_obj(p), true;
+            }
+            let pv, _, rej, _, ok = new_promise_capability(es, this);
             if !ok { return v_undef(), false; }
-            promise_reject(es, p, a0);
-            debug_pause_rejection(es, p, a0);
-            return v_obj(p), true;
+            let _, ok2 = call1(es, rej, v_undef(), a0);
+            if !ok2 { return v_undef(), false; }
+            return pv, true;
         },
         906, 907, 909 => {
-            let p, okp = promise_for_ctor(es, this);
+            let pv, res, rej, fast_p, okp = new_promise_capability(es, this);
             if !okp { return v_undef(), false; }
-            let values = array_new(es);
-            let rec = obj_new(es, -1, OC_PLAIN);
-            es.objs[rec].a = 1;           // remaining
-            es.objs[rec].b = values;
-            es.objs[rec].c = p;
-            es.objs[rec].d = id;
-            let res, rej = resolving_functions(es, p);
+            var stock_resolve = fast_p >= 0 && promise_stock(es);
+            var prom_resolve = v_undef();
+            if !stock_resolve {
+                let pr, okr = get_promise_resolve(es, this);
+                if !okr { return promise_abrupt_reject(es, pv, rej, fast_p); }
+                prom_resolve = pr;
+                stock_resolve = fast_p >= 0 && prom_resolve.k == VK_OBJ &&
+                    es.objs[prom_resolve.r].cls == OC_NATIVE && es.objs[prom_resolve.r].a == 904;
+            }
             let it, nx, ok = get_iterator(es, a0);
-            if !ok { let e = es.exc; promise_reject(es, p, e); return v_obj(p), true; }
+            if !ok { return promise_abrupt_reject(es, pv, rej, fast_p); }
+            let values = array_new(es);
+            var rec: i64 = -1;
+            if fast_p >= 0 {
+                rec = obj_new(es, -1, OC_PLAIN);
+                es.objs[rec].a = 1;
+                es.objs[rec].b = values;
+                es.objs[rec].c = fast_p;
+                es.objs[rec].d = id;
+                es.objs[rec].pv = pv_tag(VK_OBJ, res.r as i32);
+            } else {
+                rec = obj_new(es, -1, OC_ARRAY);
+                el_push(es, rec, v_int(1));                 // 0: remaining
+                el_push(es, rec, v_obj(values));            // 1: values / errors
+                el_push(es, rec, pv);                       // 2: capability.promise
+                el_push(es, rec, res);                      // 3: capability.resolve
+                el_push(es, rec, rej);                      // 4: capability.reject
+                el_push(es, rec, v_int(-1));                // 5: fast_p
+                el_push(es, rec, v_int(id));                // 6: combinator id
+                el_push(es, rec, v_int(builtin_world(es))); // 7: realm
+            }
             var idx: i64 = 0;
             loop {
                 let v, done, ok2 = iter_step(es, it, nx);
-                if !ok2 { let e = es.exc; promise_reject(es, p, e); return v_obj(p), true; }
+                if !ok2 { return promise_abrupt_reject(es, pv, rej, fast_p); }
                 if done { break; }
                 el_set(es, values, idx, v_undef());
-                var cv = this;
-                if cv.k != VK_OBJ { cv = v_obj(js_intrinsic(es, C_PROMISE)); }
-                let np, ok3 = promise_resolve_static(es, cv, v);
-                if !ok3 { let e = es.exc; promise_reject(es, p, e); return v_obj(p), true; }
-                es.objs[rec].a += 1;
-                var onf = v_obj(rej);
-                var onr = v_obj(rej);
+                var np = v_undef();
+                var ok3 = false;
+                if stock_resolve {
+                    let nv, okv = promise_resolve_spec(es, this, v);
+                    np = nv; ok3 = okv;
+                } else {
+                    let nv, okv = call1(es, prom_resolve, this, v);
+                    np = nv; ok3 = okv;
+                }
+                if !ok3 {
+                    promise_iter_close_abrupt(es, it);
+                    return promise_abrupt_reject(es, pv, rej, fast_p);
+                }
+                if fast_p >= 0 { es.objs[rec].a += 1; }
+                else { el_set(es, rec, 0, v_int((el_get(es, rec, 0).n as! i64) + 1)); }
+                var onf = rej;
+                var onr = rej;
                 if id == 906 {
-                    let ef = make_native_anon(es, 926, 1);
+                    let ef = make_promise_fn(es, 926, 1);
                     es.objs[ef].b = idx; es.objs[ef].c = rec; es.objs[ef].d = 0;
                     onf = v_obj(ef);
                 } else if id == 907 {
-                    let ef = make_native_anon(es, 927, 1);
+                    let ef = make_promise_fn(es, 927, 1);
                     es.objs[ef].b = idx; es.objs[ef].c = rec; es.objs[ef].d = 0;
-                    let rf = make_native_anon(es, 928, 1);
+                    let rf = make_promise_fn(es, 928, 1);
                     es.objs[rf].b = idx; es.objs[rf].c = rec; es.objs[rf].d = 0;
-                    es.objs[rf].pv = pv_tag(VK_OBJ, ef as i32);
-                    es.objs[ef].pv = pv_tag(VK_OBJ, rf as i32);
+                    el_push(es, ef, v_obj(rf));
+                    el_push(es, rf, v_obj(ef));
                     onf = v_obj(ef);
                     onr = v_obj(rf);
                 } else {
-                    let rf = make_native_anon(es, 929, 1);
+                    let rf = make_promise_fn(es, 929, 1);
                     es.objs[rf].b = idx; es.objs[rf].c = rec; es.objs[rf].d = 0;
-                    onf = v_obj(res);
+                    onf = res;
                     onr = v_obj(rf);
                 }
-                if !invoke_then(es, v_obj(np), onf, onr) { let e = es.exc; promise_reject(es, p, e); return v_obj(p), true; }
+                if !invoke_then(es, np, onf, onr) {
+                    promise_iter_close_abrupt(es, it);
+                    return promise_abrupt_reject(es, pv, rej, fast_p);
+                }
                 idx += 1;
             }
-            es.objs[rec].a -= 1;
-            if es.objs[rec].a == 0 {
+            var rem_end: i64 = 0;
+            if fast_p >= 0 {
+                es.objs[rec].a -= 1;
+                rem_end = es.objs[rec].a;
+            } else {
+                rem_end = (el_get(es, rec, 0).n as! i64) - 1;
+                el_set(es, rec, 0, v_int(rem_end));
+            }
+            if rem_end == 0 {
                 if id == 909 {
-                    let err = make_error(es, P_ERROR, "All promises were rejected");
-                    put_prop(es, err.r, A_NAME, v_str(atom(es, "AggregateError")), PF_HIDDEN);
-                    put_prop(es, err.r, A_ERRORS, v_obj(values), PF_HIDDEN);
-                    promise_reject(es, p, err);
+                    let err = make_aggregate_all_rejected(es, builtin_world(es), values);
+                    if fast_p >= 0 {
+                        if es.objs[res.r].c == 0 { es.objs[res.r].c = 1; promise_reject(es, fast_p, err); }
+                    } else {
+                        let _, okc = call1(es, rej, v_undef(), err);
+                        if !okc { return promise_abrupt_reject(es, pv, rej, fast_p); }
+                    }
                 } else {
-                    promise_resolve_val(es, p, v_obj(values));
+                    if fast_p >= 0 {
+                        if es.objs[res.r].c == 0 { es.objs[res.r].c = 1; promise_resolve_val(es, fast_p, v_obj(values)); }
+                    } else {
+                        let _, okc = call1(es, res, v_undef(), v_obj(values));
+                        if !okc { return promise_abrupt_reject(es, pv, rej, fast_p); }
+                    }
                 }
             }
-            return v_obj(p), true;
+            return pv, true;
         },
         926, 927, 928, 929 => {
             if es.objs[f].d != 0 { return v_undef(), true; }
             es.objs[f].d = 1;
-            if id == 927 || id == 928 { let other = es.objs[f].pv; if pv_k(other) == VK_OBJ { es.objs[pv_r(other)].d = 1; } }
+            if id == 927 || id == 928 {
+                let other = el_get(es, f, 0);
+                if other.k == VK_OBJ { es.objs[other.r].d = 1; }
+            }
             let rec = es.objs[f].c;
-            let values = es.objs[rec].b;
+            let fast_rec = es.objs[rec].cls == OC_PLAIN;
+            let values = if fast_rec { es.objs[rec].b } else { el_get(es, rec, 1).r };
             let idx = es.objs[f].b;
             var stored = a0;
             if id == 927 || id == 928 {
@@ -847,47 +1096,107 @@ recursive fn native_promise(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: 
                 stored = v_obj(o);
             }
             el_set(es, values, idx, stored);
-            es.objs[rec].a -= 1;
-            if es.objs[rec].a == 0 {
-                let p = es.objs[rec].c;
-                if id == 929 {
-                    let err = make_error(es, P_ERROR, "All promises were rejected");
-                    put_prop(es, err.r, A_NAME, v_str(atom(es, "AggregateError")), PF_HIDDEN);
-                    put_prop(es, err.r, A_ERRORS, v_obj(values), PF_HIDDEN);
-                    promise_reject(es, p, err);
-                } else {
-                    promise_resolve_val(es, p, v_obj(values));
+            if fast_rec {
+                es.objs[rec].a -= 1;
+                if es.objs[rec].a == 0 {
+                    let p = es.objs[rec].c;
+                    let res_f = pv_r(es.objs[rec].pv);
+                    if es.objs[res_f].c == 0 {
+                        es.objs[res_f].c = 1;
+                        if id == 929 {
+                            let err = make_aggregate_all_rejected(es, es.promises[es.objs[p].a].realm as i64, values);
+                            promise_reject(es, p, err);
+                        } else {
+                            promise_resolve_val(es, p, v_obj(values));
+                        }
+                    }
                 }
+                return v_undef(), true;
+            }
+            let rem = (el_get(es, rec, 0).n as! i64) - 1;
+            el_set(es, rec, 0, v_int(rem));
+            if rem == 0 {
+                if id == 929 {
+                    let realm = el_get(es, rec, 7).n as! i64;
+                    let err = make_aggregate_all_rejected(es, realm, values);
+                    return call1(es, el_get(es, rec, 4), v_undef(), err);
+                }
+                return call1(es, el_get(es, rec, 3), v_undef(), v_obj(values));
             }
             return v_undef(), true;
         },
         908 => {
-            let p, okp = promise_for_ctor(es, this);
+            let pv, res, rej, fast_p, okp = new_promise_capability(es, this);
             if !okp { return v_undef(), false; }
-            let res, rej = resolving_functions(es, p);
+            var stock_resolve = fast_p >= 0 && promise_stock(es);
+            var prom_resolve = v_undef();
+            if !stock_resolve {
+                let pr, okr = get_promise_resolve(es, this);
+                if !okr { return promise_abrupt_reject(es, pv, rej, fast_p); }
+                prom_resolve = pr;
+                stock_resolve = fast_p >= 0 && prom_resolve.k == VK_OBJ &&
+                    es.objs[prom_resolve.r].cls == OC_NATIVE && es.objs[prom_resolve.r].a == 904;
+            }
             let it, nx, ok = get_iterator(es, a0);
-            if !ok { let e = es.exc; promise_reject(es, p, e); return v_obj(p), true; }
+            if !ok { return promise_abrupt_reject(es, pv, rej, fast_p); }
             loop {
                 let v, done, ok2 = iter_step(es, it, nx);
-                if !ok2 { let e = es.exc; promise_reject(es, p, e); return v_obj(p), true; }
+                if !ok2 { return promise_abrupt_reject(es, pv, rej, fast_p); }
                 if done { break; }
-                var cv = this;
-                if cv.k != VK_OBJ { cv = v_obj(js_intrinsic(es, C_PROMISE)); }
-                let np, ok3 = promise_resolve_static(es, cv, v);
-                if !ok3 { let e = es.exc; promise_reject(es, p, e); return v_obj(p), true; }
-                if !invoke_then(es, v_obj(np), v_obj(res), v_obj(rej)) { let e = es.exc; promise_reject(es, p, e); return v_obj(p), true; }
+                var np = v_undef();
+                var ok3 = false;
+                if stock_resolve {
+                    let nv, okv = promise_resolve_spec(es, this, v);
+                    np = nv; ok3 = okv;
+                } else {
+                    let nv, okv = call1(es, prom_resolve, this, v);
+                    np = nv; ok3 = okv;
+                }
+                if !ok3 {
+                    promise_iter_close_abrupt(es, it);
+                    return promise_abrupt_reject(es, pv, rej, fast_p);
+                }
+                if !invoke_then(es, np, res, rej) {
+                    promise_iter_close_abrupt(es, it);
+                    return promise_abrupt_reject(es, pv, rej, fast_p);
+                }
             }
-            return v_obj(p), true;
+            return pv, true;
         },
         910 => {
-            let p, okp = promise_for_ctor(es, this);
+            let pv, res, rej, _, okp = new_promise_capability(es, this);
             if !okp { return v_undef(), false; }
-            let res, rej = resolving_functions(es, p);
             let o = plain_obj(es);
-            add_prop(es, o, atom(es, "promise"), v_obj(p), PF_DEFAULT);
-            add_prop(es, o, A_RESOLVE_KEY, v_obj(res), PF_DEFAULT);
-            add_prop(es, o, A_REJECT_KEY, v_obj(rej), PF_DEFAULT);
+            add_prop(es, o, atom(es, "promise"), pv, PF_DEFAULT);
+            add_prop(es, o, A_RESOLVE_KEY, res, PF_DEFAULT);
+            add_prop(es, o, A_REJECT_KEY, rej, PF_DEFAULT);
             return v_obj(o), true;
+        },
+        911 => {
+            if this.k != VK_OBJ { return v_undef(), throw_type(es, "Promise.try called on non-object"); }
+            let base = es.sp;
+            push(es, a0);
+            push(es, v_undef());
+            var n_args: i64 = 0;
+            if argc > 1 {
+                n_args = argc - 1;
+                for i in n_args { push(es, es.stack[ab + 1 + i]); }
+            }
+            let val, ok = call_at(es, base + 2, n_args);
+            if !ok {
+                let err = es.exc;
+                let pv, _, rej, fast_p, okc = new_promise_capability(es, this);
+                if !okc { return v_undef(), false; }
+                if fast_p >= 0 {
+                    promise_reject(es, fast_p, err);
+                    debug_pause_rejection(es, fast_p, err);
+                    return pv, true;
+                }
+                let _, okr = call1(es, rej, v_undef(), err);
+                if !okr { return v_undef(), false; }
+                return pv, true;
+            }
+            return promise_resolve_spec(es, this, val);
         },
         920, 921 => {
             let rec = es.objs[f].d;

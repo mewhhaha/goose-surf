@@ -710,8 +710,72 @@ recursive fn native_string(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             }
             return v_bool(true), true;
         },
+        446 => { return create_html(es, s, "a", "name", a0, true); },
+        447 => { return create_html(es, s, "big", "", v_undef(), false); },
+        448 => { return create_html(es, s, "blink", "", v_undef(), false); },
+        449 => { return create_html(es, s, "b", "", v_undef(), false); },
+        450 => { return create_html(es, s, "tt", "", v_undef(), false); },
+        451 => { return create_html(es, s, "font", "color", a0, true); },
+        452 => { return create_html(es, s, "font", "size", a0, true); },
+        453 => { return create_html(es, s, "i", "", v_undef(), false); },
+        454 => { return create_html(es, s, "a", "href", a0, true); },
+        455 => { return create_html(es, s, "small", "", v_undef(), false); },
+        456 => { return create_html(es, s, "strike", "", v_undef(), false); },
+        457 => { return create_html(es, s, "sub", "", v_undef(), false); },
+        458 => { return create_html(es, s, "sup", "", v_undef(), false); },
         _ => { return v_undef(), true; },
     }
+}
+recursive fn create_html(es: Es&, s: i64, tag: const u8[:], attr: const u8[:], val: Val, has_attr: bool) -> Val, bool {
+    var vs: i64 = -1;
+    var vlen: i64 = 0;
+    var vesc: i64 = 0;
+    if has_attr {
+        let v_id, ok = to_string(es, val);
+        if !ok { return v_undef(), false; }
+        vs = v_id;
+        vlen = es.strs[vs].len;
+        let vst = es.strs[vs].start;
+        for i in vlen {
+            if es.units[vst + i] == 0x22 { vesc += 6; } else { vesc += 1; }
+        }
+    }
+    let slen = es.strs[s].len;
+    let extra = if has_attr { 1 + attr.len + 2 + vesc + 1 } else { 0 };
+    let total = 1 + tag.len + extra + 1 + slen + 2 + tag.len + 1;
+    if !text_fits(es, total) { return v_undef(), throw_length(es); }
+    let u0 = es.units.len;
+    es.units.push('<');
+    for b in tag { es.units.push(b); }
+    if has_attr {
+        es.units.push(' ');
+        for b in attr { es.units.push(b); }
+        es.units.push('=');
+        es.units.push('"');
+        let vst = es.strs[vs].start;
+        for i in vlen {
+            let c = es.units[vst + i];
+            if c == 0x22 {
+                es.units.push('&');
+                es.units.push('q');
+                es.units.push('u');
+                es.units.push('o');
+                es.units.push('t');
+                es.units.push(';');
+            } else {
+                es.units.push(c);
+            }
+        }
+        es.units.push('"');
+    }
+    es.units.push('>');
+    let sst = es.strs[s].start;
+    for i in slen { es.units.push(es.units[sst + i]); }
+    es.units.push('<');
+    es.units.push('/');
+    for b in tag { es.units.push(b); }
+    es.units.push('>');
+    return fresh_text_result(es, js_tail(es, u0)), true;
 }
 fn rel_index_pos(n: f64, len: i64) -> i64 {
     let x = to_integer_f(n);
@@ -2966,12 +3030,478 @@ recursive fn native_error(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i6
 // ---------------------------------------------------------------------------
 // Iterator / generator natives (870-899)
 
+const ITK_HELPER: i64 = 10;
+const IH_MAP: i64 = 0;
+const IH_FILTER: i64 = 1;
+const IH_TAKE: i64 = 2;
+const IH_DROP: i64 = 3;
+const IH_FLATMAP: i64 = 4;
+const IH_CONCAT: i64 = 5;
+const IH_ZIP: i64 = 6;
+const IH_ZIP_KEYED: i64 = 7;
+
+const IH_STATE_START: i64 = 0;
+const IH_STATE_YIELD: i64 = 1;
+const IH_STATE_EXEC: i64 = 2;
+const IH_STATE_DONE: i64 = 3;
+
+const ZIP_SHORTEST: i64 = 0;
+const ZIP_LONGEST: i64 = 1;
+const ZIP_STRICT: i64 = 2;
+
+fn make_iter_helper(es: Es&, kind: i64, st_arr: i64) -> i64 {
+    let o = obj_new(es, js_intrinsic(es, P_ITERATOR_HELPER), OC_ITER);
+    es.objs[o].a = ITK_HELPER;
+    es.objs[o].b = kind;
+    es.objs[o].c = IH_STATE_START;
+    es.objs[o].d = 0;
+    es.objs[o].pv = pv_tag(VK_OBJ, st_arr as i32);
+    return o;
+}
+
+// IteratorClose ( iteratorRecord, completion ) with explicit throw-completion state.
+// Returns (has_exc, exc).
+recursive fn iter_close_completion(es: Es&, it: Val, has_exc: bool, exc: Val) -> bool, Val {
+    if it.k != VK_OBJ { return has_exc, exc; }
+    let m, ok = get(es, it, A_RETURN);
+    if !ok {
+        if has_exc { es.exc = exc; return true, exc; }
+        return true, es.exc;
+    }
+    if m.k == VK_UNDEF || m.k == VK_NULL {
+        if has_exc { es.exc = exc; return true, exc; }
+        return false, v_undef();
+    }
+    if !is_callable(es, m) {
+        if has_exc { es.exc = exc; return true, exc; }
+        throw_type(es, "The iterator's 'return' method is not callable");
+        return true, es.exc;
+    }
+    let r, ok2 = call0(es, m, it);
+    if has_exc {
+        es.exc = exc;
+        return true, exc;
+    }
+    if !ok2 { return true, es.exc; }
+    if r.k != VK_OBJ {
+        throw_type(es, "Iterator result is not an object");
+        return true, es.exc;
+    }
+    return false, v_undef();
+}
+
+// IteratorCloseAll ( iters, completion ): closes in reverse order.
+// If any close throws while completion is normal, that error becomes the completion
+// and remaining iterators are still closed.
+recursive fn iter_close_all_arr(es: Es&, iters: i64, has_exc_in: bool, exc_in: Val) -> bool, Val {
+    var has_exc = has_exc_in;
+    var exc = exc_in;
+    let n = es.objs[iters].el_len as i64;
+    var i = n - 1;
+    while i >= 0 {
+        let it = el_get(es, iters, i);
+        let he, ex = iter_close_completion(es, it, has_exc, exc);
+        has_exc = he;
+        exc = ex;
+        i -= 1;
+    }
+    if has_exc { es.exc = exc; }
+    return has_exc, exc;
+}
+
+// IteratorCloseAll for zip open-index list: open_arr holds indices into iters_arr.
+recursive fn iter_close_open_zip(es: Es&, iters_arr: i64, open_arr: i64, has_exc_in: bool, exc_in: Val) -> bool, Val {
+    var has_exc = has_exc_in;
+    var exc = exc_in;
+    let n = es.objs[open_arr].el_len as i64;
+    // Snapshot open iterators then clear open_arr before calling user return().
+    var snap: Val[>..] = [];
+    for k in n {
+        let idx = el_get(es, open_arr, k).n as! i64;
+        snap.push(el_get(es, iters_arr, idx));
+    }
+    es.objs[open_arr].el_len = 0;
+    var i = snap.len - 1;
+    while i >= 0 {
+        let he, ex = iter_close_completion(es, snap[i], has_exc, exc);
+        has_exc = he;
+        exc = ex;
+        i -= 1;
+    }
+    if has_exc { es.exc = exc; }
+    return has_exc, exc;
+}
+
+fn open_zip_remove(es: Es&, open_arr: i64, target_idx: i64) {
+    let n = es.objs[open_arr].el_len as i64;
+    var pos: i64 = -1;
+    for i in n {
+        if (el_get(es, open_arr, i).n as! i64) == target_idx { pos = i; break; }
+    }
+    if pos < 0 { return; }
+    for i in pos..n - 1 {
+        el_set(es, open_arr, i, el_get(es, open_arr, i + 1));
+    }
+    es.objs[open_arr].el_len = (n - 1) as u32;
+}
+
+// IteratorStep (without reading .value). Returns (done, ok).
+recursive fn iter_step_only(es: Es&, it: Val, nx: Val) -> bool, bool {
+    if nx.k == VK_OBJ && it.k == VK_OBJ && es.objs[it.r].cls == OC_ITER && es.objs[it.r].a != ITK_HELPER &&
+       es.objs[nx.r].cls == OC_NATIVE && es.objs[nx.r].a == 872 {
+        let _, done, ok = builtin_iter_step(es, it.r);
+        return done, ok;
+    }
+    let r, ok = call0(es, nx, it);
+    if !ok { return true, false; }
+    if r.k != VK_OBJ { throw_type(es, "Iterator result is not an object"); return true, false; }
+    let d, ok2 = get(es, r, A_DONE);
+    if !ok2 { return true, false; }
+    return truthy(es, d), true;
+}
+
+// GetIteratorFlattenable ( obj, reject-primitives )
+recursive fn get_iterator_flattenable(es: Es&, obj: Val) -> Val, Val, bool {
+    if obj.k != VK_OBJ { return v_undef(), v_undef(), throw_type(es, "Iterator value is not an object"); }
+    let method, ok = get(es, obj, key_sym(SYM_ITERATOR));
+    if !ok { return v_undef(), v_undef(), false; }
+    var iter = obj;
+    if method.k != VK_UNDEF && method.k != VK_NULL {
+        if !is_callable(es, method) { return v_undef(), v_undef(), throw_type(es, "Symbol.iterator is not callable"); }
+        let it, ok2 = call0(es, method, obj);
+        if !ok2 { return v_undef(), v_undef(), false; }
+        if it.k != VK_OBJ { return v_undef(), v_undef(), throw_type(es, "Result of the Symbol.iterator method is not an object"); }
+        iter = it;
+    }
+    let nx, ok3 = get(es, iter, A_NEXT);
+    if !ok3 { return v_undef(), v_undef(), false; }
+    return iter, nx, true;
+}
+
+// Parse options for Iterator.zip / Iterator.zipKeyed. Returns (mode, paddingOpt, ok).
+recursive fn zip_parse_options(es: Es&, opt: Val) -> i64, Val, bool {
+    if opt.k == VK_UNDEF { return ZIP_SHORTEST, v_undef(), true; }
+    if opt.k != VK_OBJ { return 0, v_undef(), throw_type(es, "Iterator.zip options must be an object"); }
+    let mv, ok = get(es, opt, atom(es, "mode"));
+    if !ok { return 0, v_undef(), false; }
+    var mode = ZIP_SHORTEST;
+    if mv.k != VK_UNDEF {
+        if mv.k != VK_STR { return 0, v_undef(), throw_type(es, "Invalid Iterator.zip mode"); }
+        if str_eq_ascii(es, mv.r, "shortest") { mode = ZIP_SHORTEST; }
+        else if str_eq_ascii(es, mv.r, "longest") { mode = ZIP_LONGEST; }
+        else if str_eq_ascii(es, mv.r, "strict") { mode = ZIP_STRICT; }
+        else { return 0, v_undef(), throw_type(es, "Invalid Iterator.zip mode"); }
+    }
+    var pad_opt = v_undef();
+    if mode == ZIP_LONGEST {
+        let pv, ok2 = get(es, opt, atom(es, "padding"));
+        if !ok2 { return 0, v_undef(), false; }
+        if pv.k != VK_UNDEF && pv.k != VK_OBJ { return 0, v_undef(), throw_type(es, "Iterator.zip padding must be an object"); }
+        pad_opt = pv;
+    }
+    return mode, pad_opt, true;
+}
+
+// Validate limit for take / drop, closing `this` on abrupt completion or invalid limit.
+recursive fn iter_parse_limit(es: Es&, this: Val, lim: Val) -> f64, bool {
+    let n, ok = to_number(es, lim);
+    if !ok {
+        let e = es.exc;
+        iter_close_completion(es, this, true, e);
+        return 0.0, false;
+    }
+    if n != n {
+        let e = make_error(es, P_RANGE_ERROR, "Iterator limit must not be NaN");
+        iter_close_completion(es, this, true, e);
+        return 0.0, false;
+    }
+    let iv = if !num_is_finite(n) { n } else { trunc_f(n) };
+    if iv < 0.0 {
+        let e = make_error(es, P_RANGE_ERROR, "Iterator limit must be non-negative");
+        iter_close_completion(es, this, true, e);
+        return 0.0, false;
+    }
+    return iv, true;
+}
+
+// Step a native Iterator Helper. Returns (value, done, ok).
+recursive fn iter_helper_next(es: Es&, h: i64) -> Val, bool, bool {
+    let kind = es.objs[h].b;
+    let st = pv_r(es.objs[h].pv);
+    if kind == IH_MAP {
+        let it = el_get(es, st, 0);
+        let nx = el_get(es, st, 1);
+        let cb = el_get(es, st, 2);
+        let cnt = el_get(es, st, 3).n;
+        let v, done, ok = iter_step(es, it, nx);
+        if !ok { return v_undef(), true, false; }
+        if done { return v_undef(), true, true; }
+        el_set(es, st, 3, v_num(cnt + 1.0));
+        let mapped, ok2 = call2(es, cb, v_undef(), v, v_num(cnt));
+        if !ok2 {
+            let e = es.exc;
+            iter_close_completion(es, it, true, e);
+            return v_undef(), true, false;
+        }
+        return mapped, false, true;
+    }
+    if kind == IH_FILTER {
+        let it = el_get(es, st, 0);
+        let nx = el_get(es, st, 1);
+        let cb = el_get(es, st, 2);
+        loop {
+            let v, done, ok = iter_step(es, it, nx);
+            if !ok { return v_undef(), true, false; }
+            if done { return v_undef(), true, true; }
+            let cnt = el_get(es, st, 3).n;
+            el_set(es, st, 3, v_num(cnt + 1.0));
+            let keep, ok2 = call2(es, cb, v_undef(), v, v_num(cnt));
+            if !ok2 {
+                let e = es.exc;
+                iter_close_completion(es, it, true, e);
+                return v_undef(), true, false;
+            }
+            if truthy(es, keep) { return v, false, true; }
+        }
+    }
+    if kind == IH_TAKE {
+        let it = el_get(es, st, 0);
+        let nx = el_get(es, st, 1);
+        let rem = el_get(es, st, 2).n;
+        if rem == 0.0 {
+            let he, _ = iter_close_completion(es, it, false, v_undef());
+            return v_undef(), true, !he;
+        }
+        if num_is_finite(rem) { el_set(es, st, 2, v_num(rem - 1.0)); }
+        let v, done, ok = iter_step(es, it, nx);
+        if !ok { return v_undef(), true, false; }
+        if done { return v_undef(), true, true; }
+        return v, false, true;
+    }
+    if kind == IH_DROP {
+        let it = el_get(es, st, 0);
+        let nx = el_get(es, st, 1);
+        var rem = el_get(es, st, 2).n;
+        while rem > 0.0 {
+            if num_is_finite(rem) { rem = rem - 1.0; el_set(es, st, 2, v_num(rem)); }
+            let done, ok = iter_step_only(es, it, nx);
+            if !ok { return v_undef(), true, false; }
+            if done { return v_undef(), true, true; }
+        }
+        let v, done, ok = iter_step(es, it, nx);
+        if !ok { return v_undef(), true, false; }
+        if done { return v_undef(), true, true; }
+        return v, false, true;
+    }
+    if kind == IH_FLATMAP {
+        let outer = el_get(es, st, 0);
+        let outer_nx = el_get(es, st, 1);
+        let cb = el_get(es, st, 2);
+        loop {
+            let inner = el_get(es, st, 4);
+            if inner.k != VK_UNDEF {
+                let inner_nx = el_get(es, st, 5);
+                let iv, idone, iok = iter_step(es, inner, inner_nx);
+                if !iok {
+                    let e = es.exc;
+                    el_set(es, st, 4, v_undef());
+                    el_set(es, st, 5, v_undef());
+                    iter_close_completion(es, outer, true, e);
+                    return v_undef(), true, false;
+                }
+                if !idone { return iv, false, true; }
+                el_set(es, st, 4, v_undef());
+                el_set(es, st, 5, v_undef());
+            }
+            let v, done, ok = iter_step(es, outer, outer_nx);
+            if !ok { return v_undef(), true, false; }
+            if done { return v_undef(), true, true; }
+            let cnt = el_get(es, st, 3).n;
+            el_set(es, st, 3, v_num(cnt + 1.0));
+            let mapped, ok2 = call2(es, cb, v_undef(), v, v_num(cnt));
+            if !ok2 {
+                let e = es.exc;
+                iter_close_completion(es, outer, true, e);
+                return v_undef(), true, false;
+            }
+            let nit, nnx, ok3 = get_iterator_flattenable(es, mapped);
+            if !ok3 {
+                let e = es.exc;
+                iter_close_completion(es, outer, true, e);
+                return v_undef(), true, false;
+            }
+            el_set(es, st, 4, nit);
+            el_set(es, st, 5, nnx);
+        }
+    }
+    if kind == IH_CONCAT {
+        let pairs = el_get(es, st, 3).r;
+        let plen = es.objs[pairs].el_len as i64;
+        loop {
+            var cur_it = el_get(es, st, 1);
+            var cur_nx = el_get(es, st, 2);
+            if cur_it.k == VK_UNDEF {
+                let pos = el_get(es, st, 0).n as! i64;
+                if pos >= plen { return v_undef(), true, true; }
+                let obj = el_get(es, pairs, pos);
+                let meth = el_get(es, pairs, pos + 1);
+                el_set(es, st, 0, v_int(pos + 2));
+                let it, ok = call0(es, meth, obj);
+                if !ok { return v_undef(), true, false; }
+                if it.k != VK_OBJ { return v_undef(), true, throw_type(es, "Result of the Symbol.iterator method is not an object"); }
+                let nx, ok2 = get(es, it, A_NEXT);
+                if !ok2 { return v_undef(), true, false; }
+                cur_it = it;
+                cur_nx = nx;
+                el_set(es, st, 1, cur_it);
+                el_set(es, st, 2, cur_nx);
+            }
+            let v, done, ok3 = iter_step(es, cur_it, cur_nx);
+            if !ok3 {
+                el_set(es, st, 1, v_undef());
+                el_set(es, st, 2, v_undef());
+                return v_undef(), true, false;
+            }
+            if !done { return v, false, true; }
+            el_set(es, st, 1, v_undef());
+            el_set(es, st, 2, v_undef());
+        }
+    }
+    if kind == IH_ZIP || kind == IH_ZIP_KEYED {
+        let mode = el_get(es, st, 0).n as! i64;
+        let iters_arr = el_get(es, st, 1).r;
+        let nexts_arr = el_get(es, st, 2).r;
+        let open_arr = el_get(es, st, 3).r;
+        let pad_arr = el_get(es, st, 4).r;
+        let iter_count = es.objs[iters_arr].el_len as i64;
+        if iter_count == 0 { return v_undef(), true, true; }
+        let results = array_new(es);
+        for i in iter_count {
+            let it = el_get(es, iters_arr, i);
+            var res = v_undef();
+            if it.k == VK_NULL {
+                res = el_get(es, pad_arr, i);
+            } else {
+                let nx = el_get(es, nexts_arr, i);
+                let v, done, ok = iter_step(es, it, nx);
+                if !ok {
+                    let e = es.exc;
+                    open_zip_remove(es, open_arr, i);
+                    iter_close_open_zip(es, iters_arr, open_arr, true, e);
+                    return v_undef(), true, false;
+                }
+                if done {
+                    open_zip_remove(es, open_arr, i);
+                    if mode == ZIP_SHORTEST {
+                        let he, _ = iter_close_open_zip(es, iters_arr, open_arr, false, v_undef());
+                        return v_undef(), true, !he;
+                    } else if mode == ZIP_STRICT {
+                        if i != 0 {
+                            let e = make_error(es, P_TYPE_ERROR, "Iterator.zip strict mode: iterators have different lengths");
+                            iter_close_open_zip(es, iters_arr, open_arr, true, e);
+                            return v_undef(), true, false;
+                        }
+                        for k in 1..iter_count {
+                            let kit = el_get(es, iters_arr, k);
+                            let knx = el_get(es, nexts_arr, k);
+                            let kdone, kok = iter_step_only(es, kit, knx);
+                            if !kok {
+                                let e = es.exc;
+                                open_zip_remove(es, open_arr, k);
+                                iter_close_open_zip(es, iters_arr, open_arr, true, e);
+                                return v_undef(), true, false;
+                            }
+                            if kdone {
+                                open_zip_remove(es, open_arr, k);
+                            } else {
+                                let e = make_error(es, P_TYPE_ERROR, "Iterator.zip strict mode: iterators have different lengths");
+                                iter_close_open_zip(es, iters_arr, open_arr, true, e);
+                                return v_undef(), true, false;
+                            }
+                        }
+                        return v_undef(), true, true;
+                    } else {
+                        if (es.objs[open_arr].el_len as i64) == 0 {
+                            return v_undef(), true, true;
+                        }
+                        el_set(es, iters_arr, i, v_null());
+                        res = el_get(es, pad_arr, i);
+                    }
+                } else {
+                    res = v;
+                }
+            }
+            el_push(es, results, res);
+        }
+        if kind == IH_ZIP { return v_obj(results), false, true; }
+        let keys_arr = el_get(es, st, 5).r;
+        let out = obj_new(es, -1, OC_PLAIN);
+        for i in iter_count {
+            let kv = el_get(es, keys_arr, i);
+            let k = if kv.k == VK_STR { intern(es, kv.r) } else { key_sym(kv.r) };
+            add_prop(es, out, k, el_get(es, results, i), PF_DEFAULT);
+        }
+        return v_obj(out), false, true;
+    }
+    return v_undef(), true, true;
+}
+
+// Close all underlying iterators of a native Iterator Helper on .return().
+recursive fn iter_helper_close(es: Es&, h: i64, from_start: bool) -> bool {
+    let kind = es.objs[h].b;
+    let st = pv_r(es.objs[h].pv);
+    if kind == IH_MAP || kind == IH_FILTER || kind == IH_TAKE || kind == IH_DROP {
+        let it = el_get(es, st, 0);
+        let he, _ = iter_close_completion(es, it, false, v_undef());
+        return !he;
+    }
+    if kind == IH_FLATMAP {
+        var has_exc = false;
+        var exc = v_undef();
+        if !from_start {
+            let inner = el_get(es, st, 4);
+            if inner.k != VK_UNDEF {
+                el_set(es, st, 4, v_undef());
+                el_set(es, st, 5, v_undef());
+                let he, ex = iter_close_completion(es, inner, false, v_undef());
+                has_exc = he;
+                exc = ex;
+            }
+        }
+        let outer = el_get(es, st, 0);
+        let he2, _ = iter_close_completion(es, outer, has_exc, exc);
+        return !he2;
+    }
+    if kind == IH_CONCAT {
+        if from_start { return true; }
+        let cur = el_get(es, st, 1);
+        if cur.k != VK_UNDEF {
+            el_set(es, st, 1, v_undef());
+            el_set(es, st, 2, v_undef());
+            let he, _ = iter_close_completion(es, cur, false, v_undef());
+            return !he;
+        }
+        return true;
+    }
+    if kind == IH_ZIP || kind == IH_ZIP_KEYED {
+        let iters_arr = el_get(es, st, 1).r;
+        let open_arr = el_get(es, st, 3).r;
+        let he, _ = iter_close_open_zip(es, iters_arr, open_arr, false, v_undef());
+        return !he;
+    }
+    return true;
+}
+
 recursive fn native_iter(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     let a0 = arg(es, ab, argc, 0);
+    let a1 = arg(es, ab, argc, 1);
     match id {
         870, 871 => { return this, true; },
         872 => {
-            if this.k != VK_OBJ || es.objs[this.r].cls != OC_ITER { throw_type(es, "next method called on incompatible receiver"); return v_undef(), false; }
+            if this.k != VK_OBJ || es.objs[this.r].cls != OC_ITER || es.objs[this.r].a == ITK_HELPER {
+                throw_type(es, "next method called on incompatible receiver");
+                return v_undef(), false;
+            }
             let v, done, ok = builtin_iter_step(es, this.r);
             if !ok { return v_undef(), false; }
             return iter_result(es, v, done), true;
@@ -3001,6 +3531,238 @@ recursive fn native_iter(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if !construct || (nt.k == VK_OBJ && nt.r == f) { throw_type(es, "Abstract class Iterator not directly constructable"); return v_undef(), false; }
             let o, ok = ordinary_create_from(es, nt, P_ITERATOR, OC_PLAIN);
             return v_obj(o), ok;
+        },
+        880 => { // %IteratorHelperPrototype%.next()
+            if this.k != VK_OBJ || es.objs[this.r].cls != OC_ITER || es.objs[this.r].a != ITK_HELPER {
+                return v_undef(), throw_type(es, "Iterator Helper method called on incompatible receiver");
+            }
+            let h = this.r;
+            let gstate = es.objs[h].c;
+            if gstate == IH_STATE_EXEC { return v_undef(), throw_type(es, "Generator is already executing"); }
+            if gstate == IH_STATE_DONE { return iter_result(es, v_undef(), true), true; }
+            es.objs[h].c = IH_STATE_EXEC;
+            let v, done, ok = iter_helper_next(es, h);
+            if !ok { es.objs[h].c = IH_STATE_DONE; return v_undef(), false; }
+            if done { es.objs[h].c = IH_STATE_DONE; return iter_result(es, v, true), true; }
+            es.objs[h].c = IH_STATE_YIELD;
+            return iter_result(es, v, false), true;
+        },
+        881 => { // %IteratorHelperPrototype%.return()
+            if this.k != VK_OBJ || es.objs[this.r].cls != OC_ITER || es.objs[this.r].a != ITK_HELPER {
+                return v_undef(), throw_type(es, "Iterator Helper method called on incompatible receiver");
+            }
+            let h = this.r;
+            let gstate = es.objs[h].c;
+            if gstate == IH_STATE_EXEC { return v_undef(), throw_type(es, "Generator is already executing"); }
+            if gstate == IH_STATE_DONE { return iter_result(es, v_undef(), true), true; }
+            if gstate == IH_STATE_START {
+                es.objs[h].c = IH_STATE_DONE;
+                let ok = iter_helper_close(es, h, true);
+                if !ok { return v_undef(), false; }
+                return iter_result(es, v_undef(), true), true;
+            }
+            es.objs[h].c = IH_STATE_EXEC;
+            let ok = iter_helper_close(es, h, false);
+            es.objs[h].c = IH_STATE_DONE;
+            if !ok { return v_undef(), false; }
+            return iter_result(es, v_undef(), true), true;
+        },
+        882, 883, 886 => { // Iterator.prototype.map / filter / flatMap
+            if this.k != VK_OBJ { return v_undef(), throw_type(es, "Iterator.prototype method called on incompatible receiver"); }
+            if !is_callable(es, a0) {
+                let e = make_error(es, P_TYPE_ERROR, "Iterator callback is not a function");
+                iter_close_completion(es, this, true, e);
+                return v_undef(), false;
+            }
+            let nx, ok = get(es, this, A_NEXT);
+            if !ok { return v_undef(), false; }
+            let st = obj_new(es, -1, OC_ARRAY);
+            el_push(es, st, this);
+            el_push(es, st, nx);
+            el_push(es, st, a0);
+            el_push(es, st, v_num(0.0));
+            var kind = IH_MAP;
+            if id == 883 { kind = IH_FILTER; }
+            else if id == 886 {
+                kind = IH_FLATMAP;
+                el_push(es, st, v_undef());
+                el_push(es, st, v_undef());
+            }
+            return v_obj(make_iter_helper(es, kind, st)), true;
+        },
+        884, 885 => { // Iterator.prototype.take / drop
+            if this.k != VK_OBJ { return v_undef(), throw_type(es, "Iterator.prototype method called on incompatible receiver"); }
+            let lim, ok = iter_parse_limit(es, this, a0);
+            if !ok { return v_undef(), false; }
+            let nx, ok2 = get(es, this, A_NEXT);
+            if !ok2 { return v_undef(), false; }
+            let st = obj_new(es, -1, OC_ARRAY);
+            el_push(es, st, this);
+            el_push(es, st, nx);
+            el_push(es, st, v_num(lim));
+            let kind = if id == 884 { IH_TAKE } else { IH_DROP };
+            return v_obj(make_iter_helper(es, kind, st)), true;
+        },
+        887 => { // Iterator.concat(...items)
+            let pairs = obj_new(es, -1, OC_ARRAY);
+            for i in argc {
+                let item = es.stack[ab + i];
+                if item.k != VK_OBJ { return v_undef(), throw_type(es, "Iterator.concat argument is not an object"); }
+                let meth, ok = get(es, item, key_sym(SYM_ITERATOR));
+                if !ok { return v_undef(), false; }
+                if meth.k == VK_UNDEF || meth.k == VK_NULL || !is_callable(es, meth) {
+                    return v_undef(), throw_type(es, "Iterator.concat argument is not iterable");
+                }
+                el_push(es, pairs, item);
+                el_push(es, pairs, meth);
+            }
+            let st = obj_new(es, -1, OC_ARRAY);
+            el_push(es, st, v_int(0));
+            el_push(es, st, v_undef());
+            el_push(es, st, v_undef());
+            el_push(es, st, v_obj(pairs));
+            return v_obj(make_iter_helper(es, IH_CONCAT, st)), true;
+        },
+        888 => { // Iterator.zip(iterables [, options])
+            if a0.k != VK_OBJ { return v_undef(), throw_type(es, "Iterator.zip iterables must be an object"); }
+            let mode, pad_opt, ok = zip_parse_options(es, a1);
+            if !ok { return v_undef(), false; }
+            let iters_arr = obj_new(es, -1, OC_ARRAY);
+            let nexts_arr = obj_new(es, -1, OC_ARRAY);
+            let pad_arr = obj_new(es, -1, OC_ARRAY);
+            let in_it, in_nx, oki = get_iterator(es, a0);
+            if !oki { return v_undef(), false; }
+            loop {
+                let v, done, oks = iter_step(es, in_it, in_nx);
+                if !oks {
+                    let e = es.exc;
+                    iter_close_all_arr(es, iters_arr, true, e);
+                    return v_undef(), false;
+                }
+                if done { break; }
+                let sub_it, sub_nx, okf = get_iterator_flattenable(es, v);
+                if !okf {
+                    let e = es.exc;
+                    // Close [inputIter, ...iters] in reverse: iters[n-1..0] then inputIter.
+                    let he, ex = iter_close_all_arr(es, iters_arr, true, e);
+                    iter_close_completion(es, in_it, he, ex);
+                    return v_undef(), false;
+                }
+                el_push(es, iters_arr, sub_it);
+                el_push(es, nexts_arr, sub_nx);
+            }
+            let iter_count = es.objs[iters_arr].el_len as i64;
+            if mode == ZIP_LONGEST {
+                if pad_opt.k == VK_UNDEF {
+                    for _ in iter_count { el_push(es, pad_arr, v_undef()); }
+                } else {
+                    let pit, pnx, okp = get_iterator(es, pad_opt);
+                    if !okp {
+                        let e = es.exc;
+                        iter_close_all_arr(es, iters_arr, true, e);
+                        return v_undef(), false;
+                    }
+                    var using_iter = true;
+                    for _ in iter_count {
+                        if using_iter {
+                            let pv, pdone, okps = iter_step(es, pit, pnx);
+                            if !okps {
+                                let e = es.exc;
+                                iter_close_all_arr(es, iters_arr, true, e);
+                                return v_undef(), false;
+                            }
+                            if pdone { using_iter = false; }
+                            else { el_push(es, pad_arr, pv); }
+                        }
+                        if !using_iter { el_push(es, pad_arr, v_undef()); }
+                    }
+                    if using_iter {
+                        let he, ex = iter_close_completion(es, pit, false, v_undef());
+                        if he {
+                            iter_close_all_arr(es, iters_arr, true, ex);
+                            return v_undef(), false;
+                        }
+                    }
+                }
+            }
+            let open_arr = obj_new(es, -1, OC_ARRAY);
+            for i in iter_count { el_push(es, open_arr, v_int(i)); }
+            let st = obj_new(es, -1, OC_ARRAY);
+            el_push(es, st, v_int(mode));
+            el_push(es, st, v_obj(iters_arr));
+            el_push(es, st, v_obj(nexts_arr));
+            el_push(es, st, v_obj(open_arr));
+            el_push(es, st, v_obj(pad_arr));
+            return v_obj(make_iter_helper(es, IH_ZIP, st)), true;
+        },
+        889 => { // Iterator.zipKeyed(iterables [, options])
+            if a0.k != VK_OBJ { return v_undef(), throw_type(es, "Iterator.zipKeyed iterables must be an object"); }
+            let mode, pad_opt, ok = zip_parse_options(es, a1);
+            if !ok { return v_undef(), false; }
+            let iters_arr = obj_new(es, -1, OC_ARRAY);
+            let nexts_arr = obj_new(es, -1, OC_ARRAY);
+            let pad_arr = obj_new(es, -1, OC_ARRAY);
+            let keys_arr = obj_new(es, -1, OC_ARRAY);
+            let kmark = es.ktmp.len;
+            if !own_keys(es, a0.r, true, true, false) { es.ktmp.resize(kmark); return v_undef(), false; }
+            var all_keys: i64[>..] = [];
+            for kix in kmark..es.ktmp.len { all_keys.push(es.ktmp[kix]); }
+            es.ktmp.resize(kmark);
+            for key in all_keys {
+                let desc, okd = from_property_descriptor(es, a0.r, key);
+                if !okd {
+                    let e = es.exc;
+                    iter_close_all_arr(es, iters_arr, true, e);
+                    return v_undef(), false;
+                }
+                if desc.k != VK_UNDEF && truthy(es, descriptor_field(es, desc, A_ENUMERABLE)) {
+                    let v, okg = get(es, a0, key);
+                    if !okg {
+                        let e = es.exc;
+                        iter_close_all_arr(es, iters_arr, true, e);
+                        return v_undef(), false;
+                    }
+                    if v.k != VK_UNDEF {
+                        let sub_it, sub_nx, okf = get_iterator_flattenable(es, v);
+                        if !okf {
+                            let e = es.exc;
+                            iter_close_all_arr(es, iters_arr, true, e);
+                            return v_undef(), false;
+                        }
+                        el_push(es, keys_arr, key_to_val(es, key));
+                        el_push(es, iters_arr, sub_it);
+                        el_push(es, nexts_arr, sub_nx);
+                    }
+                }
+            }
+            let iter_count = es.objs[iters_arr].el_len as i64;
+            if mode == ZIP_LONGEST {
+                if pad_opt.k == VK_UNDEF {
+                    for _ in iter_count { el_push(es, pad_arr, v_undef()); }
+                } else {
+                    for i in iter_count {
+                        let kv = el_get(es, keys_arr, i);
+                        let key = if kv.k == VK_STR { intern(es, kv.r) } else { key_sym(kv.r) };
+                        let pv, okp = get(es, pad_opt, key);
+                        if !okp {
+                            let e = es.exc;
+                            iter_close_all_arr(es, iters_arr, true, e);
+                            return v_undef(), false;
+                        }
+                        el_push(es, pad_arr, pv);
+                    }
+                }
+            }
+            let open_arr = obj_new(es, -1, OC_ARRAY);
+            for i in iter_count { el_push(es, open_arr, v_int(i)); }
+            let st = obj_new(es, -1, OC_ARRAY);
+            el_push(es, st, v_int(mode));
+            el_push(es, st, v_obj(iters_arr));
+            el_push(es, st, v_obj(nexts_arr));
+            el_push(es, st, v_obj(open_arr));
+            el_push(es, st, v_obj(pad_arr));
+            el_push(es, st, v_obj(keys_arr));
+            return v_obj(make_iter_helper(es, IH_ZIP_KEYED, st)), true;
         },
         _ => { return v_undef(), true; },
     }

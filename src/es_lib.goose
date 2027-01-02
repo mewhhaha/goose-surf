@@ -50,31 +50,52 @@ fn wk_symbol(es: Es&, name: const u8[:]) -> i64 {
 // short-circuit logic. Typed views use internal lengths and visit every
 // index from the initial range, including after a resize in a callback.
 const TYPED_METHOD_OFFSET: i64 = 40;
+fn def_view_method(es: Es&, proto: i64, name: const u8[:], id: i64, len: i64) {
+    let key = atom(es, name);
+    let g = make_native_anon(es, 398, 0);
+    es.objs[g].pv = pv_tag(VK_STR, key as i32);
+    el_push(es, g, v_int(id));
+    el_push(es, g, v_int(len));
+    put_accessor(es, proto, key, g, -1, PF_CONF);
+}
 fn sequence_methods(es: Es&, proto: i64, view: bool) {
-    let offset = if view { TYPED_METHOD_OFFSET } else { 0 };
-    def_fn(es, proto, "join", 317 + offset, 1);
-    def_fn(es, proto, "reverse", 318 + offset, 0);
-    def_fn(es, proto, "indexOf", 319 + offset, 1);
-    def_fn(es, proto, "lastIndexOf", 320 + offset, 1);
-    def_fn(es, proto, "includes", 321 + offset, 1);
-    def_fn(es, proto, "find", 322 + offset, 1);
-    def_fn(es, proto, "findIndex", 323 + offset, 1);
-    def_fn(es, proto, "findLast", 324 + offset, 1);
-    def_fn(es, proto, "findLastIndex", 325 + offset, 1);
-    if !view {
-        def_fn(es, proto, "filter", 326, 1);
-        def_fn(es, proto, "map", 327, 1);
-    }
-    def_fn(es, proto, "forEach", 328 + offset, 1);
-    def_fn(es, proto, "reduce", 329 + offset, 1);
-    def_fn(es, proto, "reduceRight", 330 + offset, 1);
-    def_fn(es, proto, "some", 331 + offset, 1);
-    def_fn(es, proto, "every", 332 + offset, 1);
     if view {
-        def_fn(es, proto, "keys", 337 + offset, 0);
-        def_fn(es, proto, "values", 338 + offset, 0);
-        def_fn(es, proto, "entries", 339 + offset, 0);
+        let offset = TYPED_METHOD_OFFSET;
+        def_view_method(es, proto, "join", 317 + offset, 1);
+        def_view_method(es, proto, "reverse", 318 + offset, 0);
+        def_view_method(es, proto, "indexOf", 319 + offset, 1);
+        def_view_method(es, proto, "lastIndexOf", 320 + offset, 1);
+        def_view_method(es, proto, "includes", 321 + offset, 1);
+        def_view_method(es, proto, "find", 322 + offset, 1);
+        def_view_method(es, proto, "findIndex", 323 + offset, 1);
+        def_view_method(es, proto, "findLast", 324 + offset, 1);
+        def_view_method(es, proto, "findLastIndex", 325 + offset, 1);
+        def_view_method(es, proto, "forEach", 328 + offset, 1);
+        def_view_method(es, proto, "reduce", 329 + offset, 1);
+        def_view_method(es, proto, "reduceRight", 330 + offset, 1);
+        def_view_method(es, proto, "some", 331 + offset, 1);
+        def_view_method(es, proto, "every", 332 + offset, 1);
+        def_view_method(es, proto, "keys", 337 + offset, 0);
+        def_view_method(es, proto, "values", 338 + offset, 0);
+        def_view_method(es, proto, "entries", 339 + offset, 0);
+        return;
     }
+    def_fn(es, proto, "join", 317, 1);
+    def_fn(es, proto, "reverse", 318, 0);
+    def_fn(es, proto, "indexOf", 319, 1);
+    def_fn(es, proto, "lastIndexOf", 320, 1);
+    def_fn(es, proto, "includes", 321, 1);
+    def_fn(es, proto, "find", 322, 1);
+    def_fn(es, proto, "findIndex", 323, 1);
+    def_fn(es, proto, "findLast", 324, 1);
+    def_fn(es, proto, "findLastIndex", 325, 1);
+    def_fn(es, proto, "filter", 326, 1);
+    def_fn(es, proto, "map", 327, 1);
+    def_fn(es, proto, "forEach", 328, 1);
+    def_fn(es, proto, "reduce", 329, 1);
+    def_fn(es, proto, "reduceRight", 330, 1);
+    def_fn(es, proto, "some", 331, 1);
+    def_fn(es, proto, "every", 332, 1);
 }
 
 // A DataView's accessors, and the getter and setter of each kind of number.
@@ -214,7 +235,8 @@ fn intrinsic_roots() -> i64[INTRINSICS] {
         P_GENERATOR, P_ASYNC_GENERATOR, P_ARRAY_ITER, P_MAP_ITER,
         P_SET_ITER, P_STRING_ITER, P_REGEXP_ITER, P_ITERATOR,
         P_ASYNC_FUNCTION, P_GENERATOR_FUNCTION, C_OBJECT, C_FUNCTION,
-        C_ARRAY, C_PROMISE, P_SUPPRESSED_ERROR, C_REGEXP
+        C_ARRAY, C_PROMISE, P_SUPPRESSED_ERROR, C_REGEXP,
+        P_ITERATOR_HELPER
     ];
 }
 fn restore_intrinsics(roots: i64[INTRINSICS]) {
@@ -232,7 +254,7 @@ fn restore_intrinsics(roots: i64[INTRINSICS]) {
     P_STRING_ITER = roots[33]; P_REGEXP_ITER = roots[34]; P_ITERATOR = roots[35];
     P_ASYNC_FUNCTION = roots[36]; P_GENERATOR_FUNCTION = roots[37]; C_OBJECT = roots[38];
     C_FUNCTION = roots[39]; C_ARRAY = roots[40]; C_PROMISE = roots[41];
-    P_SUPPRESSED_ERROR = roots[42]; C_REGEXP = roots[43];
+    P_SUPPRESSED_ERROR = roots[42]; C_REGEXP = roots[43]; P_ITERATOR_HELPER = roots[44];
 }
 // Initialize the reverse lookup table from primary-realm intrinsic IDs to
 // slot indices. Required before any child realm uses intrinsic_in(), even
@@ -283,6 +305,7 @@ recursive fn init_intrinsics(es: Es&, target: i64) {
     P_SYMBOL = obj_new(es, P_OBJECT, OC_PLAIN);
     P_ERROR = obj_new(es, P_OBJECT, OC_PLAIN);
     P_ITERATOR = obj_new(es, P_OBJECT, OC_PLAIN);
+    P_ITERATOR_HELPER = obj_new(es, P_ITERATOR, OC_PLAIN);
     P_ARRAY_ITER = obj_new(es, P_ITERATOR, OC_PLAIN);
     P_MAP_ITER = obj_new(es, P_ITERATOR, OC_PLAIN);
     P_SET_ITER = obj_new(es, P_ITERATOR, OC_PLAIN);
@@ -463,6 +486,19 @@ recursive fn init_intrinsics(es: Es&, target: i64) {
     def_fn(es, P_STRING, "toLocaleUpperCase", 422, 0);
     def_fn(es, P_STRING, "isWellFormed", 444, 0);
     def_fn(es, P_STRING, "toWellFormed", 445, 0);
+    def_fn(es, P_STRING, "anchor", 446, 1);
+    def_fn(es, P_STRING, "big", 447, 0);
+    def_fn(es, P_STRING, "blink", 448, 0);
+    def_fn(es, P_STRING, "bold", 449, 0);
+    def_fn(es, P_STRING, "fixed", 450, 0);
+    def_fn(es, P_STRING, "fontcolor", 451, 1);
+    def_fn(es, P_STRING, "fontsize", 452, 1);
+    def_fn(es, P_STRING, "italics", 453, 0);
+    def_fn(es, P_STRING, "link", 454, 1);
+    def_fn(es, P_STRING, "small", 455, 0);
+    def_fn(es, P_STRING, "strike", 456, 0);
+    def_fn(es, P_STRING, "sub", 457, 0);
+    def_fn(es, P_STRING, "sup", 458, 0);
     put_prop(es, P_STRING, atom(es, "trimLeft"), get_from(es, P_STRING, atom(es, "trimStart"), v_undef()), PF_HIDDEN);
     put_prop(es, P_STRING, atom(es, "trimRight"), get_from(es, P_STRING, atom(es, "trimEnd"), v_undef()), PF_HIDDEN);
 
@@ -643,7 +679,17 @@ recursive fn init_intrinsics(es: Es&, target: i64) {
     function_family(es, "AsyncGeneratorFunction", 210, P_ASYNC_GENERATOR_FUNCTION, P_ASYNC_GENERATOR);
     put_prop(es, P_ASYNC_GENERATOR, key_sym(SYM_TO_STRING_TAG), v_str(atom(es, "AsyncGenerator")), PF_CONF);
     let iter_ctor = def_ctor(es, "Iterator", 879, 0, P_ITERATOR);
-    let _ic = iter_ctor;
+    def_fn(es, P_ITERATOR_HELPER, "next", 880, 0);
+    def_fn(es, P_ITERATOR_HELPER, "return", 881, 0);
+    put_prop(es, P_ITERATOR_HELPER, key_sym(SYM_TO_STRING_TAG), v_str(atom(es, "Iterator Helper")), PF_CONF);
+    def_fn(es, P_ITERATOR, "map", 882, 1);
+    def_fn(es, P_ITERATOR, "filter", 883, 1);
+    def_fn(es, P_ITERATOR, "take", 884, 1);
+    def_fn(es, P_ITERATOR, "drop", 885, 1);
+    def_fn(es, P_ITERATOR, "flatMap", 886, 1);
+    def_fn(es, iter_ctor, "concat", 887, 0);
+    def_fn(es, iter_ctor, "zip", 888, 1);
+    def_fn(es, iter_ctor, "zipKeyed", 889, 1);
 
     init_collections(es);
     init_promise(es);
@@ -1318,7 +1364,8 @@ recursive fn native_call(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             }
         }
     }
-    if es.realms.len < 2 || f < 0 || pv_k(es.objs[f].pv) != VK_NULL {
+    if es.realms.len < 2 || f < 0 || pv_k(es.objs[f].pv) != VK_NULL ||
+       id == 326 + TYPED_METHOD_OFFSET || id == 327 + TYPED_METHOD_OFFSET {
         return native_dispatch(es, id, f, this, ab, argc, construct, nt);
     }
     let old_r = es.builtin_realm;
@@ -3757,6 +3804,19 @@ recursive fn sequence_length(es: Es&, o: Val, view: bool) -> i64, bool {
     return len_of(es, o);
 }
 recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
+    if code == 398 {
+        let r = realm_now(es);
+        let target_id = el_get(es, f, 0).n as! i64;
+        let arity = el_get(es, f, 1).n as! i64;
+        let name_atom = pv_r(es.objs[f].pv);
+        let o = obj_new_in(es, r, intrinsic_in(es, r, P_FUNCTION), OC_NATIVE);
+        es.objs[o].a = target_id;
+        es.objs[o].callable = true;
+        es.objs[o].pv = pv_tag(1, world_make(r, 0) as i32);
+        add_prop(es, o, A_LENGTH, v_int(arity), PF_CONF);
+        add_prop(es, o, A_NAME, v_str(name_atom), PF_CONF);
+        return v_obj(o), true;
+    }
     let view = code >= 317 + TYPED_METHOD_OFFSET;
     let id = if view { code - TYPED_METHOD_OFFSET } else { code };
     if view && (this.k != VK_OBJ || es.objs[this.r].cls != OC_HOST || (id != 327 && typed_lost(es, this.r))) {

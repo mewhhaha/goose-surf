@@ -562,7 +562,7 @@ struct PaintSample { mark: i64 = 0, signature: u64 = 0, changed: bool = false }
 // SeedProp packs data values in v; for PF_ACCESSOR, v packs (getter as u32) | ((setter as u32) << 32).
 struct SeedProp { key: i32, v: u64, flags: u8 }
 struct SeedEntry { key: u64, v: u64 }
-const INTRINSICS: i64 = 44;
+const INTRINSICS: i64 = 45;
 struct Realm {
     embedded: bool = false,
     calm: i64 = -1,                // the version at which it had no more to do or tell, by `settled`
@@ -600,6 +600,7 @@ struct Realm {
     desc_proto_ver: i64 = -1,
     array_iter_ver: i64 = -1,
     array_species_ver: i64 = -1,
+    promise_stock_ver: i64 = -1,
     regexp_exec_ver: i64 = -1,
     regexp_exec_slot: i32 = -1,
     ctx: i64 = 1,          // id of its execution context
@@ -2751,6 +2752,7 @@ var P_SET_ITER: i64 = -1;
 var P_STRING_ITER: i64 = -1;
 var P_REGEXP_ITER: i64 = -1;
 var P_ITERATOR: i64 = -1;
+var P_ITERATOR_HELPER: i64 = -1;
 var P_ASYNC_FUNCTION: i64 = -1;
 var P_GENERATOR_FUNCTION: i64 = -1;
 var C_OBJECT: i64 = -1;
