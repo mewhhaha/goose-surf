@@ -1,0 +1,912 @@
+{
+ "rules": [
+  {
+   "id": "native-webcrypto",
+   "where": "browser",
+   "title": "Web Crypto operations that only the Node host has",
+   "fix": "Add the operations to ks_asym_crypto.goose and its neighbours.",
+   "hosts": "native",
+   "says": "Unsupported native Web Crypto operation|Web ?Crypto"
+  },
+  {
+   "id": "native-webcrypto",
+   "where": "browser",
+   "title": "Web Crypto operations that only the Node host has",
+   "fix": "Add the operations to ks_asym_crypto.goose and its neighbours.",
+   "hosts": "native",
+   "url": "^/WebCryptoAPI/"
+  },
+  {
+   "id": "native-names",
+   "where": "plan",
+   "title": "Native shards run as localhost, without WPT's other names",
+   "fix": "Give every native shard WPT's names, as the plan does for the files in test/wpt-sites.json.",
+   "hosts": "native",
+   "source": "get[-_]host[-_]info|\\{\\{(?:hosts|domains|ports|host|location)|HTTPS?_REMOTE|security-features|web-platform\\.test|SCHEME_DOMAIN_PORT|/websockets/constants|cross-origin|remote"
+  },
+  {
+   "id": "reference-loops",
+   "where": "runner",
+   "title": "The runner rejects references that lead back to the test",
+   "fix": "Skip a pair that was compared before, as wptrunner does.",
+   "says": "reftest \\[cycle\\]"
+  },
+  {
+   "id": "driver",
+   "where": "runner",
+   "title": "The test driver has only click, send_keys and actions, in the top page",
+   "fix": "Send testdriver.js commands to Surf's own WebDriver server, or add them to the runner's bridge.",
+   "says": "\\w+\\(\\) is not implemented by testdriver-vendor\\.js"
+  },
+  {
+   "id": "driver",
+   "where": "runner",
+   "title": "The test driver has only click, send_keys and actions, in the top page",
+   "fix": "Send testdriver.js commands to Surf's own WebDriver server, or add them to the runner's bridge.",
+   "outcomes": "TT[TF]",
+   "source": "testdriver-vendor\\.js"
+  },
+  {
+   "id": "bfcache",
+   "where": "browser",
+   "title": "No back/forward cache",
+   "fix": "Keep a page that is left and bring it back, with persisted pagehide and pageshow.",
+   "says": "BFCached but actually|BFCache not supported"
+  },
+  {
+   "id": "speculation-rules",
+   "where": "browser",
+   "title": "No speculation rules: prefetch and prerender",
+   "fix": "Take <script type=speculationrules> and the Speculation-Rules header.",
+   "says": "speculationrules"
+  },
+  {
+   "id": "speculation-rules",
+   "where": "browser",
+   "title": "No speculation rules: prefetch and prerender",
+   "fix": "Take <script type=speculationrules> and the Speculation-Rules header.",
+   "url": "^/speculation-rules/"
+  },
+  {
+   "id": "csp-own-eval",
+   "where": "browser",
+   "title": "Surf's own code breaks the page's policy against eval",
+   "fix": "Find what evaluates a string while media loads, and keep it out of the policy of the page.",
+   "says": "EvalError: Refused to evaluate a string"
+  },
+  {
+   "id": "worklet-paint",
+   "where": "browser",
+   "title": "No CSS Painting API",
+   "fix": "Add CSS.paintWorklet, registerPaint() and paint().",
+   "url": "^/css/css-paint-api/|/worklet-paint|^/worklets/paint-worklet"
+  },
+  {
+   "id": "worklet-layout",
+   "where": "browser",
+   "title": "No CSS Layout API",
+   "fix": "Add CSS.layoutWorklet, registerLayout() and display: layout().",
+   "url": "^/css/css-layout-api/|/worklet-layout|^/worklets/layout-worklet"
+  },
+  {
+   "id": "worklet-animation",
+   "where": "browser",
+   "title": "No Animation Worklet",
+   "fix": "Add CSS.animationWorklet and WorkletAnimation.",
+   "url": "^/animation-worklet/|/worklet-animation|^/worklets/animation-worklet"
+  },
+  {
+   "id": "worklet-audio",
+   "where": "browser",
+   "title": "No AudioWorklet",
+   "fix": "Add BaseAudioContext.audioWorklet, AudioWorkletNode and its global scope.",
+   "url": "^/webaudio/the-audio-api/the-audioworklet-interface/|/worklet-audio|^/worklets/audio-worklet|/audio-worklet\\."
+  },
+  {
+   "id": "mathml-links",
+   "where": "browser",
+   "title": "MathML elements are no links",
+   "fix": "Give MathML elements href, and the interface of the <a> element.",
+   "url": "mathml-a-tag|^/mathml/relations/html5-tree/"
+  },
+  {
+   "id": "referrer-sharedworker",
+   "where": "browser",
+   "title": "The script of a shared worker is requested with the worker itself as referrer",
+   "fix": "Use the document that makes the worker.",
+   "url": "^/referrer-policy/.*sharedworker",
+   "says": "document\\.referrer value"
+  },
+  {
+   "id": "referrer-length",
+   "where": "browser",
+   "title": "A referrer of more than 4,096 characters is sent whole",
+   "fix": "Cut it to its origin.",
+   "url": "^/referrer-policy/4K\\+1/"
+  },
+  {
+   "id": "referrer-policy",
+   "where": "browser",
+   "title": "The referrer policy is not applied to scripts, frames and workers",
+   "fix": "Apply the policy of the document or the element to these requests, as to fetch().",
+   "url": "^/referrer-policy/",
+   "says": "document\\.referrer value"
+  },
+  {
+   "id": "mixed-content",
+   "where": "browser",
+   "title": "Mixed content is upgraded where it must be blocked, and the reverse",
+   "fix": "Upgrade images, audio and video only. Block the rest, in data: frames and workers too.",
+   "url": "^/mixed-content/"
+  },
+  {
+   "id": "upgrade-insecure-requests",
+   "where": "browser",
+   "title": "upgrade-insecure-requests does not reach workers, WebSocket and XMLHttpRequest",
+   "fix": "Apply it to all requests of the page and its workers.",
+   "url": "^/upgrade-insecure-requests/|^/https-upgrades/"
+  },
+  {
+   "id": "coop",
+   "where": "browser",
+   "title": "A popup keeps its opener across Cross-Origin-Opener-Policy",
+   "fix": "Switch the browsing context group when the policies differ.",
+   "url": "/cross-origin-opener-policy/|opener-policy"
+  },
+  {
+   "id": "coep",
+   "where": "browser",
+   "title": "Cross-Origin-Embedder-Policy is not enforced everywhere",
+   "fix": "Check frames, workers and redirects against require-corp and credentialless, and report.",
+   "url": "/cross-origin-embedder-policy/"
+  },
+  {
+   "id": "credentialless-frames",
+   "where": "browser",
+   "title": "No credentialless frames",
+   "fix": "Add HTMLIFrameElement.credentialless, with storage of its own.",
+   "url": "^/html/anonymous-iframe/"
+  },
+  {
+   "id": "document-isolation",
+   "where": "browser",
+   "title": "No Document-Isolation-Policy",
+   "fix": "Read the header, and isolate such a document.",
+   "url": "/document-isolation-policy/"
+  },
+  {
+   "id": "origin-keyed",
+   "where": "browser",
+   "title": "Origin-Agent-Cluster is not followed",
+   "fix": "Key the agent of a document by the first answer that its origin gave.",
+   "url": "/origin-keyed-agent-clusters/"
+  },
+  {
+   "id": "cookie-prefixes",
+   "where": "browser",
+   "title": "Cookie name prefixes are not enforced",
+   "fix": "Check __Host-, __Secure-, __Http- and __Host-Http- for headers and document.cookie.",
+   "url": "^/cookies/prefix/"
+  },
+  {
+   "id": "cookie-events",
+   "where": "browser",
+   "title": "No change events of the Cookie Store",
+   "fix": "Send change and cookiechange when a cookie changes.",
+   "url": "^/cookiestore/"
+  },
+  {
+   "id": "passive-events",
+   "where": "browser",
+   "title": "Touch and wheel events stay cancelable when all listeners are passive",
+   "fix": "Make them not cancelable then.",
+   "url": "/non-cancelable-when-passive/"
+  },
+  {
+   "id": "early-hints",
+   "where": "browser",
+   "title": "No early hints",
+   "fix": "Preload and preconnect what a 103 response names.",
+   "url": "^/loading/early-hints/"
+  },
+  {
+   "id": "signature-integrity",
+   "where": "browser",
+   "title": "No integrity by signatures",
+   "fix": "Check Signature, Signature-Input and ed25519 in integrity=.",
+   "url": "^/subresource-integrity/signatures/"
+  },
+  {
+   "id": "signed-exchange",
+   "where": "browser",
+   "title": "No signed exchanges",
+   "fix": "Load application/signed-exchange.",
+   "url": "^/signed-exchange/"
+  },
+  {
+   "id": "network-error-logging",
+   "where": "browser",
+   "title": "No Network Error Logging",
+   "fix": "Send the reports of NEL.",
+   "url": "^/network-error-logging/"
+  },
+  {
+   "id": "fetch-metadata",
+   "where": "browser",
+   "title": "Sec-Fetch headers differ",
+   "fix": "Compare the headers of each kind of request.",
+   "url": "^/fetch/metadata/"
+  },
+  {
+   "id": "cache-bytes",
+   "where": "browser",
+   "title": "A response from the network comes out of a Cache as the numbers of its bytes",
+   "fix": "Turn the stored bytes into a body again in Cache.match(), on both hosts. text() gives \"97,32,115\" for \"a s\".",
+   "says": "got \"\\d{2,3}(?:,\\d{1,3}){4}"
+  },
+  {
+   "id": "websocketstream",
+   "where": "browser",
+   "title": "No WebSocketStream",
+   "fix": "Add it.",
+   "url": "^/websockets/stream/"
+  },
+  {
+   "id": "canvas-glyph-runs",
+   "where": "browser",
+   "title": "Canvas text has no glyph runs or clusters",
+   "fix": "Add fillGlyphRun(), strokeGlyphRun() and the clusters of TextMetrics (tentative).",
+   "url": "^/html/canvas/.*/text/2d\\.text\\..*(?:GlyphRun|Cluster)"
+  },
+  {
+   "id": "canvas-filter",
+   "where": "browser",
+   "title": "No CanvasFilter objects",
+   "fix": "Add CanvasFilter and take lists of filters.",
+   "url": "canvasFilterObject"
+  },
+  {
+   "id": "canvas-layers",
+   "where": "browser",
+   "title": "No canvas layers",
+   "fix": "Add beginLayer() and endLayer() with filters.",
+   "url": "^/html/canvas/.*/layers/"
+  },
+  {
+   "id": "canvas-html",
+   "where": "browser",
+   "title": "HTML in canvas differs",
+   "fix": "Compare drawElementImage(), the paint event and hit tests with the proposal.",
+   "url": "^/html/canvas/.*draw-element-image/"
+  },
+  {
+   "id": "jpegxl",
+   "where": "browser",
+   "title": "No JPEG XL images",
+   "fix": "Add a decoder.",
+   "url": "^/jpegxl/"
+  },
+  {
+   "id": "webvtt",
+   "where": "browser",
+   "title": "WebVTT cues are placed or styled otherwise",
+   "fix": "Compare the layout of cues and ::cue with the standard.",
+   "url": "^/webvtt/rendering/"
+  },
+  {
+   "id": "webcodecs-encoders",
+   "where": "browser",
+   "title": "WebCodecs encodes and decodes few codecs",
+   "fix": "Add encoders for VP8, VP9, AV1 and H.264 and the missing profiles.",
+   "url": "^/webcodecs/",
+   "says": "Unsupported|unsupported|not supported"
+  },
+  {
+   "id": "appearance-base",
+   "where": "browser",
+   "title": "No appearance: base for form controls",
+   "fix": "Add the base appearance of css-forms-1.",
+   "url": "^/css/css-forms/"
+  },
+  {
+   "id": "fit-content-function",
+   "where": "browser",
+   "title": "No fit-content() as a size",
+   "fix": "Take fit-content(<length-percentage>) in width, height and flex-basis.",
+   "url": "fit-content"
+  },
+  {
+   "id": "gap-decorations",
+   "where": "browser",
+   "title": "Gap decorations differ, mostly in grid lanes",
+   "fix": "Draw rules in the gaps as css-gaps-1 says. Most of its tests use display: grid-lanes, where Chromium fails them too.",
+   "url": "^/css/css-gaps/"
+  },
+  {
+   "id": "run-in",
+   "where": "browser",
+   "title": "No display: run-in",
+   "fix": "Add run-in boxes.",
+   "url": "^/css/css-display/run-in/"
+  },
+  {
+   "id": "mixins",
+   "where": "browser",
+   "title": "No CSS mixins",
+   "fix": "Add @mixin, @apply, @contents and @private.",
+   "url": "^/css/css-mixins/"
+  },
+  {
+   "id": "hyphenation",
+   "where": "browser",
+   "title": "Hyphenation of languages other than English",
+   "fix": "Add dictionaries and the rules of each language.",
+   "url": "^/css/css-text/hyphens/"
+  },
+  {
+   "id": "interest-for",
+   "where": "browser",
+   "title": "No ::interest-button",
+   "fix": "Add the pseudo-element of interestfor.",
+   "url": "^/html/semantics/interestfor/"
+  },
+  {
+   "id": "animation-trigger",
+   "where": "browser",
+   "title": "No animation triggers",
+   "fix": "Add animation-trigger and timeline-trigger.",
+   "url": "^/scroll-animations/animation-trigger/"
+  },
+  {
+   "id": "soft-navigations",
+   "where": "browser",
+   "title": "No soft navigations and interaction paints",
+   "fix": "Report InteractionContentfulPaint and soft-navigation entries.",
+   "url": "^/soft-navigation-heuristics/"
+  },
+  {
+   "id": "focus-reset",
+   "where": "browser",
+   "title": "No focusreset event",
+   "fix": "Fire it when the focused element goes away.",
+   "url": "/focusreset/"
+  },
+  {
+   "id": "partial-updates",
+   "where": "browser",
+   "title": "No out-of-order HTML streaming",
+   "fix": "Add <template for> and the streaming methods.",
+   "url": "/partial-updates/"
+  },
+  {
+   "id": "class-prefix",
+   "where": "browser",
+   "title": "No class prefix selectors",
+   "fix": "Match .name-*.",
+   "url": "/class-prefix-selector"
+  },
+  {
+   "id": "graphics-module",
+   "where": "build",
+   "title": "WebGL 2 and textures need the graphics module, which this build leaves out",
+   "fix": "Install EGL, GLES and Mesa for the build and the run (docs/native.md, Software WebGL), then run these again.",
+   "url": "^/webgl/(?!idlharness)"
+  },
+  {
+   "id": "graphics-module",
+   "where": "build",
+   "title": "WebGL 2 and textures need the graphics module, which this build leaves out",
+   "fix": "Install EGL, GLES and Mesa for the build and the run (docs/native.md, Software WebGL), then run these again.",
+   "says": "of null \\(reading '(?:createProgram|createTexture|createFramebuffer|bindTexture|bindBuffer|RGBA8?|TEXTURE_2D|getParameter)'"
+  },
+  {
+   "id": "initiator-url",
+   "where": "browser",
+   "title": "Resource timing has no initiatorUrl",
+   "fix": "Keep the URL of the script or document that asked for each resource (tentative).",
+   "url": "^/resource-timing/tentative/initiator-url/"
+  },
+  {
+   "id": "about-blank-origin",
+   "where": "browser",
+   "title": "about:blank gets the wrong origin when another document navigates to it",
+   "fix": "Give it the origin of the document that navigates, popups and sandboxed frames too. It decides who may reach whom, so do it with the review of #95.",
+   "url": "^/html/browsers/origin/inheritance/"
+  },
+  {
+   "id": "cross-origin-objects",
+   "where": "browser",
+   "title": "Cross-origin Window and Location objects refuse less than they must",
+   "fix": "Throw SecurityError for descriptors, setters and toString(), too. This is a stricter check, never a looser one.",
+   "url": "^/html/browsers/origin/cross-origin-objects/"
+  },
+  {
+   "id": "media-while-hidden",
+   "where": "browser",
+   "title": "No media-playback-while-not-visible policy",
+   "fix": "Pause media in a hidden frame that the policy names (tentative).",
+   "url": "/media-playback-while-not-visible-permission-policy/"
+  },
+  {
+   "id": "critical-ch",
+   "where": "browser",
+   "title": "No Critical-CH",
+   "fix": "Send a navigation again with the client hints that its answer calls critical.",
+   "url": "^/client-hints/critical-ch/"
+  },
+  {
+   "id": "focusgroup",
+   "where": "browser",
+   "title": "focusgroup in grids and its roles",
+   "fix": "Follow rows, columns and wrapping of grid focus groups, and infer the roles (tentative).",
+   "url": "/focus/focusgroup/"
+  },
+  {
+   "id": "filesystem-new",
+   "where": "browser",
+   "title": "No FileSystemObserver, move() and getUniqueId()",
+   "fix": "Add them to the file system of the origin.",
+   "url": "^/fs/",
+   "says": "FileSystemObserver is not defined|undefined is not a function"
+  },
+  {
+   "id": "scrollbars",
+   "where": "browser",
+   "title": "Scrollbars take no room and are not drawn",
+   "fix": "Add classic scrollbars with scrollbar-color, scrollbar-width and scrollbar-gutter, next to the overlay ones.",
+   "url": "^/css/css-scrollbars/scrollbar-(?:color|width)|/scrollbar-gutter"
+  },
+  {
+   "id": "updatefound",
+   "where": "browser",
+   "title": "updatefound never reaches the page that registers the service worker",
+   "fix": "Fire it a task after register() or update() resolves. wait_for_update() and service_worker_test() wait for it.",
+   "outcomes": "TT.",
+   "source": "wait_for_update\\(|service_worker_test\\(|updatefound"
+  },
+  {
+   "id": "compression-dictionary",
+   "where": "browser",
+   "title": "No compression dictionaries",
+   "fix": "Keep the dictionaries that Use-As-Dictionary names, send Available-Dictionary and decode dcb and dcz.",
+   "url": "^/fetch/compression-dictionary/"
+  },
+  {
+   "id": "samesite-blank",
+   "where": "browser",
+   "title": "A blank or reloaded frame sees no SameSite cookies, or too many",
+   "fix": "Take the site for cookies from the document that made the frame or asked for the reload.",
+   "url": "^/cookies/samesite/"
+  },
+  {
+   "id": "client-hints",
+   "where": "browser",
+   "title": "Client hints ignore delegation, permissions policy and Clear-Site-Data",
+   "fix": "Apply Accept-CH per origin with the policy of the frame, and forget it when told to.",
+   "url": "^/client-hints/"
+  },
+  {
+   "id": "sab-exposure",
+   "where": "browser",
+   "title": "SharedArrayBuffer is there without cross-origin isolation",
+   "fix": "Hide the constructor and refuse to clone shared memory when the agent is not isolated.",
+   "url": "/shared-array-buffers/no-coop-coep|^/wasm/serialization/memory/clone-error"
+  },
+  {
+   "id": "idl-shapes",
+   "where": "browser",
+   "title": "Interfaces differ from their IDL: lengths, getter names, and throwing where a promise should reject",
+   "fix": "Check the functions that are made by hand with the IDL.",
+   "url": "/idl[^/]*$",
+   "says": "has wrong \\.length|instead of rejecting promise|getter must have the name"
+  },
+  {
+   "id": "bound-sessions",
+   "where": "browser",
+   "title": "No Device Bound Session Credentials",
+   "fix": "Add registration and refresh of bound sessions (proposal).",
+   "url": "^/device-bound-session-credentials/"
+  },
+  {
+   "id": "shadow-adopted-sheets",
+   "where": "browser",
+   "title": "No shadowrootadoptedstylesheets",
+   "fix": "Add the attribute and its IDL member (tentative).",
+   "url": "/shadowrootadoptedstylesheets/"
+  },
+  {
+   "id": "open-features",
+   "where": "browser",
+   "title": "window.open() ignores sizes, positions and bars",
+   "fix": "Parse the features as the standard says, and give the popup its size, screenX and hidden bars.",
+   "url": "/the-window-object/open-close/open-features"
+  },
+  {
+   "id": "named-access",
+   "where": "browser",
+   "title": "Named access on the window object differs",
+   "fix": "Take only the elements that the standard names, and frames by name.",
+   "url": "/named-access-on-the-window-object/"
+  },
+  {
+   "id": "user-activation",
+   "where": "browser",
+   "title": "User activation is not consumed by what uses it, and outlives navigations",
+   "fix": "Consume it in all frames when window.open() and the like use it, and start a new document without it.",
+   "url": "^/html/user-activation/"
+  },
+  {
+   "id": "web-locks",
+   "where": "browser",
+   "title": "Web Locks do not check their options, and shared locks wait",
+   "fix": "Refuse steal with ifAvailable, signal or mode shared, grant shared locks together, and abort by signal.",
+   "url": "^/web-locks/(?!idlharness|storage-buckets|non-secure)"
+  },
+  {
+   "id": "coalesced-events",
+   "where": "browser",
+   "title": "Pointer moves have no coalesced events, and pointerrawupdate does not come",
+   "fix": "Keep the moves between two frames for getCoalescedEvents(), and send pointerrawupdate for each.",
+   "url": "^/pointerevents/.*(?:coalesced|pointerrawupdate)"
+  },
+  {
+   "id": "policy-reports",
+   "where": "browser",
+   "title": "No reports of permissions policy violations",
+   "fix": "Queue permissions-policy-violation reports for the Reporting API, report-only too.",
+   "url": "^/permissions-policy/reporting/"
+  },
+  {
+   "id": "storage-partitioning",
+   "where": "browser",
+   "title": "Storage of third-party frames is not partitioned by the top site",
+   "fix": "Key localStorage, sessionStorage, IndexedDB, blob URLs, channels and workers by the top-level site, too.",
+   "url": "^/(?!cookies|service-workers).*partition(?:ed|ing)"
+  },
+  {
+   "id": "connection-allowlist",
+   "where": "browser",
+   "title": "No Connection-Allowlist",
+   "fix": "Read the header and refuse what it does not name: fetches, frames, links, workers and sockets (tentative).",
+   "url": "^/connection-allowlist/"
+  },
+  {
+   "id": "clearkey",
+   "where": "browser",
+   "title": "No Clear Key for MP4 and encrypted playback",
+   "fix": "Accept org.w3.clearkey for cenc and cbcs in MP4, and decrypt with its keys.",
+   "url": "^/encrypted-media/",
+   "says": "Unsupported keySystem|NotSupportedError"
+  },
+  {
+   "id": "static-routes",
+   "where": "browser",
+   "title": "The static routes of a service worker are not followed",
+   "fix": "Apply addRoutes() by condition and source before the fetch event.",
+   "url": "/service-worker/(?:tentative/)?(?:static-router|add-routes)"
+  },
+  {
+   "id": "navigation-preload",
+   "where": "browser",
+   "title": "No navigation preload",
+   "fix": "Send the request of a navigation at once, with Service-Worker-Navigation-Preload, and give it to preloadResponse.",
+   "url": "/service-worker/navigation-(?:preload/|headers)"
+  },
+  {
+   "id": "canvas-taint-sw",
+   "where": "browser",
+   "title": "Images and video from a service worker taint the canvas, or do not load",
+   "fix": "Take the taint from the response that the worker gives, by its type.",
+   "url": "/service-worker/fetch-(?:canvas|audio)-taint"
+  },
+  {
+   "id": "import-scripts-errors",
+   "where": "browser",
+   "title": "Errors of cross-origin importScripts() say too little or too much",
+   "fix": "Mute them: a NetworkError in the worker and no details of the script.",
+   "url": "/importScripts/report-error"
+  },
+  {
+   "id": "download-origin",
+   "where": "browser",
+   "title": "A download sends Origin: null",
+   "fix": "Send the origin that the referrer policy gives to <a download>.",
+   "url": "/downloading-resources/header-origin"
+  },
+  {
+   "id": "drag-interactive",
+   "where": "browser",
+   "title": "Form controls in a draggable element start a drag",
+   "fix": "Do not start one from text controls, editable content and lists.",
+   "url": "^/html/editing/dnd/interactiveelements/"
+  },
+  {
+   "id": "document-domain",
+   "where": "browser",
+   "title": "Pages that set document.domain alike still cannot reach each other",
+   "fix": "Decide this with the review of #95. It loosens a check between windows, so do not do it for the tests alone.",
+   "url": "same-?origin-?domain|document[._-]domain",
+   "says": "Blocked a frame with origin|SecurityError"
+  }
+ ],
+ "titles": {
+  "test262:staging/sm": [
+   "Tests of SpiderMonkey, each with its own cause",
+   "Go through them after the larger causes, which take some of them along."
+  ],
+  "test262:built-ins/Iterator": [
+   "Iterator helpers check their receiver late and close iterators at the wrong time",
+   "Follow the steps of take(), drop(), map(), filter(), flatMap(), from() and concat() in order."
+  ],
+  "test262:language/eval-code/direct": [
+   "Names that a direct eval declares go to the wrong scope",
+   "Follow EvalDeclarationInstantiation for var and function, with arguments in parameter lists."
+  ],
+  "test262:import-defer": [
+   "No import defer",
+   "Add import defer and import.defer()."
+  ],
+  "test262:source-phase-imports": [
+   "No source phase imports",
+   "Add import source and import.source()."
+  ],
+  "test262:source-phase-imports-module-source": [
+   "No source phase imports of modules",
+   "Add import source and %AbstractModuleSource%."
+  ],
+  "test262:ShadowRealm": [
+   "No ShadowRealm",
+   "Add it (proposal)."
+  ],
+  "test262:await-dictionary": [
+   "No Promise.allKeyed() and allSettledKeyed()",
+   "Add them (proposal)."
+  ],
+  "test262:joint-iteration": [
+   "No Iterator.zip() and zipKeyed()",
+   "Add them."
+  ],
+  "test262:iterator-chunking": [
+   "No Iterator.prototype.chunks() and windows()",
+   "Add them (proposal)."
+  ],
+  "test262:iterator-includes": [
+   "No Iterator.prototype.includes()",
+   "Add it (proposal)."
+  ],
+  "test262:Iterator.prototype.join": [
+   "No Iterator.prototype.join()",
+   "Add it (proposal)."
+  ],
+  "test262:immutable-arraybuffer": [
+   "No immutable ArrayBuffer",
+   "Add transferToImmutable(), sliceToImmutable() and the checks (proposal)."
+  ],
+  "test262:tail-call-optimization": [
+   "No proper tail calls",
+   "Reuse the frame of a strict call in tail position. Chromium has none either."
+  ],
+  "test262:legacy-regexp": [
+   "RegExp.$1 and its kin are not accessors",
+   "Add the legacy static properties as the proposal says."
+  ],
+  "test262:decorators": [
+   "No decorators",
+   "Add their syntax and semantics (proposal)."
+  ],
+  "test262:canonical-tz": [
+   "Time zone names are canonicalized",
+   "Keep the identifier that was given."
+  ],
+  "editing/other: behaves otherwise": [
+   "Editing makes other markup than the tests want",
+   "Chromium fails most of them too. Compare joining and splitting of blocks with the tests."
+  ],
+  "editing/run: behaves otherwise": [
+   "document.execCommand() makes other markup than the tests want",
+   "Chromium fails them too. Compare with the editing tests command by command."
+  ]
+ },
+ "test262": [
+  {
+   "id": "early-regexp",
+   "early": true,
+   "path": "/RegExp/|literals/regexp/",
+   "title": "Regular expression literals are only checked when they run",
+   "fix": "Check each literal while parsing, with its flags: property names, groups, modifiers and the u and v grammars."
+  },
+  {
+   "id": "early-import",
+   "early": true,
+   "path": "/dynamic-import/|import\\.(?:meta|source|defer)",
+   "title": "Wrong import() and import.meta syntax is accepted",
+   "fix": "Refuse new import(), spread and missing arguments, and assignment to import()."
+  },
+  {
+   "id": "early-rest",
+   "early": true,
+   "path": "ptrn-rest|rest-(?:init|not-)|array-rest|rest-not-last|rest-params-trailing",
+   "title": "A rest element may have an initializer or be followed by others",
+   "fix": "Refuse both, and the comma after it, in patterns and parameters."
+  },
+  {
+   "id": "early-super",
+   "early": true,
+   "path": "super",
+   "title": "super is accepted outside of methods and constructors",
+   "fix": "Track whether super() and super.x are allowed while parsing."
+  },
+  {
+   "id": "early-literals",
+   "early": true,
+   "path": "/literals/|octal|template-literal|escape-seq",
+   "title": "Wrong numeric separators, octal digits and escapes are accepted",
+   "fix": "Refuse them in the scanner, by mode."
+  },
+  {
+   "id": "early-modules",
+   "early": true,
+   "path": "/module-code/|/export/|/import/",
+   "title": "import and export are accepted in the wrong places",
+   "fix": "Refuse them below the top level of a module, and duplicate and unresolvable exports."
+  },
+  {
+   "id": "early-names",
+   "early": true,
+   "path": "await|yield|arguments|reserved|keyword|escaped|eval",
+   "title": "await, yield and reserved words are accepted as names",
+   "fix": "Refuse them by context, when escaped too."
+  },
+  {
+   "id": "early-errors",
+   "early": true,
+   "path": "",
+   "title": "Other early errors are not reported",
+   "fix": "Refuse the program before any of it runs, as the static semantics say."
+  },
+  {
+   "id": "early-modules",
+   "path": "module-code/parse-err-decl-pos-import",
+   "title": "import and export are accepted in the wrong places",
+   "fix": "Refuse them below the top level of a module, and duplicate and unresolvable exports."
+  },
+  {
+   "id": "calendars",
+   "path": "intl402/Temporal/.*(?:calendar|chinese|dangi|hebrew|persian|ethiop|coptic|indian|islamic|japanese|buddhist|roc|gregory|era|leap-month|intercalary)",
+   "title": "Temporal has only the ISO and Gregorian calendars",
+   "fix": "Put the other calendars into the engine, with their eras and leap months. Native refuses them, and the Node host has what its version of Node has."
+  },
+  {
+   "id": "calendars",
+   "path": "intl402/DateTimeFormat/.*(?:temporal-lunisolar|dangi|related-year|pattern-on-calendar)",
+   "title": "Temporal has only the ISO and Gregorian calendars",
+   "fix": "Put the other calendars into the engine, with their eras and leap months. Native refuses them, and the Node host has what its version of Node has."
+  },
+  {
+   "id": "calendars",
+   "feature": "Intl.Era-monthcode",
+   "path": "",
+   "title": "Temporal has only the ISO and Gregorian calendars",
+   "fix": "Put the other calendars into the engine, with their eras and leap months. Native refuses them, and the Node host has what its version of Node has."
+  },
+  {
+   "id": "missing-modules",
+   "reason": "load-or-setup",
+   "where": "runner",
+   "path": "dynamic-import/",
+   "title": "The Test262 adapter refuses tests that import a missing file on purpose",
+   "fix": "Let the file be missing when the test catches the rejection."
+  },
+  {
+   "id": "import-tostring",
+   "path": "dynamic-import/assignment-expression/",
+   "title": "import() turns an object into text without the page's own toString()",
+   "fix": "Call ToString on the specifier in the realm of the caller, so that a changed Array.prototype.toString counts."
+  },
+  {
+   "id": "empty-import",
+   "where": "test",
+   "path": "dynamic-import/(?!.*import-(?:defer|source))syntax/valid/",
+   "title": "import('') rejects, and the reporter counts rejections that nobody handles",
+   "fix": "Run them on Chromium first. They may fail in every browser."
+  },
+  {
+   "id": "class-eval",
+   "path": "/class/elements/.*eval.*contains",
+   "title": "eval in a class field accepts super() and arguments",
+   "fix": "Apply the extra early errors of PerformEval in field initializers."
+  },
+  {
+   "id": "yield-star",
+   "path": "yield-star|yield-promise-reject|AsyncFromSyncIterator",
+   "title": "yield* in async generators handles sync iterators and rejections otherwise",
+   "fix": "Go through %AsyncFromSyncIteratorPrototype%, with its ticks."
+  },
+  {
+   "id": "html-methods",
+   "path": "annexB/built-ins/String/prototype/(?:anchor|big|blink|bold|fixed|fontcolor|fontsize|italics|link|small|strike|sub|sup)/",
+   "title": "No String.prototype.anchor() and the other HTML methods",
+   "fix": "Add the 13 methods of Annex B."
+  },
+  {
+   "id": "annexb-eval",
+   "path": "annexB/language/",
+   "title": "Functions in blocks of eval and global code are not hoisted as in Annex B",
+   "fix": "Follow B.3.2 in EvalDeclarationInstantiation and GlobalDeclarationInstantiation."
+  },
+  {
+   "id": "frame-typedarray",
+   "path": "built-ins/TypedArray/prototype/",
+   "title": "In a frame, methods of typed arrays throw the TypeError of the top page",
+   "fix": "Throw in the realm of the method: entries(), every(), find(), join() and 13 others."
+  },
+  {
+   "id": "promise-capability",
+   "path": "built-ins/Promise/(?!all(?:Settled)?Keyed/)",
+   "title": "Promise functions ignore the constructor that they are called on",
+   "fix": "Call its executor and its resolve() as NewPromiseCapability and GetPromiseResolve say."
+  },
+  {
+   "id": "with-references",
+   "path": "language/statements/with/|S11\\.13\\.[12]_A[57]|S11\\.13\\.1_A6",
+   "title": "Names in a with statement are looked up at the wrong time",
+   "fix": "Keep the reference from before the right side is evaluated."
+  },
+  {
+   "id": "accessor-helpers",
+   "path": "__(?:define|lookup)[GS]etter__",
+   "title": "__defineGetter__ and its kin differ",
+   "fix": "Check receiver, callback and failures as Annex B says."
+  },
+  {
+   "id": "iterator-close",
+   "path": "iter-rtrn-close|iter-thrw-close|iter-rest-|close-(?:err|null)",
+   "title": "Iterators are not closed when destructuring stops",
+   "fix": "Call return() and check what it gives."
+  }
+ ],
+ "crashes": [
+  {
+   "id": "storage-quota",
+   "url": "^/webstorage/.*quota",
+   "title": "Storage has no quota, so a page that fills it up is stopped",
+   "fix": "Throw QuotaExceededError from localStorage and sessionStorage at about 5 MB each."
+  },
+  {
+   "id": "huge-array",
+   "url": "^/css/css-nesting/implicit-parent-insertion-crash",
+   "title": "An array of 2 GB ends the page",
+   "fix": "Throw a RangeError when the memory for a buffer is not there."
+  },
+  {
+   "id": "border-area",
+   "url": "^/css/css-backgrounds/background-clip/clip-border-area",
+   "title": "background-clip: border-area reads past the end of an array",
+   "fix": "Find the index (array index out of bounds, line 402) and check it."
+  },
+  {
+   "id": "argument-lists",
+   "url": "/window-stop-cross-origin-pipe-near-stack-limit",
+   "title": "A call takes a million arguments, which keeps the page busy for too long",
+   "fix": "Throw a RangeError beyond some length, as the stack of other engines makes them do, and copy long lists faster."
+  }
+ ],
+ "reasons": [
+  [
+   "[Bb]luetooth",
+   "api:bluetooth"
+  ],
+  [
+   "WebAuthn",
+   "api:webauthn"
+  ],
+  [
+   "WebTransport",
+   "api:webtransport"
+  ],
+  [
+   "speculation",
+   "speculation-rules"
+  ]
+ ]
+}

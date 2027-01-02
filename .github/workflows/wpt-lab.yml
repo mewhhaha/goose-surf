@@ -1,0 +1,15 @@
+name: WPT lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sweep:
+    uses: ./.github/workflows/wpt-sweep.yml
+    with:
+      engines: node,native
+      jobs: '2'
+      max_parallel: '4'
+      only: lab/urls.json

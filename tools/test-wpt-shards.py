@@ -445,6 +445,9 @@ class Shards(unittest.TestCase):
         for n in (4, 5, 6):
             with self.assertRaisesRegex(ValueError, 'missing reftest link'):
                 replay(links[:n])
+        # The browser escapes the spaces of its page, and the manifest has them.
+        spaced = dict(actual='PASS', reftest=dict(nested=False, comparisons=[link('/a?b%20c', '/leaf', 1)]))
+        planner.check_reftest('/a?b c', spaced, {'/a?b c': [[['/leaf', '==']], {}]}, 'localhost')
         refs['/shared'][0][0][0] = '/root'
         with self.assertRaisesRegex(ValueError, 'cyclic link'):
             replay(links[:3] + [link('/shared', '/root', 3)])
@@ -1750,7 +1753,7 @@ class ScheduledResumableShards(unittest.TestCase):
         # Verify pinned WPT commit, manifest digest, size-five plan digest, and Kitesurf pin.
         self.assertIn('ed5a113c628a2fe255aad1861b2b6e6c230b1817', text)
         self.assertIn('eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4', text)
-        self.assertIn('791bce585939e51b93451d5dd50d3421be1f6ab4815ad102f928a57152fe894a', text)
+        self.assertIn('d54ed842b6502975e75572933a10c8f595996b8347effcaa92bae9c7e80f7dac', text)
         self.assertIn('7c050cb21480ae52cc9a811806bcdf9bc76f69be', text)
 
         # Verify workflow wires tools/wpt-shards.py, wpt-ledger.py, wpt-conformance.py --current-tree --verify,
