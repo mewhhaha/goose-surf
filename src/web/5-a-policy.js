@@ -46,10 +46,12 @@ const policyUpgrades = list => list.some(p => !p.report && p.said.has('upgrade-i
 K.upgradesInsecure = (useOutside = false) => !K.bypassCSP && (useOutside
   ? (!!K.outsideUpgradeInsecure || (!!outside && policyUpgrades(outside)))
   : (!!K.inheritedUpgradeInsecure || policyUpgrades(policies)));
+const isTrustworthyHost = h => h === 'localhost' || h === 'localhost.' || h.endsWith('.localhost') || h.endsWith('.localhost.') || h === '[::1]' || /^127(?:\.\d+){3}$/.test(h);
 K.upgradeInsecureURL = (url, useOutside = false) => {
   if (!K.upgradesInsecure(useOutside) || !/^(?:http|ws):/i.test(url)) return url;
   try {
     const u = new URL(url);
+    if (isTrustworthyHost(u.hostname)) return url;
     if (u.protocol === 'http:') u.protocol = 'https:';
     else if (u.protocol === 'ws:') u.protocol = 'wss:';
     else return url;

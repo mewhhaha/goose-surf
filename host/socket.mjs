@@ -19,7 +19,7 @@ export class PageSocket {
 
   constructor(frame, { id, url, protocols }, tell, owner = frame) {
     const { page } = frame, { network } = page;
-    if (owner?.upgradeInsecureRequests && /^ws:/i.test(url)) url = upgradeInsecureUrl(url);
+    if (owner?.upgradeInsecureRequests && /^ws:/i.test(url) && !trustworthy(url.replace(/^ws/i, 'http'))) url = upgradeInsecureUrl(url);
     const href = url.replace(/^ws/i, 'http'), jar = page.context.cookies;
     this.#page = page;
     this.#id = `${page.id}.ws${id}`;

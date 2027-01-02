@@ -1601,8 +1601,8 @@ class WebSocket extends EventTarget {
     if (u.protocol !== 'ws:' && u.protocol !== 'wss:') fail('SyntaxError', `${what}The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '${u.protocol.slice(0, -1)}' is not allowed.`);
     if (u.href.includes('#')) fail('SyntaxError', `${what}The URL contains a fragment identifier ('${u.hash.slice(1)}'). Fragment identifiers are not allowed in WebSocket URLs.`);
     if (u.protocol === 'ws:' && K.upgradesInsecure()) {
-      u.protocol = 'wss:';
-      if (u.port === '80') u.port = '';
+      const up = K.upgradeInsecureURL(u.href);
+      if (up !== u.href) u = new URL(up);
     }
     list.forEach((p, i) => {
       if (!/^[!#$%&'*+\-.^\w`|~]+$/.test(p)) fail('SyntaxError', `${what}The subprotocol '${p}' is invalid.`);

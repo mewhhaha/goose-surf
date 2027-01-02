@@ -237,6 +237,8 @@ try {
   const origins = [
     `https://${APP}:${httpsPort}`, `http://${APP}:${httpPort}`, `http://${APP}:${httpsPort}`,
     `https://${OTHER}:${httpsPort}`, `http://${OTHER}:${httpPort}`, `http://${OTHER}:${httpsPort}`,
+    `http://127.0.0.1:${httpPort}`, `http://localhost:${httpPort}`,
+    `https://127.0.0.1:${httpsPort}`, `https://localhost:${httpsPort}`,
   ];
   const env = { ...process.env };
   if (nativeHost) {
@@ -282,6 +284,7 @@ try {
       });
       const imgPlain = await loadImg({ src: `${cfg.HTTP_APP_UP}/img.png?mc_img` });
       const imgCors = await loadImg({ crossOrigin: 'anonymous', src: `${cfg.HTTP_OTHER_UP}/img.png?mc_img_cors` });
+      const imgRedir = await loadImg({ src: `${cfg.HTTPS_APP}/redir?to=${encodeURIComponent(`${cfg.HTTP_APP_UP}/img.png?mc_img_redir`)}` });
       const imgTiming = performance.getEntriesByName(`${cfg.HTTPS_APP}/img.png?mc_img`).map(e => e.transferSize);
       const audio = await loadMedia('audio', `${cfg.HTTP_APP_UP}/tone.wav?mc_audio`);
       const video = await loadMedia('video', `${cfg.HTTP_APP_UP}/tone.wav?mc_video`);
@@ -359,12 +362,13 @@ try {
       document.body.append(iframe);
       await new Promise(r => setTimeout(r, 150));
 
-      return { imgPlain, imgCors, imgTiming, audio, video, picBlocked, srcsetBlocked, srcsetHttpsEntries, picHttpsEntries, fetchBlocked, xhrBlocked, scriptBlocked, cssBlocked, prefetchBlocked, objectBlocked, wsBlocked, redirBlocked };
+      return { imgPlain, imgCors, imgRedir, imgTiming, audio, video, picBlocked, srcsetBlocked, srcsetHttpsEntries, picHttpsEntries, fetchBlocked, xhrBlocked, scriptBlocked, cssBlocked, prefetchBlocked, objectBlocked, wsBlocked, redirBlocked };
     }, { APP, httpPort, HTTPS_APP, HTTP_APP, HTTP_APP_UP, HTTP_OTHER, HTTP_OTHER_UP });
 
     assert.equal(res.imgPlain.ok, true, `plain img autoupgrade ${query}`);
     assert.equal(res.imgPlain.w, 1);
     assert.equal(res.imgCors.ok, true, `CORS img autoupgrade ${query}`);
+    assert.equal(res.imgRedir.ok, true, `redirect-to-http img autoupgrade ${query}`);
     assert.ok(res.imgTiming.length === 1 && res.imgTiming[0] > 0, `upgraded img resource timing ${query}`);
     assert.equal(res.audio, 'loaded', `audio autoupgrade ${query}`);
     assert.equal(res.video, 'loaded', `video autoupgrade ${query}`);
@@ -447,7 +451,33 @@ else { onmessage = () => check().then(r => postMessage(r)); }`;
   }), `${HTTPS_APP}/nested-middle`);
   assert.deepEqual(nested, { nestedHttp: 'blocked', nestedHttps: 'ok:https' });
   assert.ok(!hits.http.some(u => u.includes('nested_http')), 'nested data: iframe under https must block http');
-  console.log('ok mixed-content data frames & workers');
+
+  // Sandboxed iframe (opaque origin, allow-scripts only) on HTTPS: mixed content blocked, plain img autoupgraded.
+  clearHits();
+  await page.goto(`${HTTPS_APP}/page`);
+  const sandboxMc = await page.evaluate(cfg => new Promise(done => {
+    const f = document.createElement('iframe');
+    f.sandbox = 'allow-scripts';
+    const onMsg = e => { if (e.source === f.contentWindow) { removeEventListener('message', onMsg); done(e.data); } };
+    addEventListener('message', onMsg);
+    const body = `<script>
+(async () => {
+  const fetchRes = await fetch(${JSON.stringify(cfg.HTTP_APP + '/data?sb_fetch')}).then(() => 'loaded', () => 'blocked');
+  const xhrRes = await new Promise(r => { const x = new XMLHttpRequest(); x.onload = () => r('loaded'); x.onerror = () => r('blocked'); x.open('GET', ${JSON.stringify(cfg.HTTP_APP + '/data?sb_xhr')}); x.send(); });
+  const wsRes = await new Promise(r => { const w = new WebSocket(${JSON.stringify(`ws://${cfg.APP}:${cfg.httpPort}/ws?sb_ws`)}); w.onopen = () => r('loaded'); w.onerror = () => r('blocked'); });
+  const redirRes = await fetch(${JSON.stringify(`${cfg.HTTPS_APP}/redir?to=${encodeURIComponent(cfg.HTTP_APP + '/data?sb_redir')}`)}).then(() => 'loaded', () => 'blocked');
+  const picRes = await new Promise(r => { const p = document.createElement('picture'), s = document.createElement('source'), i = document.createElement('img'); s.srcset = ${JSON.stringify(cfg.HTTP_APP_UP + '/img.png?sb_pic')}; i.src = s.srcset; i.onload = () => r('loaded'); i.onerror = () => r('blocked'); p.append(s, i); document.body.append(p); });
+  const imgRes = await new Promise(r => { const i = document.createElement('img'); i.onload = () => r('loaded'); i.onerror = () => r('blocked'); i.src = ${JSON.stringify(cfg.HTTP_APP_UP + '/img.png?sb_img')}; });
+  parent.postMessage({ fetchRes, xhrRes, wsRes, redirRes, picRes, imgRes }, '*');
+})();
+<\/script>`;
+    f.src = `${cfg.HTTPS_APP}/page?body=${encodeURIComponent(body)}`;
+    document.body.append(f);
+  }), { APP, httpPort, HTTPS_APP, HTTP_APP, HTTP_APP_UP });
+  assert.deepEqual(sandboxMc, { fetchRes: 'blocked', xhrRes: 'blocked', wsRes: 'blocked', redirRes: 'blocked', picRes: 'blocked', imgRes: 'loaded' });
+  assert.deepEqual(hits.http, [], 'no HTTP request leaked from sandboxed iframe');
+  assert.deepEqual(hits.ws, [], 'no WS connection leaked from sandboxed iframe');
+  console.log('ok mixed-content data, sandboxed frames & workers');
 
   // 3. Upgrade Insecure Requests: document, blank/srcdoc iframes, workers, SharedWorkers, WebSocket, XHR, static imports.
   clearHits();
@@ -505,6 +535,23 @@ Promise.all([
 <\/script>`);
       fr.contentDocument.close();
     });
+    // Sandboxed cross-origin iframe (allow-scripts only, no CSP of its own) inherits UIR from parent.
+    const sandboxUir = await new Promise(done => {
+      const fr = document.createElement('iframe');
+      fr.sandbox = 'allow-scripts';
+      const onMsg = e => { if (e.source === fr.contentWindow) { removeEventListener('message', onMsg); done(e.data); } };
+      addEventListener('message', onMsg);
+      const body = `<script>
+(async () => {
+  const f = await fetch(${JSON.stringify(cfg.HTTP_APP_UP + '/data?sb_uir_f')}).then(r => r.text(), () => 'err');
+  const r = await fetch(${JSON.stringify(`${cfg.HTTPS_APP}/redir?to=${encodeURIComponent(cfg.HTTP_APP_UP + '/data?sb_uir_redir')}`)}).then(x => x.text(), () => 'err');
+  const w = await new Promise(res => { const s = new WebSocket(${JSON.stringify(`ws://${cfg.APP}:${cfg.httpsPort}/ws?sb_uir_ws`)}); s.onopen = () => s.send('s'); s.onmessage = e => { const u = s.url; s.close(); res(e.data + '@' + u.split(':')[0]); }; s.onerror = () => res('err'); });
+  parent.postMessage({ f, r, w }, '*');
+})();
+<\/script>`;
+      fr.src = `${cfg.HTTPS_OTHER}/page?body=${encodeURIComponent(body)}`;
+      document.body.append(fr);
+    });
     // Worker constructor same-origin check MUST NOT be weakened by UIR.
     let workerSameOriginErr = '', sharedSameOriginErr = '';
     try { new Worker(`${cfg.HTTP_APP_UP}/worker.js`); } catch (e) { workerSameOriginErr = e.name; }
@@ -526,8 +573,8 @@ Promise.all([
     const sw = new SharedWorker('data:text/javascript,' + encodeURIComponent(dataScript));
     const swRes = await new Promise(r => { sw.port.onmessage = e => r(e.data); sw.port.start(); sw.port.postMessage(taskCfg); });
 
-    return { f, fSameOriginMode, fRedir, xhrAsync, xhrSync, ws, pic, iframe, blank, workerSameOriginErr, sharedSameOriginErr, workerImport, sharedImport, dwRes, swRes };
-  }, { APP, OTHER, httpsPort, HTTPS_APP, HTTP_APP_UP, HTTP_OTHER_UP });
+    return { f, fSameOriginMode, fRedir, xhrAsync, xhrSync, ws, pic, iframe, blank, sandboxUir, workerSameOriginErr, sharedSameOriginErr, workerImport, sharedImport, dwRes, swRes };
+  }, { APP, OTHER, httpsPort, HTTPS_APP, HTTPS_OTHER, HTTP_APP_UP, HTTP_OTHER_UP });
 
   assert.equal(uirDoc.f, 'ok:https');
   assert.equal(uirDoc.fSameOriginMode, 'ok:https');
@@ -538,6 +585,7 @@ Promise.all([
   assert.equal(uirDoc.pic, 'loaded');
   assert.deepEqual(uirDoc.iframe, { childScheme: 'https:', host: OTHER });
   assert.deepEqual(uirDoc.blank, { f: 'ok:https', w: 'wss:b' });
+  assert.deepEqual(uirDoc.sandboxUir, { f: 'ok:https', r: 'ok:https', w: 'wss:s@wss' });
   assert.equal(uirDoc.workerSameOriginErr, 'SecurityError', 'Worker same-origin check preserved');
   assert.equal(uirDoc.sharedSameOriginErr, 'SecurityError', 'SharedWorker same-origin check preserved');
   assert.equal(uirDoc.workerImport, 'https');
@@ -627,6 +675,38 @@ document.body.append(f);
   assert.deepEqual(roHttp, { f: 'ok:http', ws: 'ws:x' }, 'Report-Only UIR must stay HTTP/WS on HTTP page');
   assert.ok(!hits.https.some(u => u.includes('ro_http')));
   console.log('ok report-only denial');
+
+  // 7. Trustworthy loopback addresses (127.0.0.1 and localhost) are left alone under
+  // both Mixed Content (with or without block-all-mixed-content) and Upgrade Insecure Requests.
+  for (const query of ['', '?csp=block-all-mixed-content', '?csp=upgrade-insecure-requests']) {
+    clearHits();
+    await page.goto(`${HTTPS_APP}/page${query}`);
+    const lb = await page.evaluate(async cfg => {
+      const checkHost = async host => {
+        const f = await fetch(`http://${host}:${cfg.httpPort}/data?lb_f_${host}`).then(r => r.text(), () => 'blocked');
+        const img = await new Promise(done => {
+          const i = document.createElement('img');
+          i.onload = () => done('loaded');
+          i.onerror = () => done('blocked');
+          i.src = `http://${host}:${cfg.httpPort}/img.png?lb_img_${host}`;
+        });
+        const ws = await new Promise(done => {
+          const s = new WebSocket(`ws://${host}:${cfg.httpPort}/ws?lb_ws_${host}`);
+          s.onopen = () => s.send('lb');
+          s.onmessage = e => { const scheme = s.url.split(':')[0]; s.close(); done(e.data + '@' + scheme); };
+          s.onerror = () => done('blocked');
+        });
+        return { f, img, ws };
+      };
+      return { ip: await checkHost('127.0.0.1'), name: await checkHost('localhost') };
+    }, { httpPort });
+    assert.deepEqual(lb.ip, { f: 'ok:http', img: 'loaded', ws: 'ws:lb@ws' }, `127.0.0.1 left alone ${query}`);
+    assert.deepEqual(lb.name, { f: 'ok:http', img: 'loaded', ws: 'ws:lb@ws' }, `localhost left alone ${query}`);
+    assert.ok(hits.http.some(u => u.includes('lb_f_127.0.0.1')) && hits.http.some(u => u.includes('lb_img_localhost')), `loopback stayed HTTP ${query}`);
+    assert.ok(hits.ws.some(u => u.includes('lb_ws_127.0.0.1')) && hits.ws.some(u => u.includes('lb_ws_localhost')), `loopback stayed WS ${query}`);
+    assert.ok(!hits.https.some(u => u.includes('lb_')) && !hits.wss.some(u => u.includes('lb_')), `loopback never upgraded ${query}`);
+  }
+  console.log('ok trustworthy loopback left alone');
 
   await page.close();
 } finally {

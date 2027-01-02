@@ -122,7 +122,7 @@ const CASES = new Map(['Accept', 'Accept-Encoding', 'Accept-Language', 'Authoriz
 // The last policy a Referrer-Policy header names that is one.
 export const referrerPolicyOf = header => header.split(',').map(t => t.trim().toLowerCase()).findLast(t => VALID_RP.has(t)) ?? '';
 const VALID_RP = new Set(['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url']);
-const isTrustworthy = u => u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname.endsWith('.localhost') || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+const isTrustworthy = u => u.protocol === 'https:' || (typeof u.hostname === 'string' && (u.hostname === 'localhost' || u.hostname === 'localhost.' || u.hostname.endsWith('.localhost') || u.hostname.endsWith('.localhost.') || u.hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(u.hostname)));
 const sameSiteOrigin = (fromOrigin, targetUrl) => {
   if (!fromOrigin || fromOrigin === 'null') return false;
   try {
@@ -2001,8 +2001,8 @@ export class PageNetwork {
       // Mixed Content Level 2 §3.2: autoupgrade only audio, video, and non-imageset images.
       const mixedUpgradeable = kind === 'media' || (kind === 'image' && !imageset && dest !== 'object' && dest !== 'embed' && initiator !== 'object' && initiator !== 'embed');
       const maybeUpgrade = u => {
-        if (u.protocol !== 'http:') return false;
-        if (upgrades || (navUpgradeSet !== null && navUpgradeSet.has(u.hostname)) || (prohibitsMixed && !isTrustworthy(u) && mixedUpgradeable)) {
+        if (u.protocol !== 'http:' || isTrustworthy(u)) return false;
+        if (upgrades || (navUpgradeSet !== null && navUpgradeSet.has(u.hostname)) || (prohibitsMixed && mixedUpgradeable)) {
           u.protocol = 'https:';
           if (u.port === '80') u.port = '';
           return true;
