@@ -367,6 +367,7 @@ root struct Unpacker {
     b: u8[>..] = [],
     pos: i64 = 0,
     bad: bool = false,   // the bytes don't make a value
+    full: bool = false,  // the page has no room for a buffer
     made: i64[>..] = [],
     keys: i64[>..] = [],
     texts: i64[>..] = [],
@@ -443,6 +444,7 @@ fn unpack_buffer(es: Es&, u: Unpacker&, tag: u8) -> Val {
     let proto = unpack_proto(es, u, -100);
     if tag == PACK_SAME && u.now {
         let from = es.objs[unpack_num(u)];
+        if !bytes_fit(es, from.b) { u.bad = true; u.full = true; return v_undef(); }
         let o = buffer_new(es, from.b, proto);
         buffer_copy(es, from.a, es.objs[o].a, from.b);
         if from.c >= 0 { es.objs[o].c = from.c; es.objs[o].d = 0; }
@@ -451,6 +453,7 @@ fn unpack_buffer(es: Es&, u: Unpacker&, tag: u8) -> Val {
     let most = unpack_num(u) - 1;
     let n = unpack_count(u, 1);
     if tag != PACK_BUFFER || most >= 0 && (most < n || most > 2147483647) { u.bad = true; }
+    if !u.bad && !bytes_fit(es, n) { u.bad = true; u.full = true; }
     if u.bad { return v_undef(); }
     let o = obj_new(es, proto, OC_BUFFER);
     es.objs[o].a = es.bytes.len;
@@ -615,6 +618,7 @@ const UNREADABLE: const u8[:] = "The data of a clone could not be read";
 fn unpack_all(es: Es&, u: Unpacker&) -> Val, bool {
     let v = unpack_value(es, u);
     while u.steps.len > 0 && !u.bad { unpack_step(es, u); }
+    if u.full { return v_undef(), throw_range(es, "Array buffer allocation failed"); }
     if u.bad || u.pos != u.b.len { return v_undef(), throw_type(es, UNREADABLE); }
     return v, true;
 }

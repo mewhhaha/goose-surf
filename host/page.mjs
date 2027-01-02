@@ -60,6 +60,7 @@ export class Page {
   startup = null;
   opener = null; // id of the page that opened this one
   openerReachable = false;
+  popupChain = 0; // how many pages opened one another to get here, without the user
   metrics = {};
   // The size a script opened the window with, while a client sets none.
   windowMetrics = null;

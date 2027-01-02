@@ -735,6 +735,8 @@ const localAncestor = t => {
   if (K.sandbox && (k.inFrame || !mayNavigateTop(K))) return null;
   return k;
 };
+// Popups that open popups would go on until there is no memory for any page.
+const POPUP_CHAIN = 20;
 // `by` is the link or form that asks for it, and `sent` what comes along.
 const openWindow = (url, t, f, by = null, sent = null, user = false, entries = null) => {
   const noopener = by ? opensAlone(by, t) : /\bno(opener|referrer)\b/.test(str(f === undefined ? '' : f));
@@ -776,6 +778,8 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
   if (!K.sandbox) while (holder && (holder.left || !holder.frameNamed(t))) holder = holder.frameParent;
   if (holder?.frameNamed(t, url, sent, by, user, entries)) return holder.frameWindow(holder.frameNamed(t));
   if (!K.may('popups') || going()) return null;
+  const gesture = K.userActive();
+  if (!gesture && K.popupChain >= POPUP_CHAIN) return null;
   // A new named window has no document to cancel an earlier form for it.
   if (t && lc(t) !== '_blank' && !url.startsWith('javascript:')) plannedForms.delete(t);
   // Features with a size ask for a window apart, of that size.
@@ -804,12 +808,11 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
     popupPlaces.set(slot,{id, gone:made.gone});
     K.realms = K.docs = true;
   }
-  const gesture = K.userActive();
   K.consumeActivation();
   $.post('open', JSON.stringify({ url: slot && !isBlank(url) && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size, ...sent, ...(by ? {link:true} : {}), policy, gesture, features:f === undefined ? '' : str(f), ...(lc(t) !== '_blank' && t !== '' ? { name:t } : {}), ...askedBy(true) }));
   if (slot) {
     const inner = made.make(size?.[0], size?.[1]);
-    inner.start(isBlank(url) ? url : 'about:blank','',{opener:K.url,csp:K.policyList(),...(lc(t) !== '_blank' ? { windowName:t } : {}),tabHistory:K.tabHistory,referrer:/^https?:/.test(K.url) ? K.url : ''});
+    inner.start(isBlank(url) ? url : 'about:blank','',{opener:K.url,popupChain:gesture ? 0 : K.popupChain + 1,csp:K.policyList(),...(lc(t) !== '_blank' ? { windowName:t } : {}),tabHistory:K.tabHistory,referrer:/^https?:/.test(K.url) ? K.url : ''});
     inner.boot();
     inner.readyState = 'complete';
     const starts = K.starts?.popup;
@@ -952,10 +955,17 @@ expose('Option', ctorFor('HTMLOptionElement', 'Option', (t, v, d, s) => { const 
 expose('Audio', ctorFor('HTMLAudioElement', 'Audio', s => { const a = document.createElement('audio'); $.setAttr(a, 'preload', 'auto'); if (s !== undefined) a.setAttribute('src', str(s)); return a; }));
 
 // ------------------------------------------------- storage and cookies
+// A store takes as many characters as in Chromium, in keys and values. `used` counts them.
+const STORE_MOST = 5 * 1024 * 1024;
+const storeMore = (m, k, v) => v.length + (m.has(k) ? -m.get(k).length : k.length);
+const storeSet = (m, k, v) => { m.used += storeMore(m, k, v); m.set(k, v); };
+const storeDelete = (m, k) => { if (!m.has(k)) return false; m.used -= k.length + m.get(k).length; return m.delete(k); };
+const storeClear = m => { m.clear(); m.used = 0; };
 const storageObjects = [];
 const makeStorage = kind => {
-  const m = localPopup && kind === 'sessionStorage' ? new Map(popupOwner.stores[kind]) :
-    embedder ? embedder.stores[kind] : new Map();
+  const own = localPopup && kind === 'sessionStorage' ? popupOwner.stores[kind] : null;
+  const m = own ? new Map(own) : embedder ? embedder.stores[kind] : new Map();
+  if (own || !embedder) m.used = own ? own.used : 0;
   K.stores[kind] = m;
   const api = Object.create(Storage.prototype);
   const proxy = new Proxy(api, Object.assign(Object.create(null), {
@@ -986,21 +996,23 @@ class Storage {
     need(2, arguments, "'setItem' on 'Storage'");
     k = str(k); v = str(v);
     if (m.get(k) === v) return;
-    m.set(k, v);
+    const more = storeMore(m, k, v);
+    if (more > 0 && m.used + more > STORE_MOST) fail('QuotaExceededError', `Failed to execute 'setItem' on 'Storage': Setting the value of '${k}' exceeded the quota.`);
+    storeSet(m, k, v);
     saveStorage(this, k, v);
   }
-  removeItem(k) { const m = checkStorage(this); need(1, arguments, "'removeItem' on 'Storage'"); k = str(k); if (m.delete(k)) saveStorage(this, k, null); }
-  clear() { const m = checkStorage(this); if (m.size) { m.clear(); saveStorage(this, null, null); } }
+  removeItem(k) { const m = checkStorage(this); need(1, arguments, "'removeItem' on 'Storage'"); k = str(k); if (storeDelete(m, k)) saveStorage(this, k, null); }
+  clear() { const m = checkStorage(this); if (m.size) { storeClear(m); saveStorage(this, null, null); } }
 }
 K.storageNow = ({kind, key, oldValue, newValue, url, apply, entries}) => {
   if (apply) {
     const items = K.stores[kind];
     if (entries) {
-      items.clear();
-      for (const [k,v] of entries) items.set(k,v);
-    } else if (key === null) items.clear();
-    else if (newValue === null) items.delete(key);
-    else items.set(key, newValue);
+      storeClear(items);
+      for (const [k,v] of entries) storeSet(items, k, v);
+    } else if (key === null) storeClear(items);
+    else if (newValue === null) storeDelete(items, key);
+    else storeSet(items, key, newValue);
   }
   if (url) G.dispatchEvent(new StorageEvent('storage', {key, oldValue, newValue, url, storageArea:G[kind]}));
 };
@@ -3576,6 +3588,7 @@ K.start = (url, html, o) => {
   K.secure = o.secure;
   K.hidden = o.hidden === undefined && o.frame && embedder ? !!embedder.hidden : !!o.hidden;
   K.tabBlurred = o.tabBlurred === undefined && o.frame && embedder ? !!embedder.tabBlurred : !!o.tabBlurred;
+  K.popupChain = o.popupChain ?? (o.frame && embedder?.popupChain || 0);
   // Time begins where the navigation did.
   const ago = o.times?.ago ?? 0;
   originTicks = $.clockTicks() - Math.round(ago * 10);
@@ -3648,8 +3661,8 @@ K.start = (url, html, o) => {
   for (const [k, v] of o.cookies || []) cookies.set(k, v);
   if (!embedder || localPopup) for (const kind of ['localStorage', 'sessionStorage']) {
     const restore = localPopup && kind === 'sessionStorage' && o.sessionStorage;
-    if (restore) K.stores[kind].clear();
-    if (!embedder || restore) for (const [k, v] of (o[kind] || [])) K.stores[kind].set(k, v);
+    if (restore) storeClear(K.stores[kind]);
+    if (!embedder || restore) for (const [k, v] of (o[kind] || [])) storeSet(K.stores[kind], k, v);
   }
   K.stillHidden = o.blockHiddenPlayback;
   K.fullscreenAllowed = o.fullscreenAllowed ?? embedder?.fullscreenAllowed ?? true;

@@ -739,6 +739,9 @@ recursive fn move_boxes(es: Es&, b: i64, dx: f64, dy: f64) {
     while c >= 0 { move_boxes(es, c, dx, dy); c = es.boxes[c].next; }
 }
 fn layout_place(es: Es&) {
+    // The canvases get these again once everything has its place. An element that has left
+    // its canvas for the top layer has a box out here now, with a transform of its own.
+    es.cvd.clear(); es.cvd_of.clear();
     es.realms[es.shown].placings += 1;
     es.escaped_extents.clear();
     es.try_pending.clear();

@@ -3246,16 +3246,17 @@ const TEXT_FREELY: i64 = 67108864;
 inline fn text_fits(es: Es&, n: i64) -> bool {
     return es.units.len + n <= TEXT_FREELY || text_grows(es, n, n);
 }
+// What the page holds except for text and the bytes of buffers. arrays_held is a
+// little low, and leaves out what the values need while in use.
+fn values_held(es: const Es&) -> i64 {
+    return (arrays_held(es) - es.units.len * 2 - es.bytes.len) / 8 * 9 + (es.stack.len + es.rooms.len) * 32 +
+        es.ktmp.len * 8 + (es.jout.len + es.ubuf.len) * 2;
+}
 // A page may use text_memory bytes in all. Text takes two for each unit, and the
 // collector needs up to a tenth more for its marks.
 fn text_room(es: const Es&) -> i64 {
     var most: i64 = 1073676288; // what one growable array can hold
-    if es.text_memory > 0 {
-        // Its count of values is a little low, and leaves out what the values need while in use.
-        let rest = (arrays_held(es) - es.units.len * 2) / 8 * 9 + (es.stack.len + es.rooms.len) * 32 +
-            es.ktmp.len * 8 + (es.jout.len + es.ubuf.len) * 2;
-        most = min(most, (es.text_memory - rest) / 35 * 16);
-    }
+    if es.text_memory > 0 { most = min(most, (es.text_memory - values_held(es) - es.bytes.len / 8 * 9) / 35 * 16); }
     return max(0, min(TEXT_MAX, most - es.units.len));
 }
 // Whether need units fit, of which n come next. An array keeps the pages past its
@@ -3277,6 +3278,23 @@ fn text_grows(es: Es&, n: i64, need: i64) -> bool {
     }
     es.text_top = max(es.text_top, len);
     return true;
+}
+// Whether n more bytes fit at the end of es.bytes, where all buffers are. The
+// collector needs a word for 256 of them.
+const BYTES_FREELY: i64 = 67108864;
+fn bytes_fit(es: Es&, n: i64) -> bool {
+    let len = es.bytes.len + n;
+    if len <= BYTES_FREELY { return true; }
+    if len > 2147483648 { return false; }
+    if es.text_memory <= 0 { return true; }
+    let room = es.text_memory - values_held(es) - len / 32 * 33;
+    if room >= max(es.text_top, es.units.len) / 16 * 35 { return true; }
+    if es.text_top > es.units.len {
+        // Text has left pages behind, see text_grows.
+        host_discard_text(es, true);
+        es.text_top = 0;
+    }
+    return room >= es.units.len / 16 * 35;
 }
 // The same for es.jout, which is copied to es.units in the end.
 fn json_fits(es: Es&, n: i64) -> bool {

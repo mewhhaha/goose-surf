@@ -1852,7 +1852,7 @@ recursive fn enter_frame(es: Es&, f: i64, argbase: i64, argc: i64, construct: bo
 // Nested runs of the interpreter and of compiled code use up the machine's stack. The
 // longest known way from one to the next, a callback of `replace`, fits 1,150 times.
 const MAX_RUNS: i64 = 800;
-fn too_deep(es: const Es&) -> bool { return es.depth > 400 || es.depth + es.jit_depth + es.gen_depth / 2 > MAX_RUNS; }
+fn too_deep(es: const Es&) -> bool { return es.depth > 400 || es.sp > MAX_STACKED || es.depth + es.jit_depth + es.gen_depth / 2 > MAX_RUNS; }
 
 // Run a non-derived, non-gen, non-async, fieldless constructor through JIT.
 recursive fn jit_try_construct(es: Es&, f: i64, argbase: i64, argc: i64, newtarget: Val) -> bool, bool {
@@ -1862,7 +1862,7 @@ recursive fn jit_try_construct(es: Es&, f: i64, argbase: i64, argc: i64, newtarg
     jit_sync_state(es);
     let fn_id = jit_get_fn_for_new(es, f);
     if fn_id < 0 { return false, true; }
-    if es.fp >= MAX_JS_FRAMES || es.depth + es.jit_depth >= MAX_RUNS { return false, true; }
+    if es.fp >= MAX_JS_FRAMES || es.depth + es.jit_depth >= MAX_RUNS || es.sp > MAX_STACKED { return false, true; }
 
     var proto: i64 = -1;
     if newtarget.k == VK_OBJ && !es.kept_any && es.objs[newtarget.r].cls == OC_FUNC {
@@ -2008,6 +2008,7 @@ recursive fn invoke(es: Es&, argbase: i64, argc: i64, construct: bool, newtarget
         let bn: i64 = es.objs[f].el_len;
         // shift call args right by bn-1 slots, then lay out target, boundThis, boundArgs
         let shift = bn - 1;
+        if !args_fit(es, shift + argc) { es.sp = argbase - 2; return throw_range(es, "Maximum call stack size exceeded"); }
         for i in shift { push(es, v_undef()); }
         var i = argc - 1;
         while i >= 0 { es.stack[argbase + shift + i] = es.stack[argbase + i]; i -= 1; }
@@ -3881,11 +3882,13 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
             if op == OP_NEW_SPREAD { push(es, v_undef()); }
             let argbase = es.sp;
             let n = es.objs[arr.r].el_len;
-            for i in n { push(es, el_get(es, arr.r, i)); }
-            let fv = es.stack[argbase - 2];
-            var nt = v_undef();
-            if op == OP_NEW_SPREAD { nt = fv; }
-            ok = invoke(es, argbase, n, op == OP_NEW_SPREAD, nt);
+            if args_fit(es, n) {
+                for i in n { push(es, el_get(es, arr.r, i)); }
+                let fv = es.stack[argbase - 2];
+                var nt = v_undef();
+                if op == OP_NEW_SPREAD { nt = fv; }
+                ok = invoke(es, argbase, n, op == OP_NEW_SPREAD, nt);
+            } else { ok = throw_range(es, "Maximum call stack size exceeded"); }
         },
         OP_SUPER_CALL, OP_SUPER_CALL_SPREAD => {
             var argc: i64 = 0;
@@ -3894,14 +3897,16 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
             if op == OP_SUPER_CALL_SPREAD {
                 let arr = pop(es);
                 argc = es.objs[arr.r].el_len;
-                for i in argc { push(es, el_get(es, arr.r, i)); }
+                if args_fit(es, argc) { for i in argc { push(es, el_get(es, arr.r, i)); } }
+                else { ok = throw_range(es, "Maximum call stack size exceeded"); argc = 0; }
             }
             // stack: fnself newtarget args...
             let argbase = es.sp - argc;
             let self_ = es.stack[argbase - 2];
             let nt = es.stack[argbase - 1];
             let parent = es.objs[self_.r].proto;
-            if parent < 0 || !es.objs[parent].ctor { ok = throw_type(es, "Super constructor is not a constructor"); }
+            if !ok {}
+            else if parent < 0 || !es.objs[parent].ctor { ok = throw_type(es, "Super constructor is not a constructor"); }
             else {
                 es.stack[argbase - 2] = v_obj(parent);
                 es.stack[argbase - 1] = v_undef();
