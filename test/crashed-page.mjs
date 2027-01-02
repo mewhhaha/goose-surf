@@ -105,11 +105,11 @@ try {
     const after = events.slice(crash + 1).filter(e => !(e.method.startsWith('Network.') && e.method !== 'Network.requestWillBeSent' && sent.has(e.params.requestId)));
     const attached = events.filter(e => e.method === 'Page.frameAttached').map(e => e.params);
     const detached = events.slice(0, crash).filter(e => e.method === 'Page.frameDetached').map(e => e.params);
-    const inner = attached.find(f => attached.some(x => x.frameId === f.parentFrameId)).frameId;
-    console.log(`round ${round}: ${detached.map(f => f.frameId === inner ? 'inner frame' : 'frame').join(', ')}, ${crashes.join(', ')}`);
+    // The frame in another one goes with that, and isn't told of.
+    const outer = attached.filter(f => !attached.some(x => x.frameId === f.parentFrameId));
+    assert.deepEqual([attached.length, outer.length], [3, 2], `round ${round}, the page's frames`);
     assert.deepEqual(after, [], `round ${round}, after the crash`);
-    assert.deepEqual(detached.map(f => [f.frameId, f.reason]).sort(), attached.map(f => [f.frameId, 'remove']).sort(), `round ${round}, the frames`);
-    assert.equal(attached.length, 3);
+    assert.deepEqual(detached.map(f => [f.frameId, f.reason]).sort(), outer.map(f => [f.frameId, 'remove']).sort(), `round ${round}, the frames that are gone`);
     assert.deepEqual(crashes.toSorted(), ['Inspector.targetCrashed', 'Target.targetCrashed'], `round ${round}, each once`);
     if (!reference) await until('end of the other process', () => family().length <= idle);
   }
