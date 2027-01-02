@@ -71,6 +71,8 @@ export async function scrollShrunk({page}) {
         if (whole) big.remove();
         else big.style.width = big.style.height = (name === 'box' ? 120 : Math.max(innerWidth, innerHeight) + 20) + 'px';
         await wait(100);
+        // Chromium can take longer to say that it is over.
+        for (let i = 0; i < 40 && trace.at(-1)?.[0] === 'scroll'; i++) await wait(25);
         // No position is read before the content is back: that would lay the page out.
         if (whole) parent.append(big); else big.style.width = big.style.height = '';
         return {at:[scroller.scrollLeft, scroller.scrollTop], view:[scroller.clientWidth, scroller.clientHeight], trace};
