@@ -358,7 +358,7 @@ export async function checkReferences(dir, upstream) {
     assert.equal(nfRes.reftest.comparisons[2].fuzzy.maxDiff, 10);
   }
 
-  // Each leg of this diamond must traverse the shared node and its child.
+  // Each leg of this diamond needs what the shared node and its child gave, compared once.
   {
     const base = 'http://localhost/diamond/';
     const docs = {
@@ -371,7 +371,20 @@ export async function checkReferences(dir, upstream) {
     const {result} = await runFixture(docs, base + 'a');
     assert.equal(result.actual, 'PASS');
     assert.deepEqual(result.reftest.comparisons.map(c => [c.depth, c.to.slice(-1), c.refCached]), [
-      [1,'b',false], [2,'d',false], [3,'e',false], [1,'c',false], [2,'d',true], [3,'e',true],
+      [1,'b',false], [2,'d',false], [3,'e',false], [1,'c',false], [2,'d',true],
+    ]);
+    // The first of these legs may fail for the sake of the child, and then so does the other one.
+    const or = 'http://localhost/diamond-or/';
+    const {result: failed} = await runFixture({
+      [or + 'a']: { png: pRed, links: [{rel:'match', href:'b'}, {rel:'match', href:'c'}] },
+      [or + 'b']: { png: pRed, links: [{rel:'match', href:'d'}] },
+      [or + 'c']: { png: pRed, links: [{rel:'match', href:'d'}] },
+      [or + 'd']: { png: pRed, links: [{rel:'match', href:'e'}] },
+      [or + 'e']: { png: pBlue },
+    }, or + 'a');
+    assert.equal(failed.actual, 'FAIL');
+    assert.deepEqual(failed.reftest.comparisons.map(c => [c.depth, c.to.slice(-1), c.match]), [
+      [1,'b',true], [2,'d',true], [3,'e',false], [1,'c',true], [2,'d',true],
     ]);
   }
 
