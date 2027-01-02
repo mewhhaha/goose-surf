@@ -1678,7 +1678,7 @@ recursive fn draw_masked_layer(es: Es&, b: i64, from: i64, s: const Shape&, r: R
     if how >= 5 { draw_border_mask(es, b, in_, r); }
     layer_close(es, v2);
     for i in w * h { let a = es.la[es.la_at + i] as f64; let m = es.lay[i * 4 + 3] as f64; es.la[es.la_at + i] = (a * m / 255.0 + 0.5) as! u8; }
-    layer_close(es, v);
+    layer_back(es, v);
     layer_onto(es, x0, y0, w, h, 1.0, if under { 0 } else { mode });
 }
 // The images of box b's background, the last first. Their places are of box

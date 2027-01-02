@@ -677,6 +677,27 @@ recursive fn len_of(es: Es&, o: Val) -> i64, bool {
     if i > 9007199254740991.0 { return 9007199254740991, true; }
     return i as! i64, true;
 }
+// The most arguments of a call that come from a list. Other engines stop sooner. Without a
+// limit, {length: 2 ** 32} would take all the memory of the page.
+const MAX_ARGS: i64 = 1048576;
+// Puts the items of an array-like on the stack as arguments, and returns how many they are.
+recursive fn push_list(es: Es&, list: Val) -> i64, bool {
+    let len, ok = len_of(es, list);
+    if !ok { return 0, false; }
+    if len > MAX_ARGS { return 0, throw_range(es, "Maximum call stack size exceeded"); }
+    // {length: n} has no items. Looking for each of them would also keep its name.
+    let o = es.objs[list.r];
+    if o.cls == OC_PLAIN && !es.kept_any && plain_object_proto_for(es, o.proto) && !indexed_properties(es, list.r) {
+        for _i in len { push(es, v_undef()); }
+        return len, true;
+    }
+    for i in len {
+        let v, read = get_index(es, list, i as f64);
+        if !read { return 0, false; }
+        push(es, v);
+    }
+    return len, true;
+}
 recursive fn arg_num(es: Es&, ab: i64, argc: i64, i: i64) -> f64, bool {
     return to_number(es, arg(es, ab, argc, i));
 }
@@ -2107,7 +2128,7 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
                 if arr.k != VK_OBJ { throw_type(es, "CreateListFromArrayLike called on non-object"); return v_undef(), false; }
                 let ao = arr.r;
                 if es.objs[ao].cls == OC_ARRAY && es.objs[ao].count == 0 && es.objs[ao].seed_idx < 0 &&
-                   es.objs[ao].el_len <= es.objs[ao].el_cap && es.objs[ao].el_len <= 1048576 &&
+                   es.objs[ao].el_len <= es.objs[ao].el_cap && es.objs[ao].el_len <= MAX_ARGS &&
                    plain_array_proto_for(es, es.objs[ao].proto) {
                     n = es.objs[ao].el_len;
                     if base + 2 + n > es.stack.len { es.stack.resize(base + 2 + n + 16, Val {}); }
@@ -2126,13 +2147,8 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
                 }
                 push(es, this);
                 push(es, arg(es, ab, argc, 0));
-                let len, ok = len_of(es, arr);
+                let len, ok = push_list(es, arr);
                 if !ok { es.sp = base; return v_undef(), false; }
-                for i in len {
-                    let v, ok2 = get_index(es, arr, i as f64);
-                    if !ok2 { es.sp = base; return v_undef(), false; }
-                    push(es, v);
-                }
                 n = len;
             } else {
                 push(es, this);

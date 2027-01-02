@@ -228,9 +228,14 @@ fn w_mem_grow(es: Es&, x: i64, n: u64) -> i64 {
     let now = m.len + (n as! i64) * 65536;
     if now > 2147483648 { return -1; }
     if now > m.cap {
-        if m.start + m.cap == es.bytes.len { bytes_grow_zero(es, now - m.cap); es.w_mems[x].cap = now; }
-        else {
-            let cap = min(max(now, m.cap + m.cap / 2), (most as! i64) * 65536);
+        if m.start + m.cap == es.bytes.len {
+            if !bytes_fit(es, now - m.cap) { return -1; }
+            bytes_grow_zero(es, now - m.cap);
+            es.w_mems[x].cap = now;
+        } else {
+            var cap = min(max(now, m.cap + m.cap / 2), (most as! i64) * 65536);
+            if !bytes_fit(es, cap) { cap = now; }
+            if !bytes_fit(es, cap) { return -1; }
             let at = es.bytes.len;
             bytes_grow_zero(es, cap);
             if m.len > 0 { es.bytes[at..at + m.len].copy_from(es.bytes[m.start..m.start + m.len]); }
@@ -3026,7 +3031,7 @@ recursive fn w_start(es: Es&, inst: i64) -> bool {
     }
     for k in m.nmems - m.imems {
         let l = es.w_mmems[m.mems + m.imems + k];
-        if l.lo > 32768 { throw_range(es, "WebAssembly.Instance(): Out of memory: Cannot allocate Wasm memory for new instance"); return false; }
+        if l.lo > 32768 || !bytes_fit(es, (l.lo as! i64) * 65536) { throw_range(es, "WebAssembly.Instance(): Out of memory: Cannot allocate Wasm memory for new instance"); return false; }
         let id = w_mem_new(es, l);
         es.w_mems[id].instance = i.owner;
         es.w_links[i.mems + m.imems + k] = id;
@@ -3368,7 +3373,9 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         1557 => { // wasmMemory(least, most or -1, big, shared)
             let has = a1.k == VK_BIG || (a1.k != VK_UNDEF && a1.n >= 0.0);
             let hi: u64 = if has { w_u64_arg(es, a1) } else { 0 };
-            let m = w_mem_new(es, WLim { lo: w_u64_arg(es, a0), hi: hi, has: has, big: truthy(es, a2), shared: truthy(es, a3) });
+            let lo = w_u64_arg(es, a0);
+            if !bytes_fit(es, (lo as! i64) * 65536) { return v_undef(), throw_range(es, "WebAssembly.Memory(): could not allocate memory"); }
+            let m = w_mem_new(es, WLim { lo: lo, hi: hi, has: has, big: truthy(es, a2), shared: truthy(es, a3) });
             let owner = arg(es, ab, argc, 4);
             if owner.k == VK_OBJ && m >= 0 { es.w_mems[m].owner = owner.r; }
             return v_int(m), true;

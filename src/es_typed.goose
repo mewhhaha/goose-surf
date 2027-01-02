@@ -36,19 +36,23 @@ fn buffer_capacity(o: Obj) -> i64 {
 // The visible length (b) and the permitted maximum (c) are independent.
 // Fixed buffers and views of Wasm memory need no extra capacity here.
 fn buffer_flags(es: const Es&, o: i64) -> i64 { return max(0, es.objs[o].d) & 255; }
-fn buffer_resize(es: Es&, o: i64, size: i64) {
+// Says no when the page has no room for it.
+fn buffer_resize(es: Es&, o: i64, size: i64) -> bool {
     let v = es.objs[o];
     let capacity = buffer_capacity(v);
     var cap = capacity;
     if size > capacity {
         if v.a + capacity == es.bytes.len {
             // The arena already grows geometrically at its end.
+            if !bytes_fit(es, size - capacity) { return false; }
             cap = size;
             bytes_grow_zero(es, size - capacity);
         } else {
             // Other buffers follow this one. Keep spare room for gradual
             // growth and let GC reclaim the old range at its next pass.
             cap = max(size, min(v.c, max(64, capacity + capacity / 2)));
+            if !bytes_fit(es, cap) { cap = size; }
+            if !bytes_fit(es, cap) { return false; }
             let at = es.bytes.len;
             bytes_grow_zero(es, cap);
             es.bytes[at..at + v.b].copy_from(es.bytes[v.a..v.a + v.b]);
@@ -66,6 +70,7 @@ fn buffer_resize(es: Es&, o: i64, size: i64) {
     for i in v.b..min(size, capacity) { es.bytes[at + i] = 0; }
     es.objs[o].d = (cap << 8) | (v.d & 255);
     es.objs[o].b = size;
+    return true;
 }
 // Elements a view has now.
 fn typed_len(es: const Es&, o: i64) -> i64 {
@@ -683,6 +688,7 @@ fn typed_numbers(es: Es&, src: Val, kind: i64, proto: i64, buffer_proto: i64) ->
     }
     let byte_start = es.bytes.len;
     let byte_len = n * size;
+    if !bytes_fit(es, byte_len) { return v_undef(); }
     bytes_grow_zero(es, byte_len);
     if !typed_write_els_verified(es, byte_start, kind, start, n) {
         es.bytes.resize(byte_start);
@@ -961,6 +967,7 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
     let a3 = arg(es, ab, argc, 3);
     let a4 = arg(es, ab, argc, 4);
     if id == 1464 { // buffer(n, proto)
+        if !bytes_fit(es, a0.n as! i64) { return v_undef(), throw_range(es, "Array buffer allocation failed"); }
         let o = buffer_new(es, a0.n as! i64, a1.r);
         return v_obj(o), true;
     }
@@ -1085,7 +1092,7 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
     }
     if id == 1502 { // bufferResize(buffer, n)
         let root = shared_root(es, a0.r);
-        buffer_resize(es, root, a1.n as! i64);
+        if !buffer_resize(es, root, a1.n as! i64) { return v_undef(), throw_range(es, "Array buffer allocation failed"); }
         if (buffer_flags(es, root) & BF_SHARED) != 0 {
             let ref = val_pack(v_obj(root));
             for i in es.objs.len {

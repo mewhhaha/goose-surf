@@ -971,9 +971,8 @@ recursive fn reflect_call(es: Es&, id: i64, a0: Val, a1: Val, a2: Val, ab: i64, 
             push(es, a1);
             var n: i64 = 0;
             if a2.k == VK_OBJ {
-                let len, ok = len_of(es, a2);
-                if !ok { return v_undef(), false; }
-                for i in len { let v, ok2 = get_index(es, a2, i as f64); push(es, v); }
+                let len, ok = push_list(es, a2);
+                if !ok { es.sp = base; return v_undef(), false; }
                 n = len;
             }
             return call_at(es, base + 2, n);
@@ -984,16 +983,11 @@ recursive fn reflect_call(es: Es&, id: i64, a0: Val, a1: Val, a2: Val, ab: i64, 
             if !is_ctor(es, a0) { throw_type(es, "Reflect.construct target is not a constructor"); return v_undef(), false; }
             if !is_ctor(es, ntv) { return v_undef(), throw_type(es, "Reflect.construct newTarget is not a constructor"); }
             if a1.k != VK_OBJ { return v_undef(), throw_type(es, "Reflect.construct requires an object argument list"); }
-            let len, ok = len_of(es, a1);
-            if !ok { return v_undef(), false; }
             let base = es.sp;
             push(es, a0);
             push(es, v_undef());
-            for i in len {
-                let v, ok2 = get_index(es, a1, i as f64);
-                if !ok2 { es.sp = base; return v_undef(), false; }
-                push(es, v);
-            }
+            let len, ok = push_list(es, a1);
+            if !ok { es.sp = base; return v_undef(), false; }
             return construct_at(es, base + 2, len, ntv);
         },
         1102 => {
