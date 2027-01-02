@@ -74,25 +74,42 @@ class VTTCue extends TextTrackCue {
     if (Number.isNaN(end) || end === -Infinity) throw new TypeError("Failed to construct 'VTTCue': The provided double value is non-finite.");
     hide(this, TRACK, { track: null, id: '', start, end, pause: false, text: str(text), region: null, vertical: '', snapToLines: true, line: 'auto', lineAlign: 'start', position: 'auto', positionAlign: 'auto', size: 100, align: 'center' });
   }
-  get text() { return cueOf(this).text; } set text(v) { cueOf(this).text = str(v); }
-  get region() { return cueOf(this).region; } set region(v) { const c = cueOf(this); if (v !== null && !(v instanceof VTTRegion)) throw new TypeError("Failed to set the 'region' property on 'VTTCue': parameter is not of type 'VTTRegion'."); c.region = v; }
-  get snapToLines() { return cueOf(this).snapToLines; } set snapToLines(v) { cueOf(this).snapToLines = !!v; }
-  get line() { return cueOf(this).line; } set line(v) { cueOf(this).line = v === 'auto' ? v : asDouble(v, 'VTTCue'); }
-  get position() { return cueOf(this).position; } set position(v) { const c = cueOf(this); if (v !== 'auto') { v = asDouble(v, 'VTTCue'); if (v < 0 || v > 100) fail('IndexSizeError', 'The value provided is outside the range [0, 100].'); } c.position = v; }
-  get size() { return cueOf(this).size; } set size(v) { const c = cueOf(this); v = asDouble(v, 'VTTCue'); if (v < 0 || v > 100) fail('IndexSizeError', 'The value provided is outside the range [0, 100].'); c.size = v; }
+  get text() { return cueOf(this).text; } set text(v) { cueOf(this).text = str(v); cueTurned(this); }
+  get region() { return cueOf(this).region; } set region(v) { const c = cueOf(this); if (v !== null && !(v instanceof VTTRegion)) throw new TypeError("Failed to set the 'region' property on 'VTTCue': parameter is not of type 'VTTRegion'."); c.region = v; cueTurned(this); }
+  get snapToLines() { return cueOf(this).snapToLines; } set snapToLines(v) { cueOf(this).snapToLines = !!v; cueTurned(this); }
+  get line() { return cueOf(this).line; } set line(v) { cueOf(this).line = v === 'auto' ? v : asDouble(v, 'VTTCue'); cueTurned(this); }
+  get position() { return cueOf(this).position; } set position(v) { const c = cueOf(this); if (v !== 'auto') { v = asDouble(v, 'VTTCue'); if (v < 0 || v > 100) fail('IndexSizeError', 'The value provided is outside the range [0, 100].'); } c.position = v; cueTurned(this); }
+  get size() { return cueOf(this).size; } set size(v) { const c = cueOf(this); v = asDouble(v, 'VTTCue'); if (v < 0 || v > 100) fail('IndexSizeError', 'The value provided is outside the range [0, 100].'); c.size = v; cueTurned(this); }
   getCueAsHTML() { return cueTree(cueOf(this).text); }
 }
-for (const k of Object.keys(CUE_WORDS)) Object.defineProperty(VTTCue.prototype, k, { get() { return cueOf(this)[k]; }, set(v) { const c = cueOf(this); v = str(v); if (CUE_WORDS[k].includes(v)) c[k] = v; }, enumerable: true, configurable: true });
+for (const k of Object.keys(CUE_WORDS)) Object.defineProperty(VTTCue.prototype, k, { get() { return cueOf(this)[k]; }, set(v) { const c = cueOf(this); v = str(v); if (CUE_WORDS[k].includes(v)) { c[k] = v; cueTurned(this); } }, enumerable: true, configurable: true });
 tag(VTTCue, 'VTTCue');
 // The nodes that a cue's text stands for.
 const CUE_TAGS = { c: 'span', i: 'i', b: 'b', u: 'u', ruby: 'ruby', rt: 'rt', v: 'span', lang: 'span' };
 const cueTree = text => {
-  const root = document.createDocumentFragment(), open = [[root, '']];
+  const root = document.createDocumentFragment();
+  if (!text) rawInsert(root, document.createTextNode(''), null);
+  readCue(text, root, {
+    text: t => document.createTextNode(t),
+    stamp: time => document.createProcessingInstruction('timestamp', cueStamp(time)),
+    element(name, classes, note) {
+      const el = document.createElement(CUE_TAGS[name]);
+      if (classes) el.className = classes;
+      if (name === 'v') el.title = note;
+      if (name === 'lang') el.lang = note;
+      return el;
+    },
+  });
+  return root;
+};
+// Puts what `make` makes of the parts of a cue's text into a node, and tells it where elements end.
+const readCue = (text, root, make) => {
+  const open = [[root, '']];
   const decoded = t => t.includes('&') ? fragmentFrom(null, t.replace(/</g, '&lt;'), true).textContent : t;
-  const add = node => rawInsert(open[open.length - 1][0], node, null);
-  const say = t => { if (t) add(document.createTextNode(decoded(t))); };
+  const add = node => { if (node) rawInsert(open[open.length - 1][0], node, null); };
+  const say = t => { if (t) add(make.text(decoded(t))); };
+  const close = () => make.over?.(open.pop()[0]);
   let i = 0;
-  if (!text) add(document.createTextNode(''));
   while (i < text.length) {
     const at = text.indexOf('<', i);
     if (at < 0) { say(text.slice(i)); break; }
@@ -101,26 +118,21 @@ const cueTree = text => {
     i = end < 0 ? text.length : end + 1;
     if (inside[0] === '/') {
       const name = inside.slice(1), top = open[open.length - 1][1];
-      if (name === top) open.pop();
-      else if (name === 'ruby' && top === 'rt') open.length -= 2;
+      if (name === top) close();
+      else if (name === 'ruby' && top === 'rt') { close(); close(); }
       continue;
     }
     if (/^\d/.test(inside)) {
       const time = parseVttTime(inside);
-      if (time >= 0) add(document.createProcessingInstruction('timestamp', cueStamp(time)));
+      if (time >= 0) add(make.stamp(time));
       continue;
     }
     const [, name, classes, note] = /^([^\t\n\f .]*)((?:\.[^\t\n\f .]*)*)(?:[\t\n\f ]([^]*))?/.exec(inside);
     if (!Object.hasOwn(CUE_TAGS, name) || name === 'rt' && open[open.length - 1][1] !== 'ruby') continue;
-    const el = document.createElement(CUE_TAGS[name]);
-    const list = classes.split('.').filter(Boolean).join(' '), said = decoded(note || '').replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
-    if (list) el.className = list;
-    if (name === 'v') el.title = said;
-    if (name === 'lang') el.lang = said;
+    const el = make.element(name, classes.split('.').filter(Boolean).join(' '), decoded(note || '').replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, ''));
     add(el);
     open.push([el, name]);
   }
-  return root;
 };
 const cueStamp = time => {
   const ms = Math.round(time * 1000), two = n => String(n).padStart(2, '0');
@@ -156,7 +168,10 @@ const marchTracks = (tracks, s, on) => {
     changed.push(track);
   }
   if (s) s.cueTime = time;
+  const shown = cueShows.get(tracks[0]?.[TRACK].media);
+  if (shown?.cues.some(c => c.stamps.length)) cuesTurned(tracks[0][TRACK].media);
   if (!changed.length) return;
+  cuesTurned(changed[0][TRACK].media);
   events.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
   if (pause) K.pauseMedia(changed[0][TRACK].media);
   queueTask(() => {
@@ -179,7 +194,7 @@ const nextCueChange = (n, time) => {
     }
     for (const c of t.active[TRACK]) if (c[TRACK].end > time) next = Math.min(next, c[TRACK].end);
   }
-  return next;
+  return Math.min(next, nextCueStamp(n, time));
 };
 const cueOrder = (a, b) => {
   const x = a[TRACK], y = b[TRACK];
@@ -391,6 +406,7 @@ class TextTrack extends EventTarget {
     t.mode = v;
     t.honored = true;
     updateActiveCues(this);
+    cuesTurned(t.media);
     if (t.of && v !== 'disabled') loadTrackElement(t.of);
     const l = t.media && t.media[TRACK];
     if (l) setTimeout(() => fireSimple(l, 'change'), 0);

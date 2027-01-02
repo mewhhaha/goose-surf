@@ -989,6 +989,7 @@ K.frame = () => {
   // skipped target waits for the next frame, even if an error handler
   // changes layout again.
   if (inFrame || !K.rafOn) $.scrollStates();
+  if (cueShows.size) K.showCues();
   if (deliverSizes) tellSizes();
   if (sightWatchers.size) lookAtSight();
   K.syncFrameSights?.();

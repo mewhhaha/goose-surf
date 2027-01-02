@@ -52,7 +52,8 @@ fn draws_content(es: Es&, n: i64) -> bool {
 }
 // ::view-transition contains what is positioned in it, however it is itself.
 fn transition_root(es: const Es&, n: i64) -> bool {
-    return n >= 0 && es.nodes[n].ns == NS_VT && (es.nodes[n].parent < 0 || es.nodes[es.nodes[n].parent].ns != NS_VT);
+    if n < 0 || es.nodes[n].ns != NS_VT && es.nodes[n].ns != NS_CUE { return false; }
+    return es.nodes[n].parent < 0 || es.nodes[es.nodes[n].parent].ns != es.nodes[n].ns;
 }
 // An element that a transition is in has layout containment.
 fn transition_scope(es: const Es&, n: i64) -> bool { return n >= 0 && es.vt_types.contains(n) && n != doc_element(es); }
@@ -4405,6 +4406,7 @@ recursive fn paint_block_child(es: Es&, c: i64) {
     if es.boxes[c].out == 0 && !es.boxes[c].inl && kind != BX_TEXT && (!dl_has_layer || !is_layered(es, c)) {
         es.dl.push(DItem { k: 1, box: c as i32 });
         if kind != BX_REPL { paint_blocks(es, c); }
+        else if es.vts.len > 0 { paint_transition(es, c); }
     }
 }
 recursive fn paint_blocks(es: Es&, b: i64) {

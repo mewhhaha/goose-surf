@@ -9432,6 +9432,19 @@ fn css_match_rules(es: Es&, n: i64, pe: i64) {
         css_match_finish(es);
         return;
     }
+    if es.nodes[n].ns == NS_CUE {
+        if pe >= 0 { es.mroots.clear(); return; }
+        var video = n;
+        var region = false;
+        while video >= 0 && es.nodes[video].ns == NS_CUE { if str_eq_ascii(es, es.nodes[video].name, "cue-region") { region = true; } video = es.nodes[video].parent; }
+        if video >= 0 {
+            es.vt_now = n;
+            css_match_collect(es, video, atom(es, if region && str_eq_ascii(es, es.nodes[n].name, "cue-region") { "cue-region" } else { "cue" }));
+            es.vt_now = -1;
+        }
+        css_match_finish(es);
+        return;
+    }
     css_match_part(es, n, pe);
     css_match_finish(es);
 }
@@ -10109,7 +10122,7 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
             mb_easing = true;
         }
     }
-    if es.ua_sheet >= 0 && es.act.len > 0 && es.nodes[n].ns != NS_VT {
+    if es.ua_sheet >= 0 && es.act.len > 0 && es.nodes[n].ns != NS_VT && es.nodes[n].ns != NS_CUE {
         if es.rule_stale { css_index(es); }
         if cov_on { cov_look(es, n); }
         let nm = es.nodes[n].name;
@@ -10271,6 +10284,21 @@ fn highlight_property(p: i64) -> bool {
         p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE ||
         p == X_TEXT_DECORATION_THICKNESS || p == X_TEXT_UNDERLINE_OFFSET ||
         p == X_FILL || p == X_STROKE || p == X_STROKE_WIDTH;
+}
+// What ::cue and ::cue-region can change.
+fn cue_property(p: i64) -> bool {
+    return p == X_COLOR || p == X_OPACITY || p == X_VISIBILITY || p == X_WHITE_SPACE || p == X_TEXT_SHADOW ||
+        p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE ||
+        p == X_TEXT_DECORATION_THICKNESS || p == X_TEXT_UNDERLINE_OFFSET || p == X_BACKGROUND_COLOR ||
+        p == X_BACKGROUND_IMAGE || p == X_BACKGROUND_POSITION || p == X_BACKGROUND_SIZE || p == X_BACKGROUND_REPEAT ||
+        p == X_BACKGROUND_ORIGIN || p == X_BACKGROUND_CLIP || p == X_BACKGROUND_ATTACHMENT ||
+        p == X_OUTLINE_COLOR || p == X_OUTLINE_STYLE || p == X_OUTLINE_WIDTH || p == X_OUTLINE_OFFSET ||
+        p == X_FONT_FAMILY || p == X_FONT_SIZE || p == X_FONT_STYLE || p == X_FONT_WEIGHT || p == X_FONT_VARIANT || p == X_LINE_HEIGHT;
+}
+// The same for a declaration that is kept as text.
+fn cue_keeps(es: const Es&, name: i64) -> bool {
+    return str_starts_ascii(es, name, "font-") || str_starts_ascii(es, name, "text-decoration") || str_starts_ascii(es, name, "animation") ||
+        str_starts_ascii(es, name, "transition") || str_eq_ascii(es, name, "text-combine-upright") || str_eq_ascii(es, name, "ruby-position");
 }
 fn highlight_base(es: Es&, n: i64, base: i64, h: HighlightStyle) -> i64 {
     let ps = style_new(es, n, base);
@@ -10913,7 +10941,7 @@ fn tables_beside_body(es: const Es&) -> bool {
 fn style_hints(es: Es&, n: i64) {
     let nm = es.nodes[n].name;
     let ns = es.nodes[n].ns;
-    if ns == NS_VT { transition_hints(es, n); return; }
+    if ns == NS_VT || ns == NS_CUE { transition_hints(es, n); return; }
     if ns == 0 {
         if es.doc_quirks && nm == A_TABLE {
             var body: i64 = -1;
@@ -11387,6 +11415,7 @@ fn style_apply(es: Es&, st: i64, inl: i64) {
         }
         var hinted = es.hints.len == 0;
         var inline_pending = inl > 0;
+        let cue = es.styles[st].node >= 0 && es.nodes[es.styles[st].node].ns == NS_CUE;
         for i in es.mlist.len {
             // Normal outer-tree ::part rules outrank even an inline
             // declaration in the shadow tree. Important order reverses.
@@ -11403,7 +11432,9 @@ fn style_apply(es: Es&, st: i64, inl: i64) {
             es.cur_root = if i < es.mroots.len { es.mroots[i] } else { -1 };
             es.cur_host = if i < es.mhosts.len { es.mhosts[i] } else { -1 };
             let r = es.rules[es.mlist[i]];
+            es.cue_only = cue;
             style_decls(es, st, r.d0, r.dn, pass, false);
+            es.cue_only = false;
         }
         es.cur_root = -1;
         es.cur_host = -1;
@@ -11420,7 +11451,9 @@ fn style_apply(es: Es&, st: i64, inl: i64) {
                 es.cur_host = if i < es.mhosts.len { es.mhosts[i] } else { -1 };
                 let r = es.rules[es.mlist[i]];
                 es.cur_imp = true;
+                es.cue_only = cue;
                 style_decls(es, st, r.d0, r.dn, pass, true);
+                es.cue_only = false;
                 es.cur_imp = false;
             }
             es.cur_root = -1;
@@ -11822,6 +11855,7 @@ fn style_decls(es: Es&, st: i64, d0: i64, dn: i64, pass: i64, imp: bool) {
 fn keep_pass(es: const Es&, name: i64) -> i64 { return if dict_or(es.keep_bits, name, 0) == KEEP_FONT_FEATURE { 3 } else { 4 }; }
 // Keep a declaration that layout doesn't use, beside the custom properties.
 fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
+    if es.cue_only && !cue_keeps(es, name) { return; }
     // Layout reads the picture of a float's shape.
     if text >= 0 && str_eq_ascii(es, name, "shape-outside") { css_want(es, text, source, IMG_MASK); }
     if text >= 0 && str_starts_ascii(es, name, "marker") { filter_want(es, text, source, IMG_SERVER); }
@@ -13381,6 +13415,7 @@ fn line_source(es: const Es&, st: i64) -> i64 {
 // Compute a specified value into the style.
 // Calculations may come out beyond what a property allows.
 recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
+    if es.cue_only && !cue_property(p) { return; }
     if es.cq_self {
         if !highlight_property(p) { return; }
         // All of them are inherited, from the same highlight of the parent.

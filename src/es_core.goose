@@ -1292,6 +1292,9 @@ const NS_MARKERS: i32 = -11;
 const NS_BUTTON: i32 = -12;
 const NS_MARKER: i32 = -13;
 const NS_COLUMN: i32 = -14;
+// What the cues of a video show, as trees over it like those of transitions. What is in
+// the node named cue are the nodes of the cue's text. See web/3-l-v-cues.js.
+const NS_CUE: i32 = -15;
 // Items up to f belong to an element that a transition captured.
 const DL_CAPTURED: u8 = 7;
 // Items up to f are in a canvas, and show only where the page draws them.
@@ -2414,7 +2417,7 @@ root struct Es {
     top_neg: f64 = 0.0,       // what negative margins took away from the last collapsed_top
     top_laid: bool = false, top_from: i64 = -1, // is it of boxes that are laid out? If not, the box around the one that is asked about
     top_memos: dictionary<i64, TopMemo> = dictionary<i64, TopMemo> {}, // by box * 2, and one more for whether they meet
-    vts: VtTree[>..] = [], vt_shots: VtShot[>..] = [], vt_now: i64 = -1, vt_wanted: bool = false, vt_ghost: bool = false, vt_types: dictionary<i64, i64> = dictionary<i64, i64> {}, vt_sized: dictionary<i64, VtSize> = dictionary<i64, VtSize> {},
+    vts: VtTree[>..] = [], vt_shots: VtShot[>..] = [], vt_now: i64 = -1, vt_wanted: bool = false, vt_ghost: bool = false, cue_only: bool = false, vt_types: dictionary<i64, i64> = dictionary<i64, i64> {}, vt_sized: dictionary<i64, VtSize> = dictionary<i64, VtSize> {},
     vt_whole: bool = false, vt_tight: bool = false,
     // Elements drawn in canvases: whether there may be any, the canvases, which
     // one an element is of, its own transform (with the number of that in

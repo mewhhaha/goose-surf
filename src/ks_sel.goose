@@ -37,7 +37,7 @@ const PS_ENABLED: i64 = 5; const PS_FOCUS: i64 = 6; const PS_FOCUS_WITHIN: i64 =
 const PS_ACTIVE: i64 = 9; const PS_LINK: i64 = 10; const PS_NEVER: i64 = 11; const PS_REQUIRED: i64 = 12;
 const PS_OPTIONAL: i64 = 13; const PS_READ_ONLY: i64 = 14; const PS_READ_WRITE: i64 = 15; const PS_PLACEHOLDER: i64 = 16;
 const PS_SCOPE: i64 = 17; const PS_INDETERMINATE: i64 = 18; const PS_ALWAYS: i64 = 19; const PS_OPEN: i64 = 20; const PS_BASE: i64 = 45; const PS_THE_BUTTON: i64 = 46; const PS_LIST: i64 = 47;
-const PS_FULLSCREEN: i64 = 59;
+const PS_FULLSCREEN: i64 = 59; const PS_PAST: i64 = 60; const PS_FUTURE: i64 = 61;
 const PS_VALID: i64 = 21; const PS_INVALID: i64 = 22; const PS_DEFINED: i64 = 23; const PS_POPOVER: i64 = 24;
 const PS_DEFAULT: i64 = 25; const PS_IN_RANGE: i64 = 26; const PS_OUT_RANGE: i64 = 27; const PS_TOOL: i64 = 28; const PS_TARGET: i64 = 29; const PS_MODAL: i64 = 30; const PS_FOCUS_VISIBLE: i64 = 31;
 const PS_USER_VALID: i64 = 32; const PS_USER_INVALID: i64 = 33; const PS_VISITED: i64 = 34;
@@ -637,6 +637,8 @@ fn pseudo_id(es: const Es&, n: i64) -> i64 {
     if str_eq_ascii(es, n, "target-within") || str_eq_ascii(es, n, "current") { return PS_NEVER; }
     if str_eq_ascii(es, n, "picture-in-picture") { return PS_PIP; }
     if str_eq_ascii(es, n, "playing") { return PS_PLAYING; }
+    if str_eq_ascii(es, n, "past") { return PS_PAST; }
+    if str_eq_ascii(es, n, "future") { return PS_FUTURE; }
     if str_eq_ascii(es, n, "paused") { return PS_PAUSED; }
     if str_eq_ascii(es, n, "seeking") { return PS_SEEKING; }
     if str_eq_ascii(es, n, "muted") { return PS_MUTED; }
@@ -712,6 +714,8 @@ const VT_CLASS: i64 = 1;
 const VT_ONLY: i64 = 2;
 const VT_ACTIVE: i64 = 3;
 const VT_TYPE: i64 = 4;
+const VT_CUE: i64 = 5;      // ::cue, or ::cue-region: the node that has this name
+const VT_CUE_IN: i64 = 6;   // ::cue(list), or ::cue-region(list): a node in the one with the name
 fn sp_transition(es: Es&, lo: i64, hi: i64) -> i64 {
     var q = SelP { pos: lo, end: hi, mode: SP_SELECTOR };
     sp_ws(es, q);
@@ -745,6 +749,21 @@ fn sel_transition(es: const Es&, at: i64, kind: i64, a: i64) -> bool {
     let v = attr_get(es, n, if kind == VT_NAME { A_NAME_ATTR } else { A_CLASS });
     if v < 0 { return false; }
     return if kind == VT_NAME { str_eq(es, v, a) } else { has_word(es, v, a, false) };
+}
+// Does a node of a cue fit the list in ::cue()? For that list the tree ends at the cue.
+recursive fn sel_cue(es: Es&, l: i64, name: i64) -> bool {
+    let n = es.vt_now;
+    if n < 0 { return false; }
+    var top = n;
+    while es.nodes[top].name != name {
+        top = es.nodes[top].parent as i64;
+        if top < 0 || es.nodes[top].ns != NS_CUE { return false; }
+    }
+    let up = es.nodes[top].parent;
+    es.nodes[top].parent = -1;
+    let fits = sel_list_match(es, n, l, -1);
+    es.nodes[top].parent = up;
+    return fits;
 }
 // Is what's between the parentheses, es.units[lo..hi], good for pseudo-element nm?
 fn sel_pe_arg(es: const Es&, nm: i64, lo0: i64, hi0: i64) -> bool {
@@ -791,12 +810,12 @@ fn words_have(es: const Es&, all: const u8[:], lo: i64, hi: i64) -> bool {
 
 // Is there such a pseudo-element? Those of other engines may be anything.
 fn sel_pe_known(es: const Es&, n: i64, func: bool) -> bool {
-    if func { return str_eq_ascii(es, n, "part") || str_eq_ascii(es, n, "cue") || str_eq_ascii(es, n, "highlight") || str_eq_ascii(es, n, "picker") || str_eq_ascii(es, n, "scroll-button") || str_eq_ascii(es, n, "view-transition-group") || str_eq_ascii(es, n, "view-transition-group-children") || str_eq_ascii(es, n, "view-transition-image-pair") || str_eq_ascii(es, n, "view-transition-old") || str_eq_ascii(es, n, "view-transition-new"); }
+    if func { return str_eq_ascii(es, n, "part") || str_eq_ascii(es, n, "cue") || str_eq_ascii(es, n, "cue-region") || str_eq_ascii(es, n, "highlight") || str_eq_ascii(es, n, "picker") || str_eq_ascii(es, n, "scroll-button") || str_eq_ascii(es, n, "view-transition-group") || str_eq_ascii(es, n, "view-transition-group-children") || str_eq_ascii(es, n, "view-transition-image-pair") || str_eq_ascii(es, n, "view-transition-old") || str_eq_ascii(es, n, "view-transition-new"); }
     if is_pseudo_el(es, n) || es.ua_sheet < 0 && str_eq_ascii(es, n, "-internal-summary") { return true; }
     let s = es.strs[n];
     let t: const u8[:] = "-webkit-";
     if s.len > 8 { var w = true; for c, i in t { if es.units[s.start + i] as i64 != c as i64 { w = false; } } if w { return true; } }
-    let all: const u8[:] = " selection marker placeholder file-selector-button backdrop cue view-transition details-content grammar-error spelling-error target-text search-text scroll-marker scroll-marker-group column checkmark picker-icon ";
+    let all: const u8[:] = " selection marker placeholder file-selector-button backdrop cue cue-region view-transition details-content grammar-error spelling-error target-text search-text scroll-marker scroll-marker-group column checkmark picker-icon ";
     var i: i64 = 0;
     while i + s.len + 1 < all.len {
         if all[i] == ' ' && all[i + 1 + s.len] == ' ' {
@@ -1067,6 +1086,17 @@ recursive fn sel_parse_complex(es: Es&, sp: SelP&, nested: bool, relative: bool)
                     if func && str_eq_ascii(es, nm, "highlight") {
                         target = sp_highlight(es, sp, true);
                         if target < 0 { sp.err = true; return -1; }
+                    }
+                    else if str_eq_ascii(es, nm, "cue") || str_eq_ascii(es, nm, "cue-region") {
+                        if func {
+                            let mode = sp.mode;
+                            sp.mode = mode | 4;
+                            let l = sel_parse_list(es, sp, true, false, false);
+                            sp.mode = mode;
+                            if sp.err { return -1; }
+                            spec += sel_max_spec(es, l);
+                            sp_simple(es, SK_VT, VT_CUE_IN, l, nm, 0);
+                        } else { sp_simple(es, SK_VT, VT_CUE, nm, 0, 0); }
                     }
                     else if func {
                         let from = sp.pos;
@@ -2193,6 +2223,9 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
             for t in es.tops { if t == n { return true; } }
             return false;
         },
+        // The attributes say on which side of the time a node of a cue is.
+        PS_PAST => { return es.nodes[n].ns == NS_CUE && attr_has(es, n, atom(es, "past")); },
+        PS_FUTURE => { return es.nodes[n].ns == NS_CUE && attr_has(es, n, atom(es, "future")); },
         PS_PIP => { return es.nodes[n].name == A_VIDEO && (es.nodes[n].state & 1024) != 0; },
         PS_PLAYING => { return is_player(es, n) && (es.nodes[n].state & 2048) != 0; },
         PS_PAUSED => { return is_player(es, n) && (es.nodes[n].state & 2048) == 0; },
@@ -2537,7 +2570,12 @@ recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
         SK_DIR => { if es.sh_track_impure { es.sh_impure_hit = true; } let rtl = node_rtl(es, n); if rtl { return str_eq_ascii(es, a, "rtl"); } return str_eq_ascii(es, a, "ltr"); },
         SK_ATTR => { return sel_attr(es, n, a, es.sel[at + 2], es.sel[at + 3], es.sel[at + 4]); },
         SK_UNIV => { return true; },
-        SK_VT => { if a >= VT_ACTIVE && es.sh_track_impure { es.sh_impure_hit = true; } return sel_transition(es, n, a, es.sel[at + 2]); },
+        SK_VT => {
+            if a >= VT_ACTIVE && es.sh_track_impure { es.sh_impure_hit = true; }
+            if a == VT_CUE { return es.vt_now >= 0 && es.nodes[es.vt_now].name == es.sel[at + 2]; }
+            if a == VT_CUE_IN { return sel_cue(es, es.sel[at + 2], es.sel[at + 3]); }
+            return sel_transition(es, n, a, es.sel[at + 2]);
+        },
         SK_PSEUDO => {
             if es.sh_track_impure && (a == PS_EMPTY || a == PS_CHECKED || a == PS_PLACEHOLDER ||
                 a == PS_SCOPE || a == PS_TARGET || a == PS_DEFAULT ||
