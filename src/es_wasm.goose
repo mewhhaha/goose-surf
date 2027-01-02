@@ -8,6 +8,7 @@
 // more. A branch target is three numbers: where to, how many slots go along,
 // and at which height from the base they land.
 import es_typed;
+import binary;
 
 const T_I32: i64 = 1;
 const T_I64: i64 = 2;
@@ -652,8 +653,44 @@ fn w_rank(id: i64) -> i64 {
 // A module number identifies immutable code. Instance state and the JS
 // Module wrapper are always new. Compare bytes, including custom sections.
 const W_CHECK_LIMIT: i64 = 524288;
+fn w_bytes_eq(a: const u8[:], b: const u8[:]) -> bool {
+    let n = a.len;
+    if n != b.len { return false; }
+    if n < 8 {
+        for i in n { if a[i] != b[i] { return false; } }
+        return true;
+    }
+    if binary::u64le(a, 0) != binary::u64le(b, 0) { return false; }
+    if binary::u64le(a, n - 8) != binary::u64le(b, n - 8) { return false; }
+    if n <= 16 { return true; }
+    var pa = a[8..n - 8];
+    var pb = b[8..n - 8];
+    while pa.len >= 64 {
+        assert(pb.len >= 64);
+        if binary::u64le(pa, 0) != binary::u64le(pb, 0) ||
+           binary::u64le(pa, 8) != binary::u64le(pb, 8) ||
+           binary::u64le(pa, 16) != binary::u64le(pb, 16) ||
+           binary::u64le(pa, 24) != binary::u64le(pb, 24) ||
+           binary::u64le(pa, 32) != binary::u64le(pb, 32) ||
+           binary::u64le(pa, 40) != binary::u64le(pb, 40) ||
+           binary::u64le(pa, 48) != binary::u64le(pb, 48) ||
+           binary::u64le(pa, 56) != binary::u64le(pb, 56) { return false; }
+        pa = pa[64..];
+        pb = pb[64..];
+    }
+    while pa.len >= 8 {
+        assert(pb.len >= 8);
+        if binary::u64le(pa, 0) != binary::u64le(pb, 0) { return false; }
+        pa = pa[8..];
+        pb = pb[8..];
+    }
+    if pa.len > 0 {
+        if binary::u64le(a, n - 16) != binary::u64le(b, n - 16) { return false; }
+    }
+    return true;
+}
 fn w_same_source(es: const Es&, at: i64, data: const u8[:]) -> bool {
-    return es.bytes[at..at + data.len] == data;
+    return w_bytes_eq(es.bytes[at..at + data.len], data);
 }
 fn w_recent_module(es: const Es&, at: i64, n: i64) -> i64 {
     for i in min(es.w_mods.len, 4) {
@@ -675,14 +712,21 @@ fn w_read_module(es: Es&, from: i64, check: bool) -> i64 {
     let inits = es.w_inits.len;
     es.w_group_keys.clear();
     es.w_checking = check;
-    let result = w_module(es, from);
+    let result, reused = w_module(es, from);
     es.w_checking = false;
     if !check && result >= 0 { return result; }
     let id = es.w_mods.len - 1;
     let m = es.w_mods[id];
     if check && m.len <= W_CHECK_LIMIT {
-        es.w_checked.clear();
-        es.w_checked.append(es.w_src[from..]);
+        if reused && es.w_checked_code <= es.w_checked.len {
+            es.w_checked.resize(es.w_checked_code);
+            if es.w_checked_code < m.len {
+                es.w_checked.append(es.w_src[from + es.w_checked_code..]);
+            }
+        } else {
+            es.w_checked.clear();
+            es.w_checked.append(es.w_src[from..]);
+        }
         es.w_valid = result >= 0;
     }
     for key in es.w_group_keys { es.w_groups.remove(key); }
@@ -699,7 +743,7 @@ fn w_read_module(es: Es&, from: i64, check: bool) -> i64 {
     es.w_mods.resize(id); es.w_src.resize(from);
     return result;
 }
-fn w_module(es: Es&, from: i64) -> i64 {
+fn w_module(es: Es&, from: i64) -> i64, bool {
     let id = es.w_mods.len;
     let n = es.w_src.len - from;
     es.w_mods.push(WMod { types: es.w_tix.len, imps: es.w_imps.len, funcs: es.w_ftypes.len, tabs: es.w_mtabs.len, mems: es.w_mmems.len, globs: es.w_mglobs.len, tags: es.w_mtags.len, exps: es.w_exps.len, elems: es.w_melems.len, datas: es.w_mdatas.len, codes: es.w_codes.len, customs: es.w_customs.len, refs: es.w_refs.len, src: from, len: n });
@@ -732,7 +776,8 @@ fn w_module(es: Es&, from: i64) -> i64 {
             // code section. Still parse data, custom sections and their
             // lengths, even if a previous input failed after the code.
             if !es.w_bad && sec == 10 && es.w_checking && es.w_checked_code == stop - from
-                    && es.w_src[from..stop] == es.w_checked[..es.w_checked_code] {
+                    && es.w_checked_code <= es.w_checked.len
+                    && w_bytes_eq(es.w_src[from..stop], es.w_checked[..es.w_checked_code]) {
                 es.w_pos = stop;
                 reused = true;
             } else if !es.w_bad { w_section(es, id, sec, stop); }
@@ -748,10 +793,10 @@ fn w_module(es: Es&, from: i64) -> i64 {
         if !reused && es.w_codes.len - m.codes != es.w_ftypes.len - m.funcs - m.ifuncs { w_fail(es, "function and code section have inconsistent lengths"); }
         if m.count >= 0 && m.count != es.w_mdatas.len - m.datas { w_fail(es, "data count and data section have inconsistent lengths"); }
     }
-    if es.w_bad { return -1; }
+    if es.w_bad { return -1, reused; }
     // A validation request discards the module immediately. Allocate the
     // direct-call table only for modules that can actually be instantiated.
-    if es.w_checking { return id; }
+    if es.w_checking { return id, reused; }
     let fc0 = es.w_fcalls.len;
     let nf = es.w_ftypes.len - es.w_mods[id].funcs;
     let ifn = es.w_mods[id].ifuncs;
@@ -778,7 +823,7 @@ fn w_module(es: Es&, from: i64) -> i64 {
     m.ncodes = es.w_codes.len - m.codes;
     m.fcalls = fc0;
     m.ncustoms = es.w_customs.len - m.customs;
-    return id;
+    return id, reused;
 }
 fn w_section(es: Es&, id: i64, sec: i64, stop: i64) {
     if sec == 8 {
@@ -1079,7 +1124,7 @@ fn w_body(es: Es&, id: i64, i: i64, previous: i64) {
     // reference, and call frame. Compare the locals and body byte for byte.
     if previous >= 0 && start - previous == stop - start {
         let c = es.w_codes[es.w_codes.len - 1];
-        if c.ty == ty && es.w_src[previous..start] == es.w_src[start..stop] {
+        if c.ty == ty && w_bytes_eq(es.w_src[previous..start], es.w_src[start..stop]) {
             es.w_codes.push(c);
             es.w_pos = stop;
             es.w_end = outer;

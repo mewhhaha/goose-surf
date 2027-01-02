@@ -1247,7 +1247,8 @@ fn w_bulk(es: Es&, op: i64, sp0: i64, pc: i64, ins: WInst) -> i64 {
             if w_over(s, n, es.w_links[d + 1]) || w_over(to, n, es.w_mems[m].len) { return -WT_MEMORY; }
             let from = es.w_links[d] + (s as! i64);
             let at = es.w_mems[m].start + (to as! i64);
-            for i in n as! i64 { es.bytes[at + i] = es.w_src[from + i]; }
+            let cnt = n as! i64;
+            if cnt > 0 { es.bytes[at..at + cnt].copy_from(es.w_src[from..from + cnt]); }
             return sp - 3;
         },
         265 => { es.w_links[ins.datas + i1 * 2 + 1] = 0; return sp; },
@@ -3090,7 +3091,10 @@ recursive fn w_start(es: Es&, inst: i64) -> bool {
             let at = es.w_st[sp];
             let mm = es.w_mems[es.w_links[i.mems + d.mem]];
             if w_over(at, d.n as! u64, mm.len) { w_trap(es, WT_MEMORY); return false; }
-            for j in d.n { es.bytes[mm.start + (at as! i64) + j] = es.w_src[d.start + j]; }
+            if d.n > 0 {
+                let dst = mm.start + (at as! i64);
+                es.bytes[dst..dst + d.n].copy_from(es.w_src[d.start..d.start + d.n]);
+            }
             es.w_links[i.datas + k * 2 + 1] = 0;
         }
     }
@@ -3152,7 +3156,8 @@ recursive fn native_wasm(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
             let n = a1.n as! i64;
             let b = buffer_new(es, n, a2.r);
             let at = es.objs[b].a;
-            for i in n { es.bytes[at + i] = es.w_src[(a0.n as! i64) + i]; }
+            let from = a0.n as! i64;
+            if n > 0 { es.bytes[at..at + n].copy_from(es.w_src[from..from + n]); }
             return v_obj(b), true;
         },
         1543 => { // wasmInstance(module, wrapper)
