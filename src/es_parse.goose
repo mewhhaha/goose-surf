@@ -548,8 +548,8 @@ fn lex_skip_slow(p: Ps&, src: const u8[:], nl_in: bool, first: bool) -> bool {
                     if ends_line(src, pos) { nl = true; }
                     pos += 1;
                 }
+                if pos + 1 >= slen { p.pos = slen; ps_error(p, "Unterminated comment"); return nl; }
                 pos += 2;
-                if pos > slen { pos = slen; }
                 continue;
             }
         }
@@ -1538,8 +1538,8 @@ recursive fn next(p: Ps&, es: Es&) {
                             if ends_line(src, pos) { nl = true; }
                             pos += 1;
                         }
+                        if pos + 1 >= slen { p.pos = slen; p.tok.start = pos as! i32; ps_error(p, "Unterminated comment"); return; }
                         pos += 2;
-                        if pos > slen { pos = slen; }
                         continue;
                     }
                 }
@@ -1646,7 +1646,7 @@ fn lex_regex(p: Ps&, es: Es&) {
         body_end = p.pos;
         p.pos += 1;
         fstart = p.pos;
-        while p.pos < slen && id_part(src[p.pos]) { p.pos += 1; }
+        while p.pos < slen && id_part(src[p.pos]) && odd_space(src, p.pos) == 0 { p.pos += 1; }
     }
     p.tok.t = T_REGEX as! u8;
     p.ub.clear();
@@ -3028,6 +3028,10 @@ recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
         }
         if c == P_SLASH || c == P_SLASH_ASSIGN {
             lex_regex(p, es);
+            if !p.err && !re_validate(es, p.tok.sv, p.tok.raw) {
+                ps_error(p, "Invalid regular expression");
+                return node(p, N_UNDEF_LIT, pos);
+            }
             let id = node(p, N_REGEX, pos);
             p.nodes[id].a = p.tok.sv;
             p.nodes[id].b = p.tok.raw;

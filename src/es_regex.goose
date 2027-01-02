@@ -178,13 +178,19 @@ fn re_alt(es: Es&, items: const i64[:], back: bool) -> i64 {
 // Count capturing groups up-front (for backreference disambiguation).
 fn rp_count_groups(rp: RParse&) {
     var i: i64 = 0;
-    var in_class = false;
+    var class_depth: i64 = 0;
+    let vsets = (rp.flags & RE_VSETS) != 0;
     var n: i64 = 0;
     while i < rp.pat.len {
         let c = rp.pat[i] as i64;
         if c == 92 { i += 2; continue; }
-        if in_class { if c == 93 { in_class = false; } i += 1; continue; }
-        if c == 91 { in_class = true; i += 1; continue; }
+        if class_depth > 0 {
+            if c == 93 { class_depth -= 1; }
+            else if vsets && c == 91 { class_depth += 1; }
+            i += 1;
+            continue;
+        }
+        if c == 91 { class_depth = 1; i += 1; continue; }
         if c == 40 {
             if rp_at(rp, i + 1) != 63 { n += 1; }
             else if rp_at(rp, i + 2) == 60 && rp_at(rp, i + 3) != 61 && rp_at(rp, i + 3) != 33 { n += 1; rp.has_names = true; }
@@ -1032,6 +1038,7 @@ fn rp_class(es: Es&, rp: RParse&) -> i64 {
     if (rp.flags & RE_VSETS) != 0 {
         rp.vs.clear(); rp.words.clear(); rp.data.clear();
         vs_set(rp);
+        if rp.err { return -1; }
         // Membership uses binary search, including for simple unions.
         vs_tidy(rp.vs);
         return vs_node(es, rp, rp.vs[..]);
@@ -1152,6 +1159,13 @@ fn re_compile(es: Es&, src: i64, flags: i64) -> i64 {
     es.re_mods = flags;
     let root = rp_disjunction(es, rp);
     if !rp.err && rp.pos < rp.pat.len { rp_err(rp, "Unmatched ')'"); }
+    if !rp.err {
+        while rp.names.len < rp.ncap { rp.names.push(-1); }
+        // resolve named backrefs: walk nodes created in this compile
+        if (rp.has_names || rp_unicode(rp)) && !re_fix_named(es, root, rp.names[..]) {
+            rp_err(rp, "Invalid named capture referenced");
+        }
+    }
     if rp.err {
         let flag_text = re_flags_string(es, flags);
         es.buf.clear();
@@ -1164,9 +1178,6 @@ fn re_compile(es: Es&, src: i64, flags: i64) -> i64 {
         es.re_code.resize(code_mark);
         return -1;
     }
-    while rp.names.len < rp.ncap { rp.names.push(-1); }
-    // resolve named backrefs: walk nodes created in this compile
-    re_fix_named(es, root, rp.names[..]);
     let names_start = re_list(es, rp.names[..]);
     var first = re_first_char(es, root);
     // A unit search could land inside a pair. Use the code point path instead.
@@ -1303,12 +1314,38 @@ fn re_compile(es: Es&, src: i64, flags: i64) -> i64 {
     if es.re_prog_cache.count < 4096 { es.re_prog_cache.insert(key, id); }
     return id;
 }
-recursive fn re_fix_named(es: Es&, n: i64, names: const i64[:]) {
+// Validate a regular expression literal's flags and pattern during parsing
+// without keeping compiled nodes or mutating the program table.
+fn re_validate(es: Es&, src: i64, flags: i64) -> bool {
+    let bits = re_flag_bits(es, flags);
+    if bits < 0 { return false; }
+    let key = (src as u64) * 1024 + (bits as u64);
+    if es.re_prog_cache.get(key) { return true; }
+    var rp = RParse {};
+    for u in str_units(es, src) { rp.pat.push(u); }
+    rp.flags = bits;
+    rp.names.push(-1);
+    rp_count_groups(rp);
+    let code_mark = es.re_code.len;
+    let saved_mods = es.re_mods;
+    es.re_mods = bits;
+    let root = rp_disjunction(es, rp);
+    if !rp.err && rp.pos < rp.pat.len { rp_err(rp, "Unmatched ')'"); }
+    if !rp.err && (rp.has_names || rp_unicode(rp)) {
+        while rp.names.len < rp.ncap { rp.names.push(-1); }
+        if !re_fix_named(es, root, rp.names[..]) { rp_err(rp, "Invalid named capture referenced"); }
+    }
+    es.re_mods = saved_mods;
+    es.re_code.resize(code_mark);
+    return !rp.err;
+}
+recursive fn re_fix_named(es: Es&, n: i64, names: const i64[:]) -> bool {
     let k = es.re_code[n];
     if k == RN_NAMED_BACKREF {
         let nm = es.re_code[n + 1];
         var indices: i64[>..] = [];
         for x, i in names { if x == nm { indices.push(i); } }
+        if indices.len == 0 { return false; }
         es.re_code[n] = RN_BACKREF as i32;
         es.re_code[n + 1] = 0;
         if indices.len == 1 { es.re_code[n + 1] = indices[0] as i32; }
@@ -1317,16 +1354,17 @@ recursive fn re_fix_named(es: Es&, n: i64, names: const i64[:]) {
             es.re_code[n + 2] = start as i32;
             es.re_code[n + 3] = indices.len as i32;
         }
-        return;
+        return true;
     }
     if k == RN_SEQ || k == RN_ALT {
         let l = es.re_code[n + 1];
-        for i in es.re_code[n + 2] { re_fix_named(es, es.re_code[l + i], names); }
-        return;
+        for i in es.re_code[n + 2] { if !re_fix_named(es, es.re_code[l + i], names) { return false; } }
+        return true;
     }
-    if k == RN_GROUP { re_fix_named(es, es.re_code[n + 2], names); return; }
-    if k == RN_REPEAT { re_fix_named(es, es.re_code[n + 4], names); return; }
-    if k == RN_LOOK { re_fix_named(es, es.re_code[n + 3], names); return; }
+    if k == RN_GROUP { return re_fix_named(es, es.re_code[n + 2], names); }
+    if k == RN_REPEAT { return re_fix_named(es, es.re_code[n + 4], names); }
+    if k == RN_LOOK { return re_fix_named(es, es.re_code[n + 3], names); }
+    return true;
 }
 // A mandatory literal is stored directly. -1 means nullable or unknown,
 // -2 means only position zero, and smaller values point to a FIRST set
