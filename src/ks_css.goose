@@ -9807,7 +9807,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
         while at >= 0 { css_tree_cand(es, n, pe, mask, node_root(es, at)); at = slot_of(es, at); }
         var outer = nd_host(es, root);
         while outer >= 0 { let above = node_root(es, outer); css_tree_cand(es, n, pe, mask, above); outer = nd_host(es, above); }
-        css_tree_cand(es, n, pe, mask, es.cue_tree);
+        if es.cue_tree >= 0 { css_tree_cand(es, es.cue_tree, pe, mask, es.cue_tree); }
         if es.rule_cand.len == 0 { return; }
     }
     let filtered = es.rule_cand.len > 1 && bl_ready(es, n);
@@ -9896,7 +9896,14 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             as_host = true;
         }
         let match_scope = if part { ar.root as i64 } else { tree };
-        if as_host || sel_complex(es, n, r.sel, 0, match_scope) {
+        // What a text track says of its cues is as for an element without a name, parents or
+        // attributes, whatever the video is.
+        let alone = ar.root >= 0 && ar.root == es.cue_tree;
+        let above = if alone { es.nodes[ar.root].parent } else { -1 };
+        if alone { es.nodes[ar.root].parent = -1; }
+        let fits = as_host || sel_complex(es, if alone { ar.root as i64 } else { n }, r.sel, 0, match_scope);
+        if alone { es.nodes[ar.root].parent = above; }
+        if fits {
             if r.cont >= 0 {
                 if es.sh_track_impure { es.sh_impure_hit = true; }
                 if !cq_holds(es, n, r.cont, pe >= 0, pe >= 0 && es.part_owner >= 0 && beside_scroller(es, pe)) { continue; }

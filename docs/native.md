@@ -564,7 +564,14 @@ limited-range BT.709 from 720 rows on, as in Chromium. BT.2020 films in AV1 are
 shown with BT.709's factors. Everything else is
 taken for limited-range BT.601. The `colr` box of MP4 isn't read.
 Playback is silent. The media element does not implement audio
-decoding, streaming or visible caption layout.
+decoding or streaming.
+
+[Cues](../src/web/3-l-v-cues.js) of `subtitles` and `captions` tracks that are showing are
+over the video, in trees that the page doesn't see. Their places follow the
+[WebVTT layout](https://w3c.github.io/webvtt/#rendering), with regions, vertical text and cues
+that make room for each other. `::cue`, `::cue()`, `::cue-region` and the STYLE blocks of a
+file change the properties that the standard lists. Scrolling regions put all of their cues
+at the bottom at once, and cues don't avoid the controls.
 
 [Media sources](../src/web/5-z-media-source.js) let a page or a dedicated
 worker append a film in parts: fragmented MP4, WebM, MP3 and AAC, which

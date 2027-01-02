@@ -1,7 +1,7 @@
 // What the cues of a video look like (https://w3c.github.io/webvtt/#rendering). They
 // are trees of nodes over it, one for each text track, that only the engine and ::cue see:
-//   track > cue > cue-back > what the text stands for, or
-//   track > cue-region > cue > ...
+//   cue tree > cue > cue-back > what the text stands for, or
+//   cue tree > cue-region > cue > ...
 // ::cue styles both the cue and the box behind its text. The engine gives each what it is for.
 const CUE_NS = -15;
 const cueShows = new Map(); // video -> the trees of its tracks, the cues in them and where they are
@@ -190,7 +190,7 @@ K.showCues = () => {
     for (const track of tracks) {
       if (show.trees.has(track)) continue;
       const inset = ['top', 'right', 'bottom', 'left'].map(side => $.style(n, `padding-${side}`) || '0').join(' ');
-      const root = cuePart('track', `position:absolute;inset:${inset};overflow:hidden;pointer-events:none`);
+      const root = cuePart('cue tree', `position:absolute;inset:${inset};overflow:hidden;pointer-events:none`);
       $.vtTree(root, n);
       if (track[TRACK].styles) $.adopted(track[TRACK].styles, root);
       show.trees.set(track, root);
