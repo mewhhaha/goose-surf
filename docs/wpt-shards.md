@@ -168,8 +168,8 @@ WPT_NATIVE_NAMES=1`. Both load the tests from `web-platform.test`, and the nativ
 [a list of origins and a certificate](#names-on-the-native-host) for that. HTTP/3 remains
 deferred, as do JS shell tests and `print-reftest` PDF
 comparisons (handled separately by `test/print-wpt.mjs`). Nested reference
-chains are traversed directly and rejected as `ERROR` when cyclic or
-incomplete, retaining per-link comparison evidence. A harness with no
+chains are traversed directly and rejected as `ERROR` when incomplete, retaining per-link
+comparison evidence. Where references lead back to the test, each pair is compared once. A harness with no
 assertions reports `ERROR`. Reftests and their references wait for web fonts
 before the screenshot, as in wptrunner. Crashtests wait for document and font readiness,
 two animation frames and removal of `test-wait` and `reftest-wait`.

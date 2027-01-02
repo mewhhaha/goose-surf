@@ -729,7 +729,7 @@
 +      throw { actual: "ERROR", reason: `ref metadata read failed (${href}): ${e.message}`, subtests: [] };
 +    }
      lap("refWaitMs");
-@@ -674,27 +1077,147 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -674,27 +1077,145 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
      } catch (e) {
 -      throw { actual: "ERROR", reason: `ref screenshot failed: ${e.message}`, subtests: [] };
 +      throw { actual: "ERROR", reason: `ref screenshot failed (${href}): ${e.message}`, subtests: [] };
@@ -768,25 +768,23 @@
 +  };
 +  let lastEval = null;
 +
-+  const evaluateNode = async (nodeUrl, nodePng, node, depth, ancestors) => {
++  // `path` has the pairs on the way here. References can lead back to the test. A pair that
++  // is compared already says nothing new, and a link the other way around is the same pair.
++  const evaluateNode = async (nodeUrl, nodePng, node, depth, path) => {
 +    const positives = node.links.filter((l) => l.rel === "match");
 +    const negatives = node.links.filter((l) => l.rel === "mismatch");
-+    const nextAncestors = new Set(ancestors);
-+    nextAncestors.add(nodeUrl);
 +
 +    const checkEdge = async (ref) => {
 +      const isMismatch = ref.rel === "mismatch";
 +      const fuzzy = resolveFuzzyForRef(node.fuzzyRules, ref.href);
 +      const edge = { from: nodeUrl, to: ref.href, rel: ref.rel, depth, fuzzy };
-+      const reject = (actual, reason, extra = {}) => {
-+        const entry = { ...edge, ...extra, actual, error: reason, reason };
++      const reject = (actual, reason) => {
++        const entry = { ...edge, actual, error: reason, reason };
 +        comparisons.push(entry);
 +        return { status: actual, reason, entry };
 +      };
-+      if (nextAncestors.has(ref.href)) {
-+        const chain = [...nextAncestors, ref.href].map(shortUrl);
-+        return reject("ERROR", `reftest cycle detected: ${chain.join(" -> ")}`, { cycle: true, chain });
-+      }
++      const pair = [ref.rel, ...[nodeUrl, ref.href].sort()].join("\n");
++      if (path.has(pair)) return { status: "PASS" };
 +      if (depth > MAX_REFTEST_CHAIN_DEPTH) {
 +        return reject("ERROR", `reftest chain depth exceeded ${MAX_REFTEST_CHAIN_DEPTH} at ${shortUrl(ref.href)}`);
 +      }
@@ -849,7 +847,7 @@
 +          throw err;
 +        }
 +        if (childNode.links.length > 0) {
-+          return await evaluateNode(ref.href, refPng, childNode, depth + 1, nextAncestors);
++          return await evaluateNode(ref.href, refPng, childNode, depth + 1, new Set([...path, pair]));
 +        }
 +      }
 +      return { status: "PASS", reason: cmp.reason, entry };
@@ -897,7 +895,7 @@
 -  if (!cmp.match && argv.saveDiff && cmp.diffData) {
 +  if (verdict.status === "FAIL" && argv.saveDiff && lastEval?.cmp?.diffData) {
      try {
-@@ -702,6 +1225,6 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -702,6 +1223,6 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
        const safe = testInfo.testPath.replace(/^\//, "").replace(/[\/]/g, "_");
 -      writeFileSync(resolve(argv.saveDiff, `${safe}.test.png`), testPng);
 -      writeFileSync(resolve(argv.saveDiff, `${safe}.ref.png`), refPng);
@@ -908,17 +906,17 @@
 +      const diffPng = new PNG({ width: lastEval.cmp.width, height: lastEval.cmp.height });
 +      lastEval.cmp.diffData.copy(diffPng.data);
        const out = PNG.sync.write(diffPng);
-@@ -710,5 +1233,19 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -710,5 +1231,19 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
    }
 +
 +  const formatEntry = (c) => {
-+    const tag = c.cycle ? "cycle" : c.error ? `${c.rel} error` : c.rel;
++    const tag = c.error ? `${c.rel} error` : c.rel;
 +    const prefix = nested || c.depth > 1 ? `[d${c.depth} ${tag} ${shortUrl(c.from)} -> ${shortUrl(c.to)}]` : `${tag}:`;
 +    return `${prefix} ${c.reason}`;
 +  };
-+  const label = finalEntry?.cycle ? "cycle" : verdict.status === "ERROR" ? "error" : rel;
++  const label = verdict.status === "ERROR" ? "error" : rel;
 +  let reason;
-+  if (comparisons.length === 1 && !nested && !finalEntry?.cycle && !finalEntry?.error) {
++  if (comparisons.length === 1 && !nested && !finalEntry?.error) {
 +    reason = `reftest [${rel}] ${comparisons[0].reason}${comparisons[0].refCached ? " (ref cached)" : ""}`;
 +  } else {
 +    reason = `reftest [${label}] ${comparisons.map(formatEntry).join("; ")}`;
@@ -930,7 +928,7 @@
 +    actual: verdict.status,
 +    reason,
      subtests: [],
-@@ -716,8 +1253,12 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -716,8 +1251,12 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
      reftest: {
 -      rel: testInfo.rel,
 -      href: testInfo.href,
@@ -948,7 +946,7 @@
 +      nested,
 +      comparisons,
      },
-@@ -726,17 +1267,126 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
+@@ -726,17 +1265,126 @@ async function runReftest(page, testInfo, timeoutMs, deadline, lap = () => {}) {
 
 -async function runCrashTest(page, testPath, deadline) {
 -  const probe = `(() => {
@@ -1087,7 +1085,7 @@
 +        actual: "PASS",
 +        reason: "crashtest: test document finished before navigation, replacement responsive",
          subtests: [],
-@@ -745,3 +1395,6 @@ async function runCrashTest(page, testPath, deadline) {
+@@ -745,3 +1393,6 @@ async function runCrashTest(page, testPath, deadline) {
      }
 -    if (last && last.path === testUrlPath && !last.waiting) {
 +    if (last?.url === expectedUrl.href && last.settled) {
@@ -1095,7 +1093,7 @@
 +        return await exercisePrintCrashTest(page, deadline, session, setMedia);
 +      }
        return {
-@@ -753,9 +1406,17 @@ async function runCrashTest(page, testPath, deadline) {
+@@ -753,9 +1404,17 @@ async function runCrashTest(page, testPath, deadline) {
      }
 -    await sleep(CRASHTEST_POLL_INTERVAL_MS);
 +    if (bridge) {
@@ -1117,7 +1115,7 @@
 +        ? `crashtest: document never finished loading (readyState=${last.ready})`
 +        : "crashtest: navigate never settled",
      subtests: [],
-@@ -777,3 +1438,9 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -777,3 +1436,9 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    };
 -  const withProf = (r) => (prof ? { ...r, profile: prof } : r);
 +  const routing = classifyTest(testPath);
@@ -1128,7 +1126,7 @@
 +    ...(prof ? { profile: prof } : {}),
 +  });
    if (expected === "TIMEOUT" && argv.skipExpectedTimeouts && !FORCE_RUN.has(testPath)) {
-@@ -801,8 +1468,3 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -801,8 +1466,3 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 -  const wantsPrintMedia =
 -    /-print(?:-ref)?(?:\.tentative)?\.html$/.test(testPath) ||
@@ -1138,7 +1136,7 @@
 -    /-crash(?:\.[\w-]+)*\.x?html?$/.test(testPath) || testPath.includes("/crashtests/");
 +  const { wantsPrintMedia, isCrashTest, isPrintCrashTest } = routing;
 
-@@ -822,18 +1484,87 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -822,18 +1482,87 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    page.on("pageerror", onPageError);
 +  const marker = isCrashTest ? crypto.randomUUID() : null;
 +  let departed = false, original = null;
@@ -1236,7 +1234,7 @@
 +      });
 +      if (hook) await page.removeScriptToEvaluateOnNewDocument(hook.identifier);
        lap("gotoMs");
-@@ -849,3 +1580,39 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -849,3 +1578,39 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        if (isCrashTest) {
 -        const crashTestResult = await runCrashTest(page, testPath, t0 + timeoutMs);
 +        if (!navigated && isTimeoutError(navError)) {
@@ -1277,7 +1275,7 @@
 +          setMedia,
 +        });
          lap("crashPollMs");
-@@ -855,9 +1622,45 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -855,9 +1620,45 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
        let reftest = null;
 -      try {
 -        reftest = await detectReftest(page);
@@ -1328,12 +1326,12 @@
          reftest.testPath = testPath;
 -        reftest.href = referenceUrlForVariant(reftest.href, testPath);
          reftest.media = wantsPrintMedia ? "print" : "";
-@@ -867,2 +1670,4 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -867,2 +1668,4 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 +      // A failed navigation can leave the preceding variant's harness in the page.
 +      if (navError) throw navError;
        const scrapeDeadline = t0 + timeoutMs;
-@@ -882,4 +1687,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -882,4 +1685,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
            lap("pathCheckMs");
 -          // Reused pages may retain an old #log; reject readable pathname mismatches only.
 -          if (livePath && livePath !== testUrlPath) {
@@ -1341,7 +1339,7 @@
 +          // installed on this test's original path can attest to that.
 +          if (livePath && livePath !== testUrlPath && scraped.value.initialPath !== testUrlPath) {
            } else {
-@@ -902,2 +1708,17 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -902,2 +1706,17 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    } finally {
 +    finished = true;
 +    if (mediaSession) {
@@ -1359,13 +1357,13 @@
 +    popups.clear();
 +    page.off("console", onConsole);
      page.off("pageerror", onPageError);
-@@ -905,2 +1726,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -905,2 +1724,5 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 +  if (crashed) {
 +    return withProf({ actual: "CRASH", reason: String(crashed.message || crashed), subtests: [] });
 +  }
    if (outcome.kind === "deadline") {
-@@ -912,5 +1736,13 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -912,5 +1734,13 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
    }
 +  if (cleanupFailure) {
 +    let actual = "TIMEOUT";
@@ -1380,7 +1378,7 @@
 -      actual: "CRASH",
 +      actual: failureStatus(outcome.err),
        reason: String((outcome.err && outcome.err.message) || outcome.err),
-@@ -947,5 +1779,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
+@@ -947,5 +1777,8 @@ async function runOne(page, testPath, expected, perTestTimeoutMs, bridge, profSe
 
 +  let reason = null;
 +  if (harnessStatus === "OK" && !subtests.length && !Object.keys(counts ?? {}).length)
@@ -1390,7 +1388,7 @@
 -    reason: null,
 +    reason,
      source,
-@@ -969,2 +1804,13 @@ async function main() {
+@@ -969,2 +1802,13 @@ async function main() {
    }
 +  if (MANIFEST_TYPES.byPath) {
 +    const missingTypes = filtered.filter((t) => !MANIFEST_TYPES.byPath.has(t));
@@ -1404,14 +1402,14 @@
 +    }
 +  }
 
-@@ -1224,4 +2070,5 @@ async function main() {
+@@ -1224,4 +2068,5 @@ async function main() {
        inFlight.set(laneTag, { testPath, idx, startedAt: t0, engine });
 -      let r;
 +      let r, observed;
        try {
 +        observed = await observeTransport(page, WPT_BASE + testPath).catch(() => null);
          r =
-@@ -1261,3 +2108,7 @@ async function main() {
+@@ -1261,3 +2106,7 @@ async function main() {
          unexpected,
 +        ...(r.source ? { source: r.source } : {}),
 +        ...(r.manifestType ? { manifestType: r.manifestType } : {}),
@@ -1419,12 +1417,12 @@
          ...(r.profile ? { profile: r.profile } : {}),
 +        ...(observed ? { transport: observed() } : {}),
        };
-@@ -1269,3 +2120,3 @@ async function main() {
+@@ -1269,3 +2118,3 @@ async function main() {
 
 -      if ((r.actual === "TIMEOUT" || r.actual === "CRASH") && !r.synthetic) {
 +      if ((r.recyclePage || r.actual === "TIMEOUT" || r.actual === "CRASH") && !r.synthetic) {
          const alive = await probeKitesurf(engine, 2000);
-@@ -1481,2 +2332,5 @@ async function main() {
+@@ -1481,2 +2330,5 @@ async function main() {
                originalActual: old.actual,
 +              ...(r.source ? { source: r.source } : {}),
 +              ...(r.manifestType ? { manifestType: r.manifestType } : {}),

@@ -209,26 +209,35 @@ export async function checkReferences(dir, upstream) {
     assert.equal(result.reftest.comparisons.length, 4);
   }
 
-  // Cycles (self-loop, 3-node match cycle, 2-node mismatch cycle) must be rejected as ERROR.
-  for (const [name, docs] of [
-    ['self', {
+  // References that lead back to the test end where a pair comes again, in either direction.
+  // Every pair counts once, and a page that must match and differ from another one fails.
+  for (const [name, actual, compared, docs] of [
+    ['self', 'PASS', 1, {
       'http://localhost/cyc-self/a.html': { png: pGreen, links: [{ rel: 'match', href: 'a.html' }] },
     }],
-    ['match-3', {
+    ['match-3', 'PASS', 3, {
       'http://localhost/cyc-3/a.html': { png: pGreen, links: [{ rel: 'match', href: 'b.html' }] },
       'http://localhost/cyc-3/b.html': { png: pGreen, links: [{ rel: 'match', href: 'c.html' }] },
       'http://localhost/cyc-3/c.html': { png: pGreen, links: [{ rel: 'match', href: 'a.html' }] },
     }],
-    ['mismatch-2', {
+    ['last-of-3-differs', 'FAIL', 3, {
+      'http://localhost/cyc-3d/a.html': { png: pGreen, links: [{ rel: 'match', href: 'b.html' }] },
+      'http://localhost/cyc-3d/b.html': { png: pGreen, links: [{ rel: 'match', href: 'c.html' }] },
+      'http://localhost/cyc-3d/c.html': { png: pGreen, links: [{ rel: 'mismatch', href: 'a.html' }] },
+    }],
+    ['mismatch-both-ways', 'PASS', 1, {
+      'http://localhost/cyc-mm2/a.html': { png: pGreen, links: [{ rel: 'mismatch', href: 'b.html' }] },
+      'http://localhost/cyc-mm2/b.html': { png: pRed, links: [{ rel: 'mismatch', href: 'a.html' }] },
+    }],
+    ['mismatch-2', 'FAIL', 2, {
       'http://localhost/cyc-mm/a.html': { png: pGreen, links: [{ rel: 'match', href: 'b.html' }] },
       'http://localhost/cyc-mm/b.html': { png: pGreen, links: [{ rel: 'mismatch', href: 'a.html' }] },
     }],
   ]) {
     const startUrl = Object.keys(docs)[0];
     const { result } = await runFixture(docs, startUrl);
-    assert.equal(result.actual, 'ERROR', name);
-    assert.match(result.reason, /cycle/, name);
-    assert(result.reftest.comparisons.some(c => c.cycle === true), name);
+    assert.equal(result.actual, actual, name);
+    assert.equal(result.reftest.comparisons.length, compared, name);
   }
 
   // Missing HTTP 404 target on a mismatch link must ERROR (never falsely pass).

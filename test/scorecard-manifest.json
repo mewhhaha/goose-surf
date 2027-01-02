@@ -17,7 +17,7 @@
       "expectationsFile": "tests/wpt-expectations.json",
       "expectationsSha256": "f12c4b3478bc9f49830f5de3e0f5b6627a824b4d3cf3a8f7e031f7def41a0969",
       "patches": {
-        "test/wpt-exec.patch": "ce6e2191c232dcc1dc3f7dfc77d814e6ab335ba02cbf5e39d5b4e4a16f386b61",
+        "test/wpt-exec.patch": "992413ab0ae9bd8ec9dd4187913667b74fe0bbd3cdda2005e98339b3b5963cad",
         "test/wpt-fresh-context.patch": "47868a546c9c9fdf16cfa7fe2c034d0cff008736a26a6df4ab78f899dda503de",
         "test/wpt-testdriver.patch": "6e18d6c9cbe2256f9e53124d17997147f919df486e6fe63c804073f3ee425120",
         "test/wpt-hosts.mjs": "60ebdc3ef9e3172242c6bb3d15f34939157c29c0d4050db009d5e9aa2c3b4fc1",

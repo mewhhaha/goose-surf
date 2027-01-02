@@ -396,9 +396,20 @@ class Shards(unittest.TestCase):
         # The browser escapes the spaces of its page, and the manifest has them.
         spaced = dict(actual='PASS', reftest=dict(nested=False, comparisons=[link('/a?b%20c', '/leaf', 1)]))
         planner.check_reftest('/a?b c', spaced, {'/a?b c': [[['/leaf', '==']], {}]}, 'localhost')
-        refs['/shared'][0][0][0] = '/root'
-        with self.assertRaisesRegex(ValueError, 'cyclic link'):
-            replay(links[:3] + [link('/shared', '/root', 3)])
+        # Three pages that lead around in a circle are three pairs, and two are one.
+        refs.update({'/a': [[['/b', '==']], {}], '/b': [[['/c', '==']], {}], '/c': [[['/a', '==']], {}],
+                     '/d': [[['/e', '!=']], {}], '/e': [[['/d', '!=']], {}]})
+        for url, circle in (('/a', [link('/a', '/b', 1), link('/b', '/c', 2), link('/c', '/a', 3)]),
+                            ('/d', [link('/d', '/e', 1, 255, 'mismatch')])):
+            def around(records):
+                planner.check_reftest(url, dict(actual='PASS', reftest=dict(nested=len(records) > 1, comparisons=records)),
+                                      refs, 'localhost')
+            around(circle)
+            with self.assertRaisesRegex(ValueError, 'unexpected reftest link'):
+                around(circle + [dict(circle[0], depth=len(circle) + 1)])
+        with self.assertRaisesRegex(ValueError, 'missing reftest link'):
+            planner.check_reftest('/a', dict(actual='PASS', reftest=dict(nested=True, comparisons=[
+                link('/a', '/b', 1), link('/b', '/c', 2)])), refs, 'localhost')
 
     def test_reconcile_nested_reftest_link_evidence(self):
         target = '/svg/shapes/second.svg'
@@ -482,7 +493,7 @@ class Shards(unittest.TestCase):
         write_evidence('PASS', 'reftest [match] byte-equal', shallow)
         self.report('missing reftest link evidence')
 
-        # Passing reftest with a cycle or error link must be rejected.
+        # Passing reftest with an error link, or a cycle of the runner before, must be rejected.
         cyclic_pass = dict(good_reftest, comparisons=[
             good_reftest['comparisons'][0],
             dict(good_reftest['comparisons'][1], cycle=True, error='cycle detected'),
