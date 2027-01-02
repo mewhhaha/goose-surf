@@ -1,5 +1,6 @@
 // Times comp0 (a React component library and its docs site) in Goose Surf and Chromium.
-// COMP0=/path/to/comp0 CHROMIUM=/path/to/chrome-headless-shell node tools/bench-comp0.mjs pages|tests [goose|chromium|stock]
+// COMP0=/path/to/comp0 CHROMIUM=/path/to/chrome-headless-shell node tools/bench-comp0.mjs pages|tests [goose|baseline|chromium|stock|stock-paired]
+// `stock-paired` adds the build that BASE_HOST, BASE_ENGINE and BASE_ASSETS name to the one in KS_*.
 // COMP0 needs its dependencies installed (`pnpm install`) and, for `pages`, the docs built (`pnpm build`).
 //
 // `pages` opens five component pages from the production docs build. Each visit uses a new
@@ -23,14 +24,20 @@ import { comp0Playwright, startChromium, startSurf } from './comp0-browser.mjs';
 
 const env = process.env;
 const [task, target = 'stock'] = process.argv.slice(2);
-assert(['pages', 'tests'].includes(task) && ['goose', 'chromium', 'stock'].includes(target));
+const targets = {stock:['goose', 'chromium'], 'stock-paired':['baseline', 'goose', 'chromium'],
+                 goose:['goose'], baseline:['baseline'], chromium:['chromium']};
+assert(['pages', 'tests'].includes(task) && Object.hasOwn(targets, target));
 assert(env.COMP0, 'Set COMP0 to a comp0 checkout.');
 const root = env.COMP0 = resolve(env.COMP0);
 env.KS_HOST = resolve(env.KS_HOST ?? 'out/ks-serve');
 env.KS_ENGINE = resolve(env.KS_ENGINE ?? 'out/ks-engine');
 env.KS_ASSETS = resolve(env.KS_ASSETS ?? 'out/assets');
-const kinds = target === 'stock' ? ['goose', 'chromium'] : [target];
-if (Number(env.ORDER ?? 0) % 2) kinds.reverse();
+const first = Number(env.ORDER ?? 0) % targets[target].length;
+const kinds = [...targets[target].slice(first), ...targets[target].slice(0, first)];
+if (kinds.includes('baseline')) for (const name of ['BASE_HOST', 'BASE_ENGINE', 'BASE_ASSETS']) {
+  assert(env[name], `Set ${name}.`);
+  env[name] = resolve(env[name]);
+}
 assert(!kinds.includes('chromium') || env.CHROMIUM, 'Set CHROMIUM to the chrome-headless-shell executable.');
 const runs = Number(env.RUNS ?? 3);
 const slugs = (env.PAGES ?? 'select combobox calendar bar-chart accordion').split(' ');
@@ -118,7 +125,7 @@ async function pages() {
   const lanes = [];
   try {
     for (const kind of kinds) {
-      const lane = kind === 'goose' ? await startSurf(chromium) : {browser:await startChromium(chromium)};
+      const lane = kind === 'chromium' ? {browser:await startChromium(chromium)} : await startSurf(chromium, kind);
       lanes.push({kind, data:Object.fromEntries(slugs.map(s => [s, []])), ...lane});
     }
     for (let i = 0; i <= runs; i++) for (const [n, slug] of slugs.entries()) for (let j = 0; j < lanes.length; j++) {

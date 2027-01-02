@@ -44,6 +44,8 @@ on:
       - 'docs/grid-alignment.tsv'
       - 'tools/check-scroll.py'
       - 'tools/bench-browser.mjs'
+      - 'tools/*bench-overall.py'
+      - '.github/workflows/speed-comparison.yml'
       - 'tools/chromium-oracle-cache.py'
       - 'tools/webdriver.mjs'
       - 'tools/webdriver/**'
@@ -139,7 +141,9 @@ jobs:
           npm ci --prefix examples
       - &build_script
         name: Check that a build without its startup snapshots fails
-        run: timeout 60s python3 -B tools/test-build.py
+        run: |
+          timeout 60s python3 -B tools/test-build.py
+          timeout 60s python3 -B tools/test-bench-overall.py
       - &compile_browser
         name: Build from source and check Classic navigation on both hosts
         id: build

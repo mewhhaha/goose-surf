@@ -4,15 +4,22 @@
 docs/benchmarks.md says what is measured and why. The definition is fixed: TASKS
 and the geometric mean don't change to suit a result.
 
-  CHROMIUM=... COMP0=... KITESURF_TEST_DEPS=... python3 tools/bench-overall.py
-  python3 tools/bench-overall.py --render | --check
+  CHROMIUM=... COMP0=... KITESURF_TEST_DEPS=... python3 tools/bench-overall.py measure [--jobs 4]
+  python3 tools/bench-overall.py collect out/overall.jsonl ... -o out/result.json
+  python3 tools/bench-overall.py summary out/result.json
+  python3 tools/bench-overall.py record out/result.json [--as noise|NAME]
+  python3 tools/bench-overall.py render | check
 
-KS_HOST, KS_ENGINE, KS_ASSETS and KS_REVISION name a build of another commit.
+KS_HOST, KS_ENGINE, KS_ASSETS and KS_REVISION name the build to measure. BASE_HOST,
+BASE_ENGINE, BASE_ASSETS and BASE_REVISION name a second one, which then takes its
+turn among the others in every block. .github/workflows/speed-comparison.yml does
+all this on hosted runners.
 
-Both browsers run in the same session. Each block starts both, throws away a
-warmup and alternates which goes first. A block only counts if the rest of the
-machine was quiet while it ran, whatever its result. Finished blocks are kept in
-out/overall.jsonl, so an interrupted run goes on where it stopped.
+A job measures every task once, in an order of its own. Each block of trials starts
+all browsers, throws away a warmup and rotates which goes first. It only counts if
+the rest of the machine was quiet while it ran, whatever its result. Times are only
+ever divided within a job. What is reported is the median of the jobs' ratios.
+Finished blocks are kept in out/overall.jsonl, so an interrupted run goes on.
 """
 
 import argparse
@@ -49,8 +56,8 @@ GROUPS = {
     "comp0": ["tests"] + PAGES,
 }
 TASKS = [task for group in GROUPS.values() for task in group]
-# Measured for the README, and not part of the overall ratio.
-EXTRA = ["motion", "stream"]
+# What `--group` calls them.
+SHORT = {"pages": "Pages and scripts", "capture": "Animation and capture", "startup": "Startup", "comp0": "comp0"}
 GOAL = 0.5
 
 LABELS = {
@@ -95,15 +102,16 @@ def cgroup():
 
 
 def busy_seconds():
-    """CPU time of the whole machine, and of this run, in seconds."""
+    """CPU time of the whole machine and of this run, and what the hypervisor kept for others, in seconds."""
     ticks = [int(x) for x in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
     user, nice, system, _idle, _wait, irq, softirq, steal = ticks
     own = int(re.search(r"usage_usec (\d+)", (cgroup() / "cpu.stat").read_text())[1]) / 1e6
-    return (user + nice + system + irq + softirq + steal) / os.sysconf("SC_CLK_TCK"), own
+    hertz = os.sysconf("SC_CLK_TCK")
+    return (user + nice + system + irq + softirq) / hertz, own, steal / hertz
 
 
 class Watch:
-    """How many CPUs other programs kept busy while a block ran."""
+    """How many CPUs other programs kept busy while a block ran, and what share was stolen."""
 
     def __enter__(self):
         self.samples = []
@@ -120,11 +128,11 @@ class Watch:
 
     def since(self, last):
         now = (time.monotonic(), *busy_seconds())
-        seconds, busy, own = (a - b for a, b in zip(now, last))
-        return max(0.0, busy - own) / seconds, now
+        seconds, busy, own, steal = (a - b for a, b in zip(now, last))
+        return max(0.0, busy - own) / seconds, steal / seconds / os.cpu_count() * 100, now
 
     def sample(self):
-        foreign, self.last = self.since(self.last)
+        foreign, _, self.last = self.since(self.last)
         self.samples.append(foreign)
         for pid in (cgroup() / "cgroup.procs").read_text().split():
             try:
@@ -136,7 +144,7 @@ class Watch:
     def __exit__(self, *_):
         self.stop.set()
         self.thread.join()
-        self.mean, _ = self.since(self.start)
+        self.mean, self.steal, _ = self.since(self.start)
         self.peak = max(self.samples, default=self.mean)
 
 
@@ -159,291 +167,398 @@ def wait_until_quiet(limit, minutes):
 
 
 def machine():
-    cpu = Path("/proc/cpuinfo").read_text().split("model name", 1)[-1].splitlines()[0]
-    cpu = re.sub(r" \d+-Core Processor$", "", cpu.partition(":")[2].strip())
+    info = Path("/proc/cpuinfo").read_text().split("model name", 1)[-1].splitlines()[0]
+    cpu = re.sub(r" \d+-Core Processor$", "", info.partition(":")[2].strip())
     return f"{platform.system()} {platform.machine().replace('x86_64', 'x86-64')}, {cpu}, {os.cpu_count()} logical CPUs"
 
 
-def plan(sessions, runs):
-    """Every block of every session, in an order that differs between sessions."""
-    for session in range(sessions):
-        names = [name for name in TASKS if name not in PAGES] + ["pages"]
-        random.Random(session).shuffle(names)
-        for name in names + EXTRA:
-            if name == "tests":
-                # Half a minute or more each, so a noisy one costs only itself.
-                for kind in BROWSERS[::-1] if session % 2 else BROWSERS:
-                    yield session, name, kind, 1
-            else:
-                yield session, name, "stock", {"pages": 2, "stream": 2}.get(name, runs)
+def kinds(paired):
+    return ("baseline", *BROWSERS) if paired else BROWSERS
 
 
-def run_block(node, name, target, count, session, env):
-    env = dict(env, RUNS=str(count), ORDER=str(session))
+def plan(job, tasks, runs, paired):
+    """Every block of a job, in an order that differs between jobs."""
+    names = [name for name in TASKS if name in tasks and name not in PAGES] + ["pages"] * bool(tasks & set(PAGES))
+    random.Random(job).shuffle(names)
+    for name in names:
+        if name == "tests":
+            # A minute or more each, so a noisy one costs only itself.
+            turn = job % len(kinds(paired))
+            for kind in kinds(paired)[turn:] + kinds(paired)[:turn]:
+                yield name, kind, 1
+        else:
+            yield name, "stock-paired" if paired else "stock", 2 if name == "pages" else runs
+
+
+def run_block(node, name, target, count, job, env):
+    env = dict(env, RUNS=str(count), ORDER=str(job))
     if name in ("pages", "tests"):
         command = [node, "tools/bench-comp0.mjs", name, target]
     else:
-        command = [node, "tools/bench-browser.mjs", "stock", name]
-    done = subprocess.run(command, env=env, cwd=ROOT, text=True, stdout=subprocess.PIPE, timeout=1800)
+        command = [node, "tools/bench-browser.mjs", target, name]
+    done = subprocess.run(command, env=env, cwd=ROOT, text=True, stdout=subprocess.PIPE, timeout=3000)
     if done.returncode:
         return None
     rows = {}
     for line in done.stdout.splitlines():
         row = json.loads(line)
         rows[row.pop("kind")] = row
-    require(set(rows) == set(BROWSERS if target == "stock" else [target]), f"Missing results for {name}")
+    wanted = {"stock": kinds(False), "stock-paired": kinds(True)}.get(target, (target,))
+    require(set(rows) == set(wanted), f"Missing results for {name}")
     return rows
 
 
-def identify(env):
+def identify(env, paired):
     # The last commit that changed the browser, rather than these tools.
     sources = ("build.sh", "src", "host", "fonts")
     dirty = output("git", "status", "--porcelain", "--", *sources, cwd=ROOT)
     here = output("git", "log", "-1", "--format=%h", "--", *sources, cwd=ROOT) + ("+local" if dirty else "")
+    digest = lambda name: sha256(Path(env[name]).read_bytes()).hexdigest()
+    builds = {"goose": {"revision": env.get("KS_REVISION") or here, "engine": digest("KS_ENGINE"), "host": digest("KS_HOST")}}
+    if paired:
+        builds["baseline"] = {"revision": env["BASE_REVISION"], "engine": digest("BASE_ENGINE"), "host": digest("BASE_HOST")}
     return {
-        "revision": env.get("KS_REVISION") or here,
-        "engine": sha256(Path(env["KS_ENGINE"]).read_bytes()).hexdigest(),
+        "builds": builds,
         "chromium": output(env["CHROMIUM"], "--version"),
-        "comp0": output("git", "rev-parse", "--short", "HEAD", cwd=env["COMP0"]),
+        "comp0": output("git", "rev-parse", "--short", "HEAD", cwd=env["COMP0"]) if env.get("COMP0") else None,
         "system": machine(),
     }
 
 
+def enter_scope(env):
+    """Start again in a control group, which tells the CPU time of this run from that of the others."""
+    env["BENCH_OVERALL_SCOPE"] = "1"
+    command = ["systemd-run", "--user", "--scope", "--quiet"]
+    if env.get("GITHUB_ACTIONS"):
+        # Hosted runners have no service manager for their user.
+        command = ["sudo", "--preserve-env", "systemd-run", "--scope", "--quiet", f"--uid={os.getuid()}",
+                   f"--gid={os.getgid()}", "/usr/bin/env", f"PATH={env['PATH']}", f"HOME={env['HOME']}"]
+    os.execvpe(command[0], [*command, sys.executable, *sys.argv], env)
+
+
 def measure(args):
-    env = dict(os.environ, CPU_TIME="1", CAST_FRAMES="180")
-    for name in ("CHROMIUM", "COMP0"):
+    env = dict(os.environ, CPU_TIME="1")
+    if not env.get("BENCH_OVERALL_SCOPE"):
+        enter_scope(env)
+    tasks = set(TASKS if args.group == "all" else GROUPS[SHORT[args.group]])
+    if args.only:
+        tasks &= set(args.only.split(","))
+    paired = bool(env.get("BASE_ENGINE"))
+    names = ["CHROMIUM"] + ["COMP0"] * bool(tasks & set(GROUPS["comp0"])) + ["BASE_HOST", "BASE_ASSETS"] * paired
+    for name in names:
         require(env.get(name), f"Set {name}.")
         env[name] = str(Path(env[name]).resolve(strict=True))
     for name, path in (("KS_HOST", "out/ks-serve"), ("KS_ENGINE", "out/ks-engine"), ("KS_ASSETS", "out/assets")):
         env[name] = str(Path(env.get(name) or ROOT / path).resolve(strict=True))
-    # A group of its own tells the CPU time of this run from that of the others.
-    if not os.environ.get("BENCH_OVERALL_SCOPE"):
-        env["BENCH_OVERALL_SCOPE"] = "1"
-        os.execvpe("systemd-run", ["systemd-run", "--user", "--scope", "--quiet", sys.executable, *sys.argv], env)
+    if paired:
+        env["BASE_ENGINE"] = str(Path(env["BASE_ENGINE"]).resolve(strict=True))
+        require(env.get("BASE_REVISION"), "Set BASE_REVISION.")
     os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
     if os.getpriority(os.PRIO_PROCESS, 0) != 0:
         os.setpriority(os.PRIO_PROCESS, 0, 0)
 
-    identity = identify(env)
+    head = identify(env, paired) | {"limit": args.limit, "steal": args.steal}
     kept = [json.loads(line) for line in BLOCKS.read_text().splitlines()] if BLOCKS.exists() else []
     if not kept:
-        BLOCKS.write_text(json.dumps(identity | {"limit": args.limit}) + "\n")
+        BLOCKS.parent.mkdir(parents=True, exist_ok=True)
+        BLOCKS.write_text(json.dumps(head) + "\n")
     else:
-        require(kept[0] == identity | {"limit": args.limit}, f"{BLOCKS} is from another build. Move it away.")
-    finished = {(b["session"], b["name"], b["target"]) for b in kept[1:] if b["kept"]}
+        require(kept[0] == head, f"{BLOCKS} is from another build, machine or rule. Move it away.")
+    finished = {(b["job"], b["name"], b["target"]) for b in kept[1:] if b["kept"]}
 
     with tempfile.TemporaryDirectory(prefix="bench-overall-") as tmp:
         # Programs such as ananicy-cpp give everything called `node` the lowest
         # priority, and browsers started by it inherit that if it comes in time.
         node = str(Path(tmp) / "bench-client")
         shutil.copy2(Path(shutil.which("node")).resolve(), node)
-        for session, name, target, count in plan(args.sessions, args.runs):
-            if (session, name, target) in finished or args.only and name not in args.only.split(","):
-                continue
-            failures = 0
-            while True:
-                wait_until_quiet(args.limit, args.wait)
-                load = os.getloadavg()[0]
-                start = time.monotonic()
-                with Watch() as watch:
-                    rows = run_block(node, name, target, count, session, env)
-                require(not watch.demoted, f"Ran with a low priority: {', '.join(watch.demoted)}")
-                failures += rows is None
-                good = rows is not None and watch.mean <= args.limit and watch.peak <= 2 * args.limit
-                block = {"session": session, "name": name, "target": target, "kept": good, "failed": rows is None,
-                         "foreign": round(watch.mean, 2), "peak": round(watch.peak, 2), "load": round(load, 2),
-                         "seconds": round(time.monotonic() - start, 1), "rows": rows if good else None}
-                with BLOCKS.open("a") as file:
-                    file.write(json.dumps(block) + "\n")
-                print(f"session {session} {name} {target}: {block['seconds']} s, others used {watch.mean:.1f} CPUs"
-                      + (", failed" if rows is None else "" if good else ", discarded"), flush=True)
-                if good:
-                    break
-                require(failures < 3, f"{name} failed three times")
+        for job in range(args.jobs) if args.job is None else [args.job]:
+            for name, target, count in plan(job, tasks, args.runs, paired):
+                if (job, name, target) not in finished:
+                    repeat_block(args, node, name, target, count, job, env)
+
+
+def repeat_block(args, node, name, target, count, job, env):
+    """Measure a block until one counts, and keep a record of every attempt."""
+    for _attempt in range(args.tries):
+        wait_until_quiet(args.limit, args.wait)
+        load = os.getloadavg()[0]
+        start = time.monotonic()
+        with Watch() as watch:
+            rows = run_block(node, name, target, count, job, env)
+        require(not watch.demoted, f"Ran with a low priority: {', '.join(watch.demoted)}")
+        quiet = watch.mean <= args.limit and watch.peak <= 2 * args.limit and watch.steal <= args.steal
+        good = rows is not None and quiet
+        block = {"job": job, "name": name, "target": target, "kept": good, "failed": rows is None,
+                 "foreign": round(watch.mean, 2), "peak": round(watch.peak, 2), "steal": round(watch.steal, 2),
+                 "load": round(load, 2), "seconds": round(time.monotonic() - start, 1), "rows": rows if good else None}
+        with BLOCKS.open("a") as file:
+            file.write(json.dumps(block) + "\n")
+        print(f"job {job} {name} {target}: {block['seconds']} s, others used {watch.mean:.2f} CPUs, {watch.steal:.1f}% stolen"
+              + (", failed" if rows is None else "" if good else ", discarded"), flush=True)
+        if good:
+            return
+    print(f"job {job} {name} {target}: no block counted in {args.tries} attempts", flush=True)
 
 
 # Results
 
 
-def collect():
-    """Merge the kept blocks into one record per task and browser."""
-    head, *blocks = [json.loads(line) for line in BLOCKS.read_text().splitlines()]
-    kept = [b for b in blocks if b["kept"]]
-    sessions = 1 + max(b["session"] for b in kept)
-    workloads = {}
-    for block in kept:
-        for kind, record in block["rows"].items():
-            if block["name"] == "pages":
-                for slug, rows in record["data"].items():
-                    for row in rows:
-                        for task in PAGES:
-                            if task in row:
-                                add(workloads, task, kind, {"session": block["session"], "page": slug, "total": row[task]}
-                                    | ({"inPage": row["axeInPage"], "passes": row["passes"],
-                                        "violations": row["violations"]} if task == "axe" else {}))
-            elif block["name"] == "tests":
-                add(workloads, "tests", kind, {"session": block["session"], "total": record["total"],
-                                               "passed": record["passed"], "failed": record["failed"]})
-                names = workloads["tests"]["browsers"][kind].setdefault("failures", {})
-                for name, (status, _ms) in record["results"].items():
-                    if status != "passed":
-                        names[name] = names.get(name, 0) + 1
-            else:
-                for row in record["data"]:
-                    add(workloads, block["name"], kind, {"session": block["session"]} | row)
-    for group in workloads.values():
-        for record in group["browsers"].values():
-            rows = record["data"]
-            record["runs"] = len(rows)
-            record["median"] = {key: median(r[key] for r in rows) for key, value in rows[0].items()
-                                if key not in ("session", "page") and isinstance(value, (int, float))}
-    return head | {
-        "measured": time.strftime("%Y-%m-%d"),
-        "sessions": sessions, "blocks": len(kept), "failed": sum(b["failed"] for b in blocks),
-        "discarded": sum(not b["kept"] and not b["failed"] for b in blocks),
-        "foreign": [min(b["foreign"] for b in kept), median(b["foreign"] for b in kept), max(b["foreign"] for b in kept)],
-        "load": [min(b["load"] for b in kept), median(b["load"] for b in kept), max(b["load"] for b in kept)],
-        "workloads": workloads,
-    }
+def collect(paths, **notes):
+    """One record per job: the times of every trial that counts, and how quiet the machine was."""
+    result, jobs = None, {}
+    for path in paths:
+        head, *blocks = [json.loads(line) for line in Path(path).read_text().splitlines()]
+        system = head.pop("system")
+        require(result in (None, head), f"{path} measured something else than the others.")
+        result = head
+        for block in blocks:
+            job = jobs.setdefault((str(path), block["job"]), {"job": block["job"], "system": system, "blocks": [], "times": {}})
+            job["blocks"].append(block)
+            if block["kept"]:
+                for kind, record in block["rows"].items():
+                    take(job, block["name"], kind, record)
+    require(jobs, "Nothing was measured.")
+    for job in jobs.values():
+        blocks = job.pop("blocks")
+        counted = [b for b in blocks if b["kept"]]
+        job |= {"blocks": len(counted), "discarded": sum(not b["kept"] and not b["failed"] for b in blocks),
+                "failed": sum(b["failed"] for b in blocks)}
+        for key in ("foreign", "steal", "load"):
+            job[key] = round(median(b[key] for b in counted), 2) if counted else None
+    return dict(notes, **result, measured=time.strftime("%Y-%m-%d"), jobs=sorted(jobs.values(), key=lambda j: j["job"]))
 
 
-def add(workloads, task, kind, row):
-    record = workloads.setdefault(task, {"browsers": {}})["browsers"].setdefault(kind, {"data": []})
-    record["data"].append({k: round(v, 3) if isinstance(v, float) else v for k, v in row.items()})
+def take(job, name, kind, record):
+    """The times of a block. A docs page keeps its own list, since pages differ in size."""
+    times = lambda task: job["times"].setdefault(task, {}).setdefault(kind, {})
+    if name == "pages":
+        for page, rows in record["data"].items():
+            for task in PAGES:
+                if task in rows[0]:
+                    times(task)[page] = [round(row[task], 2) for row in rows]
+            check = {(row["passes"], row["violations"]) for row in rows}
+            job.setdefault("axe", {}).setdefault(page, {})[kind] = sorted(check)
+    elif name == "tests":
+        times(name)[""] = [round(record["total"])]
+        job.setdefault("tests", {})[kind] = {
+            "passed": record["passed"], "failed": record["failed"],
+            "failures": sorted(n for n, (status, _ms) in record["results"].items() if status != "passed")}
+    else:
+        times(name)[""] = [round(row[time_key(name)], 3) for row in record["data"]]
 
 
-def times(data, task, kind, session=None):
-    """The time of a task. Docs pages count alike, however long each takes."""
-    rows = [r for r in data["workloads"][task]["browsers"][kind]["data"] if session in (None, r["session"])]
-    pages = {}
-    for row in rows:
-        pages.setdefault(row.get("page"), []).append(row[time_key(task)])
-    return geometric_mean(median(values) for values in pages.values())
+def duration(job, task, kind):
+    """The time of a task in a job. Docs pages count alike, however long each takes."""
+    pages = job["times"].get(task, {}).get(kind)
+    return geometric_mean(median(rows) for rows in pages.values()) if pages else None
 
 
-def spread(data, task, kind):
-    """Half of the distance between the quartiles, in percent of the median."""
-    rows = data["workloads"][task]["browsers"][kind]["data"]
-    pages = {}
-    for row in rows:
-        pages.setdefault(row.get("page"), []).append(row[time_key(task)])
-    parts = []
-    for values in pages.values():
-        low, mid, high = quantiles(values, method="inclusive") if len(values) > 1 else values * 3
-        parts.append((high - low) / 2 / mid * 100)
-    return median(parts)
+def ratios(data, over, under):
+    """For every task, group and "all": the ratio of two browsers in each job that has all of it."""
+    found = {}
+    for job in data["jobs"]:
+        own = {}
+        for task in TASKS:
+            a, b = duration(job, task, over), duration(job, task, under)
+            if a and b:
+                own[task] = a / b
+        for name, tasks in [*GROUPS.items(), ("all", TASKS)]:
+            if all(task in own for task in tasks):
+                own[name] = geometric_mean(own[task] for task in tasks)
+        for name, value in own.items():
+            found.setdefault(name, []).append(value)
+    return found
 
 
-def ratio(data, task, session=None):
-    return times(data, task, "goose", session) / times(data, task, "chromium", session)
-
-
-def scores(data, session=None):
-    return means({task: ratio(data, task, session) for task in TASKS})
-
-
-def means(ratios):
-    groups = {name: geometric_mean(ratios[t] for t in tasks) for name, tasks in GROUPS.items()}
-    return ratios, groups, geometric_mean(ratios.values())
-
-
-def history(old, new):
-    """The ratios of earlier builds, so that the starting point stays on record."""
-    if old is None:
-        return []
-    last = {key: old[key] for key in ("revision", "chromium", "comp0", "system", "measured")}
-    last["ratios"] = {task: round(value, 4) for task, value in scores(old)[0].items()}
-    return [entry for entry in old.get("history", []) + [last] if entry["revision"] != new["revision"]]
+def noise_floor(data):
+    """How far the ratios of two copies of one build were from 1 in the worst job, in percent."""
+    builds = data["builds"]
+    require("baseline" in builds and builds["goose"] == builds["baseline"], "The noise floor needs the same build twice.")
+    return {name: (math.exp(max(abs(math.log(r)) for r in values)) - 1) * 100
+            for name, values in ratios(data, "goose", "baseline").items()}
 
 
 def number(value):
     return f"{value:,.0f}" if value >= 1000 else f"{value:.1f}" if value >= 100 else f"{value:.2f}"
 
 
-def render(data):
-    ratios, groups, overall = scores(data)
-    each = [scores(data, s) for s in range(data["sessions"])]
+def spread(values):
+    return f"{median(values):.2f} ({min(values):.2f}–{max(values):.2f})"
+
+
+def change(values, floor):
+    """What a second build did to a time, with a word only if it is more than noise."""
+    middle = median(values)
+    text = f"{(middle - 1) * 100:+.0f}% ({(min(values) - 1) * 100:+.0f} to {(max(values) - 1) * 100:+.0f})"
+    if floor is None:
+        return text
+    if (math.exp(abs(math.log(middle))) - 1) * 100 <= floor:
+        return text + ", noise"
+    return f"**{text}**, " + ("faster" if middle < 1 else "slower")
+
+
+def summary(data, floors=None):
+    """The result as Markdown."""
+    floors = floors or {}
+    jobs, builds = data["jobs"], data["builds"]
     version = re.search(r"[\d.]+$", data["chromium"])[0]
-    tests = {kind: data["workloads"]["tests"]["browsers"][kind] for kind in BROWSERS}
-    only = sorted(set(tests["goose"]["failures"]) - set(tests["chromium"]["failures"]))
-    between = lambda values: f"{min(values):.2f}–{max(values):.2f}"
-    lines = [
-        f"**Goose Surf takes {overall:.2f} times as long as Chromium {version} overall** "
-        f"({between([e[2] for e in each])} in {data['sessions']} sessions). The goal is {GOAL:.2f} or lower.",
-        "",
-        "| Group | Tasks | Goose Surf / Chromium | Sessions |",
-        "| --- | ---: | ---: | ---: |",
-    ]
+    surf, paired = builds["goose"]["revision"], "baseline" in builds
+    base = builds["baseline"]["revision"] if paired else None
+    same = paired and builds["goose"] == builds["baseline"]
+    now = ratios(data, "goose", "chromium")
+    was = ratios(data, "baseline", "chromium") if paired else {}
+    moved = ratios(data, "goose", "baseline") if paired else {}
+    lines = []
+    if "all" in now:
+        lines += [f"**Goose Surf `{surf}` takes {median(now['all']):.2f} times as long as Chromium {version} overall** "
+                  f"({min(now['all']):.2f}–{max(now['all']):.2f} in {len(now['all'])} jobs). The goal is {GOAL:.2f} or lower.", ""]
+    if same:
+        lines += ["Both builds are the same here, so the last column is the noise.", ""]
+    columns = [f"`{surf}` / Chromium"] + ([f"`{base}` / Chromium", f"`{surf}` / `{base}`"] if paired else [])
+
+    def row(label, name):
+        cells = [spread(now[name]) if name in now else "–"]
+        if paired:
+            cells += [spread(was[name]) if name in was else "–",
+                      change(moved[name], None if same else floors.get(name)) if name in moved else "–"]
+        return f"| {label} | " + " | ".join(cells) + " |"
+
+    def header(*names):
+        return ["| " + " | ".join(names) + " |", "| --- |" + " ---: |" * (len(names) - 1)]
+
+    groups = [name for name in GROUPS if name in now]
+    if groups:
+        lines += header("Group", *columns) + [row(f"{name} ({len(GROUPS[name])})", name) for name in groups]
+        if "all" in now:
+            lines.append(row(f"**Overall** ({len(TASKS)})", "all"))
+        lines.append("")
     for name, tasks in GROUPS.items():
-        lines.append(f"| {name} | {len(tasks)} | {groups[name]:.2f} | {between([e[1][name] for e in each])} |")
-    lines.append(f"| **Overall** | {len(TASKS)} | **{overall:.2f}** | {between([e[2] for e in each])} |")
-    if data.get("history"):
-        lines += ["", "| Build | Measured | " + " | ".join(GROUPS) + " | Overall |", "| --- | --- |" + " ---: |" * (len(GROUPS) + 1)]
-        for entry in data["history"]:
-            _, parts, whole = means(entry["ratios"])
-            lines.append(f"| `{entry['revision']}` | {entry['measured']} | "
-                         + " | ".join(f"{parts[name]:.2f}" for name in GROUPS) + f" | {whole:.2f} |")
-        lines.append(f"| `{data['revision']}` | {data['measured']} | "
-                     + " | ".join(f"{groups[name]:.2f}" for name in GROUPS) + f" | **{overall:.2f}** |")
-    for name, tasks in GROUPS.items():
-        lines += ["", f"| {name} | Goose Surf (ms) | Chromium (ms) | Ratio | Sessions |", "| --- | ---: | ---: | ---: | ---: |"]
+        tasks = [task for task in tasks if task in now]
+        if not tasks:
+            continue
+        lines += header(name, "Goose Surf (ms)", "Chromium (ms)", *columns)
         for task in tasks:
-            cells = [f"{number(times(data, task, kind))} ± {spread(data, task, kind):.0f}%" for kind in BROWSERS]
-            lines.append(f"| {LABELS[task]} (`{task}`) | {cells[0]} | {cells[1]} | {ratios[task]:.2f} "
-                         f"| {between([e[0][task] for e in each])} |")
-    counts = {kind: (median(r["passed"] for r in tests[kind]["data"]), median(r["failed"] for r in tests[kind]["data"]))
-              for kind in BROWSERS}
-    lines += ["", f"comp0’s browser tests: {counts['goose'][0]:,.0f} pass and {counts['goose'][1]:.0f} fail in Goose Surf, "
-              f"{counts['chromium'][0]:,.0f} pass and {counts['chromium'][1]:.0f} fail in Chromium. "
-              + ("Every test that passes in Chromium passes in Goose Surf." if not only else
-                 f"{len(only)} failed at least once in Goose Surf and never in Chromium, so the goal isn’t met whatever the times are:")]
-    lines += [""] * bool(only) + [f"- `{name}`" for name in only]
-    low, mid, high = data["foreign"]
-    lines += ["", f"Goose Surf `{data['revision']}` and {data['chromium']} on {data['system']}, {data['measured']}, "
-              f"with comp0 `{data['comp0']}`. The times are medians, ± half the distance between the quartiles. "
-              f"Other programs kept {mid:.1f} CPUs busy ({low:.1f}–{high:.1f}) during the {data['blocks']} blocks that count. "
-              f"{data['discarded']} more were discarded because that was over {data['limit']:g}."]
-    return "\n".join(lines)
+            times = [median(filter(None, (duration(job, task, kind) for job in jobs))) for kind in BROWSERS]
+            cells = row(f"{LABELS[task]} (`{task}`)", task).split(" | ", 1)
+            lines.append(f"{cells[0]} | {number(times[0])} | {number(times[1])} | {cells[1]}")
+        lines.append("")
+    lines += test_counts(data) + machines(data)
+    return "\n".join(lines).rstrip()
 
 
-def replace_block(text, body):
-    start, end = "<!-- benchmarks:overall -->", "<!-- /benchmarks:overall -->"
-    require(text.count(start) == text.count(end) == 1, "Missing or duplicated markers for the overall result")
-    before, rest = text.split(start)
-    return before + start + "\n\n" + body + "\n\n" + end + rest.split(end)[1]
+def test_counts(data):
+    jobs = [job for job in data["jobs"] if "tests" in job]
+    if not jobs:
+        return []
+    names = {"goose": f"Goose Surf `{data['builds']['goose']['revision']}`", "chromium": "Chromium"}
+    if "baseline" in data["builds"]:
+        names["baseline"] = f"Goose Surf `{data['builds']['baseline']['revision']}`"
+    lines = ["| comp0’s browser tests | Passed | Failed |", "| --- | ---: | ---: |"]
+    failures = {}
+    for kind, name in names.items():
+        runs = [job["tests"][kind] for job in jobs if kind in job["tests"]]
+        if runs:
+            passed, failed = (", ".join(f"{r[key]:,}" for r in runs) for key in ("passed", "failed"))
+            lines.append(f"| {name} | {passed} | {failed} |")
+            failures[kind] = {}
+            for name in (name for r in runs for name in r["failures"]):
+                failures[kind][name] = failures[kind].get(name, 0) + 1
+    only = {name: count for name, count in sorted(failures.get("goose", {}).items()) if name not in failures.get("chromium", {})}
+    lines += ["", "Every test that passes in Chromium passes in Goose Surf." if not only else
+              f"{len(only)} failed in Goose Surf and never in Chromium, so the goal isn’t met whatever the times are:"]
+    lines += [""] * bool(only) + [f"- `{name}` ({count} of {len(jobs)} jobs)" for name, count in only.items()]
+    return lines + [""]
+
+
+def machines(data):
+    jobs = data["jobs"]
+    lines = ["| Job | Machine | Others (CPUs) | Stolen | Load before | Blocks | Discarded | Failed |",
+             "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for job in jobs:
+        lines.append(f"| {job['job']} | {job['system']} | {job['foreign']} | {job['steal']}% | {job['load']} "
+                     f"| {job['blocks']} | {job['discarded']} | {job['failed']} |")
+    wanted = {task for job in jobs for task in job["times"]}
+    missing = [f"{task} in job {job['job']}" for job in jobs for task in TASKS if task in wanted
+               and any(not job["times"].get(task, {}).get(kind) for kind in kinds("baseline" in data["builds"]))]
+    lines += ["", f"{data['chromium']}" + (f", comp0 `{data['comp0']}`" if data["comp0"] else "") + f", {data['measured']}. "
+              "Ratios are medians over the jobs, with the lowest and the highest in brackets, and each comes from one machine. "
+              f"A block of trials counts only if other programs used at most {data['limit']:g} CPUs and the hypervisor kept "
+              f"at most {data['steal']:g}% of the CPU time."]
+    if missing:
+        lines += ["", f"No block counted for {', '.join(missing)}. A job without all tasks of a group doesn’t count for that group."]
+    if len(jobs) < 5:
+        lines += ["", f"**This is a trial with {len(jobs)} job{'s' * (len(jobs) != 1)}. A result needs at least 5.**"]
+    return lines
+
+
+def read(path):
+    return json.loads(Path(path).read_text())
+
+
+def recorded():
+    return json.loads(DATA.read_text()) if DATA.exists() else {}
+
+
+def floors():
+    noise = recorded().get("noise")
+    return noise_floor(noise) if noise else {}
+
+
+def write_record(data, name):
+    # One job's list of times on a line, so changes are readable in Git.
+    text = json.dumps(recorded() | {name: data}, indent=1, ensure_ascii=False)
+    DATA.write_text(re.sub(r"\[[^\[\]{}]*\]", lambda m: json.dumps(json.loads(m[0]), ensure_ascii=False), text) + "\n")
+
+
+def render():
+    """Every recorded result between its own markers in docs/benchmarks.md."""
+    text = DOC.read_text()
+    for name, data in recorded().items():
+        start, end = f"<!-- benchmarks:{name} -->", f"<!-- /benchmarks:{name} -->"
+        require(text.count(start) == text.count(end) == 1, f"Missing or duplicated markers for {name}")
+        before, tail = text.split(start)
+        text = before + start + "\n\n" + summary(data, floors()) + "\n\n" + end + tail.split(end)[1]
+    return text
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="check that the docs match the recorded data")
-    mode.add_argument("--render", action="store_true", help="write the docs from the recorded data")
-    mode.add_argument("--collect", action="store_true", help="take over the finished blocks without running more")
-    parser.add_argument("--sessions", type=int, default=4)
-    parser.add_argument("--runs", type=int, default=6, help="trials of a task in a session")
-    parser.add_argument("--limit", type=float, default=2.5, help="CPUs other programs may keep busy")
-    parser.add_argument("--wait", type=float, default=720, help="minutes to wait for a quiet machine")
-    parser.add_argument("--only", help="blocks to run, separated by commas")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("measure")
+    run.add_argument("--group", choices=["all", *SHORT], default="all")
+    run.add_argument("--only", help="tasks to measure, separated by commas")
+    run.add_argument("--jobs", type=int, default=4, help="how often to measure everything")
+    run.add_argument("--job", type=int, help="measure once, as the job of this number")
+    run.add_argument("--runs", type=int, default=6, help="trials of a task in a job")
+    run.add_argument("--limit", type=float, default=2.5, help="CPUs that other programs may keep busy")
+    run.add_argument("--steal", type=float, default=3, help="percent of the CPU time that the hypervisor may keep")
+    run.add_argument("--tries", type=int, default=100, help="attempts at a block before it is left out")
+    run.add_argument("--wait", type=float, default=720, help="minutes to wait for a quiet machine")
+    gather = commands.add_parser("collect")
+    gather.add_argument("blocks", nargs="+")
+    gather.add_argument("-o", "--output", required=True)
+    gather.add_argument("--url", help="where it was measured")
+    commands.add_parser("summary").add_argument("result")
+    keep = commands.add_parser("record")
+    keep.add_argument("result")
+    keep.add_argument("--as", dest="name", default="overall")
+    commands.add_parser("render")
+    commands.add_parser("check")
     args = parser.parse_args()
-    if args.check or args.render:
-        data = json.loads(DATA.read_text())
+    if args.command == "measure":
+        measure(args)
+    elif args.command == "collect":
+        Path(args.output).write_text(json.dumps(collect(args.blocks, **({"url": args.url} if args.url else {})), ensure_ascii=False) + "\n")
+    elif args.command == "summary":
+        print(summary(read(args.result), floors()))
     else:
-        if not args.collect:
-            measure(args)
-            if args.only:
-                return
-        data = collect()
-        data["history"] = history(json.loads(DATA.read_text()) if DATA.exists() else None, data)
-        text = json.dumps(data, indent=1, ensure_ascii=False)
-        # One trial on a line, so changes are readable in Git.
-        DATA.write_text(re.sub(r"\{[^{}\[\]]*\}", lambda m: json.dumps(json.loads(m[0])), text) + "\n")
-    text = DOC.read_text()
-    new = replace_block(text, render(data))
-    if args.check:
-        require(new == text, "docs/benchmarks.md is out of date. Run with --render.")
-    elif new != text:
-        DOC.write_text(new)
-    print(f"Overall: {scores(data)[2]:.3f}")
+        if args.command == "record":
+            write_record(read(args.result), args.name)
+        text = render()
+        if args.command == "check":
+            require(text == DOC.read_text(), "docs/benchmarks.md is out of date. Run with render.")
+        else:
+            DOC.write_text(text)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 // Preloaded into comp0's Vitest (NODE_OPTIONS=--import) by tools/bench-comp0.mjs.
 // Selects the browser behind `chromium.launch` without changing comp0:
-// BENCH_BROWSER=chromium starts CHROMIUM, BENCH_BROWSER=goose starts ks-serve.
+// BENCH_BROWSER=chromium starts CHROMIUM, goose the ks-serve of KS_* and baseline that of BASE_*.
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -14,8 +14,9 @@ export function comp0Playwright(root) {
   return createRequire(provider)('playwright').chromium;
 }
 
-export async function startSurf(chromium) {
-  const host = spawn(env.KS_HOST, ['--port', '0', '--engine', env.KS_ENGINE, '--assets', env.KS_ASSETS],
+export async function startSurf(chromium, kind = 'goose') {
+  const build = kind === 'baseline' ? 'BASE' : 'KS';
+  const host = spawn(env[build + '_HOST'], ['--port', '0', '--engine', env[build + '_ENGINE'], '--assets', env[build + '_ASSETS']],
                      {stdio:['ignore', 'pipe', 'inherit']});
   const stop = () => { process.off('exit', stop); if (host.exitCode === null) host.kill(); };
   process.on('exit', stop);
@@ -43,6 +44,6 @@ export function startChromium(chromium, options = {}) {
 if (env.BENCH_BROWSER) {
   const chromium = comp0Playwright(env.COMP0);
   const launch = chromium.launch.bind(chromium);
-  chromium.launch = env.BENCH_BROWSER === 'goose' ? async () => (await startSurf(chromium)).browser
-    : options => launch({...options, executablePath:env.CHROMIUM});
+  chromium.launch = env.BENCH_BROWSER === 'chromium' ? options => launch({...options, executablePath:env.CHROMIUM})
+    : async () => (await startSurf(chromium, env.BENCH_BROWSER)).browser;
 }
