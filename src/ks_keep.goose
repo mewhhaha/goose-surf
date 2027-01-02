@@ -312,9 +312,13 @@ recursive fn style_same(es: Es&, old: i64, now: i64) -> bool {
         let y = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
         if x.full >= 0 || y.full >= 0 || x.underlying >= 0 || y.underlying >= 0 || x.destination >= 0 || y.destination >= 0 || x.leaving || y.leaving ||
             x.alignment != y.alignment || x.line_source != y.line_source || x.try_priority != y.try_priority || x.zoom != y.zoom { return false; }
+        // A pseudo-element with the features of these letters asks for this
+        // style again, which is the same as far as it has been looked at. If
+        // it turns out not to be, all that is in the element is made again.
+        es.style_to[old] = now as i32;
         if !style_same(es, x.before, y.before) || !style_same(es, x.after, y.after) || !style_same(es, x.marker, y.marker) ||
             !style_same(es, x.first_line, y.first_line) || !style_same(es, x.backdrop, y.backdrop) || !style_same(es, x.glyph, y.glyph) ||
-            !style_same(es, x.bare_before, y.bare_before) || !style_same(es, x.bare_after, y.bare_after) { return false; }
+            !style_same(es, x.bare_before, y.bare_before) || !style_same(es, x.bare_after, y.bare_after) { es.style_to[old] = -1; return false; }
     }
     es.style_to[old] = now as i32;
     if a.copied { es.styles[now].copied = true; }
