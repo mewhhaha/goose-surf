@@ -52,6 +52,9 @@ on:
       - 'tools/*wpt-jsshell*'
       - 'tools/*wpt-wdspec.py'
       - 'tools/*wpt-aamtest.py'
+      - 'tools/*wpt-sweep.py'
+      - 'tools/*wpt-worklist.py'
+      - 'tools/wpt-causes.json'
       - 'tools/*manual*wpt*'
       - 'tools/probe-browser-aot.sh'
       - 'test/retained.mjs'
@@ -128,6 +131,8 @@ jobs:
           python3 tools/chromium-oracle-cache.py --self-test
           python3 -B tools/test-wpt-wdspec.py
           python3 -B tools/test-wpt-aamtest.py
+          python3 -B tools/test-wpt-sweep.py
+          python3 -B tools/test-wpt-worklist.py
           python3 -B tools/test-manual-wpt.py
           python3 -B tools/test-review-manual-wpt.py
           node test/atspi-protocol.mjs

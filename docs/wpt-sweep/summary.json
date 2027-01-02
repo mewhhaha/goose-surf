@@ -1,0 +1,988 @@
+{
+ "classes": {
+  "aamtest": {
+   "d": 1,
+   "f": 5,
+   "pass": 295
+  },
+  "jsshell": {
+   "pass": 80
+  },
+  "manual": {
+   "d": 3047
+  },
+  "sweep": {
+   "a": 6133,
+   "b": 6551,
+   "c": 4637,
+   "d": 32,
+   "e": 1417,
+   "pass": 54166
+  },
+  "test262": {
+   "d": 277,
+   "e": 3,
+   "f": 5876,
+   "pass": 47702
+  },
+  "visual": {
+   "d": 2714
+  },
+  "wdspec": {
+   "f": 83,
+   "pass": 615
+  }
+ },
+ "corrected": {
+  "/IndexedDB/": {
+   "value-not-exposed-in-worker.tentative.html": "FF"
+  },
+  "/connection-allowlist/tentative/": {
+   "webrtc-allow.sub.window.html": "TP",
+   "webrtc-block-default.sub.window.html": "PP",
+   "webrtc-block-interactions.sub.window.html": "PP",
+   "webrtc-block.sub.window.html": "PP",
+   "webrtc-local-scheme-allow.sub.window.html": "TP",
+   "webrtc-local-scheme-block.sub.window.html": "PP",
+   "webrtc-queuereport-enforce-no-endpoint.https.sub.window.html": "PP",
+   "webrtc-queuereport-enforce.https.sub.window.html": "FF",
+   "webrtc-queuereport-report-only-no-endpoint.https.sub.window.html": "TP",
+   "webrtc-queuereport-report-only.https.sub.window.html": "TF",
+   "webrtc-queuereport-sanitization.https.sub.window.html": "FF"
+  },
+  "/content-security-policy/webrtc/": {
+   "webrtc-allowed-default-src-none.html": "TP",
+   "webrtc-allowed-explicit.html": "TP",
+   "webrtc-allowed-nopolicy.html": "TP",
+   "webrtc-blocked-explicit.html": "TF",
+   "webrtc-blocked-unknown.html": "TF"
+  },
+  "/html/dom/": {
+   "usvstring-reflection.https.html": "TP"
+  },
+  "/mediacapture-fromelement/": {
+   "src-reset.html": "TT"
+  },
+  "/mediacapture-insertable-streams/": {
+   "VideoTrackGenerator-with-window-tracks.https.html": "EE"
+  },
+  "/mediacapture-insertable-streams/legacy/": {
+   "MediaStreamTrackGenerator-video.https.html": "TF"
+  },
+  "/mediacapture-insertable-streams/tentative/": {
+   "VideoTrackGenerator.https.html": "FF"
+  },
+  "/mediacapture-record/": {
+   "MediaRecorder-peerconnection-no-sink.https.html": "TT",
+   "MediaRecorder-peerconnection.https.html?kinds=audio&mimeType=''": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=audio&mimeType=audio/mp4;codecs=opus": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=audio&mimeType=audio/webm;codecs=opus": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video&mimeType=''": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video&mimeType=video/mp4;codecs=vp9": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video&mimeType=video/webm;codecs=vp8": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video&mimeType=video/webm;codecs=vp9": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=''": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=av01,mp4a.40.2": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=av01,opus": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=avc1.64003E,mp4a.40.2": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=avc3.64003E,mp4a.40.2": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=hev1.1.6.L186.B0,mp4a.40.2": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=hev1.1.6.L186.B0,opus": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=hvc1.1.6.L186.B0,mp4a.40.2": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=hvc1.1.6.L186.B0,opus": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=vp9,opus": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/webm;codecs=vp8,opus": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/webm;codecs=vp9,opus": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/x-matroska;codecs=hev1.1.6.L186.B0,opus": "EE",
+   "MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/x-matroska;codecs=hvc1.1.6.L186.B0,opus": "EE"
+  },
+  "/mediacapture-record/passthrough/": {
+   "MediaRecorder-passthrough.https.html": "FF"
+  },
+  "/mst-content-hint/": {
+   "RTCRtpSendParameters-degradationEffect.html": "TT",
+   "RTCRtpSendParameters-degradationPreference.html": "PP",
+   "idlharness.window.html": "PP"
+  },
+  "/performance-timeline/not-restored-reasons/": {
+   "abort-block-bfcache.window.html": "PP",
+   "attributes.window.html": "FF",
+   "bfcache-reasons-stay.window.html": "FF",
+   "bfcache.window.html": "FF",
+   "cross-origin-bfcache.window.html": "FF",
+   "fetch.window.html": "FF",
+   "iframes-without-attributes.window.html": "FF",
+   "navigation-failure.window.html": "PP",
+   "not-bfcached.window.html": "PP",
+   "redirect-on-history.window.html": "PP",
+   "reload.window.html": "PP",
+   "same-origin-bfcache.window.html": "FF",
+   "same-origin-replace.window.html": "PP"
+  },
+  "/screen-capture/tentative/": {
+   "getdisplaymedia-captured-surface-resolution.https.html": "FF"
+  },
+  "/video-rvfc/": {
+   "request-video-frame-callback-webrtc.https.html": "TP"
+  },
+  "/webcodecs/": {
+   "videoFrame-metadata-rtpTimestamp.https.html": "TP"
+  },
+  "/webrtc-encoded-transform/": {
+   "RTCEncodedFrame-copy-construction.https.html": "TF",
+   "RTCEncodedFrame-shared-buffer.https.html": "TP",
+   "RTCRtpScriptTransform-bad-chunk.https.html": "TP",
+   "RTCRtpScriptTransform-encoded-transform.https.html": "FF",
+   "RTCRtpScriptTransform-late-transform.https.html": "EE",
+   "RTCRtpScriptTransform-padding.https.html": "FP",
+   "RTCRtpScriptTransform-sender-worker-single-frame.https.html": "TF",
+   "RTCRtpScriptTransform-write-rules.https.html": "TP",
+   "idlharness.https.window.html?exclude=.*SFrame.*": "TF",
+   "idlharness.https.window.html?include=.*SFrame.*": "TF",
+   "script-audio-transform.https.html": "FF",
+   "script-change-transform.https.html": "FF",
+   "script-late-transform.https.html": "FF",
+   "script-metadata-transform.https.html": "FF",
+   "script-transform-generateKeyFrame-simulcast.https.html": "TF",
+   "script-transform-generateKeyFrame.https.html": "TF",
+   "script-transform-sendKeyFrameRequest.https.html": "TP",
+   "script-transform.https.html": "TP",
+   "script-write-twice-transform.https.html": "FF",
+   "sframe-keys.https.html": "FF",
+   "sframe-transform-in-worker.https.html": "FF",
+   "sframe-transform.html": "FF"
+  },
+  "/webrtc-encoded-transform/tentative/": {
+   "RTCEncodedAudioFrame-audiolevel.html": "TP",
+   "RTCEncodedAudioFrame-clone.https.html": "FF",
+   "RTCEncodedAudioFrame-constructor.html": "TP",
+   "RTCEncodedAudioFrame-metadata.https.html": "TF",
+   "RTCEncodedAudioFrame-receive-cloned.https.html": "FF",
+   "RTCEncodedAudioFrame-send-incoming.https.html": "FF",
+   "RTCEncodedAudioFrame-serviceworker-failure.https.html": "FF",
+   "RTCEncodedFrame-timestamps.html": "TP",
+   "RTCEncodedVideoFrame-clone.https.html": "FF",
+   "RTCEncodedVideoFrame-constructor.html": "TP",
+   "RTCEncodedVideoFrame-metadata.https.html": "FF",
+   "RTCEncodedVideoFrame-serviceworker-failure.https.html": "FF",
+   "RTCPeerConnection-insertable-streams-audio.https.html": "TF",
+   "RTCPeerConnection-insertable-streams-errors.https.html": "TP",
+   "RTCPeerConnection-insertable-streams-simulcast.https.html": "FF",
+   "RTCPeerConnection-insertable-streams-video-frames.https.html": "FF",
+   "RTCPeerConnection-insertable-streams-video.https.html": "FF",
+   "RTCPeerConnection-insertable-streams-worker.https.html": "TF"
+  },
+  "/webrtc-extensions/": {
+   "RTCConfiguration-alwaysNegotiateDataChannels.html": "PP",
+   "RTCConfiguration-rtpHeaderEncryptionPolicy.html": "TF",
+   "RTCOAuthCredential.html": "FF",
+   "RTCRtpCorruptionDetection-headerExtensionControl.html": "TP",
+   "RTCRtpEncodingParameters-scaleResolutionDownTo.https.html": "TP",
+   "RTCRtpParameters-adaptivePtime.html": "PP",
+   "RTCRtpParameters-encodingComplexity-stream.https.html": "FP",
+   "RTCRtpParameters-encodingComplexity.html": "FF",
+   "RTCRtpSender-setParameters-keyFrame.html": "FF",
+   "RTCRtpSynchronizationSource-captureTimestamp.html": "TP",
+   "RTCRtpSynchronizationSource-senderCaptureTimeOffset.html": "TP",
+   "RTCRtpTransceiver-headerExtensionControl.html": "PP",
+   "targetLatency.html": "FF",
+   "transfer-datachannel-service-worker.https.html": "TT"
+  },
+  "/webrtc-ice/": {
+   "RTCIceTransport-extension.https.html": "FF"
+  },
+  "/webrtc-identity/": {
+   "RTCPeerConnection-constructor.html": "FF",
+   "RTCPeerConnection-getIdentityAssertion.sub.https.html": "FF",
+   "RTCPeerConnection-peerIdentity.https.html": "FF",
+   "idlharness.https.window.html": "FF"
+  },
+  "/webrtc-priority/": {
+   "RTCPeerConnection-ondatachannel.html": "FF",
+   "RTCRtpParameters-encodings.html": "PP"
+  },
+  "/webrtc-stats/": {
+   "RTCDataChannel-stats.html": "TF",
+   "getStats-RTCAudioSourceStats.https.html": "TF",
+   "getStats-remote-candidate-address.html": "TF",
+   "getStats-remote-candidate-ufrag.html": "TP",
+   "hardware-capability-stats.https.html": "TP",
+   "outbound-rtp.https.html": "PP",
+   "rtp-stats-creation.html": "FP",
+   "stats-creation.html": "TP",
+   "supported-stats.https.html": "TF",
+   "video-psnr.https.html": "FP"
+  },
+  "/webrtc-svc/": {
+   "RTCRtpParameters-scalability-av1.html": "TP",
+   "RTCRtpParameters-scalability-h264.html": "TP",
+   "RTCRtpParameters-scalability-vp8.html": "TP",
+   "RTCRtpParameters-scalability-vp9.html": "TP",
+   "RTCRtpParameters-scalability.html": "PP"
+  },
+  "/webrtc/": {
+   "RTCCertificate-postMessage-to-workers.https.html": "FF",
+   "RTCCertificate-postMessage.html": "FF",
+   "RTCCertificate.html": "FF",
+   "RTCConfiguration-bundlePolicy.html": "FF",
+   "RTCConfiguration-certificates.html": "PP",
+   "RTCConfiguration-iceCandidatePoolSize.html": "PP",
+   "RTCConfiguration-iceServers.html?interop-2026": "PP",
+   "RTCConfiguration-iceServers.html?rest": "FF",
+   "RTCConfiguration-iceTransportPolicy.html?interop-2026": "PP",
+   "RTCConfiguration-iceTransportPolicy.html?rest": "TT",
+   "RTCConfiguration-rtcpMuxPolicy.html": "PP",
+   "RTCConfiguration-validation.html": "PP",
+   "RTCDTMFSender-insertDTMF.https.html": "FP",
+   "RTCDTMFSender-ontonechange-long.https.html": "FP",
+   "RTCDTMFSender-ontonechange.https.html": "FP",
+   "RTCDataChannel-GC.html": "TP",
+   "RTCDataChannel-binaryType.window.html": "PP",
+   "RTCDataChannel-bufferedAmount.html": "TP",
+   "RTCDataChannel-close.html": "TP",
+   "RTCDataChannel-iceRestart.html": "TP",
+   "RTCDataChannel-id.html": "TP",
+   "RTCDataChannel-send-blob-order.html": "TP",
+   "RTCDataChannel-send-close-array-buffer-negotiated.window.html": "TP",
+   "RTCDataChannel-send-close-array-buffer.window.html": "TP",
+   "RTCDataChannel-send-close-blob-negotiated.window.html": "TP",
+   "RTCDataChannel-send-close-blob.window.html": "TP",
+   "RTCDataChannel-send-close-string-negotiated.window.html": "TP",
+   "RTCDataChannel-send-close-string.window.html": "TP",
+   "RTCDataChannel-send.html": "TF",
+   "RTCDataChannel-worker-GC.html": "FF",
+   "RTCDataChannelEvent-constructor.html": "PP",
+   "RTCDataChannelInit-maxPacketLifeTime-enforce-range.html": "PP",
+   "RTCDataChannelInit-maxRetransmits-enforce-range.html": "PP",
+   "RTCDtlsTransport-getRemoteCertificates.html": "TP",
+   "RTCDtlsTransport-getRemoteCertificates.https.html": "TP",
+   "RTCDtlsTransport-onerror.html": "TT",
+   "RTCDtlsTransport-state.html": "TP",
+   "RTCError.html?interop-2026": "FF",
+   "RTCError.html?rest": "TT",
+   "RTCIceConnectionState-candidate-pair.https.html": "TP",
+   "RTCIceTransport-peer-reflexive-remote.html": "TF",
+   "RTCIceTransport.html?interop-2026": "PP",
+   "RTCIceTransport.html?rest": "TT",
+   "RTCPeerConnection-GC.https.html": "TP",
+   "RTCPeerConnection-SLD-SRD-timing.https.html": "PP",
+   "RTCPeerConnection-add-track-no-deadlock.https.html": "PP",
+   "RTCPeerConnection-addIceCandidate-connectionSetup.html": "TP",
+   "RTCPeerConnection-addIceCandidate-timing.https.html": "PP",
+   "RTCPeerConnection-addIceCandidate.html?interop-2026": "PP",
+   "RTCPeerConnection-addIceCandidate.html?rest": "FF",
+   "RTCPeerConnection-addTcpIceCandidate.html": "TT",
+   "RTCPeerConnection-addTrack.https.html": "FF",
+   "RTCPeerConnection-addTransceiver-renegotiation.https.html": "TP",
+   "RTCPeerConnection-addTransceiver.https.html?interop-2026": "PP",
+   "RTCPeerConnection-addTransceiver.https.html?rest": "FF",
+   "RTCPeerConnection-canTrickleIceCandidates.html": "PP",
+   "RTCPeerConnection-candidate-in-sdp.https.html": "PP",
+   "RTCPeerConnection-capture-video.https.html": "TP",
+   "RTCPeerConnection-certificateStats.https.html": "TP",
+   "RTCPeerConnection-connectionState.https.html": "TP",
+   "RTCPeerConnection-constructor.html": "PP",
+   "RTCPeerConnection-createAnswer.html": "PP",
+   "RTCPeerConnection-createDataChannel.html?interop-2026": "PP",
+   "RTCPeerConnection-createDataChannel.html?rest": "TP",
+   "RTCPeerConnection-createOffer.html?interop-2026": "PP",
+   "RTCPeerConnection-createOffer.html?rest": "FF",
+   "RTCPeerConnection-description-attributes-timing.https.html": "PP",
+   "RTCPeerConnection-description-candidate-replaced.https.html": "PP",
+   "RTCPeerConnection-explicit-rollback-iceGatheringState.html": "PP",
+   "RTCPeerConnection-generateCertificate.html": "PP",
+   "RTCPeerConnection-getStats-timestamp.https.html": "TP",
+   "RTCPeerConnection-getStats.https.html?interop-2026": "TP",
+   "RTCPeerConnection-getStats.https.html?rest": "PP",
+   "RTCPeerConnection-getTransceivers.html": "PP",
+   "RTCPeerConnection-helper-test.html": "TP",
+   "RTCPeerConnection-iceConnectionState-disconnected.https.html": "TF",
+   "RTCPeerConnection-iceConnectionState.https.html": "TP",
+   "RTCPeerConnection-iceGatheringState.html?interop-2026": "PP",
+   "RTCPeerConnection-iceGatheringState.html?rest": "FF",
+   "RTCPeerConnection-mandatory-getStats.https.html": "FP",
+   "RTCPeerConnection-ondatachannel.html": "TP",
+   "RTCPeerConnection-onicecandidateerror.https.html": "TT",
+   "RTCPeerConnection-onnegotiationneeded.html": "PP",
+   "RTCPeerConnection-onsignalingstatechanged.https.html": "TP",
+   "RTCPeerConnection-ontrack.https.html": "PP",
+   "RTCPeerConnection-operations.https.html?interop-2026": "FF",
+   "RTCPeerConnection-operations.https.html?rest": "FF",
+   "RTCPeerConnection-perfect-negotiation-stress-glare-linear.https.html": "PP",
+   "RTCPeerConnection-perfect-negotiation-stress-glare.https.html": "PP",
+   "RTCPeerConnection-perfect-negotiation.https.html": "TP",
+   "RTCPeerConnection-plan-b-is-not-supported.html": "PP",
+   "RTCPeerConnection-pranswer-description-types.html": "PP",
+   "RTCPeerConnection-relay-canvas.https.html": "TP",
+   "RTCPeerConnection-remote-track-currentTime.https.html": "TP",
+   "RTCPeerConnection-remote-track-mute.https.html": "FF",
+   "RTCPeerConnection-remote-track-properties.https.html?interop-2026": "FF",
+   "RTCPeerConnection-remote-track-properties.https.html?rest": "PP",
+   "RTCPeerConnection-remote-track-unmute-after-rollback.https.html": "TT",
+   "RTCPeerConnection-removeTrack.https.html": "PP",
+   "RTCPeerConnection-restartIce-onnegotiationneeded.https.html": "PP",
+   "RTCPeerConnection-restartIce.https.html": "TF",
+   "RTCPeerConnection-setDescription-transceiver.html": "PP",
+   "RTCPeerConnection-setLocalDescription-answer.html": "PP",
+   "RTCPeerConnection-setLocalDescription-offer.html?interop-2026": "PP",
+   "RTCPeerConnection-setLocalDescription-offer.html?rest": "PP",
+   "RTCPeerConnection-setLocalDescription-parameterless.https.html?interop-2026": "FF",
+   "RTCPeerConnection-setLocalDescription-parameterless.https.html?rest": "PP",
+   "RTCPeerConnection-setLocalDescription-pranswer-parameterless.html": "FF",
+   "RTCPeerConnection-setLocalDescription-pranswer.html": "PP",
+   "RTCPeerConnection-setLocalDescription-rollback.html": "FF",
+   "RTCPeerConnection-setLocalDescription.html": "PP",
+   "RTCPeerConnection-setRemoteDescription-answer.html": "PP",
+   "RTCPeerConnection-setRemoteDescription-nomsid.html": "PP",
+   "RTCPeerConnection-setRemoteDescription-offer.html?interop-2026": "FF",
+   "RTCPeerConnection-setRemoteDescription-offer.html?rest": "EE",
+   "RTCPeerConnection-setRemoteDescription-pranswer.html": "PP",
+   "RTCPeerConnection-setRemoteDescription-replaceTrack.https.html": "PP",
+   "RTCPeerConnection-setRemoteDescription-rollback.html?interop-2026": "PP",
+   "RTCPeerConnection-setRemoteDescription-rollback.html?rest": "FF",
+   "RTCPeerConnection-setRemoteDescription-simulcast.https.html": "FF",
+   "RTCPeerConnection-setRemoteDescription-tracks.https.html": "TP",
+   "RTCPeerConnection-setRemoteDescription.html": "FF",
+   "RTCPeerConnection-transceivers.https.html": "PP",
+   "RTCPeerConnection-transport-stats.https.html": "PP",
+   "RTCPeerConnection-video-element-loadedmetadata-event.html": "TP",
+   "RTCPeerConnection-videoDetectorTest.html": "TP",
+   "RTCPeerConnectionIceErrorEvent.html": "PP",
+   "RTCPeerConnectionIceEvent-constructor.html": "FF",
+   "RTCRtpEncodingParameters-codec-opus-stereo.https.html": "FF",
+   "RTCRtpParameters-codec.html?interop-2026": "FP",
+   "RTCRtpParameters-codec.html?rest": "FF",
+   "RTCRtpParameters-codecs.html?interop-2026": "PP",
+   "RTCRtpParameters-codecs.html?rest": "FF",
+   "RTCRtpParameters-encodings.html?interop-2026": "PP",
+   "RTCRtpParameters-encodings.html?rest": "FF",
+   "RTCRtpParameters-headerExtensions.html": "PP",
+   "RTCRtpParameters-maxFramerate.html": "PP",
+   "RTCRtpParameters-rtcp.html": "PP",
+   "RTCRtpParameters-transactionId.html?interop-2026": "PP",
+   "RTCRtpParameters-transactionId.html?rest": "FF",
+   "RTCRtpReceiver-audio-jitterBufferTarget-stats.https.html": "FP",
+   "RTCRtpReceiver-getContributingSources.https.html": "PP",
+   "RTCRtpReceiver-getParameters.html?interop-2026": "PP",
+   "RTCRtpReceiver-getParameters.html?rest": "FF",
+   "RTCRtpReceiver-getStats.https.html?interop-2026": "TP",
+   "RTCRtpReceiver-getStats.https.html?rest": "TP",
+   "RTCRtpReceiver-getSynchronizationSources.https.html": "TP",
+   "RTCRtpReceiver-jitterBufferTarget.html": "PP",
+   "RTCRtpReceiver-track-settings.tentative.html": "FF",
+   "RTCRtpReceiver-video-anyCodec.html": "FP",
+   "RTCRtpReceiver-video-jitterBufferTarget-stats.html": "FP",
+   "RTCRtpReceiver.https.html": "PP",
+   "RTCRtpSender-encode-same-track-twice.https.html": "PP",
+   "RTCRtpSender-getParameters.html": "PP",
+   "RTCRtpSender-getStats.https.html": "TF",
+   "RTCRtpSender-maxFramerate.https.html": "FF",
+   "RTCRtpSender-replaceTrack.https.html": "TP",
+   "RTCRtpSender-setParameters.html?interop-2026": "PP",
+   "RTCRtpSender-setParameters.html?rest": "FF",
+   "RTCRtpSender-setStreams.https.html": "PP",
+   "RTCRtpSender-transport.https.html": "PP",
+   "RTCRtpSender.https.html": "PP",
+   "RTCRtpTransceiver-direction.html": "PP",
+   "RTCRtpTransceiver-setCodecPreferences.html?interop-2026": "PP",
+   "RTCRtpTransceiver-setCodecPreferences.html?rest": "PP",
+   "RTCRtpTransceiver-stop.html": "PP",
+   "RTCRtpTransceiver-stopping.https.html?interop-2026": "PP",
+   "RTCRtpTransceiver-stopping.https.html?rest": "FF",
+   "RTCRtpTransceiver.https.html?interop-2026": "TP",
+   "RTCRtpTransceiver.https.html?rest": "TF",
+   "RTCSctpTransport-constructor.html": "PP",
+   "RTCSctpTransport-events.html": "TP",
+   "RTCSctpTransport-maxChannels.html?interop-2026": "TP",
+   "RTCSctpTransport-maxChannels.html?rest": "FF",
+   "RTCSctpTransport-maxMessageSize.html": "TP",
+   "RTCTrackEvent-constructor.html": "PP",
+   "RTCTrackEvent-fire.html": "PP",
+   "RollbackEvents.https.html": "PP",
+   "back-forward-cache-with-closed-webrtc-connection-ccns.https.tentative.window.html": "FF",
+   "back-forward-cache-with-closed-webrtc-connection.https.window.html": "FF",
+   "back-forward-cache-with-open-webrtc-connection-ccns.https.tentative.window.html": "FF",
+   "back-forward-cache-with-open-webrtc-connection.https.window.html": "PP",
+   "getstats.html": "TP",
+   "historical.html?interop-2026": "FF",
+   "historical.html?rest": "FF",
+   "idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)": "TF",
+   "idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)": "TF",
+   "no-media-call.html": "TP",
+   "outbound-rtp-encoding-index.https.html": "PP",
+   "promises-call.html": "TP",
+   "receiver-track-live.https.html": "FF",
+   "recvonly-transceiver-can-become-sendrecv.https.html": "PP",
+   "rtp-stats-lifetime.https.html": "FP",
+   "simplecall-no-ssrcs.https.html": "TP",
+   "simplecall.https.html": "TP",
+   "transfer-datachannel.html": "TP"
+  },
+  "/webrtc/legacy/": {
+   "RTCPeerConnection-createOffer-offerToReceive.optional.html": "PP",
+   "RTCRtpTransceiver-with-OfferToReceive-options.optional.https.html": "FF",
+   "munge-dont.html": "FF",
+   "onaddstream.https.html": "FF",
+   "simplecall_callbacks.optional.https.html": "TP"
+  },
+  "/webrtc/protocol/": {
+   "RTCPeerConnection-payloadTypes.html": "PP",
+   "additional-codecs.html": "TP",
+   "av1-profile-asymmetry.https.html": "FF",
+   "bundle.https.html?interop-2026": "TP",
+   "bundle.https.html?rest": "TF",
+   "candidate-exchange.https.html?interop-2026": "TP",
+   "candidate-exchange.https.html?rest": "TF",
+   "codecs-filtered-by-direction.https.html": "PP",
+   "codecs-subsequent-offer.https.html": "PP",
+   "crypto-suite.https.html": "TP",
+   "direction.html": "PP",
+   "dtls-certificates.html": "TP",
+   "dtls-close.html": "TP",
+   "dtls-fingerprint-validation.html": "TP",
+   "dtls-setup.https.html": "PP",
+   "fingerprint-change-requires-ice-restart.html": "FF",
+   "h264-fmtp-modifies-level.https.html": "TF",
+   "h264-profile-levels.https.html?interop-2026": "TP",
+   "h264-profile-levels.https.html?rest": "TF",
+   "h264-unidirectional-codec-offer.https.html": "FF",
+   "h265-level-id.https.html": "FF",
+   "h265-loopback.https.html": "FF",
+   "handover-datachannel.html": "TT",
+   "handover-failure.html": "TT",
+   "handover-media.html": "TT",
+   "handover-torture.html": "TP",
+   "handover.html": "PP",
+   "ice-state.https.html": "TP",
+   "ice-ufragpwd.html": "PP",
+   "jsep-initial-offer.https.html": "PP",
+   "missing-fields.html": "PP",
+   "msid-generate.html": "PP",
+   "msid-parse.html": "PP",
+   "pt-no-bundle.html": "PP",
+   "rtp-clockrate.html": "TP",
+   "rtp-demuxing.html": "TP",
+   "rtp-extension-support.html": "PP",
+   "rtp-headerextensions.html": "PP",
+   "rtp-payloadtypes.html?interop-2026": "PP",
+   "rtp-payloadtypes.html?rest": "PP",
+   "rtx-codecs.https.html": "PP",
+   "sctp-format.html": "PP",
+   "sdes-dont-dont-dont.html": "PP",
+   "simulcast-answer.html": "FF",
+   "simulcast-offer.html": "PP",
+   "split.https.html": "TP",
+   "transceiver-direction-match.html": "PP",
+   "transceiver-mline-recycling.html": "PP",
+   "unknown-media-types-negotiation.html": "TF",
+   "unknown-mediatypes.html": "PP",
+   "video-codecs.https.html": "PP",
+   "vp8-fmtp.html": "FF"
+  },
+  "/webrtc/simulcast/": {
+   "av1.https.html": "FF",
+   "basic.https.html": "FF",
+   "getStats.https.html": "FF",
+   "h264.https.html": "FF",
+   "negotiation-encodings.https.html?interop-2026": "PP",
+   "negotiation-encodings.https.html?rest": "FF",
+   "rid-manipulation.html": "PP",
+   "screenshare.https.html": "TP",
+   "setParameters-active.https.html": "FF",
+   "setParameters-encodings.https.html": "FF",
+   "setParameters-maxFramerate.https.html": "FF",
+   "vp8.https.html": "FF",
+   "vp9-scalability-mode.https.html": "FF",
+   "vp9.https.html": "FF"
+  }
+ },
+ "engines": {
+  "chromium": {
+   "args": [
+    "--headless",
+    "--mute-audio",
+    "--no-first-run",
+    "--password-store=basic",
+    "--use-mock-keychain",
+    "--force-color-profile=srgb",
+    "--allow-pre-commit-input",
+    "--test-type=webdriver",
+    "--disable-background-networking",
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-breakpad",
+    "--disable-client-side-phishing-detection",
+    "--disable-default-apps",
+    "--disable-hang-monitor",
+    "--disable-ipc-flooding-protection",
+    "--disable-popup-blocking",
+    "--disable-prompt-on-repost",
+    "--disable-renderer-backgrounding",
+    "--disable-sync",
+    "--ignore-certificate-errors-spki-list=WXjEgm6G9rSgRQQVGbD5q+zOszPmv3ZBSfaIAMv+bY8=,0Rt4mT6SJXojEMHTnKnlJ/hBKMBcI4kteBlhR1eTTdk=",
+    "--host-resolver-rules=MAP nonexistent.*.test ^NOTFOUND, MAP *.test 127.0.0.1, MAP *.test. 127.0.0.1, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.*, EXCLUDE [::1], MAP * ^NOTFOUND",
+    "--ip-address-space-overrides=127.0.0.1:8003=local,127.0.0.1:8004=public,127.0.0.1:8447=local,127.0.0.1:8448=public",
+    "--autoplay-policy=no-user-gesture-required",
+    "--use-fake-device-for-media-stream",
+    "--use-fake-ui-for-media-stream",
+    "--use-fake-ui-for-fedcm",
+    "--auto-grant-email-verification-permission-for-testing",
+    "--short-reporting-delay",
+    "--webtransport-developer-mode",
+    "--use-gl=angle",
+    "--use-angle=swiftshader",
+    "--enable-unsafe-swiftshader",
+    "--enable-features=SecurePaymentConfirmationBrowser,GenericSensorExtraClasses,WebMachineLearningNeuralNetwork,InstallOnDeviceSpeechRecognition,OnDeviceWebSpeechAvailable,OnDeviceWebSpeech,MediaStreamTrackWebSpeech,WebSpeechRecognitionContext,EnableBoundSessionCredentialsSoftwareKeysForManualTesting,DeviceBoundSessions:RefreshQuota/false/RequireOriginTrialTokens/false,DeviceBoundSessionsFederatedRegistration",
+    "--disable-features=ScrollbarAnimations,CompressionDictionaryTransportRequireKnownRootCert",
+    "--enable-blink-features=ViewTransitionLongCallbackTimeoutForTesting,NoFontAntialiasing",
+    "about:blank"
+   ],
+   "build": {
+    "chromium": "Google Chrome for Testing 159.0.8154.6"
+   },
+   "commit": "d8b2e61a42a5485c6a51a3aa268c7d7b7b8738a4",
+   "env": {
+    "ONCE": "1",
+    "TIMEOUT": "31000",
+    "VERIFY_MANIFEST": "1",
+    "WORKERS": "5"
+   },
+   "errors": {
+    "node-13109.json": "ValueError: /selection/selection-range-painting-after-splitText.html?splitAt=1: wrong reference link at /selection/selection-range-painting-after-splitText.html?splitAt=1",
+    "node-13110.json": "ValueError: /selection/selection-range-painting-after-splitText.html?splitAt=2: wrong reference link at /selection/selection-range-painting-after-splitText.html?splitAt=2",
+    "node-14861.json": "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/tmp7jc01kxh/raw/node-14861/results.json'",
+    "node-14877.json": "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/tmpgnuusp08/raw/node-14877/results.json'",
+    "node-14880.json": "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/tmp3_vq92_3/raw/node-14880/results.json'",
+    "node-7370.json": "ValueError: /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first): wrong reference link at /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first)",
+    "node-7371.json": "ValueError: /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first ): wrong reference link at /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first )"
+   },
+   "fonts": [
+    "a07ccba0de26c58b535c5da20b41f0104e1e65500c73fd5f2dd6d3141cdfe7f1"
+   ],
+   "images": [
+    [
+     "ubuntu24",
+     "20261129.29.1"
+    ]
+   ],
+   "late": [
+    "/websockets/Create-asciiSep-protocol-string.any.html?wss",
+    "/websockets/Create-extensions-empty.any.html?default",
+    "/websockets/Create-extensions-empty.any.html?wss",
+    "/websockets/Create-http-urls.any.html",
+    "/websockets/Create-invalid-urls.any.html",
+    "/websockets/Create-protocol-with-space.any.html?wpt_flags=h2",
+    "/websockets/Create-protocols-repeated-case-insensitive.any.html?wpt_flags=h2",
+    "/websockets/Create-protocols-repeated.any.html?wpt_flags=h2",
+    "/websockets/Create-url-with-space.any.html?default",
+    "/websockets/Create-url-with-space.any.html?wpt_flags=h2",
+    "/websockets/Create-url-with-space.any.html?wss",
+    "/websockets/Create-url-with-windows-1252-encoding.html",
+    "/websockets/Create-valid-url-array-protocols.any.html?default",
+    "/websockets/Create-valid-url-array-protocols.any.html?wpt_flags=h2",
+    "/websockets/Create-valid-url-array-protocols.any.html?wss"
+   ],
+   "noResult": [],
+   "planned": 72935,
+   "ran": 72935,
+   "repeats": {
+    "failedFirst": 11694,
+    "passedFirst": 9367,
+    "repeated": 21061,
+    "thenNot": 15,
+    "thenPassed": 24
+   },
+   "runs": [
+    "53177971685"
+   ],
+   "shardsLeft": 0,
+   "total": {
+    "CRASH": 2,
+    "ERROR": 754,
+    "FAIL": 10391,
+    "PASS": 61060,
+    "TIMEOUT": 728
+   },
+   "tree": "d2bb22ccf45d3382c788845af8752f7b2e60c408",
+   "types": {
+    "crashtest": {
+     "PASS": 2130,
+     "TIMEOUT": 29
+    },
+    "print-reftest": {
+     "FAIL": 89,
+     "PASS": 366,
+     "TIMEOUT": 1
+    },
+    "reftest": {
+     "ERROR": 202,
+     "FAIL": 3940,
+     "PASS": 25501,
+     "TIMEOUT": 26
+    },
+    "testharness": {
+     "CRASH": 2,
+     "ERROR": 552,
+     "FAIL": 6362,
+     "PASS": 33063,
+     "TIMEOUT": 672
+    }
+   },
+   "unverified": [
+    "/css/css-view-transitions/view-transition-waituntil-animation-manipulation.html",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(      first )",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first)",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first )",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first)",
+    "/css/css-view-transitions/web-animations-api.html",
+    "/css/css-view-transitions/writing-mode-container-resize.html",
+    "/selection/collapse-common-ancestor-1.html",
+    "/selection/collapse-common-ancestor-2.html",
+    "/selection/collapse-common-ancestor-3.html",
+    "/selection/selection-incremental-change-repaint.html",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=1",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=2",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=3",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=6",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=7",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=8"
+   ]
+  },
+  "native": {
+   "build": {
+    "gitCommit": "d8b2e61a42a5485c6a51a3aa268c7d7b7b8738a4",
+    "hostMode": "native",
+    "hostSha256": "dff575c870ba6d1fbbb4b6e44650513af87bffbb7dded15bda103cd2b8ee1b4a",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2"
+   },
+   "commit": "d8b2e61a42a5485c6a51a3aa268c7d7b7b8738a4",
+   "env": {
+    "ONCE": "1",
+    "TIMEOUT": "31000",
+    "VERIFY_MANIFEST": "1",
+    "WORKERS": "5"
+   },
+   "errors": {
+    "native-13109.json": "ValueError: /selection/selection-range-painting-after-splitText.html?splitAt=1: wrong reference link at /selection/selection-range-painting-after-splitText.html?splitAt=1",
+    "native-13110.json": "ValueError: /selection/selection-range-painting-after-splitText.html?splitAt=2: wrong reference link at /selection/selection-range-painting-after-splitText.html?splitAt=2",
+    "native-7370.json": "ValueError: /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first): wrong reference link at /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first)",
+    "native-7371.json": "ValueError: /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first ): wrong reference link at /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first )"
+   },
+   "fonts": [
+    "a07ccba0de26c58b535c5da20b41f0104e1e65500c73fd5f2dd6d3141cdfe7f1"
+   ],
+   "images": [
+    [
+     "ubuntu24",
+     "20261129.29.1"
+    ]
+   ],
+   "late": [],
+   "noResult": [],
+   "planned": 72935,
+   "ran": 72935,
+   "repeats": {
+    "failedFirst": 14092,
+    "passedFirst": 7394,
+    "repeated": 21486,
+    "thenNot": 3,
+    "thenPassed": 5
+   },
+   "runs": [
+    "53177971685"
+   ],
+   "shardsLeft": 0,
+   "total": {
+    "CRASH": 8,
+    "ERROR": 1551,
+    "FAIL": 11145,
+    "PASS": 58843,
+    "TIMEOUT": 1388
+   },
+   "tree": "d2bb22ccf45d3382c788845af8752f7b2e60c408",
+   "types": {
+    "crashtest": {
+     "CRASH": 2,
+     "PASS": 2137,
+     "TIMEOUT": 20
+    },
+    "print-reftest": {
+     "FAIL": 3,
+     "PASS": 453
+    },
+    "reftest": {
+     "CRASH": 2,
+     "ERROR": 203,
+     "FAIL": 2530,
+     "PASS": 26892,
+     "TIMEOUT": 42
+    },
+    "testharness": {
+     "CRASH": 4,
+     "ERROR": 1348,
+     "FAIL": 8612,
+     "PASS": 29361,
+     "TIMEOUT": 1326
+    }
+   },
+   "unverified": [
+    "/css/css-view-transitions/view-transition-waituntil-animation-manipulation.html",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(      first )",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first)",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first )",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first)",
+    "/css/css-view-transitions/web-animations-api.html",
+    "/css/css-view-transitions/writing-mode-container-resize.html",
+    "/selection/collapse-common-ancestor-1.html",
+    "/selection/collapse-common-ancestor-2.html",
+    "/selection/collapse-common-ancestor-3.html",
+    "/selection/selection-incremental-change-repaint.html",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=1",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=2",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=3",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=6",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=7",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=8"
+   ]
+  },
+  "node": {
+   "build": {
+    "gitCommit": "d8b2e61a42a5485c6a51a3aa268c7d7b7b8738a4",
+    "hostMode": "node",
+    "hostSha256": "d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081",
+    "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2"
+   },
+   "commit": "d8b2e61a42a5485c6a51a3aa268c7d7b7b8738a4",
+   "env": {
+    "ONCE": "1",
+    "TIMEOUT": "31000",
+    "VERIFY_MANIFEST": "1",
+    "WORKERS": "5"
+   },
+   "errors": {
+    "node-13109.json": "ValueError: /selection/selection-range-painting-after-splitText.html?splitAt=1: wrong reference link at /selection/selection-range-painting-after-splitText.html?splitAt=1",
+    "node-13110.json": "ValueError: /selection/selection-range-painting-after-splitText.html?splitAt=2: wrong reference link at /selection/selection-range-painting-after-splitText.html?splitAt=2",
+    "node-7370.json": "ValueError: /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first): wrong reference link at /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first)",
+    "node-7371.json": "ValueError: /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first ): wrong reference link at /css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first )"
+   },
+   "fonts": [
+    "a07ccba0de26c58b535c5da20b41f0104e1e65500c73fd5f2dd6d3141cdfe7f1"
+   ],
+   "images": [
+    [
+     "ubuntu24",
+     "20261129.29.1"
+    ]
+   ],
+   "late": [],
+   "noResult": [],
+   "planned": 72935,
+   "ran": 72935,
+   "repeats": {
+    "failedFirst": 12555,
+    "passedFirst": 8931,
+    "repeated": 21486,
+    "thenNot": 3,
+    "thenPassed": 8
+   },
+   "runs": [
+    "53177971685"
+   ],
+   "shardsLeft": 0,
+   "total": {
+    "CRASH": 10,
+    "ERROR": 1496,
+    "FAIL": 10212,
+    "PASS": 60380,
+    "TIMEOUT": 837
+   },
+   "tree": "d2bb22ccf45d3382c788845af8752f7b2e60c408",
+   "types": {
+    "crashtest": {
+     "CRASH": 2,
+     "PASS": 2137,
+     "TIMEOUT": 20
+    },
+    "print-reftest": {
+     "FAIL": 3,
+     "PASS": 453
+    },
+    "reftest": {
+     "CRASH": 2,
+     "ERROR": 203,
+     "FAIL": 2513,
+     "PASS": 26910,
+     "TIMEOUT": 41
+    },
+    "testharness": {
+     "CRASH": 6,
+     "ERROR": 1293,
+     "FAIL": 7696,
+     "PASS": 30880,
+     "TIMEOUT": 776
+    }
+   },
+   "unverified": [
+    "/css/css-view-transitions/view-transition-waituntil-animation-manipulation.html",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(      first )",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group( first)",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first )",
+    "/css/css-view-transitions/web-animations-api-parse-pseudo-argument.html?first-pseudo=::view-transition-group(first)",
+    "/css/css-view-transitions/web-animations-api.html",
+    "/css/css-view-transitions/writing-mode-container-resize.html",
+    "/selection/collapse-common-ancestor-1.html",
+    "/selection/collapse-common-ancestor-2.html",
+    "/selection/collapse-common-ancestor-3.html",
+    "/selection/selection-incremental-change-repaint.html",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=1",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=2",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=3",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=6",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=7",
+    "/selection/selection-range-painting-after-splitText.html?splitAt=8"
+   ]
+  }
+ },
+ "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+ "named": {
+  "passed": 1356,
+  "tried": 1577
+ },
+ "others": [
+  {
+   "commit": "d8b2e61a42a5485c6a51a3aa268c7d7b7b8738a4",
+   "outcomes": {
+    "native": {
+     "E": 80,
+     "F": 5744,
+     "P": 47767,
+     "T": 2,
+     "U": 265
+    },
+    "node": {
+     "E": 73,
+     "F": 5707,
+     "P": 47810,
+     "T": 3,
+     "U": 265
+    }
+   },
+   "sha256": [
+    "22416cf5760d1e6b38434c2a65cc9a75911d9ebc25affcc9f0ae6cb17cbbaf9e",
+    "1c8775c4712bd8611307855f0197cef2c28a9beca138875249c05d07ec8078c6"
+   ],
+   "suite": "test262",
+   "tools": "4c77e139ea0309c34b90eeb812c38698bb3f22be",
+   "urls": 53858
+  },
+  {
+   "commit": "8024a44f8469bbbb2630c1a05bdeb5c81b3fbdef",
+   "outcomes": {
+    "native": {
+     "P": 80
+    },
+    "node": {
+     "P": 80
+    }
+   },
+   "receipts": "wpt-ledger-479.json",
+   "suite": "jsshell",
+   "urls": 80
+  },
+  {
+   "commit": "d7b76da2ad928073c454e6582f4461c371631b10",
+   "outcomes": {
+    "native": {
+     "E": 6,
+     "F": 17,
+     "P": 231
+    },
+    "node": {
+     "E": 6,
+     "F": 17,
+     "P": 231
+    }
+   },
+   "receipts": "wpt-ledger-487-differences.json",
+   "suite": "wdspec",
+   "urls": 254
+  },
+  {
+   "commit": "c88282066d9d5587d183a82b8ab235d9f300a245",
+   "outcomes": {
+    "native": {
+     "E": 12,
+     "F": 46,
+     "P": 380
+    },
+    "node": {
+     "E": 12,
+     "F": 46,
+     "P": 380
+    }
+   },
+   "receipts": "wpt-ledger-488-differences.json",
+   "suite": "wdspec",
+   "urls": 438
+  },
+  {
+   "commit": "97aa6d6a5058e69a922f0a9d75ff1e454c602778",
+   "outcomes": {
+    "native": {
+     "E": 1,
+     "F": 1,
+     "P": 4
+    },
+    "node": {
+     "E": 1,
+     "F": 1,
+     "P": 4
+    }
+   },
+   "receipts": "wpt-ledger-490.json",
+   "suite": "wdspec",
+   "urls": 6
+  },
+  {
+   "commit": "83b6eb50793e62d9bba9582a1fbf3ce11397c9b2",
+   "outcomes": {
+    "native": {
+     "F": 5,
+     "P": 295,
+     "U": 1
+    },
+    "node": {
+     "F": 5,
+     "P": 295,
+     "U": 1
+    }
+   },
+   "receipts": "wpt-ledger-489.json",
+   "suite": "aamtest",
+   "urls": 301
+  }
+ ],
+ "plan": "ceb972da0826461f2e9cdc30e60a859138dd4e5ebfa747fcb625ba96f43efca5",
+ "probe": {
+  "gitCommit": "5214c6dea8127e40ebf918c6aa81800a29e94f8d",
+  "hostMode": "node",
+  "hostSha256": "d856882fe73c475bbf9fa304eab74799622f2e67b8a49d76ed5c457bb446d081",
+  "ksEngineSha256": "1fe3b47c9f1dbb217a3a93f8312350a1c43163ba9dbb9130a12a5c81f191d7e2"
+ },
+ "reference": {
+  "chromium": "HeadlessChrome/159.0.8154.6"
+ },
+ "sha256": {
+  "causes.json": "a45da3013d3ca9839d2b784b14611e3f6873c120a2976fd4cb6ce84718232f9f",
+  "outcomes.json": "5f68b8cee42f1bb4e0338d835851b45a8707af43d6110d03890ef3a14462191f",
+  "repeats.json": "ac97ae554ae1af0cff9826124e2502ee693e8955bea3d83f01e30c6d505250fd"
+ },
+ "version": 1
+}
