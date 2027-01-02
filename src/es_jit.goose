@@ -126,8 +126,8 @@ const JOP_GT_RI_JF: u16 = 41;      // if !(a > jit_f64s[b]) goto aux
 const JOP_GE_RI_JF: u16 = 42;      // if !(a >= jit_f64s[b]) goto aux
 const JOP_SEQ_RR_JF: u16 = 43;     // if !(a === b) goto aux
 const JOP_SNE_RR_JF: u16 = 44;     // if !(a !== b) goto aux
-const JOP_SEQ_RI_JF: u16 = 45;     // if !(a === jit_consts[b]) goto aux
-const JOP_SNE_RI_JF: u16 = 46;     // if !(a !== jit_consts[b]) goto aux
+const JOP_SEQ_RI_JF: u16 = 45;     // if !(a === jit_consts[b]) goto aux  (c == 1: ==, and the constant is a number)
+const JOP_SNE_RI_JF: u16 = 46;     // if !(a !== jit_consts[b]) goto aux  (c == 1: !=, and the constant is a number)
 const JOP_LT_LEN_JF: u16 = 47;     // if !(a < b.length) goto aux
 const JOP_JMP: u16 = 48;           // goto aux
 const JOP_JF: u16 = 49;            // if !truthy(a) goto aux
@@ -235,6 +235,9 @@ const JOP_SUPER_CALL: u16 = 150;       // regs[a] = super(fn=regs[b], nt=regs[b+
 const JOP_SUPER_CALL_SPREAD: u16 = 151;// regs[a] = super(fn=regs[b], nt=regs[b+1], args=elements of regs[b+2])
 const JOP_DEFAULT_SUPER: u16 = 152;    // derived default ctor: super(...args), init this_slot, init_fields
 const JOP_INIT_THIS: u16 = 153;        // init this_slot (hops=b, slot=aux) = regs[a] (throw RefErr if != PV_TDZ)
+// if !(a >= jit_f64s[b] && a <= jit_f64s[c]) goto aux, else go past the next instruction,
+// which is the second test for when a is no number
+const JOP_RANGE_JF: u16 = 154;
 
 // Non-reentrant scratch work arrays for jit_compile (zero per-call stack zero-fill).
 var jc_ins: BcIns[4096] = [BcIns {}; 4096];
@@ -275,12 +278,13 @@ var jit_desc_pver: i64[64] = [-1; 64];
 var jit_desc_proto: i32[64] = [-1; 64];
 var jit_desc_ok: bool[64] = [false; 64];
 // Short texts that were joined from the same two or three before. Text only moves in a collection.
-const JOINS: i64 = 512;
+// A text that is built one character at a time has an entry for each step.
+const JOINS: i64 = 2048;
 const JOIN_MAX: i64 = 64; // units
 var jit_join_gen: i64 = -1;
-var jit_join_ab: u64[512] = [0; 512];
-var jit_join_c: i32[512] = [-1; 512];
-var jit_join_text: i32[512] = [-1; 512];
+var jit_join_ab: u64[2048] = [0; 2048];
+var jit_join_c: i32[2048] = [-1; 2048];
+var jit_join_text: i32[2048] = [-1; 2048];
 
 fn jit_pack_op(op: u16, a: i64, b: i64, c: i64, aux: i64) -> u64 {
     return ((op as u64) & 255) |
@@ -1684,6 +1688,8 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
         if op == OP_NEG || op == OP_PLUS || op == OP_NOT || op == OP_BNOT ||
            op == OP_TYPEOF || op == OP_TO_STRING || op == OP_TO_NUMERIC ||
            op == OP_INC || op == OP_DEC {
+            // Adding one makes a number of it anyway.
+            if op == OP_TO_NUMERIC && i + 1 < nins && !is_target[i + 1] && (ins[i + 1].op == OP_INC || ins[i + 1].op == OP_DEC) { i += 1; continue; }
             let ra = jit_read_slot(es, st[sp - 1], nslots + sp - 1, bc);
             var jop = JOP_NEG;
             if op == OP_PLUS { jop = JOP_PLUS; }
@@ -1709,24 +1715,42 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
            op == OP_SEQ || op == OP_SNE || op == OP_EQ || op == OP_NE {
             let sb = st[sp - 1];
             let sa = st[sp - 2];
-            if i + 1 < nins && !is_target[i + 1] && ins[i + 1].op == OP_JF && op != OP_EQ && op != OP_NE {
+            let jump = if i + 1 < nins && !is_target[i + 1] { ins[i + 1].op as i64 } else { -1 };
+            // `==` with a number is `===` if the other side is one too. For
+            // anything else c = 1 makes the jump compare as `==` does.
+            var number_i: i64 = -1;
+            if (jump == OP_JF || jump == OP_JT) && (op == OP_EQ || op == OP_NE) && sb.kind == SK_F64 {
+                number_i = (jit_slot_as_u64_const(es, sb) as i64) - const_mark;
+            }
+            let loose = number_i >= 0 && number_i < 256;
+            if (jump == OP_JF || jump == OP_JT) && ((op != OP_EQ && op != OP_NE) || loose) {
                 let tgt_i = off_to_idx[ins[i + 1].a0] as i64;
                 let ra = jit_read_slot(es, sa, nslots + sp - 2, bc);
                 var emitted_jpc: i64 = -1;
-                if (op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE) && sb.kind == SK_F64 && (sb.val as i64) - f64_mark < 256 {
+                let same = op == OP_SEQ || op == OP_EQ;
+                let equality = same || op == OP_SNE || op == OP_NE;
+                // To jump if two things are the same is not to jump unless they differ.
+                let want_same = same == (jump == OP_JF);
+                if !equality && sb.kind == SK_F64 && (sb.val as i64) - f64_mark < 256 {
                     jit_flush_all(es, st[..], sp - 2, nslots, bc);
                     emitted_jpc = jit_emit(es, jit_cmp_ri_jf_op(op), ra, (sb.val as i64) - f64_mark, 0, 0, bc);
-                } else if (op == OP_SEQ || op == OP_SNE) && (sb.kind == SK_U64 || sb.kind == SK_UNDEF || sb.kind == SK_F64) {
-                    let ci = jit_slot_as_u64_const(es, sb) as i64;
+                } else if equality && (sb.kind == SK_U64 || sb.kind == SK_UNDEF || sb.kind == SK_F64) {
+                    let ci = if loose { number_i + const_mark } else { jit_slot_as_u64_const(es, sb) as i64 };
                     if ci - const_mark < 256 {
                         jit_flush_all(es, st[..], sp - 2, nslots, bc);
-                        emitted_jpc = jit_emit(es, if op == OP_SEQ { JOP_SEQ_RI_JF } else { JOP_SNE_RI_JF }, ra, ci - const_mark, 0, 0, bc);
+                        emitted_jpc = jit_emit(es, if want_same { JOP_SEQ_RI_JF } else { JOP_SNE_RI_JF }, ra, ci - const_mark, if loose { 1 } else { 0 }, 0, bc);
                     }
                 }
                 if emitted_jpc < 0 {
                     let rb = jit_read_slot(es, sb, nslots + sp - 1, bc);
                     jit_flush_all(es, st[..], sp - 2, nslots, bc);
-                    emitted_jpc = jit_emit(es, jit_cmp_rr_jf_op(op), ra, rb, 0, 0, bc);
+                    emitted_jpc = jit_emit(es, if equality { if want_same { JOP_SEQ_RR_JF } else { JOP_SNE_RR_JF } } else { jit_cmp_rr_jf_op(op) }, ra, rb, 0, 0, bc);
+                }
+                if !equality && jump == OP_JT {
+                    // With NaN no comparison is the opposite of another, so this
+                    // one goes past the jump if it fails. In a || b it mostly does.
+                    es.jit_code[emitted_jpc].aux = (emitted_jpc + 2) as i32;
+                    emitted_jpc = jit_emit(es, JOP_JMP, 0, 0, 0, 0, bc);
                 }
                 if patch_n >= 2048 { compile_fail = true; break; }
                 patch_jpc[patch_n] = emitted_jpc as i32;
@@ -2634,7 +2658,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
                 if nxt.op == JOP_JF && nxt.c == 0 && nxt.a == cur.a {
                     es.jit_code[j] = JInst { op: JOP_GET_PROP_IC_JF, a: cur.b, b: ic_rel as i16, c: 0, aux: nxt.aux, bc: cur.bc };
                     es.jit_code[j + 1].op = JOP_NOP;
-                } else if nxt.op == JOP_SEQ_RI_JF && nxt.a == cur.a {
+                } else if nxt.op == JOP_SEQ_RI_JF && nxt.c == 0 && nxt.a == cur.a {
                     es.jit_code[j] = JInst { op: JOP_PROP_SEQ_JF, a: cur.b, b: ic_rel as i16, c: nxt.b, aux: nxt.aux, bc: cur.bc };
                     es.jit_code[j + 1].op = JOP_NOP;
                 }
@@ -2757,6 +2781,11 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             if nxt.op == JOP_INC_LT_RI_JMP && nxt.a == cur.c {
                 es.jit_code[j] = JInst { op: JOP_ADD_INC_LT_RI_JMP, a: cur.a, b: nxt.a, c: nxt.b, aux: nxt.aux, bc: cur.bc };
                 es.jit_code[j + 1].op = JOP_NOP;
+            }
+        } else if cur.op == JOP_GE_RI_JF && !jtgt[j + 1 - code_mark] {
+            let nxt = es.jit_code[j + 1];
+            if nxt.op == JOP_LE_RI_JF && nxt.a == cur.a && nxt.aux == cur.aux {
+                es.jit_code[j] = JInst { op: JOP_RANGE_JF, a: cur.a, b: cur.b, c: nxt.b, aux: cur.aux, bc: cur.bc };
             }
         } else if cur.op == JOP_SUB_RI && (cur.a as i64) >= nslots && !jtgt[j + 1 - code_mark] {
             let f_rel = (cur.aux as i64) - f64_mark;
@@ -3428,6 +3457,12 @@ fn jit_run_num(
                 let ua = regs[a];
                 if ua < PV_TAG { jpc = if binary::f64_of_bits(ua) >= f64s[f64_base + b] { jpc + 1 } else { aux }; }
                 else { return jpc, turns; }
+            },
+            154 => {
+                let ua = regs[a];
+                if ua >= PV_TAG { return jpc, turns; }
+                let x = binary::f64_of_bits(ua);
+                jpc = if x >= f64s[f64_base + b] && x <= f64s[f64_base + c] { jpc + 2 } else { aux };
             },
             48 => {
                 if a == 0 && aux < jpc { turns -= 1; if turns <= 0 { return aux, turns; } }
@@ -4422,6 +4457,12 @@ fn jit_run_mem(
                 if ua < PV_TAG { jpc = if binary::f64_of_bits(ua) >= f64s[f64_base + b] { jpc + 1 } else { aux }; }
                 else { return jpc, turns; }
             },
+            154 => {
+                let ua = regs[a];
+                if ua >= PV_TAG { return jpc, turns; }
+                let x = binary::f64_of_bits(ua);
+                jpc = if x >= f64s[f64_base + b] && x <= f64s[f64_base + c] { jpc + 2 } else { aux };
+            },
             43 => {
                 let eq = jit_u64_seq_fast(strs, regs[a], regs[b]);
                 if eq >= 0 { jpc = if eq != 0 { jpc + 1 } else { aux }; } else { return jpc, turns; }
@@ -4431,11 +4472,19 @@ fn jit_run_mem(
                 if eq >= 0 { jpc = if eq == 0 { jpc + 1 } else { aux }; } else { return jpc, turns; }
             },
             45 => {
-                let eq = jit_u64_seq_fast(strs, regs[a], consts[const_base + b]);
+                let ua = regs[a]; let uk = consts[const_base + b];
+                // Read as a number, any other constant is NaN.
+                if ua < PV_TAG { jpc = if binary::f64_of_bits(ua) == binary::f64_of_bits(uk) { jpc + 1 } else { aux }; continue; }
+                if c != 0 { return jpc, turns; }
+                let eq = jit_u64_seq_fast(strs, ua, uk);
                 if eq >= 0 { jpc = if eq != 0 { jpc + 1 } else { aux }; } else { return jpc, turns; }
             },
             46 => {
-                let eq = jit_u64_seq_fast(strs, regs[a], consts[const_base + b]);
+                let ua = regs[a]; let uk = consts[const_base + b];
+                // Read as a number, any other constant is NaN.
+                if ua < PV_TAG { jpc = if binary::f64_of_bits(ua) != binary::f64_of_bits(uk) { jpc + 1 } else { aux }; continue; }
+                if c != 0 { return jpc, turns; }
+                let eq = jit_u64_seq_fast(strs, ua, uk);
                 if eq >= 0 { jpc = if eq == 0 { jpc + 1 } else { aux }; } else { return jpc, turns; }
             },
             47 => {
@@ -5529,6 +5578,19 @@ fn jit_pop_ret_handlers(ret_stack: const u64[:], ctx: JCallCtx&, cfp: i64) {
     }
 }
 
+// s.charAt(n), or s.charCodeAt(n), for a text and a number. False if charAt needs a new text.
+fn jit_char_method(strs: const Str[:], units: const u16[:], su: u64, nu: u64, as_text: bool) -> u64, bool {
+    let s = strs[((su as! u32) as! i32) as i64];
+    let x = binary::f64_of_bits(nu);
+    // NaN is the first character, and so is anything between -1 and 1.
+    if x <= -1.0 || x >= (s.len as f64) || s.len == 0 { return (if as_text { pv_tag(VK_STR, A_EMPTY as i32) } else { PV_NAN }), true; }
+    let ch = units[s.start + (if x != x { 0 } else { x as! i64 })] as i64;
+    if !as_text { return binary::bits_of_f64(ch as f64), true; }
+    if ch >= 128 || jit_ascii_gen != jit_g_gc_gen { return PV_UNDEF, false; }
+    let known = jit_ascii_str[ch];
+    return pv_tag(VK_STR, known), known >= 0;
+}
+
 fn jit_run_call_native(
     objs: Obj[:], props: const Prop[:], els: u64[:], strs: const Str[:], units: const u16[:],
     nodes: const Node[:], map_buckets: const i32[:], mapents: MapEnt[:], ctx: JCallCtx&,
@@ -5733,34 +5795,8 @@ fn jit_run_call_native(
         return PV_UNDEF, false;
     }
     if (nid == 410 || nid == 411) && this_u >= PV_TAG && ((this_u >> 32) & 0xFFFF) == VK_STR { // charAt / charCodeAt
-        let sid = ((this_u as! u32) as! i32) as i64;
-        let slen: i64 = strs[sid].len;
-        var idx: i64 = 0;
-        var ok_idx = true;
-        if argc >= 1 {
-            if a0_u == PV_UNDEF { idx = 0; }
-            else if a0_u < PV_TAG {
-                let x = binary::f64_of_bits(a0_u);
-                if x != x { idx = 0; }
-                else if x < 0.0 || x >= (slen as f64) {
-                    return (if nid == 410 { pv_tag(VK_STR, A_EMPTY as i32) } else { PV_NAN }), true;
-                } else { idx = trunc_f(x) as! i64; }
-            } else { ok_idx = false; }
-        }
-        if ok_idx {
-            if idx < 0 || idx >= slen {
-                return (if nid == 410 { pv_tag(VK_STR, A_EMPTY as i32) } else { PV_NAN }), true;
-            }
-            let ch = units[(strs[sid].start as i64) + idx] as i64;
-            if nid == 411 { return binary::bits_of_f64(ch as f64), true; }
-            if ch < 128 {
-                let ca = jit_ascii_str[ch] as i64;
-                if ca >= 0 && ca < strs.len && (strs[ca].atom as i64) == ca && strs[ca].len == 1 && (units[strs[ca].start] as i64) == ch {
-                    return pv_tag(VK_STR, ca as i32), true;
-                }
-            }
-        }
-        return PV_UNDEF, false;
+        if argc >= 1 && a0_u >= PV_TAG && a0_u != PV_UNDEF { return PV_UNDEF, false; }
+        return jit_char_method(strs, units, this_u, if argc >= 1 && a0_u < PV_TAG { a0_u } else { 0 }, nid == 410);
     }
     if nid == 421 && this_u >= PV_TAG && ((this_u >> 32) & 0xFFFF) == VK_STR { // String.prototype.toLowerCase (already-lowercase ASCII)
         let sid = ((this_u as! u32) as! i32) as i64;
@@ -6254,7 +6290,12 @@ fn jit_run_call(
                     let r = binary::f64_of_bits(ua) + binary::f64_of_bits(ub);
                     regs[rbase + a] = if r == r { binary::bits_of_f64(r) } else { PV_NAN };
                     jpc += 1;
-                } else { break; }
+                } else {
+                    let known = jit_joined_pair(ua, ub);
+                    if known < 0 { break; }
+                    regs[rbase + a] = pv_tag(VK_STR, known);
+                    jpc += 1;
+                }
             },
             4 => {
                 let ua = regs[rbase + b];
@@ -6522,6 +6563,12 @@ fn jit_run_call(
                 if ua < PV_TAG { jpc = if binary::f64_of_bits(ua) >= f64s[f64_base + b] { jpc + 1 } else { aux }; }
                 else { break; }
             },
+            154 => {
+                let ua = regs[rbase + a];
+                if ua >= PV_TAG { break; }
+                let x = binary::f64_of_bits(ua);
+                jpc = if x >= f64s[f64_base + b] && x <= f64s[f64_base + c] { jpc + 2 } else { aux };
+            },
             43 => {
                 let eq = jit_u64_seq_fast(strs, regs[rbase + a], regs[rbase + b]);
                 if eq >= 0 { jpc = if eq != 0 { jpc + 1 } else { aux }; } else { break; }
@@ -6531,11 +6578,19 @@ fn jit_run_call(
                 if eq >= 0 { jpc = if eq == 0 { jpc + 1 } else { aux }; } else { break; }
             },
             45 => {
-                let eq = jit_u64_seq_fast(strs, regs[rbase + a], consts[const_base + b]);
+                let ua = regs[rbase + a]; let uk = consts[const_base + b];
+                // Read as a number, any other constant is NaN.
+                if ua < PV_TAG { jpc = if binary::f64_of_bits(ua) == binary::f64_of_bits(uk) { jpc + 1 } else { aux }; continue; }
+                if c != 0 { break; }
+                let eq = jit_u64_seq_fast(strs, ua, uk);
                 if eq >= 0 { jpc = if eq != 0 { jpc + 1 } else { aux }; } else { break; }
             },
             46 => {
-                let eq = jit_u64_seq_fast(strs, regs[rbase + a], consts[const_base + b]);
+                let ua = regs[rbase + a]; let uk = consts[const_base + b];
+                // Read as a number, any other constant is NaN.
+                if ua < PV_TAG { jpc = if binary::f64_of_bits(ua) != binary::f64_of_bits(uk) { jpc + 1 } else { aux }; continue; }
+                if c != 0 { break; }
+                let eq = jit_u64_seq_fast(strs, ua, uk);
                 if eq >= 0 { jpc = if eq == 0 { jpc + 1 } else { aux }; } else { break; }
             },
             47 => {
@@ -7098,6 +7153,13 @@ fn jit_run_call(
                     fn_u = mv;
                     if op == 112 {
                         argc = 1; a0_u = regs[rbase + c];
+                        if a0_u < PV_TAG && this_u >= PV_TAG && ((this_u >> 32) & 0xFFFF) == VK_STR && mv >= PV_TAG && ((mv >> 32) & 0xFFFF) == VK_OBJ {
+                            let m = ((mv as! u32) as! i32) as i64;
+                            if objs[m].cls == OC_NATIVE && (objs[m].a == 410 || objs[m].a == 411) {
+                                let ch, known = jit_char_method(strs, units, this_u, a0_u, objs[m].a == 410);
+                                if known { regs[rbase + a] = ch; jpc += 1; continue; }
+                            }
+                        }
                     } else {
                         argc = 2; arg_ptr = rbase + c; a0_u = regs[arg_ptr]; a1_u = regs[arg_ptr + 1];
                     }
@@ -9822,32 +9884,16 @@ recursive fn jit_native_fast(
         return PV_UNDEF, false, true;
     }
     if (nid == 410 || nid == 411) && recv_u >= PV_TAG && ((recv_u >> 32) & 0xFFFF) == VK_STR {
-        let sid: i64 = pv_r(recv_u);
-        let slen: i64 = es.strs[sid].len;
-        var idx: i64 = 0;
-        var ok_idx = true;
-        if argc >= 1 {
-            if a0_u == PV_UNDEF { idx = 0; }
-            else if a0_u < PV_TAG {
-                let x = binary::f64_of_bits(a0_u);
-                if x != x { idx = 0; }
-                else if x < 0.0 || x >= (slen as f64) {
-                    return (if nid == 410 { pv_tag(VK_STR, A_EMPTY as i32) } else { PV_NAN }), true, true;
-                } else { idx = trunc_f(x) as! i64; }
-            } else { ok_idx = false; }
-        }
-        if ok_idx {
-            if idx < 0 || idx >= slen {
-                return (if nid == 410 { pv_tag(VK_STR, A_EMPTY as i32) } else { PV_NAN }), true, true;
-            }
-            let ch = unit_at(es, sid, idx);
-            if nid == 410 {
-                if ch < 128 { return pv_tag(VK_STR, jit_ascii_char_atom(es, ch)), true, true; }
-                return pv_tag(VK_STR, str_slice(es, sid, idx, idx + 1) as i32), true, true;
-            }
-            return val_pack_num(ch as f64), true, true;
-        }
-        return PV_UNDEF, false, true;
+        if argc >= 1 && a0_u >= PV_TAG && a0_u != PV_UNDEF { return PV_UNDEF, false, true; }
+        let nu = if argc >= 1 && a0_u < PV_TAG { a0_u } else { 0 };
+        let v, known = jit_char_method(es.strs[..], es.units[..], recv_u, nu, nid == 410);
+        if known { return v, true, true; }
+        // A character that has no text of its own yet.
+        let x = binary::f64_of_bits(nu);
+        let idx = if x != x { 0 } else { x as! i64 };
+        let ch = unit_at(es, pv_r(recv_u), idx);
+        if ch < 128 { return pv_tag(VK_STR, jit_ascii_char_atom(es, ch)), true, true; }
+        return pv_tag(VK_STR, str_slice(es, pv_r(recv_u), idx, idx + 1) as i32), true, true;
     }
     if (nid == 413 || nid == 415) && argc == 1 && recv_u >= PV_TAG && ((recv_u >> 32) & 0xFFFF) == VK_STR {
         if a0_u >= PV_TAG && ((a0_u >> 32) & 0xFFFF) == VK_STR {
@@ -10229,19 +10275,20 @@ fn jit_try_inline_fn(es: Es&, fn_id: i64, cur_world: i64, cur_global: i32, is_pr
             let cc = ((cw >> 24) & 255) as! i64;
             let caux = ((cw >> 32) as! i32) as i64;
             if !(cop <= 53 || (cop >= 59 && cop <= 67 && cop != 64) || cop == 80 || cop == 81 ||
-                 (cop >= 89 && cop <= 91) || cop == 94 || cop == 102 || cop == 103) {
+                 (cop >= 89 && cop <= 91) || cop == 94 || cop == 102 || cop == 103 || cop == 154) {
                 ok_body = false; break;
             }
             if (cop >= 1 && cop <= 34) || (cop >= 52 && cop <= 59) || cop == 65 || (cop >= 89 && cop <= 91) {
                 written[ca] = true;
             }
             if cop == 102 { written[cb] = true; }
-            if (cop >= 35 && cop <= 53) || cop == 60 || cop == 61 || cop == 66 || cop == 102 {
+            if (cop >= 35 && cop <= 53) || cop == 60 || cop == 61 || cop == 66 || cop == 102 || cop == 154 {
                 if caux < c_cstart || caux >= c_cstart + c_clen { ok_body = false; break; }
             }
-            if cop >= 39 && cop <= 42 {
+            if (cop >= 39 && cop <= 42) || cop == 154 {
                 let nb = (c_f64 + cb) - caller_f64;
-                if nb < 0 || nb > 255 { ok_body = false; break; }
+                let nc2 = (c_f64 + cc) - caller_f64;
+                if nb < 0 || nb > 255 || cop == 154 && (nc2 < 0 || nc2 > 255) { ok_body = false; break; }
             } else if cop == 45 || cop == 46 {
                 let nb = (c_const + cb) - caller_const;
                 if nb < 0 || nb > 255 { ok_body = false; break; }
@@ -10347,8 +10394,9 @@ fn jit_try_inline_fn(es: Es&, fn_id: i64, cur_world: i64, cur_global: i32, is_pr
                 na = reg_map[ca] as i64; nb = reg_map[cb] as i64;
             } else if (cop >= 35 && cop <= 38) || cop == 43 || cop == 44 || cop == 47 || cop == 66 {
                 na = reg_map[ca] as i64; nb = reg_map[cb] as i64; is_jmp = true;
-            } else if cop >= 39 && cop <= 42 {
+            } else if (cop >= 39 && cop <= 42) || cop == 154 {
                 na = reg_map[ca] as i64; nb = (c_f64 + cb) - caller_f64; is_jmp = true;
+                if cop == 154 { nc2 = (c_f64 + cc) - caller_f64; }
             } else if cop == 45 || cop == 46 {
                 na = reg_map[ca] as i64; nb = (c_const + cb) - caller_const; is_jmp = true;
             } else if cop == 48 {
@@ -12206,18 +12254,27 @@ fn jit_joined(regs: const u64[:], from: i64, n: i64) -> i32 {
     let at = jit_join_at(ab, c);
     return if jit_join_ab[at] == ab && jit_join_c[at] == c { jit_join_text[at] } else { -1 };
 }
+// The same for two values, if both are texts.
+fn jit_joined_pair(ua: u64, ub: u64) -> i32 {
+    if ua < PV_TAG || ub < PV_TAG || ((ua >> 32) & 0xFFFF) != VK_STR || ((ub >> 32) & 0xFFFF) != VK_STR || jit_join_gen != jit_g_gc_gen { return -1; }
+    let ab = (ua << 32) | (ub & 0xFFFFFFFF);
+    let at = jit_join_at(ab, -1);
+    return if jit_join_ab[at] == ab && jit_join_c[at] == -1 { jit_join_text[at] } else { -1 };
+}
+fn jit_join_note(ab: u64, c: i32, id: i64) {
+    if jit_join_gen != jit_g_gc_gen {
+        for k in JOINS { jit_join_text[k] = -1; }
+        jit_join_gen = jit_g_gc_gen;
+    }
+    let at = jit_join_at(ab, c);
+    jit_join_ab[at] = ab; jit_join_c[at] = c; jit_join_text[at] = id as i32;
+}
 // The texts in n registers as one text of total units.
 fn jit_join_regs(es: Es&, from: i64, n: i64, total: i64) -> i64 {
     let id = jit_join_new(es, from, n, total);
     if (n == 2 || n == 3) && total <= JOIN_MAX {
-        if jit_join_gen != jit_g_gc_gen {
-            for k in JOINS { jit_join_text[k] = -1; }
-            jit_join_gen = jit_g_gc_gen;
-        }
         let ab = (es.jit_regs[from] << 32) | (es.jit_regs[from + 1] & 0xFFFFFFFF);
-        let c: i32 = if n == 3 { (es.jit_regs[from + 2] as! u32) as! i32 } else { -1 };
-        let at = jit_join_at(ab, c);
-        jit_join_ab[at] = ab; jit_join_c[at] = c; jit_join_text[at] = id as i32;
+        jit_join_note(ab, if n == 3 { (es.jit_regs[from + 2] as! u32) as! i32 } else { -1 }, id);
     }
     return id;
 }
@@ -12354,6 +12411,7 @@ fn jit_serve_op(es: Es&, ctx: JCallCtx&, w: u64) -> bool {
         if ub < PV_TAG || uc < PV_TAG || ((ub >> 32) & 0xFFFF) != VK_STR || ((uc >> 32) & 0xFFFF) != VK_STR { return false; }
         let id = str_concat(es, pv_r(ub), pv_r(uc));
         if id < 0 { return false; }
+        if es.strs[id].len <= JOIN_MAX { jit_join_note((ub << 32) | (uc & 0xFFFFFFFF), -1, id); }
         es.jit_regs[ra] = pv_tag(VK_STR, id as i32);
     } else if op == 82 { // a template
         let from = ctx.rbase + (((w >> 16) & 255) as! i64);
@@ -12916,7 +12974,9 @@ recursive fn jit_exec(
             } else if peek_op == 3 {
                 let pb = ((peek_w >> 16) & 255) as! i64;
                 let pc = ((peek_w >> 24) & 255) as! i64;
-                if es.jit_regs[rbase + pb] >= PV_TAG || es.jit_regs[rbase + pc] >= PV_TAG { skip_kernel = true; }
+                let ub = es.jit_regs[rbase + pb]; let uc = es.jit_regs[rbase + pc];
+                if ub >= PV_TAG && uc >= PV_TAG && ((ub >> 32) & 0xFFFF) == VK_STR && ((uc >> 32) & 0xFFFF) == VK_STR { prefer_call = true; }
+                else if ub >= PV_TAG || uc >= PV_TAG { skip_kernel = true; }
             } else if peek_op == 47 || peek_op == 56 || peek_op == 65 {
                 let pb = ((peek_w >> 16) & 255) as! i64;
                 let lu = es.jit_regs[rbase + pb];
@@ -12929,7 +12989,7 @@ recursive fn jit_exec(
                          (peek_op >= 76 && peek_op <= 78) || peek_op == 80 || peek_op == 81 ||
                          (peek_op >= 89 && peek_op <= 94) || peek_op == 97 || peek_op == 98 ||
                          peek_op == 102 || peek_op == 103 || peek_op == 105 || peek_op == 108 ||
-                         (peek_op >= 111 && peek_op <= 116) || (peek_op >= 118 && peek_op <= 122) || peek_op == 127 || peek_op == 132);
+                         (peek_op >= 111 && peek_op <= 116) || (peek_op >= 118 && peek_op <= 122) || peek_op == 127 || peek_op == 132 || peek_op == 154);
         if rfp > 0 || (!skip_kernel && (peek_op == 77 || peek_op == 93) && self_ok) {
             prefer_call = false;
             if rbase + self_nregs * 8 > es.jit_regs.len { jit_ensure_regs(es, rbase + self_nregs * 64); }
@@ -12968,7 +13028,7 @@ recursive fn jit_exec(
             want_call = true;
         } else if !skip_kernel && ((peek_op <= 58 && peek_op != 47 && peek_op != 56 && peek_op != 50 && peek_op != 51 &&
                    peek_op != 53 && peek_op != 34 && !(peek_op >= 43 && peek_op <= 46) &&
-                   !(peek_op >= 26 && peek_op <= 31)) || (peek_op >= 89 && peek_op <= 92)) {
+                   !(peek_op >= 26 && peek_op <= 31)) || (peek_op >= 89 && peek_op <= 92) || peek_op == 154) {
             // Ultra-lean 7-arg numeric/bitwise/branch kernel on direct local slice es.jit_regs[rbase..rbase+self_nregs]!
             let njpc, nturns = jit_run_num(
                 es.jit_ops[..], es.jit_f64s[..], es.jit_consts[..],
@@ -13153,7 +13213,7 @@ recursive fn jit_exec(
         }
         if !want_call && turns > 0 && rfp == 0 && jpc != start_jpc {
             let op3 = es.jit_ops[jpc] & 255;
-            if (op3 >= 89 && op3 <= 92) || (op3 <= 42 && op3 != 19 && op3 != 21 && op3 != 23 && !(op3 >= 26 && op3 <= 31) && op3 != 34) {
+            if (op3 >= 89 && op3 <= 92) || op3 == 154 || (op3 <= 42 && op3 != 19 && op3 != 21 && op3 != 23 && !(op3 >= 26 && op3 <= 31) && op3 != 34) {
                 continue;
             }
         }
@@ -13455,7 +13515,7 @@ recursive fn jit_exec(
                 if !ok { if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; } jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
                 if !truthy(es, r) { jpc = aux; }
             },
-            39, 40, 41, 42 => { // JOP_LT/LE/GT/GE_RI_JF slow
+            39, 40, 41, 42, 154 => { // JOP_LT/LE/GT/GE_RI_JF slow, and the first half of JOP_RANGE_JF
                 let cop = if op == 39 { OP_LT } else if op == 40 { OP_LE } else if op == 41 { OP_GT } else { OP_GE };
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                 let r, ok = op_compare(es, cop, val_unpack(es.jit_regs[rbase + a]), v_num(es.jit_f64s[f64_base + b]));
@@ -13465,8 +13525,19 @@ recursive fn jit_exec(
             },
             43 => { if !jit_seq_u(es, es.jit_regs[rbase + a], es.jit_regs[rbase + b]) { jpc = aux; } },
             44 => { if jit_seq_u(es, es.jit_regs[rbase + a], es.jit_regs[rbase + b]) { jpc = aux; } },
-            45 => { if !jit_seq_u(es, es.jit_regs[rbase + a], es.jit_consts[const_base + b]) { jpc = aux; } },
-            46 => { if jit_seq_u(es, es.jit_regs[rbase + a], es.jit_consts[const_base + b]) { jpc = aux; } },
+            45, 46 => {
+                let ua = es.jit_regs[rbase + a]; let uk = es.jit_consts[const_base + b];
+                var same = false;
+                if c == 0 { same = jit_seq_u(es, ua, uk); }
+                else {
+                    let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                    let r, ok = loose_eq(es, val_unpack(ua), val_unpack(uk));
+                    jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+                    if !ok { if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; } jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
+                    same = r;
+                }
+                if same != (op == 45) { jpc = aux; }
+            },
             47 => { // JOP_LT_LEN_JF slow
                 let u1 = es.jit_regs[rbase + a];
                 let u2 = es.jit_regs[rbase + b];
