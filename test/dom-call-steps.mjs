@@ -1,5 +1,5 @@
-// How much work common reads and calls take in compiled code, as a count, so a
-// loaded machine changes nothing. The engine answers some of them itself. That
+// Count exits from compiled code. An exit can get costlier at the same count
+// (see tools/count-script-work.py). The engine answers some calls itself. That
 // stops without a visible change when a getter or method it knows gets wrapped,
 // as `document` once was, and then each call runs functions of the prelude.
 // KS_HOST names a native host; without it the Node host runs.
@@ -69,8 +69,13 @@ try {
   await page.setContent(BODY);
   const cdp = await page.context().newCDPSession(page);
   const {targetInfo: {targetId}} = await cdp.send('Target.getTargetInfo');
-  const steps = async () => (await cdp.send('Kitesurf.getMemoryStats', {targetId})).scriptSteps;
+  const steps = async () => {
+    const {scriptSteps} = await cdp.send('Kitesurf.getMemoryStats', {targetId});
+    assert.ok(Number.isSafeInteger(scriptSteps) && scriptSteps >= 0, 'missing or invalid scriptSteps');
+    return scriptSteps;
+  };
   const over = [];
+  let sawExits = false;
   const check = async (frame, call, limit) => {
     await frame.evaluate(call => {
       const names = `const d = document, main = d.querySelector('main'), p = d.getElementById('p'), input = d.getElementById('i'); let x;`;
@@ -82,18 +87,22 @@ try {
     for (const times of [TIMES, 2 * TIMES]) {
       const before = await steps();
       await frame.evaluate(times => run(times), times);
-      counts.push(await steps() - before);
+      const after = await steps();
+      assert.ok(after >= before, 'scriptSteps moved backwards');
+      counts.push(after - before);
     }
     const each = (counts[1] - counts[0]) / TIMES, where = frame.parentFrame() ? ' in a frame' : '';
     if (process.env.VERBOSE) console.log((call + where).padEnd(60), each);
     // Half a step is for what comes only now and then, such as a collection.
-    if (!(each <= limit + 0.5)) over.push(`${call}${where} takes ${each} steps, not ${limit}`);
+    if (each > 0.5) sawExits = true;
+    if (each < -0.5 || each > limit + 0.5) over.push(`${call}${where} takes ${each} steps, not ${limit}`);
   };
   for (const [call, limit] of Object.entries(LIMITS)) await check(page.mainFrame(), call, limit);
   await page.setContent(`${BODY}<iframe srcdoc="${BODY}"></iframe>`);
   const inner = page.frames()[1];
   await inner.waitForSelector('#i');
   for (const call of ['x = document', 'x = window', "x = d.createElement('p')"]) await check(inner, call, LIMITS[call]);
+  assert.ok(sawExits, 'no DOM probe recorded fast-loop exits');
   assert.deepEqual(over, []);
   await browser.close();
   console.log(`DOM call steps: ok (${native ? 'native' : 'node'})`);

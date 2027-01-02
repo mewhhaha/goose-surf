@@ -38,6 +38,7 @@ on:
       - 'tools/dom-wpt.py'
       - 'tools/issue-wpt.py'
       - 'tools/check-timing.py'
+      - 'tools/count-script-work.py'
       - 'tools/check-grid.py'
       - 'test-engine-grid*.mjs'
       - 'docs/grid-alignment.tsv'
@@ -3312,6 +3313,7 @@ jobs:
           timeout 60s node test/html-methods.mjs
           timeout 60s node test/html-dom-idl.mjs
           timeout 60s node test/dom-call-steps.mjs
+          timeout 60s python3 -B test/dom-call-work.py out
           timeout 60s node test/scroll-markers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/focus-order.mjs
           KS_HOST=out/ks-serve timeout 60s node test/details.mjs
